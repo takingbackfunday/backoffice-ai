@@ -19,8 +19,14 @@ This first release does **not** cover every Finance screen. Receipt workflows, c
 
 1. In the intended Clerk instance, add an MCP server under **Agents → MCP servers** with the exact public URL (for example, `https://backoffice.cv/mcp`). Use a development instance and `http://localhost:3000/mcp` for local testing. Ensure that Clerk issues OAuth tokens with an audience. Keep PKCE enabled.
 2. Create the Clerk OAuth custom scopes `finance:read` and `finance:write`. Allow them for the intended OAuth clients and advertise them in Clerk. Set `finance:read` as the relevant default for dynamic clients. Use [CIMD](https://clerk.com/docs/guides/configure/auth-strategies/oauth/client-id-metadata-documents) where possible, or follow the client's instructions for a pre-registered OAuth application if needed. Do not enable public dynamic registration just to troubleshoot sign-in.
-3. Set `MCP_RESOURCE_URL` on the Backoffice web server to the **same exact URL**, including `/mcp` and no trailing slash. Leave it unset to disable the connector. Existing Clerk credentials are reused; no database migration is needed.
+3. Fly.io sets `MCP_RESOURCE_URL=https://backoffice.cv/mcp` in `fly.toml` when deployed. For other environments, set `MCP_RESOURCE_URL` to the **same exact URL** registered for that environment, including `/mcp` and no trailing slash. Leave it unset to disable the connector. The issuer is derived from the existing Clerk publishable key; the production connector requires `https://clerk.backoffice.cv`. The existing Clerk server secret stays on the server. No database migration is needed.
 4. Verify that an anonymous request to `/mcp` gets `401` with a `WWW-Authenticate` challenge (not a redirect), and that `/.well-known/oauth-protected-resource/mcp` advertises the expected resource and scopes. Then use a test account to connect from each client, list accounts, try a write with only read permission, approve write consent, and check that the test entry appears in the Backoffice UI.
+
+### OAuth verification tests
+
+Run `pnpm test src/lib/mcp/finance.test.ts` for metadata, Clerk SDK verification of signed test JWTs, opaque-token checks, rejected credentials, and concurrent user isolation. The HTTP handler uses the installed MCP SDK's per-request stateless lifecycle.
+
+To exercise **real Clerk browser sign-in** without a model client, register a public OAuth test client in production Clerk with **Require PKCE**, scope `finance:read`, and redirect URI `http://127.0.0.1:42819/callback`. Once the endpoint is deployed, run `MCP_SMOKE_CLIENT_ID=<public-client-id> node scripts/smoke-finance-mcp-oauth.mjs` and open its consent link. It verifies discovery and calls `list_accounts` sequentially and concurrently. It does not save tokens, print account data, or modify records.
 
 ## Connect a client
 

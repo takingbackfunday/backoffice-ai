@@ -1,9 +1,11 @@
 import type { McpAuthOptions } from '@clerk/mcp-tools/next'
+import { generateProtectedResourceMetadata } from '@clerk/mcp-tools/next'
+import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/server'
 
 export const FINANCE_READ = 'finance:read'
 export const FINANCE_WRITE = 'finance:write'
 
-export function financeMcpOptions() {
+export function financeMcpConfig() {
   const value = process.env.MCP_RESOURCE_URL
   if (!value) return null
   const url = new URL(value)
@@ -11,7 +13,22 @@ export function financeMcpOptions() {
   if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || value !== `${url.origin}/mcp`) {
     throw new Error('MCP_RESOURCE_URL must be the exact HTTPS /mcp URL (HTTP allowed on loopback)')
   }
-  return { resourceUrl: value, requiredScopes: [FINANCE_READ], discoverable: false } satisfies McpAuthOptions
+  const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
+  if (!publishableKey) throw new Error('MCP requires NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY')
+  const metadata = generateProtectedResourceMetadata({ resourceUrl: value, publishableKey, properties: {
+    resource_name: 'Backoffice Finance', scopes_supported: [FINANCE_READ, FINANCE_WRITE],
+  } })
+  const [issuer] = metadata.authorization_servers
+  if (url.hostname === 'backoffice.cv' && issuer !== 'https://clerk.backoffice.cv') {
+    throw new Error('The production Finance MCP requires the clerk.backoffice.cv Clerk instance')
+  }
+
+  return {
+    auth: { resourceUrl: value, requiredScopes: [FINANCE_READ], discoverable: false } satisfies McpAuthOptions,
+    metadata,
+    metadataUrl: getOAuthProtectedResourceMetadataUrl(url),
+    issuer,
+  }
 }
 
 export function canUseFinance(scopes: readonly string[], write: boolean, role: unknown) {

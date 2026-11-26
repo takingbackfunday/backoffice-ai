@@ -17,6 +17,9 @@ primary_region = 'fra'
     NEXT_PUBLIC_CLERK_SIGN_IN_URL = '/sign-in'
     NEXT_PUBLIC_CLERK_SIGN_UP_URL = '/sign-up'
 
+[env]
+  MCP_RESOURCE_URL = 'https://backoffice.cv/mcp'
+
 [http_service]
   internal_port = 8080
   force_https = true

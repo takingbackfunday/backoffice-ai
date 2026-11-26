@@ -1,12 +1,14 @@
 import { withClerkMcpAuth } from '@clerk/mcp-tools/next'
-import { clerkClient } from '@clerk/nextjs/server'
 import { createMcpHandler } from 'mcp-handler'
-import { financeMcpOptions } from '@/lib/mcp/finance-access'
+import { financeMcpConfig } from '@/lib/mcp/finance-access'
+import { verifyFinanceToken } from '@/lib/mcp/finance-oauth'
 import { registerFinanceTools } from '@/lib/mcp/finance-tools'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
+// mcp-handler 2.x creates a new SDK server and transport for every request,
+// including requests from clients using the legacy stateless HTTP protocol.
 const handler = createMcpHandler(registerFinanceTools, {
   serverInfo: { name: 'backoffice-finance', version: '0.1.0' },
   maxSubscriptions: 0,
@@ -15,15 +17,18 @@ const handler = createMcpHandler(registerFinanceTools, {
 })
 
 async function handle(request: Request) {
-  const options = financeMcpOptions()
-  if (!options) return new Response(null, { status: 404 })
+  const config = financeMcpConfig()
+  if (!config) return new Response(null, { status: 404 })
+  const { auth, issuer } = config
 
   const origin = request.headers.get('origin')
-  if (origin && origin !== new URL(options.resourceUrl).origin) {
+  if (origin && origin !== new URL(auth.resourceUrl).origin) {
     return new Response(null, { status: 403 })
   }
 
-  const response = await withClerkMcpAuth(handler, { ...options, clerkClient })(request)
+  const response = await withClerkMcpAuth(handler, {
+    ...auth, verifyToken: token => verifyFinanceToken(token, auth.resourceUrl, issuer),
+  })(request)
   const headers = new Headers(response.headers)
   headers.set('Cache-Control', 'no-store')
   return new Response(response.body, { status: response.status, headers })

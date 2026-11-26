@@ -1,43 +1,63 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { generateKeyPairSync, sign } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { POST } from '@/app/mcp/route'
+import { GET as getResourceMetadata } from '@/app/.well-known/oauth-protected-resource/mcp/route'
+import { GET as getAuthorizationMetadata } from '@/app/.well-known/oauth-authorization-server/route'
 import { money } from '@/lib/money'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
 import { transactionFilter } from './finance-data'
 
 const mocks = vi.hoisted(() => ({
-  authenticateRequest: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
+  authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
   findAccount: vi.fn(), findCategory: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
   authenticateRequest: mocks.authenticateRequest, users: { getUser: mocks.getUser },
+  idPOAuthAccessToken: { verify: mocks.verifyOpaque },
 }) }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount },
   category: { findFirst: mocks.findCategory }, transaction: { create: mocks.createTransaction, update: mocks.updateTransaction },
 } }))
 
-const endpoint = 'https://backoffice.example/mcp'
+const endpoint = 'https://backoffice.cv/mcp'
+const issuer = 'https://clerk.backoffice.cv'
+const resourceMetadataUrl = 'https://backoffice.cv/.well-known/oauth-protected-resource/mcp'
 const userId = 'user_finance_owner'
+const publishableKey = `pk_live_${Buffer.from(`${new URL(issuer).host}$`).toString('base64')}`
+const keys = generateKeyPairSync('rsa', { modulusLength: 2048 })
+// Exercise Clerk's real SDK verification without a network call. Use its CJS
+// export because Vitest's native Node loader cannot resolve Clerk's ESM internals.
+const { createClerkClient } = createRequire(import.meta.url)('@clerk/nextjs/server') as typeof import('@clerk/nextjs/server')
+const clerk = createClerkClient({ publishableKey, secretKey: 'sk_live_test_fixture',
+  jwtKey: keys.publicKey.export({ type: 'spki', format: 'pem' }).toString() })
+let grantedToken: string
 
-function rpc(method: string, params?: object, { token = true, origin }: { token?: boolean; origin?: string } = {}) {
+function rpc(method: string, params?: object, { token = grantedToken, origin, id = 1 }: { token?: string | false; origin?: string; id?: number } = {}) {
   return POST(new Request(endpoint, {
     method: 'POST',
     headers: {
       'content-type': 'application/json', accept: 'application/json, text/event-stream',
       'mcp-protocol-version': '2025-11-25',
-      ...(token ? { authorization: 'Bearer test-token' } : {}), ...(origin ? { origin } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}), ...(origin ? { origin } : {}),
     },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
   }))
 }
 
+function signedToken(claims: Record<string, unknown> = {}, type = 'at+jwt') {
+  const now = Math.floor(Date.now() / 1000)
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const header = encode({ typ: type, alg: 'RS256', kid: 'finance-test-key' })
+  const payload = encode({ iss: issuer, aud: endpoint, exp: now + 600, iat: now - 1,
+    sub: userId, client_id: 'test-client', jti: 'test-token', scope: FINANCE_READ, ...claims })
+  const signature = sign('sha256', Buffer.from(`${header}.${payload}`), keys.privateKey).toString('base64url')
+  return `${header}.${payload}.${signature}`
+}
+
 function grant(...scopes: string[]) {
-  mocks.authenticateRequest.mockResolvedValue({
-    isAuthenticated: true, token: 'test-token', toAuth: () => ({
-      isAuthenticated: true, tokenType: 'oauth_token', id: 'token-id', subject: userId, userId,
-      clientId: 'test-client', scopes, getToken: async () => 'test-token',
-    }),
-  })
+  grantedToken = signedToken({ scope: scopes.join(' ') })
 }
 
 async function rpcBody(response: Response) {
@@ -50,11 +70,16 @@ describe('finance MCP', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.stubEnv('MCP_RESOURCE_URL', endpoint)
+    vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
+    mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ)
     mocks.getUser.mockResolvedValue({ publicMetadata: {} })
     mocks.listAccounts.mockResolvedValue([])
   })
-  afterEach(() => vi.unstubAllEnvs())
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
 
   it('is disabled by default', async () => {
     vi.stubEnv('MCP_RESOURCE_URL', undefined)
@@ -64,9 +89,76 @@ describe('finance MCP', () => {
   it('challenges anonymous clients and rejects foreign origins', async () => {
     const response = await rpc('tools/list', undefined, { token: false })
     expect(response.status).toBe(401)
-    expect(response.headers.get('www-authenticate')).toContain(`${endpoint.replace('/mcp', '')}/.well-known/oauth-protected-resource/mcp`)
+    expect(response.headers.get('www-authenticate')).toContain(`resource_metadata="${resourceMetadataUrl}"`)
     expect((await rpc('tools/list', undefined, { origin: 'https://other.example' })).status).toBe(403)
     expect(mocks.authenticateRequest).not.toHaveBeenCalled()
+  })
+
+  it('exposes public resource metadata and relays discovery from the configured Clerk issuer', async () => {
+    const response = getResourceMetadata(new Request(resourceMetadataUrl))
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ resource: endpoint, authorization_servers: [issuer],
+      bearer_methods_supported: ['header'], scopes_supported: [FINANCE_READ, FINANCE_WRITE] })
+    const issuerDocument = { issuer, authorization_endpoint: `${issuer}/oauth/authorize`, token_endpoint: `${issuer}/oauth/token` }
+    const fetchDiscovery = vi.fn().mockResolvedValue(Response.json(issuerDocument))
+    vi.stubGlobal('fetch', fetchDiscovery)
+    expect(await (await getAuthorizationMetadata()).json()).toEqual(issuerDocument)
+    expect(fetchDiscovery).toHaveBeenCalledWith(`${issuer}/.well-known/oauth-authorization-server`, expect.anything())
+    expect(mocks.authenticateRequest).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['expired', () => signedToken({ exp: Math.floor(Date.now() / 1000) - 1 })],
+    ['wrong audience', () => signedToken({ aud: `${endpoint}/other` })],
+    ['trailing slash audience', () => signedToken({ aud: `${endpoint}/` })],
+    ['missing audience', () => signedToken({ aud: undefined })],
+    ['wrong issuer with a valid signature', () => signedToken({ iss: 'https://unexpected.example' })],
+    ['session token', () => signedToken({ sid: 'sess_test' }, 'JWT')],
+    ['bad signature', () => `${signedToken().split('.').slice(0, 2).join('.')}.AAAA`],
+  ] as const)('rejects invalid OAuth credentials: %s', async (_label, token) => {
+    const response = await rpc('tools/call', { name: 'list_accounts', arguments: {} }, { token: token() })
+    expect(response.status).toBe(401)
+    expect(response.headers.get('www-authenticate')).toContain('error="invalid_token"')
+    expect(response.headers.get('www-authenticate')).toContain(`resource_metadata="${resourceMetadataUrl}"`)
+    expect(mocks.listAccounts).not.toHaveBeenCalled()
+  })
+
+  it('only accepts opaque tokens that Clerk verifies for this resource and has not expired or revoked', async () => {
+    const token = 'oat_test'
+    const call = { name: 'list_accounts', arguments: {} }
+    const verified = { id: 'oat_id', subject: userId, clientId: 'test-client', scopes: [FINANCE_READ], aud: [endpoint], revoked: false, expired: false }
+    mocks.verifyOpaque.mockResolvedValueOnce(verified)
+    expect((await rpcBody(await rpc('tools/call', call, { token }))).result.isError).not.toBe(true)
+    expect(mocks.verifyOpaque).toHaveBeenCalledWith(token, { audience: endpoint })
+    for (const change of [{ expired: true }, { revoked: true }, { aud: ['https://somewhere.example/mcp'] }, { aud: undefined }]) {
+      mocks.verifyOpaque.mockResolvedValueOnce({ ...verified, ...change })
+      expect((await rpc('tools/call', call, { token })).status).toBe(401)
+    }
+    // This is the SDK's rejection when the introspection response has no matching audience.
+    mocks.verifyOpaque.mockRejectedValueOnce(Object.assign(new Error('OAuth audience mismatch'), { reason: 'token-verification-failed' }))
+    expect((await rpc('tools/call', call, { token })).status).toBe(401)
+    expect(mocks.listAccounts).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles repeated and overlapping signed-in requests without sharing user or session state', async () => {
+    const users = [userId, 'user_other_finance_owner']
+    const call = { name: 'list_accounts', arguments: {} }
+    mocks.listAccounts.mockImplementation(async ({ where }) => {
+      await new Promise(resolve => setTimeout(resolve, where.userId === users[0] ? 10 : 1))
+      return [{ id: `account_${where.userId}` }]
+    })
+    const tokens = users.map(sub => signedToken({ sub }))
+    const checkCall = async (index: number, id: number) => {
+      const response = await rpc('tools/call', call, { id, token: tokens[index] })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('mcp-session-id')).toBeNull()
+      const reply = await rpcBody(response)
+      expect(reply.id).toBe(id)
+      expect(JSON.parse(reply.result.content[0].text).items).toEqual([{ id: `account_${users[index]}` }])
+    }
+    await checkCall(0, 11)
+    await Promise.all([checkCall(0, 12), checkCall(1, 13), checkCall(0, 14)])
+    await checkCall(1, 15)
   })
 
   it('negotiates legacy MCP and advertises strict finance-only tools', async () => {

@@ -1,11 +1,12 @@
-import { protectedResourceMetadataHandler } from '@clerk/mcp-tools/next'
-import { financeMcpOptions, FINANCE_READ, FINANCE_WRITE } from '@/lib/mcp/finance-access'
+import { metadataCorsHandler, metadataCorsHeaders } from '@clerk/mcp-tools/next'
+import { financeMcpConfig } from '@/lib/mcp/finance-access'
 
 export const dynamic = 'force-dynamic'
 
 export function GET(request: Request) {
-  const options = financeMcpOptions()
-  return options ? protectedResourceMetadataHandler({
-    ...options, properties: { resource_name: 'Backoffice Finance', scopes_supported: [FINANCE_READ, FINANCE_WRITE] },
-  })(request) : new Response(null, { status: 404 })
+  const config = financeMcpConfig()
+  if (!config || new URL(request.url).pathname !== new URL(config.metadataUrl).pathname) return new Response(null, { status: 404 })
+  return Response.json(config.metadata, { headers: metadataCorsHeaders })
 }
+
+export const OPTIONS = metadataCorsHandler()
