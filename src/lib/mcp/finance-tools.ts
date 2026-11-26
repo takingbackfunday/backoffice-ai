@@ -1,0 +1,162 @@
+import { clerkClient } from '@clerk/nextjs/server'
+import { isClerkAuthInfo, requireAdditionalScopes } from '@clerk/mcp-tools/next'
+import type { McpServer, StandardSchemaWithJSON } from '@modelcontextprotocol/server'
+import { z } from 'zod/v4'
+import { money } from '@/lib/money'
+import { prisma } from '@/lib/prisma'
+import { canUseFinance, FINANCE_WRITE } from './finance-access'
+import {
+  accountSelect, categorySelect, createTransaction, dateFilters, FinanceInputError, groupSelect, id,
+  institutionWhere, name, paged, pagination, payeeSelect, requireCategory, requireGroup,
+  serializeTransaction, transactionFields, transactionFilter, transactionSelect, updateTransaction,
+} from './finance-data'
+
+const pageSchema = z.strictObject(pagination)
+const type = z.enum(['CREDIT_CARD', 'DEBIT_CARD', 'CHECKING', 'SAVINGS', 'BUSINESS_CHECKING', 'TRUST_ACCOUNT'])
+const currency = z.string().regex(/^[A-Z]{3}$/).default('USD')
+const groupFields = {
+  name, sortOrder: z.number().int().min(0).max(10000).optional(),
+  taxType: z.enum(['income', 'expense', 'non_deductible']).nullable().optional(),
+  scheduleRef: z.string().trim().max(100).nullable().optional(),
+}
+const categoryFields = { name, groupId: id, sortOrder: groupFields.sortOrder }
+const payeeFields = { name, defaultCategoryId: id.nullable().optional() }
+const institutionSelect = { id: true, name: true, country: true, isGlobal: true } as const
+const filterFields = { ...dateFilters, accountId: id.optional(), categoryId: id.optional(), payeeId: id.optional() }
+
+function error(text: string) {
+  return { isError: true, content: [{ type: 'text' as const, text }] }
+}
+
+function updateSchema<T extends z.ZodRawShape>(fields: T) {
+  return z.strictObject({ id, changes: z.strictObject(fields).partial() })
+}
+
+export function registerFinanceTools(server: McpServer) {
+  function tool<S extends z.ZodType>(toolName: string, description: string, inputSchema: S, write: boolean, run: (userId: string, input: z.output<S>) => Promise<unknown>) {
+    // The repository uses Zod 3.25, whose bundled Zod 4 has validation but not Standard JSON Schema.
+    const schema: StandardSchemaWithJSON<unknown, z.output<S>> = {
+      '~standard': {
+        ...inputSchema['~standard'],
+        jsonSchema: {
+          input: () => z.toJSONSchema(inputSchema, { io: 'input' }),
+          output: () => z.toJSONSchema(inputSchema, { io: 'output' }),
+        },
+      },
+    }
+    server.registerTool(toolName, {
+      description: write ? `${description} Requires finance:write.` : description,
+      inputSchema: schema,
+      annotations: { readOnlyHint: !write, destructiveHint: write, openWorldHint: false },
+      ...(write ? { scopeChallenge: requireAdditionalScopes(FINANCE_WRITE) } : {}),
+    }, async (args, ctx) => {
+      const auth = ctx.http?.authInfo
+      if (!isClerkAuthInfo(auth)) return error('Sign in to Backoffice to use Finance tools.')
+      if (write && !auth.scopes.includes(FINANCE_WRITE)) return error('Reconnect with the finance:write permission to make changes.')
+      const userId = auth.extra.userId
+      try {
+        const user = await (await clerkClient()).users.getUser(userId)
+        if (!canUseFinance(auth.scopes, write, user.publicMetadata.role)) return error('Finance access denied.')
+        const data = await run(userId, args)
+        return { content: [{ type: 'text' as const, text: JSON.stringify(data) }] }
+      } catch (cause) {
+        if (cause instanceof FinanceInputError) return error(cause.message)
+        const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
+        if (code === 'P2025') return error('Record not found.')
+        if (code === 'P2002') return error('A record with these details already exists.')
+        // Do not return raw database errors or log financial payloads.
+        console.error('[finance-mcp] tool failed', toolName)
+        return error('Backoffice could not complete the operation.')
+      }
+    })
+  }
+
+  function edit<S extends z.ZodRawShape>(toolName: string, description: string, fields: S, run: (userId: string, input: z.output<ReturnType<typeof updateSchema<S>>>) => Promise<unknown>) {
+    tool(toolName, description, updateSchema(fields), true, (userId, args) => {
+      if (!Object.keys(args.changes).length) throw new FinanceInputError('Provide at least one change.')
+      return run(userId, args)
+    })
+  }
+
+  tool('list_institutions', 'List institutions available when creating a bookkeeping account.', pageSchema, false, (userId, input) =>
+    paged(input, window => prisma.institutionSchema.findMany({ where: institutionWhere(userId), select: institutionSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window })))
+
+  tool('list_accounts', 'List your finance accounts and their currencies. Does not return bank credentials.', pageSchema, false, (userId, input) =>
+    paged(input, window => prisma.account.findMany({ where: { userId }, select: accountSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window })))
+
+  tool('create_account', 'Create a bookkeeping account, not a live bank connection.', z.strictObject({ name, type, currency, institutionSchemaId: id }), true, async (userId, input) => {
+    if (!await prisma.institutionSchema.findFirst({ where: { ...institutionWhere(userId), id: input.institutionSchemaId }, select: { id: true } })) {
+      throw new FinanceInputError('Institution not found.')
+    }
+    return prisma.account.create({ data: { ...input, userId }, select: accountSelect })
+  })
+
+  edit('update_account', 'Rename a bookkeeping account without changing its currency or bank connection.', { name }, (userId, { id, changes }) =>
+    prisma.account.update({ where: { id, userId }, data: changes, select: accountSelect }))
+
+  tool('list_category_groups', 'List your finance category groups.', pageSchema, false, (userId, input) =>
+    paged(input, window => prisma.categoryGroup.findMany({ where: { userId }, select: groupSelect, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], ...window })))
+  tool('create_category_group', 'Create a finance category group.', z.strictObject(groupFields), true, (userId, input) =>
+    prisma.categoryGroup.create({ data: { ...input, userId }, select: groupSelect }))
+  edit('update_category_group', 'Update a finance category group.', groupFields, (userId, { id, changes }) =>
+    prisma.categoryGroup.update({ where: { id, userId }, data: changes, select: groupSelect }))
+
+  tool('list_categories', 'List your finance categories, optionally by category group.', z.strictObject({ ...pagination, groupId: id.optional() }), false, (userId, input) =>
+    paged(input, window => prisma.category.findMany({ where: { userId, groupId: input.groupId }, select: categorySelect, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], ...window })))
+  tool('create_category', 'Create a category in one of your finance category groups.', z.strictObject(categoryFields), true, async (userId, input) => {
+    await requireGroup(userId, input.groupId)
+    return prisma.category.create({ data: { ...input, userId }, select: categorySelect })
+  })
+  edit('update_category', 'Rename, reorder or move a finance category.', categoryFields, async (userId, { id, changes }) => {
+    await requireGroup(userId, changes.groupId)
+    return prisma.category.update({ where: { id, userId }, data: changes, select: categorySelect })
+  })
+
+  tool('list_payees', 'List your transaction payees.', pageSchema, false, (userId, input) =>
+    paged(input, window => prisma.payee.findMany({ where: { userId }, select: payeeSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window })))
+  tool('create_payee', 'Create a payee, optionally with a default category.', z.strictObject(payeeFields), true, async (userId, input) => {
+    await requireCategory(userId, input.defaultCategoryId)
+    return prisma.payee.create({ data: { ...input, userId }, select: payeeSelect })
+  })
+  edit('update_payee', 'Rename a payee or change its default category. Pass null to clear it.', payeeFields, async (userId, { id, changes }) => {
+    await requireCategory(userId, changes.defaultCategoryId)
+    return prisma.payee.update({ where: { id, userId }, data: changes, select: payeeSelect })
+  })
+
+  tool('list_transactions', 'List standalone finance transactions. Filter by IDs, description substring or inclusive UTC dates. Project, invoice and bill links are excluded.',
+    z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }), false, async (userId, input) => {
+      const where = transactionFilter(userId, input)
+      const result = await paged(input, window => prisma.transaction.findMany({ where, select: transactionSelect, orderBy: [{ date: 'desc' }, { id: 'asc' }], ...window }))
+      return { ...result, items: result.items.map(serializeTransaction) }
+    })
+  tool('create_transaction', 'Record one manual finance transaction. Dates use YYYY-MM-DD and amounts are signed decimal strings. Does not move money.',
+    z.strictObject({ accountId: id, ...transactionFields }), true, createTransaction)
+  edit('update_transaction', 'Edit one standalone transaction, including category, payee, tags and notes. Pass null to clear nullable fields.', transactionFields, (userId, { id, changes }) =>
+    updateTransaction(userId, id, changes))
+
+  tool('summarize_transactions', 'Return standalone transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Includes transfers and is not a profit or net-worth report.',
+    z.strictObject({ ...filterFields, dateFrom: z.iso.date(), dateTo: z.iso.date() }), false, async (userId, input) => {
+      const where = transactionFilter(userId, input)
+      const group = (positive: boolean) => prisma.transaction.groupBy({
+        by: ['accountId'], where: { ...where, amount: positive ? { gte: 0 } : { lt: 0 } }, _sum: { amount: true }, _count: { _all: true },
+      })
+      const [inflows, outflows, accounts] = await Promise.all([
+        group(true), group(false), prisma.account.findMany({ where: { userId, id: input.accountId }, select: { id: true, currency: true } }),
+      ])
+      const currencies = new Map(accounts.map(a => [a.id, a.currency]))
+      const totals = new Map<string, { inflow: ReturnType<typeof money>; outflow: ReturnType<typeof money>; count: number }>()
+      for (const [kind, rows] of [['inflow', inflows], ['outflow', outflows]] as const) {
+        for (const row of rows) {
+          const code = currencies.get(row.accountId)
+          if (!code) continue
+          const item = totals.get(code) ?? { inflow: money(0), outflow: money(0), count: 0 }
+          item[kind] = item[kind].plus(money(row._sum.amount ?? 0).abs())
+          item.count += row._count._all
+          totals.set(code, item)
+        }
+      }
+      return { dateFrom: input.dateFrom, dateTo: input.dateTo, currencies: [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, item]) => ({
+        currency, inflow: item.inflow.toFixed(2), outflow: item.outflow.toFixed(2), net: item.inflow.minus(item.outflow).toFixed(2), count: item.count,
+      })) }
+    })
+}

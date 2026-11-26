@@ -37,5 +37,6 @@ export default clerkMiddleware(async (auth, req) => {
 })
 
 export const config = {
-  matcher: ['/((?!_next|.*\\..*).*)'],
+  // /mcp verifies its own OAuth tokens and must not be redirected to browser sign-in.
+  matcher: ['/((?!_next|mcp/?$|.*\\..*).*)'],
 }
