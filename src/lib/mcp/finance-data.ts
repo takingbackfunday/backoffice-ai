@@ -25,6 +25,7 @@ export const accountSelect = {
 export const categorySelect = { id: true, name: true, groupId: true, sortOrder: true } satisfies Prisma.CategorySelect
 export const groupSelect = { id: true, name: true, sortOrder: true, scheduleRef: true, taxType: true } satisfies Prisma.CategoryGroupSelect
 export const payeeSelect = { id: true, name: true, defaultCategoryId: true } satisfies Prisma.PayeeSelect
+export const projectSelect = { id: true, name: true, slug: true, type: true, isActive: true } satisfies Prisma.WorkspaceSelect
 
 export function institutionWhere(userId: string) {
   return { OR: [{ isGlobal: true }, { createdByUserId: userId }] }
@@ -42,11 +43,31 @@ export async function requireGroup(userId: string, groupId: string | undefined) 
   }
 }
 
+/** Read scope: every transaction in an account owned by the caller. */
 export function financeTransactionWhere(userId: string): Prisma.TransactionWhereInput {
-  // Project (workspace) links are intentionally included: this account's data is
-  // almost entirely tagged to PROPERTY projects, and excluding them hid it all.
-  // Invoice/bill links stay excluded so the MCP never touches reconciled rows.
-  return { account: { userId }, invoicePayment: null, invoicePaymentSuggestions: { none: {} }, bill: null }
+  return { account: { userId } }
+}
+
+/**
+ * Write eligibility: the read scope plus every existing relationship exclusion.
+ * Any invoice payment (including voided), any suggestion (including dismissed),
+ * or any bill link still blocks edits in this milestone.
+ */
+export function editableTransactionWhere(userId: string): Prisma.TransactionWhereInput {
+  return { ...financeTransactionWhere(userId), invoicePayment: null, invoicePaymentSuggestions: { none: {} }, bill: null }
+}
+
+/**
+ * Invoice ownership paths from `requireInvoice`, without a workspace ID
+ * restriction. Invoice has no direct workspace relation.
+ */
+export function invoiceOwnerWhere(userId: string): Prisma.InvoiceWhereInput {
+  return { OR: [
+    { clientProfile: { workspace: { userId } } },
+    { lease: { unit: { propertyProfile: { workspace: { userId } } } } },
+    { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { userId } } } } } } },
+    { applicant: { propertyProfile: { workspace: { userId } } } },
+  ] }
 }
 
 export const transactionSelect = {
@@ -62,6 +83,39 @@ export function serializeTransaction(userId: string, row: Prisma.TransactionGetP
   return {
     ...data, date: row.date.toISOString().slice(0, 10), amount: row.amount.toFixed(2), currency: account.currency,
     projectId: project?.id ?? null, projectName: project?.name ?? null,
+  }
+}
+
+/** List/report select: base fields plus minimum evidence for linkage flags only. */
+export function transactionListSelect(userId: string) {
+  return {
+    ...transactionSelect,
+    invoicePayment: {
+      where: { voidedAt: null, invoice: invoiceOwnerWhere(userId) },
+      select: { id: true },
+    },
+    invoicePaymentSuggestions: {
+      where: { status: 'PENDING', userId, invoice: invoiceOwnerWhere(userId) },
+      select: { id: true }, take: 1,
+    },
+    bill: {
+      where: { workOrder: { userId, workspace: { userId } } },
+      select: { id: true },
+    },
+  } satisfies Prisma.TransactionSelect
+}
+
+type TransactionListRow = Prisma.TransactionGetPayload<{ select: ReturnType<typeof transactionListSelect> }>
+
+export function serializeTransactionList(userId: string, row: TransactionListRow) {
+  const { invoicePayment, invoicePaymentSuggestions, bill, ...base } = row
+  return {
+    ...serializeTransaction(userId, base),
+    linkage: {
+      invoicePayment: Boolean(invoicePayment),
+      pendingInvoicePaymentSuggestion: invoicePaymentSuggestions.length > 0,
+      bill: Boolean(bill),
+    },
   }
 }
 
@@ -125,6 +179,7 @@ export async function createTransaction(userId: string, input: TransactionInput 
 export async function updateTransaction(userId: string, transactionId: string, fields: Partial<TransactionInput>) {
   const data = await transactionData(userId, fields)
   return serializeTransaction(userId, await prisma.transaction.update({
-    where: { id: transactionId, AND: financeTransactionWhere(userId) }, data, select: transactionSelect,
+    // Enforce write eligibility in the update itself, not only in a pre-check.
+    where: { id: transactionId, AND: editableTransactionWhere(userId) }, data, select: transactionSelect,
   }))
 }

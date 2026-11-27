@@ -7,15 +7,57 @@ Backoffice exposes a remote Streamable HTTP MCP endpoint at `/mcp`. OpenCode and
 | Area | Read | Create / edit |
 | --- | --- | --- |
 | Accounts | List accounts and available institutions | Create a bookkeeping account; rename an existing account |
+| Projects | List projects and get one project by ID (ID, name, slug, type and active status only) | Not available in this release |
 | Transactions | List and filter by date, account, category, payee, project or description; summarize inflow, outflow and net by currency, optionally filtered by project | Record or edit a manual transaction; change its category, payee, tags and notes |
 | Categories and groups | List categories and category groups | Create and edit both |
 | Payees | List payees | Create and edit payees and their default categories |
+| Accountant export | Preview an explicit account and date scope with totals, coverage and a download path | None; the workbook is downloaded from the authenticated app route |
 
 The transaction report uses inclusive UTC calendar dates, groups by currency without converting currencies, and includes transfers. It is not a profit, balance or net-worth report. Amounts are decimal strings (negative for expenses). Use list tools to resolve record IDs before writing. Omit a field to leave it unchanged; send `null` to clear an optional relationship or note.
 
-Both `list_transactions` and `summarize_transactions` accept `projectId`: pass a project ID to select that project, pass `null` to select only transactions with no project, or omit it to include both. Individual transaction responses (list, create and update) include `projectId` and `projectName`, both `null` when no owned project is linked. Summaries still return currency totals, not individual transactions or a per-project breakdown. The MCP cannot assign or change a transaction's project.
+Both `list_transactions` and `summarize_transactions` accept `projectId`: pass a project ID to select that project, pass `null` to select only transactions with no project, or omit it to include both. A transaction whose `projectId` points at another user's project still appears when no project filter is applied, but its `projectId` and `projectName` are returned as `null`; it does not count as unassigned under the `null` filter. Individual transaction responses (list, create and update) include `projectId` and `projectName`, both `null` when no owned project is linked. Summaries still return currency totals, not individual transactions or a per-project breakdown. The MCP cannot assign or change a transaction's project.
 
-This first release does **not** cover every Finance screen. Receipt workflows, categorization rules, import/export, live bank connections, dashboard/pivot parity, and deletes are not exposed. Property and Freelance tools are out of scope. Transaction reports include transactions linked to a project (workspace); transactions tied to an invoice payment, invoice payment suggestion, or bill remain excluded, and manual MCP entries do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials.
+`list_transactions` now includes rows linked to an invoice payment or bill, as well as rows linked to a project. Each **list item** adds `linkage: { invoicePayment, pendingInvoicePaymentSuggestion, bill }` with boolean flags. Flags report visible ownership-scoped evidence only: they are not edit eligibility, reconciliation, or proof that a bank row was matched. Invoice-payment and bill amounts are not added to bank amounts, and a linked row contributes to totals exactly once. Because previously excluded rows now appear in reads, historical totals from `summarize_transactions` may increase or decrease. Create and update responses keep their previous shape and do not include `linkage`.
+
+Project discovery is read-only. `list_projects` accepts the usual `page` and `limit` plus an optional `isActive` boolean (omit it to include both active and inactive projects) and returns `{ items, nextPage }`, ordered by name and then ID. Each item is exactly `{ id, name, slug, type, isActive }` using the database project type. `get_project` accepts `{ id }` and returns the same shape; a missing or foreign ID returns `Record not found.`. Project queries are independent of transaction visibility and never return contacts, addresses, tenant data, or arbitrary nested records. Ownership always comes from the authenticated token, never from a caller-supplied user ID.
+
+Edit protections are unchanged. A transaction with **any** invoice payment (including voided), **any** invoice-payment suggestion (including dismissed), or **any** bill link cannot be edited through the MCP; the update itself enforces this and returns `Record not found.` for foreign, protected, or missing IDs.
+
+## Accountant export
+
+`preview_finance_export` is read-only. It requires `dateFrom` and `dateTo` as ISO days, 1–50 **distinct owned** `accountIds`, and an optional `projectId` (a string for one owned project, `null` for physically unassigned rows, or omitted for both). There is no implicit all-accounts export. The range must be nonreversed and at most 366 calendar days inclusive. Any unresolved account or project fails the entire request. The response is JSON text with `{ scope, generatedAt, rowCount, currencies, coverage, warnings, downloadPath }`; it never includes ledger rows or descriptions.
+
+`currencies` contains, per currency, gross bank activity and **bank activity excluding categorized transfers** — the latter removes only rows whose resolved current or legacy category label is `Account transfer` after trimming and case normalization. Amounts are fixed-two-decimal strings. Transfers stay in the ledger. `coverage` includes every selected account, including accounts with zero rows, with `reconciliationStatus: 'not_verified'`. Warnings always state that statement coverage is unverified, transfers are identified only by category label, and preview/download query current data separately.
+
+`downloadPath` is relative. Use the configured Backoffice app origin, such as `https://backoffice.cv`, to navigate to it. Do not fetch the workbook yourself or forward it to third parties.
+
+The download route is `/api/finance/accountant-export`. It uses the app's Clerk **session** authentication, not MCP OAuth tokens, caller-supplied user IDs, or share links. It returns `401` without a session, `403` for tenant users, and the same `404` not-found response for foreign or missing selected accounts or projects. Ownership is verified again on every download. Supported query parameters are `dateFrom`, `dateTo`, repeated `accountId`, and either one `projectId` or `unassigned=true`; duplicate scalar parameters, unknown parameters, and mixed `projectId`/`unassigned` requests are rejected.
+
+The `.xlsx` file is named `backoffice-accountant-YYYY-MM-DD-to-YYYY-MM-DD.xlsx` and contains four tabs in order:
+
+| Sheet | Contents |
+| --- | --- |
+| `Transactions` | One owned ledger row per line, with account, signed amount, description, owned project, resolved category/group/tax metadata, linkage flags and owned receipt count |
+| `Summary` | Gross and categorized-transfer-excluded rollups per currency, plus gross totals by category within currency |
+| `Coverage` | Requested scope, generation time, warnings and per-account row/date/import coverage; status remains `not_verified` |
+| `Exceptions` | One row per transaction and code: `UNCATEGORIZED`, `CATEGORIZED_TRANSFER`, or `PENDING_INVOICE_MATCH`; header remains when empty |
+
+The workbook is bank activity, not a profit report, tax return, or statement reconciliation. It does not add invoice, bill, or receipt amounts to bank amounts, does not include unlinked invoices or bills, does not convert currencies, and does not infer transfers, missing receipts, or matches. Amounts are explicit text cells and strings are written as text, never formulas or links. Exports are bounded to 10,000 transactions; larger requests fail rather than truncate. No export record is saved, no job is queued, and nothing is emailed.
+
+Example: preview 2025 for two owned accounts and one project:
+
+```text
+preview_finance_export({
+  dateFrom: "2025-01-01",
+  dateTo: "2025-12-31",
+  accountIds: ["account_id_1", "account_id_2"],
+  projectId: "project_id"
+})
+```
+
+Then open the returned relative path on the Backoffice app origin to download the workbook.
+
+This release does **not** cover every Finance screen. Receipt workflows, categorization rules, general-purpose import/export or scheduled exports, live bank connections, dashboard/pivot parity, deletes, project creation or assignment, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials.
 
 ## Enable the server (operator)
 
@@ -55,4 +97,6 @@ Open `/mcp` in Claude Code to sign in. If a write requires additional permission
 Example prompts:
 
 - “List my Backoffice accounts and show November inflows and outflows by currency.”
+- “List my active projects, then show November transactions for Main Street with any invoice or bill linkage.”
+- “Preview my 2025 accountant export for my two business accounts, then give me the Backoffice download link.”
 - “Find transactions with ‘coffee’ in the description last month. Show me the IDs and proposed category changes before editing anything.”

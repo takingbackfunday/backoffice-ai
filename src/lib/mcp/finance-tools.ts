@@ -5,10 +5,11 @@ import { z } from 'zod/v4'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { canUseFinance, FINANCE_WRITE } from './finance-access'
+import { buildFinanceExport, previewFinanceExport } from './finance-report'
 import {
   accountSelect, categorySelect, createTransaction, dateFilters, FinanceInputError, groupSelect, id,
-  institutionWhere, name, paged, pagination, payeeSelect, requireCategory, requireGroup,
-  serializeTransaction, transactionFields, transactionFilter, transactionSelect, updateTransaction,
+  institutionWhere, name, paged, pagination, payeeSelect, projectSelect, requireCategory, requireGroup,
+  serializeTransactionList, transactionFields, transactionFilter, transactionListSelect, updateTransaction,
 } from './finance-data'
 
 const pageSchema = z.strictObject(pagination)
@@ -97,6 +98,19 @@ export function registerFinanceTools(server: McpServer) {
   edit('update_account', 'Rename a bookkeeping account without changing its currency or bank connection.', { name }, (userId, { id, changes }) =>
     prisma.account.update({ where: { id, userId }, data: changes, select: accountSelect }))
 
+  tool('list_projects', 'List your projects (workspaces) with their ID, name, slug, type and active status. Read-only discovery; no contacts, addresses or tenant data.',
+    z.strictObject({ ...pagination, isActive: z.boolean().optional().describe('Omit to include both active and inactive projects.') }), false, (userId, input) =>
+    paged(input, window => prisma.workspace.findMany({
+      where: { userId, ...(input.isActive === undefined ? {} : { isActive: input.isActive }) },
+      select: projectSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window,
+    })))
+  tool('get_project', 'Get one of your projects (workspaces) by ID. Returns ID, name, slug, type and active status only.',
+    z.strictObject({ id }), false, async (userId, input) => {
+      const project = await prisma.workspace.findFirst({ where: { id: input.id, userId }, select: projectSelect })
+      if (!project) throw new FinanceInputError('Record not found.')
+      return project
+    })
+
   tool('list_category_groups', 'List your finance category groups.', pageSchema, false, (userId, input) =>
     paged(input, window => prisma.categoryGroup.findMany({ where: { userId }, select: groupSelect, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], ...window })))
   tool('create_category_group', 'Create a finance category group.', z.strictObject(groupFields), true, (userId, input) =>
@@ -126,11 +140,11 @@ export function registerFinanceTools(server: McpServer) {
     return prisma.payee.update({ where: { id, userId }, data: changes, select: payeeSelect })
   })
 
-  tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring or inclusive UTC dates. Invoice and bill links are excluded.',
+  tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring or inclusive UTC dates. Invoice-payment and bill-linked rows are included; linkage flags report visible evidence, not edit eligibility.',
     z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }), false, async (userId, input) => {
       const where = transactionFilter(userId, input)
-      const result = await paged(input, window => prisma.transaction.findMany({ where, select: transactionSelect, orderBy: [{ date: 'desc' }, { id: 'asc' }], ...window }))
-      return { ...result, items: result.items.map(row => serializeTransaction(userId, row)) }
+      const result = await paged(input, window => prisma.transaction.findMany({ where, select: transactionListSelect(userId), orderBy: [{ date: 'desc' }, { id: 'asc' }], ...window }))
+      return { ...result, items: result.items.map(row => serializeTransactionList(userId, row)) }
     })
   tool('create_transaction', 'Record one manual finance transaction. Dates use YYYY-MM-DD and amounts are signed decimal strings. Does not move money.',
     z.strictObject({ accountId: id, ...transactionFields }), true, createTransaction)
@@ -162,4 +176,11 @@ export function registerFinanceTools(server: McpServer) {
         currency, inflow: item.inflow.toFixed(2), outflow: item.outflow.toFixed(2), net: item.inflow.minus(item.outflow).toFixed(2), count: item.count,
       })) }
     })
+
+  tool('preview_finance_export', 'Preview an accountant export for explicit owned accounts and an inclusive UTC date range. Returns scope, per-currency gross and categorized-transfer-excluded totals, account coverage and a relative authenticated download path; it returns no ledger rows or descriptions. Use the configured Backoffice app origin for the path, do not fetch the file yourself or forward it to third parties. The workbook is recomputed on download and may differ if the books change.',
+    z.strictObject({
+      dateFrom: z.iso.date(), dateTo: z.iso.date(),
+      accountIds: z.array(id).min(1).max(50).describe('1-50 distinct owned account IDs. There is no implicit all-accounts export.'),
+      projectId: id.nullable().optional().describe('Filter to one owned project by ID. Pass null for physically unassigned transactions or omit to include both.'),
+    }), false, (userId, input) => buildFinanceExport(userId, input).then(previewFinanceExport))
 }
