@@ -5,7 +5,7 @@ Financial management tool for freelancers, consultants, and small property manag
 ## Features
 
 ### Transactions & Categorisation
-- Import bank transactions via CSV upload or automated bank sync (Open Banking APIs)
+- Import bank transactions via CSV upload or attended bank fetch (agent-driven browser export; the user signs in themselves)
 - Robust CSV ingestion: detects the real header row past statement summary preambles, sniffs the delimiter, repairs rows shifted by unquoted commas in memo text or split thousands separators, and reconciles parsed totals against the statement's declared summary when present
 - Duplicate detection via SHA-256 hash over `(account, date, amount, description)`
 - Auto-categorise at import using a priority-ordered rules engine (regex, amount ranges, payee match, etc.)
@@ -67,8 +67,9 @@ Financial management tool for freelancers, consultants, and small property manag
 
 ### Bank Sync
 - CSV upload for direct transaction imports
-- Manual browser-agent sync (Playwright + Browserless.io) for bank sites that support CSV export
-- AES-256-GCM encrypted credential storage per user
+- Attended bank import: a Browser Use cloud browser opens the bank site, the user signs in themselves (2FA/SCA), and the agent performs read-only navigation to export a statement
+- No bank passwords are stored — sign-in happens in the user's own browser session
+- Runs on a separate Fly worker and feeds the same review/import pipeline as uploads
 
 ## Stack
 
@@ -79,7 +80,7 @@ Financial management tool for freelancers, consultants, and small property manag
 - **Styling**: Tailwind CSS 4 + shadcn/ui (base-nova)
 - **AI**: OpenRouter (`deepseek/deepseek-v4.1-flash-1017` for non-OCR AI; OCR keeps its dedicated providers)
 - **PDF**: react-pdf/renderer
-- **Bank sync**: CSV upload plus manual browser-agent sync via playwright-core + Browserless.io
+- **Bank sync**: CSV upload plus attended bank import via a Browser Use cloud browser (playwright-core)
 
 ## Development
 

@@ -55,7 +55,10 @@ describe('getFieldValue', () => {
   })
 
   it('returns dayOfWeek as lowercase string', () => {
-    expect(getFieldValue(baseTx, 'dayOfWeek')).toBe('monday')
+    // Construct in local time so the weekday is stable in every timezone.
+    // baseTx.date is UTC midnight, which shifts the local weekday west of UTC.
+    const tx = { ...baseTx, date: new Date(2024, 0, 15) } // local Mon 15 Jan 2024
+    expect(getFieldValue(tx, 'dayOfWeek')).toBe('monday')
   })
 
   it('returns null for unknown field', () => {

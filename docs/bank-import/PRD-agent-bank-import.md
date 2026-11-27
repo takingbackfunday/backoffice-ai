@@ -6,7 +6,6 @@
 | Date | 2026-10-08 |
 | Owner | Samuel |
 | Implementation spec | `docs/bank-import/SDD-agent-bank-import.md` |
-| Background / exploration | `docs/bank-import/architecture.md` (superseded where it conflicts with this PRD) |
 
 ## 1. Problem
 

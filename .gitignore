@@ -1,7 +1,10 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
-# Private infrastructure notes
+# Private infrastructure and handoff notes (untracked by design)
 INFRASTRUCTURE.md
+HANDOVER.md
+docs/bank-import/SESSION_HANDOFF.md
+docs/bank-import/SDD-dynamic-bank-connections.md
 
 # Migration data files (contain financial PII)
 prisma/gmas-transactions.json

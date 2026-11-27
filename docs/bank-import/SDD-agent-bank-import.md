@@ -1669,7 +1669,7 @@ Once the user approves:
    - dates are `YYYY-MM-DD` strings, and `Transaction.date` is `timestamp without time zone` at midnight UTC, so no `AT TIME ZONE`;
    - deploy with `fly deploy -c fly.worker.toml`.
 3. `codebase_map.md`: add a "Bank import (agent)" entry listing the folders, routes and models, and remove the Manual Sync entries if Task 12 was done.
-4. `docs/bank-import/architecture.md`: add one line at the top: `> Superseded by PRD-agent-bank-import.md and SDD-agent-bank-import.md (browser provider is Browser Use, not Browserless).`
+4. `docs/bank-import/architecture.md`: removed (superseded by this SDD and `PRD-agent-bank-import.md`; the browser provider is Browser Use, not Browserless).
 5. **Privacy policy release blocker:** the PRD requires adding the bank-screen processing disclosure. No privacy-policy source file exists in this repository; update the official policy wherever it is maintained before enabling the feature for production users. Use the exact wording in PRD §7 and report this as pending if the policy is external.
 
 ---
