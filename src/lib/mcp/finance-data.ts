@@ -43,17 +43,26 @@ export async function requireGroup(userId: string, groupId: string | undefined) 
 }
 
 export function financeTransactionWhere(userId: string): Prisma.TransactionWhereInput {
-  return { account: { userId }, workspaceId: null, invoicePayment: null, invoicePaymentSuggestions: { none: {} }, bill: null }
+  // Project (workspace) links are intentionally included: this account's data is
+  // almost entirely tagged to PROPERTY projects, and excluding them hid it all.
+  // Invoice/bill links stay excluded so the MCP never touches reconciled rows.
+  return { account: { userId }, invoicePayment: null, invoicePaymentSuggestions: { none: {} }, bill: null }
 }
 
 export const transactionSelect = {
   id: true, date: true, amount: true, description: true, categoryId: true, category: true,
   accountId: true, payeeId: true, notes: true, tags: true, account: { select: { currency: true } },
+  workspace: { select: { id: true, name: true, userId: true } },
 } satisfies Prisma.TransactionSelect
 
-export function serializeTransaction(row: Prisma.TransactionGetPayload<{ select: typeof transactionSelect }>) {
-  const { account, ...data } = row
-  return { ...data, date: row.date.toISOString().slice(0, 10), amount: row.amount.toFixed(2), currency: account.currency }
+export function serializeTransaction(userId: string, row: Prisma.TransactionGetPayload<{ select: typeof transactionSelect }>) {
+  const { account, workspace, ...data } = row
+  // A transaction's account and its linked project have independent owners.
+  const project = workspace?.userId === userId ? workspace : null
+  return {
+    ...data, date: row.date.toISOString().slice(0, 10), amount: row.amount.toFixed(2), currency: account.currency,
+    projectId: project?.id ?? null, projectName: project?.name ?? null,
+  }
 }
 
 export const transactionInput = z.strictObject({
@@ -70,11 +79,13 @@ type TransactionInput = z.infer<typeof transactionInput>
 
 export const dateFilters = { dateFrom: z.iso.date().optional(), dateTo: z.iso.date().optional() }
 
-export function transactionFilter(userId: string, input: { accountId?: string; categoryId?: string; payeeId?: string; search?: string; dateFrom?: string; dateTo?: string }): Prisma.TransactionWhereInput {
-  const { accountId, categoryId, payeeId, search, dateFrom, dateTo } = input
+export function transactionFilter(userId: string, input: { accountId?: string; categoryId?: string; payeeId?: string; projectId?: string | null; search?: string; dateFrom?: string; dateTo?: string }): Prisma.TransactionWhereInput {
+  const { accountId, categoryId, payeeId, projectId, search, dateFrom, dateTo } = input
   if (dateFrom && dateTo && dateFrom > dateTo) throw new FinanceInputError('dateFrom must be on or before dateTo.')
   return {
     ...financeTransactionWhere(userId), accountId, categoryId, payeeId,
+    ...(projectId !== undefined ? { workspaceId: projectId } : {}),
+    ...(projectId ? { workspace: { userId } } : {}),
     ...(search ? { description: { contains: search, mode: 'insensitive' } } : {}),
     ...(dateFrom || dateTo ? { date: {
       gte: dateFrom ? new Date(`${dateFrom}T00:00:00Z`) : undefined,
@@ -105,7 +116,7 @@ export async function createTransaction(userId: string, input: TransactionInput 
   }
   const data = await transactionData(userId, fields)
   const duplicateHash = buildDuplicateHash({ accountId, date: fields.date, amount: money(fields.amount).toString(), description: fields.description })
-  return serializeTransaction(await prisma.transaction.create({
+  return serializeTransaction(userId, await prisma.transaction.create({
     data: { ...data, accountId, date: data.date!, amount: data.amount!, description: fields.description, duplicateHash, rawData: {} },
     select: transactionSelect,
   }))
@@ -113,7 +124,7 @@ export async function createTransaction(userId: string, input: TransactionInput 
 
 export async function updateTransaction(userId: string, transactionId: string, fields: Partial<TransactionInput>) {
   const data = await transactionData(userId, fields)
-  return serializeTransaction(await prisma.transaction.update({
+  return serializeTransaction(userId, await prisma.transaction.update({
     where: { id: transactionId, AND: financeTransactionWhere(userId) }, data, select: transactionSelect,
   }))
 }

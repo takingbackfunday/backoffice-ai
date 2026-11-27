@@ -11,6 +11,7 @@ import { transactionFilter } from './finance-data'
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
   findAccount: vi.fn(), findCategory: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
+  listTransactions: vi.fn(), groupTransactions: vi.fn(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
   authenticateRequest: mocks.authenticateRequest, users: { getUser: mocks.getUser },
@@ -18,13 +19,18 @@ vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
 }) }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount },
-  category: { findFirst: mocks.findCategory }, transaction: { create: mocks.createTransaction, update: mocks.updateTransaction },
+  category: { findFirst: mocks.findCategory }, transaction: {
+    create: mocks.createTransaction, update: mocks.updateTransaction,
+    findMany: mocks.listTransactions, groupBy: mocks.groupTransactions,
+  },
 } }))
 
 const endpoint = 'https://backoffice.cv/mcp'
 const issuer = 'https://clerk.backoffice.cv'
 const resourceMetadataUrl = 'https://backoffice.cv/.well-known/oauth-protected-resource/mcp'
 const userId = 'user_finance_owner'
+const project = { id: 'project-1', name: 'Main Street', userId }
+const transaction = { id: 'tx', date: new Date('2026-11-26'), amount: money('-2.10'), account: { currency: 'EUR' } }
 const publishableKey = `pk_live_${Buffer.from(`${new URL(issuer).host}$`).toString('base64')}`
 const keys = generateKeyPairSync('rsa', { modulusLength: 2048 })
 // Exercise Clerk's real SDK verification without a network call. Use its CJS
@@ -207,13 +213,26 @@ describe('finance MCP', () => {
   it('records a signed decimal transaction and returns its amount and currency', async () => {
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.findAccount.mockResolvedValue({ id: 'acc' })
-    mocks.createTransaction.mockResolvedValue({ id: 'tx', date: new Date('2026-11-26'), amount: money('-2.10'), account: { currency: 'EUR' } })
+    mocks.createTransaction.mockResolvedValue(transaction)
     const result = await rpcBody(await rpc('tools/call', { name: 'create_transaction', arguments: {
       accountId: 'acc', date: '2026-11-26', amount: '-2.10', description: 'Coffee',
     } }))
     expect(mocks.findAccount).toHaveBeenCalledWith(expect.objectContaining({ where: { userId, id: 'acc' } }))
     expect(mocks.createTransaction).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ accountId: 'acc', amount: '-2.10' }) }))
-    expect(JSON.parse(result.result.content[0].text)).toEqual({ id: 'tx', date: '2026-11-26', amount: '-2.10', currency: 'EUR' })
+    expect(JSON.parse(result.result.content[0].text)).toEqual({
+      id: 'tx', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: null, projectName: null,
+    })
+  })
+
+  it('returns project metadata after editing an assigned transaction', async () => {
+    grant(FINANCE_READ, FINANCE_WRITE)
+    mocks.updateTransaction.mockResolvedValue({ ...transaction, workspace: project })
+    const result = await rpcBody(await rpc('tools/call', { name: 'update_transaction', arguments: {
+      id: 'tx', changes: { notes: 'Updated' },
+    } }))
+    expect(JSON.parse(result.result.content[0].text)).toEqual({
+      id: 'tx', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: project.id, projectName: project.name,
+    })
   })
 
   it('scopes transaction edits in the write itself and obscures unavailable IDs', async () => {
@@ -224,15 +243,58 @@ describe('finance MCP', () => {
     } }))
     expect(result.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
     expect(mocks.updateTransaction).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'other-tx', AND: expect.objectContaining({ account: { userId }, workspaceId: null }) },
+      where: { id: 'other-tx', AND: expect.objectContaining({ account: { userId } }) },
     }))
   })
 
-  it('excludes workspace, invoice and bill data, with inclusive UTC dates', () => {
-    expect(transactionFilter(userId, { dateFrom: '2026-11-01', dateTo: '2026-11-30' })).toMatchObject({
-      account: { userId }, workspaceId: null, bill: null, invoicePayment: null, invoicePaymentSuggestions: { none: {} },
+  it('includes workspace transactions while excluding invoice and bill data, with inclusive UTC dates', () => {
+    const filter = transactionFilter(userId, { dateFrom: '2026-11-01', dateTo: '2026-11-30' })
+    expect(filter).toMatchObject({
+      account: { userId }, bill: null, invoicePayment: null, invoicePaymentSuggestions: { none: {} },
       date: { gte: new Date('2026-11-01T00:00:00Z'), lte: new Date('2026-11-30T23:59:59.999Z') },
     })
+    expect(filter).not.toHaveProperty('workspaceId')
     expect(() => transactionFilter(userId, { dateFrom: '2026-12-01', dateTo: '2026-11-30' })).toThrow()
+  })
+
+  it('lists project metadata only for projects owned by the signed-in user', async () => {
+    mocks.listTransactions.mockResolvedValue([
+      { ...transaction, workspace: project },
+      { ...transaction, id: 'unassigned', workspace: null },
+      { ...transaction, id: 'foreign-link', workspace: { id: 'other-project', name: 'Private', userId: 'other-user' } },
+    ])
+    const result = await rpcBody(await rpc('tools/call', { name: 'list_transactions', arguments: {} }))
+    expect(JSON.parse(result.result.content[0].text)).toEqual({ nextPage: null, items: [
+      { id: 'tx', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: project.id, projectName: project.name },
+      { id: 'unassigned', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: null, projectName: null },
+      { id: 'foreign-link', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: null, projectName: null },
+    ] })
+    expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('workspaceId')
+  })
+
+  it.each([project.id, null])('applies projectId %s to lists and both summary aggregations', async projectId => {
+    mocks.listTransactions.mockResolvedValue([])
+    mocks.listAccounts.mockResolvedValue([{ id: 'acc', currency: 'EUR' }])
+    mocks.groupTransactions.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { accountId: 'acc', _sum: { amount: money('-2.10') }, _count: { _all: 1 } },
+    ])
+    const dates = { dateFrom: '2026-11-01', dateTo: '2026-11-30' }
+    const args = { ...dates, projectId, accountId: 'acc' }
+    const list = await rpcBody(await rpc('tools/call', { name: 'list_transactions', arguments: args }))
+    const summary = await rpcBody(await rpc('tools/call', { name: 'summarize_transactions', arguments: args }))
+    expect(JSON.parse(list.result.content[0].text)).toEqual({ items: [], nextPage: null })
+    expect(JSON.parse(summary.result.content[0].text)).toEqual({ ...dates, currencies: [
+      { currency: 'EUR', inflow: '0.00', outflow: '2.10', net: '-2.10', count: 1 },
+    ] })
+    const where = {
+      account: { userId }, accountId: 'acc', workspaceId: projectId,
+      ...(projectId ? { workspace: { userId } } : {}),
+      bill: null, invoicePayment: null, invoicePaymentSuggestions: { none: {} },
+    }
+    expect(mocks.listTransactions).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining(where) }))
+    expect(mocks.groupTransactions).toHaveBeenCalledTimes(2)
+    for (const amount of [{ gte: 0 }, { lt: 0 }]) {
+      expect(mocks.groupTransactions).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ ...where, amount }) }))
+    }
   })
 })

@@ -7,13 +7,15 @@ Backoffice exposes a remote Streamable HTTP MCP endpoint at `/mcp`. OpenCode and
 | Area | Read | Create / edit |
 | --- | --- | --- |
 | Accounts | List accounts and available institutions | Create a bookkeeping account; rename an existing account |
-| Transactions | List and filter by date, account, category, payee or description; summarize inflow, outflow and net by currency | Record or edit a manual transaction; change its category, payee, tags and notes |
+| Transactions | List and filter by date, account, category, payee, project or description; summarize inflow, outflow and net by currency, optionally filtered by project | Record or edit a manual transaction; change its category, payee, tags and notes |
 | Categories and groups | List categories and category groups | Create and edit both |
 | Payees | List payees | Create and edit payees and their default categories |
 
 The transaction report uses inclusive UTC calendar dates, groups by currency without converting currencies, and includes transfers. It is not a profit, balance or net-worth report. Amounts are decimal strings (negative for expenses). Use list tools to resolve record IDs before writing. Omit a field to leave it unchanged; send `null` to clear an optional relationship or note.
 
-This first release does **not** cover every Finance screen. Receipt workflows, categorization rules, import/export, live bank connections, dashboard/pivot parity, and deletes are not exposed. Property and Freelance tools are out of scope. Transactions tied to a workspace, invoice payment, invoice payment suggestion, or bill are excluded, and manual MCP entries do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials.
+Both `list_transactions` and `summarize_transactions` accept `projectId`: pass a project ID to select that project, pass `null` to select only transactions with no project, or omit it to include both. Individual transaction responses (list, create and update) include `projectId` and `projectName`, both `null` when no owned project is linked. Summaries still return currency totals, not individual transactions or a per-project breakdown. The MCP cannot assign or change a transaction's project.
+
+This first release does **not** cover every Finance screen. Receipt workflows, categorization rules, import/export, live bank connections, dashboard/pivot parity, and deletes are not exposed. Property and Freelance tools are out of scope. Transaction reports include transactions linked to a project (workspace); transactions tied to an invoice payment, invoice payment suggestion, or bill remain excluded, and manual MCP entries do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials.
 
 ## Enable the server (operator)
 

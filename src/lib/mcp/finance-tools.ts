@@ -22,7 +22,10 @@ const groupFields = {
 const categoryFields = { name, groupId: id, sortOrder: groupFields.sortOrder }
 const payeeFields = { name, defaultCategoryId: id.nullable().optional() }
 const institutionSelect = { id: true, name: true, country: true, isGlobal: true } as const
-const filterFields = { ...dateFilters, accountId: id.optional(), categoryId: id.optional(), payeeId: id.optional() }
+const filterFields = {
+  ...dateFilters, accountId: id.optional(), categoryId: id.optional(), payeeId: id.optional(),
+  projectId: id.nullable().optional().describe('Filter to one project by ID. Pass null for unassigned transactions or omit to include both assigned and unassigned.'),
+}
 
 function error(text: string) {
   return { isError: true, content: [{ type: 'text' as const, text }] }
@@ -123,18 +126,18 @@ export function registerFinanceTools(server: McpServer) {
     return prisma.payee.update({ where: { id, userId }, data: changes, select: payeeSelect })
   })
 
-  tool('list_transactions', 'List standalone finance transactions. Filter by IDs, description substring or inclusive UTC dates. Project, invoice and bill links are excluded.',
+  tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring or inclusive UTC dates. Invoice and bill links are excluded.',
     z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }), false, async (userId, input) => {
       const where = transactionFilter(userId, input)
       const result = await paged(input, window => prisma.transaction.findMany({ where, select: transactionSelect, orderBy: [{ date: 'desc' }, { id: 'asc' }], ...window }))
-      return { ...result, items: result.items.map(serializeTransaction) }
+      return { ...result, items: result.items.map(row => serializeTransaction(userId, row)) }
     })
   tool('create_transaction', 'Record one manual finance transaction. Dates use YYYY-MM-DD and amounts are signed decimal strings. Does not move money.',
     z.strictObject({ accountId: id, ...transactionFields }), true, createTransaction)
-  edit('update_transaction', 'Edit one standalone transaction, including category, payee, tags and notes. Pass null to clear nullable fields.', transactionFields, (userId, { id, changes }) =>
+  edit('update_transaction', 'Edit one transaction, including category, payee, tags and notes. Pass null to clear nullable fields.', transactionFields, (userId, { id, changes }) =>
     updateTransaction(userId, id, changes))
 
-  tool('summarize_transactions', 'Return standalone transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Includes transfers and is not a profit or net-worth report.',
+  tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Includes transfers and is not a profit or net-worth report.',
     z.strictObject({ ...filterFields, dateFrom: z.iso.date(), dateTo: z.iso.date() }), false, async (userId, input) => {
       const where = transactionFilter(userId, input)
       const group = (positive: boolean) => prisma.transaction.groupBy({
