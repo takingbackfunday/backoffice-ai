@@ -4,6 +4,7 @@ import { afterAll, beforeEach, expect, it, vi } from 'vitest'
 import { PrismaClient, type Prisma } from '@/generated/prisma/client'
 import { LIFETIME_MS, QUOTA, QUOTA_WINDOW_MS, readPayload, type ProposalInput } from './policy'
 import { ledgerChangeSets } from './service'
+import { purgeDeadline } from './retention-policy'
 
 // Only included by the opt-in config, which validates the explicit URL.
 const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.LEDGER_CHANGE_SETS_TEST_DATABASE_URL! }) })
@@ -90,7 +91,8 @@ it('stages exact mixed before/after values, then atomically writes only approved
     { ...original[1], categoryId: f.travel.id, category: null, workspaceId: f.target.id, updatedAt: changedAt },
     skipped,
   ])
-  expect(await audit(stored.id)).toEqual({ ...stored, state: 'APPLIED', resolvedAt: clock(), resolvedByUserId: f.userId })
+  expect(await audit(stored.id)).toEqual({ ...stored, state: 'APPLIED', resolvedAt: clock(), resolvedByUserId: f.userId,
+    purgeAt: purgeDeadline('APPLIED', clock()) })
   expect(await db.ledgerChangeSet.count({ where: { userId: f.userId, state: 'APPLIED' } })).toBe(1)
   await db.transaction.deleteMany({ where: { id: { in: [f.a, f.b] } } })
   expect(await sets.review(f.userId, stored.id)).toMatchObject({ rows, summary: applied })
@@ -354,4 +356,90 @@ it('gives up on P2034 after three fresh attempts, without changing ledger or aud
   expect(reject).toHaveBeenCalledTimes(3)
   expect(await ledger()).toEqual(snapshot)
   expect(await audit(stored.id)).toEqual(stored)
+})
+
+it('retires expired, discarded and applied snapshots at their own retention deadlines without ledger changes', async () => {
+  now = Date.parse('2024-02-29T12:00:00.000Z')
+  const expiryArgs = input()
+  const expired = await pending(expiryArgs)
+  const discarded = await pending()
+  const applied = await pending()
+  await decision(discarded, 'discard')
+  await decision(applied)
+  const before = await ledger()
+  const marker = (requestId: string) => db.retiredLedgerChangeSetRequest.findUnique({ where: { userId_requestId: { userId: f.userId, requestId } } })
+  const discardPurge = Date.parse('2024-03-30T12:00:00.000Z')
+  const expiryPurge = Date.parse('2024-03-30T12:30:00.000Z')
+  const applyPurge = Date.parse('2025-02-28T12:00:00.000Z')
+  expect((await audit(discarded.id)).purgeAt.getTime()).toBe(discardPurge)
+  expect(expired.purgeAt.getTime()).toBe(expiryPurge)
+  expect((await audit(applied.id)).purgeAt.getTime()).toBe(applyPurge)
+
+  now = discardPurge - 1
+  expect(await sets.retireDue()).toMatchObject({ retired: 0 })
+  now = discardPurge
+  expect(await sets.retireDue()).toMatchObject({ retired: 1 })
+  expect(await marker(discarded.requestId)).toEqual({ userId: f.userId, requestId: discarded.requestId })
+  expect(await sets.status(f.userId, expired.id)).toMatchObject({ status: 'expired' })
+
+  now = expiryPurge
+  await expect(propose(expiryArgs)).rejects.toMatchObject({ status: 410, message: expect.stringContaining('retired') })
+  await expect(sets.review(f.userId, expired.id)).rejects.toMatchObject({ status: 404 })
+  const parallel = await Promise.all([sets.retireDue(), sets.retireDue()])
+  expect(parallel.map(x => x.retired).sort()).toEqual([0, 1])
+  expect(await marker(expired.requestId)).toEqual({ userId: f.userId, requestId: expired.requestId })
+  await expect(propose(expiryArgs)).rejects.toMatchObject({ status: 410 })
+  await expect(propose({ ...expiryArgs, changes: { categoryId: null } })).rejects.toMatchObject({ status: 410 })
+
+  now = applyPurge - 1
+  expect(await sets.status(f.userId, applied.id)).toMatchObject({ status: 'applied' })
+  expect(await sets.retireDue()).toMatchObject({ retired: 0 })
+  now = applyPurge
+  expect(await sets.retireDue()).toMatchObject({ retired: 1 })
+  expect(await sets.retireDue()).toEqual({ retired: 0, mayHaveMore: false })
+  expect(await marker(applied.requestId)).toEqual({ userId: f.userId, requestId: applied.requestId })
+  expect(await db.ledgerChangeSet.count({ where: { userId: f.userId } })).toBe(0)
+  expect(await ledger()).toEqual(before)
+})
+
+it('limits each retirement transaction to 100 due snapshots', async () => {
+  now = Date.parse('2023-01-01T12:00:00.000Z')
+  const seed = await pending()
+  // These fixture rows are used only to test the sweeper's batch, not approval.
+  const payload = readPayload(seed)
+  await db.ledgerChangeSet.createMany({ data: Array.from({ length: 100 }, () => ({ ...seed, payload, id: randomUUID(), requestId: randomUUID() })) })
+  now = seed.purgeAt.getTime()
+  expect(await sets.retireDue()).toEqual({ retired: 100, mayHaveMore: true })
+  expect(await sets.retireDue()).toEqual({ retired: 1, mayHaveMore: false })
+  expect(await db.retiredLedgerChangeSetRequest.count({ where: { userId: f.userId } })).toBe(101)
+})
+
+it('rolls back snapshot deletion if marker insertion fails', async () => {
+  now = Date.parse('2022-01-01T12:00:00.000Z')
+  const snapshot = await pending()
+  const key = { userId: f.userId, requestId: snapshot.requestId }
+  await db.retiredLedgerChangeSetRequest.create({ data: key })
+  now = snapshot.purgeAt.getTime()
+  await expect(sets.retireDue()).rejects.toMatchObject({ code: 'P2002' })
+  expect(await audit(snapshot.id)).toEqual(snapshot)
+  await db.retiredLedgerChangeSetRequest.delete({ where: { userId_requestId: key } })
+  expect(await sets.retireDue()).toEqual({ retired: 1, mayHaveMore: false })
+})
+
+it('erases only the verified owner’s C2 records, including pending snapshots and retired request IDs', async () => {
+  const snapshot = await pending()
+  const markerId = randomUUID()
+  const otherArgs = input({ projectId: null, categoryId: f.foreignCategory.id }, [f.other])
+  const other = await sets.propose(f.foreign, { ...otherArgs, requestId: snapshot.requestId })
+  await db.retiredLedgerChangeSetRequest.createMany({ data: [
+    { userId: f.userId, requestId: markerId }, { userId: f.foreign, requestId: markerId },
+  ] })
+  const before = await ledger()
+  await expect(sets.eraseOwner('')).rejects.toThrow('Expected an exact owner ID.')
+  expect(await sets.eraseOwner(f.userId)).toEqual({ snapshots: 1, markers: 1 })
+  expect(await sets.eraseOwner(f.userId)).toEqual({ snapshots: 0, markers: 0 })
+  await expect(sets.status(f.userId, snapshot.id)).rejects.toMatchObject({ status: 404 })
+  await expect(sets.status(f.foreign, other.id)).resolves.toMatchObject({ status: 'pending' })
+  expect(await db.retiredLedgerChangeSetRequest.findMany({ where: { requestId: markerId } })).toEqual([{ userId: f.foreign, requestId: markerId }])
+  expect(await ledger()).toEqual(before)
 })

@@ -6,6 +6,7 @@ import {
   proposalInput, QUOTA, QUOTA_WINDOW_MS, readPayload, sameValues, sealPayload, stale, VERSION,
   type Payload, type ProposalInput, type SnapshotRow, type Targets, type Values,
 } from './policy'
+import { purgeDeadline } from './retention-policy'
 
 const reviewSelect = {
   id: true, accountId: true, date: true, amount: true, updatedAt: true, description: true,
@@ -27,6 +28,8 @@ function summary(proposal: LedgerChangeSet, now: Date) {
   } as const
 }
 export type ChangeSetSummary = ReturnType<typeof summary>
+const RETIRE_BATCH_SIZE = 100
+const retiredRequest = () => new LedgerChangeSetError(410, 'This request ID was retired. Its receipt is no longer available and no proposal was created.')
 
 function prismaCode(error: unknown) {
   return error && typeof error === 'object' && 'code' in error ? error.code : undefined
@@ -117,15 +120,23 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
     const { requestId, sortedIds, changes, requestHash } = normalizeRequest(parsed.data)
     const where = { userId_requestId: { userId, requestId } }
     const replay = (record: LedgerChangeSet) => {
+      const now = clock()
+      if (record.purgeAt <= now) throw retiredRequest()
       if (record.requestHash !== requestHash) throw new LedgerChangeSetError(409, 'This request ID was already used for a different proposal.')
       readPayload(record)
-      return summary(record, clock())
+      return summary(record, now)
+    }
+    async function existingRequest(tx: Prisma.TransactionClient) {
+      const existing = await tx.ledgerChangeSet.findUnique({ where })
+      if (existing) return replay(existing)
+      if (await tx.retiredLedgerChangeSetRequest.findUnique({ where, select: { requestId: true } })) throw retiredRequest()
+      return null
     }
 
     try {
       return await serializable(async tx => {
-        const existing = await tx.ledgerChangeSet.findUnique({ where })
-        if (existing) return replay(existing)
+        const existing = await existingRequest(tx)
+        if (existing) return existing
         const count = await tx.ledgerChangeSet.count({ where: { userId, createdAt: { gt: new Date(clock().getTime() - QUOTA_WINDOW_MS) } } })
         if (count >= QUOTA) throw new LedgerChangeSetError(409, 'Too many proposals in the last 24 hours. Try again later.')
 
@@ -139,37 +150,41 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
         const createdAt = clock()
         const expiresAt = new Date(createdAt.getTime() + LIFETIME_MS)
         const data = { id, userId, requestId, requestHash, payloadVersion: VERSION, reviewVersion: sealPayload(id, payload),
-          payload, selectedCount: selected.length, changedCount: rows.length, createdAt, expiresAt }
+          payload, selectedCount: selected.length, changedCount: rows.length, createdAt, expiresAt,
+          purgeAt: purgeDeadline('PENDING', expiresAt) }
         readPayload(data)
         return summary(await tx.ledgerChangeSet.create({ data }), createdAt)
       })
     } catch (error) {
       if (prismaCode(error) === 'P2002') {
-        const winner = await db.ledgerChangeSet.findUnique({ where })
-        if (winner) return replay(winner)
+        const winner = await serializable(existingRequest)
+        if (winner) return winner
       }
       throw error
     }
   }
 
-  async function owned(db: Pick<Prisma.TransactionClient, 'ledgerChangeSet'>, userId: string, id: string) {
-    const record = await db.ledgerChangeSet.findUnique({ where: { id, userId } })
+  async function owned(db: Pick<Prisma.TransactionClient, 'ledgerChangeSet'>, userId: string, id: string, now: Date) {
+    const record = await db.ledgerChangeSet.findUnique({ where: { id, userId, purgeAt: { gt: now } } })
     if (!record) throw notFound()
     return record
   }
 
   async function status(userId: string, id: string) {
-    const record = await owned(db, userId, id)
+    const now = clock()
+    const record = await owned(db, userId, id, now)
     readPayload(record)
-    return summary(record, clock())
+    return summary(record, now)
   }
 
   async function review(userId: string, id: string) {
     return serializable(async tx => {
-      const record = await owned(tx, userId, id)
+      const now = clock()
+      const record = await owned(tx, userId, id, now)
       const payload = readPayload(record)
+      const result = summary(record, now)
       let isStale = false
-      if (summary(record, clock()).status === 'pending') {
+      if (result.status === 'pending') {
         try {
           await verifiedRows(tx, userId, payload)
         } catch (error) {
@@ -177,25 +192,26 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
           isStale = true
         }
       }
-      return { summary: summary(record, clock()), reviewVersion: record.reviewVersion, rows: payload.rows, isStale }
+      return { summary: result, reviewVersion: record.reviewVersion, rows: payload.rows, isStale }
     })
   }
 
   async function resolve(userId: string, id: string, reviewVersion: string, action: Action) {
     return serializable(async tx => {
-      const record = await owned(tx, userId, id)
+      const now = clock()
+      const record = await owned(tx, userId, id, now)
       if (record.reviewVersion !== reviewVersion) throw new LedgerChangeSetError(409, 'The review version does not match. Reload the review.')
       const payload = readPayload(record)
       const state = action === 'apply' ? 'APPLIED' : 'DISCARDED'
-      if (record.state === state) return summary(record, clock())
+      if (record.state === state) return summary(record, now)
       if (record.state !== 'PENDING') throw new LedgerChangeSetError(409, 'This proposal has already been resolved.')
       const expired = () => new LedgerChangeSetError(410, 'This proposal expired. Nothing was applied.')
-      if (clock() >= record.expiresAt) throw expired()
+      if (now >= record.expiresAt) throw expired()
       const rows = action === 'apply' ? await verifiedRows(tx, userId, payload) : []
 
       const resolvedAt = clock()
       if (resolvedAt >= record.expiresAt) throw expired()
-      const result = { state, resolvedAt, resolvedByUserId: userId } as const
+      const result = { state, resolvedAt, resolvedByUserId: userId, purgeAt: purgeDeadline(state, resolvedAt) } as const
       const claim = await tx.ledgerChangeSet.updateMany({
         where: { id, userId, state: 'PENDING', reviewVersion, expiresAt: { gt: resolvedAt } }, data: result,
       })
@@ -220,5 +236,37 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
     })
   }
 
-  return { propose, status, review, resolve }
+  // Operator-only maintenance. A committed purge never loses retry protection;
+  // a failed or concurrent attempt cannot leave a half-moved snapshot.
+  async function retireDue() {
+    const cutoff = clock()
+    return serializable(async tx => {
+      const due = await tx.ledgerChangeSet.findMany({
+        where: { purgeAt: { lte: cutoff } }, orderBy: [{ purgeAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, userId: true, requestId: true }, take: RETIRE_BATCH_SIZE,
+      })
+      if (!due.length) return { retired: 0, mayHaveMore: false }
+      const removed = await tx.ledgerChangeSet.deleteMany({ where: { id: { in: due.map(row => row.id) }, purgeAt: { lte: cutoff } } })
+      if (removed.count !== due.length) throw new Error('Could not retire the complete batch.')
+      await tx.retiredLedgerChangeSetRequest.createMany({ data: due.map(({ userId, requestId }) => ({ userId, requestId })) })
+      return { retired: removed.count, mayHaveMore: due.length === RETIRE_BATCH_SIZE }
+    })
+  }
+
+  // Caller must verify the owner, revoke access and drain in-flight C2 requests
+  // before erasure. Otherwise a newly authenticated writer could recreate data.
+  async function eraseOwner(userId: string) {
+    if (!userId || userId.trim() !== userId) throw new Error('Expected an exact owner ID.')
+    return serializable(async tx => {
+      const where = { userId }
+      const snapshots = await tx.ledgerChangeSet.deleteMany({ where })
+      const markers = await tx.retiredLedgerChangeSetRequest.deleteMany({ where })
+      if (await tx.ledgerChangeSet.count({ where }) || await tx.retiredLedgerChangeSetRequest.count({ where })) {
+        throw new Error('Could not verify change-set erasure.')
+      }
+      return { snapshots: snapshots.count, markers: markers.count }
+    })
+  }
+
+  return { propose, status, review, resolve, retireDue, eraseOwner }
 }
