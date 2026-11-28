@@ -9,6 +9,7 @@ import { GET as getAuthorizationMetadata } from '@/app/.well-known/oauth-authori
 import { money } from '@/lib/money'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
 import { invoiceOwnerWhere, transactionFilter } from './finance-data'
+import { billOwnerWhere, invoiceStrictOwnerWhere, workOrderOwnerWhere } from './obligations-data'
 import { RULE_PREVIEW_ROW_LIMIT } from './finance-rule-preview'
 
 const mocks = vi.hoisted(() => ({
@@ -16,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   findAccount: vi.fn(), findCategory: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
   listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), listImportBatches: vi.fn(),
   proposeChangeSet: vi.fn(), getChangeSet: vi.fn(),
+  listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
+  listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
 }))
 vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, status: mocks.getChangeSet } }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
@@ -30,6 +33,12 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   },
   workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject },
   importBatch: { findMany: mocks.listImportBatches },
+  invoice: { findMany: mocks.listInvoices },
+  bill: { findMany: mocks.listBills },
+  workOrder: { findMany: mocks.listWorkOrders, findFirst: mocks.findWorkOrder },
+  vendor: { findFirst: mocks.findVendor },
+  receipt: { findMany: mocks.listReceipts },
+  invoiceLineItem: { findMany: mocks.listInvoiceLineItems },
 } }))
 
 const endpoint = 'https://backoffice.cv/mcp'
@@ -108,6 +117,7 @@ describe('finance MCP', () => {
     vi.resetAllMocks()
     vi.stubEnv('MCP_RESOURCE_URL', endpoint)
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', undefined)
+    vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ)
@@ -219,6 +229,7 @@ describe('finance MCP', () => {
 
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
+    vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1')
     const pages = readdirSync(new URL('../../app/', import.meta.url), { encoding: 'utf8', recursive: true })
       .map(path => path.split(sep))
       .filter(segments => segments.at(-1) === 'page.tsx')
@@ -724,5 +735,195 @@ describe('finance MCP', () => {
     )
     expect(body).not.toHaveProperty('rows')
     expect(result.result.content[0].text).not.toContain('Private description')
+  })
+
+  describe('obligations and evidence reads', () => {
+    beforeEach(() => vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1'))
+
+    const invoiceRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'inv-1', invoiceNumber: 'INV-0001', status: 'PARTIAL',
+      issueDate: new Date('2026-10-01T00:00:00Z'), dueDate: new Date('2026-10-31T00:00:00Z'), currency: 'EUR',
+      clientProfile: { id: 'cp-1', company: 'Acme Ltd', contactName: 'Jane Doe', workspaceId: 'project-1' },
+      lease: null, tenant: null, applicant: null,
+      lineItems: [
+        { quantity: money('10'), unitPrice: money('100'), forgivenAt: null },
+        { quantity: money('5'), unitPrice: money('30'), forgivenAt: new Date('2026-10-02T00:00:00Z') },
+      ],
+      payments: [
+        { amount: money('200'), voidedAt: null },
+        { amount: money('50'), voidedAt: new Date('2026-10-03T00:00:00Z') },
+      ],
+      ...overrides,
+    })
+
+    const billRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'bill-1', billNumber: 'B-19', status: 'RECEIVED', amount: money('480.00'),
+      issueDate: new Date('2026-11-02T00:00:00Z'), dueDate: new Date('2026-11-10T00:00:00Z'), paidDate: null,
+      workOrder: { id: 'wo-1', workspaceId: 'project-1' },
+      vendor: { id: 'ven-1', name: 'Northwind' },
+      transaction: { id: 'tx-1', account: { userId } },
+      ...overrides,
+    })
+
+    async function toolNames() {
+      const body = await rpcBody(await rpc('tools/list'))
+      return body.result.tools as { name: string; annotations: { readOnlyHint: boolean } }[]
+    }
+
+    it('is absent unless the flag is exactly 1', async () => {
+      expect((await toolNames()).map(tool => tool.name)).toEqual(expect.arrayContaining([
+        'list_invoices', 'list_bills', 'list_work_orders', 'list_receipts',
+      ]))
+      expect((await toolNames()).find(tool => tool.name === 'list_invoices')!.annotations.readOnlyHint).toBe(true)
+
+      vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
+      const off = (await toolNames()).map(tool => tool.name)
+      expect(off).toHaveLength(22)
+      for (const name of ['list_invoices', 'list_bills', 'list_work_orders', 'list_receipts']) expect(off).not.toContain(name)
+
+      vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', 'true')
+      expect((await toolNames()).map(tool => tool.name)).not.toContain('list_invoices')
+    })
+
+    it('lists owned invoices with app-consistent balances and derived overdue state', async () => {
+      mocks.listInvoices.mockResolvedValue([
+        invoiceRow(),
+        invoiceRow({ id: 'inv-2', invoiceNumber: 'INV-0002', status: 'VOID' }),
+        invoiceRow({
+          id: 'inv-3', invoiceNumber: 'INV-0003', status: 'SENT', clientProfile: null, tenant: null,
+          lease: { tenant: { id: 'tenant-foreign', name: 'Foreign Tenant', userId: 'other' },
+            unit: { propertyProfile: { workspaceId: 'project-1' } } },
+        }),
+      ])
+      const result = await rpcBodyForTool('list_invoices', { asOf: '2026-11-27' })
+      const body = JSON.parse(result.result.content[0].text)
+      expect(body.warnings).toEqual([])
+      expect(body.items[0]).toEqual({
+        id: 'inv-1', invoiceNumber: 'INV-0001', status: 'PARTIAL',
+        issueDate: '2026-10-01', dueDate: '2026-10-31', currency: 'EUR',
+        total: '1000.00', paid: '200.00', outstanding: '800.00', overdue: true,
+        party: { type: 'client', id: 'cp-1', name: 'Acme Ltd' }, projectId: 'project-1',
+      })
+      expect(body.items[1]).toMatchObject({ status: 'VOID', outstanding: '0.00', overdue: false, total: '1000.00', paid: '200.00' })
+      expect(body.items[2]).toMatchObject({ projectId: 'project-1', party: { type: null, id: null, name: null } })
+      expect(typeof body.items[0].outstanding).toBe('string')
+      expect(mocks.listInvoices).toHaveBeenCalledWith(expect.objectContaining({
+        where: { AND: expect.arrayContaining([invoiceStrictOwnerWhere(userId)]) },
+        orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
+      }))
+      const json = result.result.content[0].text
+      for (const forbidden of ['lineItems', 'payments', 'notes', 'sentTo', 'contactName', 'Jane Doe', 'Foreign Tenant']) expect(json).not.toContain(forbidden)
+    })
+
+    it('rejects bad invoice ranges and foreign filter targets before reading', async () => {
+      const call = (args: object) => rpcBodyForTool('list_invoices', args)
+      expect((await call({ dueFrom: '2026-11-30', dueTo: '2026-11-01' })).result).toMatchObject({
+        isError: true, content: [{ text: 'dueFrom must be on or before dueTo.' }],
+      })
+      expect((await call({ dueFrom: '2025-01-01', dueTo: '2026-01-02' })).result).toMatchObject({
+        isError: true, content: [{ text: 'The date range must be at most 366 days.' }],
+      })
+      mocks.findProject.mockResolvedValue(null)
+      expect((await call({ projectId: 'foreign-project' })).result).toMatchObject({
+        isError: true, content: [{ text: 'Record not found.' }],
+      })
+      expect(mocks.listInvoices).not.toHaveBeenCalled()
+    })
+
+    it('deduplicates status filters and keeps exact-money strings', async () => {
+      mocks.listInvoices.mockResolvedValue([])
+      await rpcBodyForTool('list_invoices', { status: ['PAID', 'PAID'] })
+      expect(mocks.listInvoices.mock.calls[0][0].where.AND).toContainEqual({ status: { in: ['PAID'] } })
+    })
+
+    it('lists bills with unrecorded currency, redacted foreign links and an overdue filter', async () => {
+      mocks.listBills.mockResolvedValue([
+        billRow(),
+        billRow({ id: 'bill-2', status: 'PAID', transaction: { id: 'foreign-tx', account: { userId: 'other' } } }),
+      ])
+      const result = await rpcBodyForTool('list_bills', { asOf: '2026-11-27', overdueOnly: true })
+      const body = JSON.parse(result.result.content[0].text)
+      expect(body.items[0]).toEqual({
+        id: 'bill-1', billNumber: 'B-19', status: 'RECEIVED', workOrderId: 'wo-1', projectId: 'project-1',
+        vendorId: 'ven-1', vendorName: 'Northwind', amount: '480.00', currency: null, currencyKnown: false,
+        issueDate: '2026-11-02', dueDate: '2026-11-10', paidDate: null, overdue: true,
+        transaction: { state: 'owned', id: 'tx-1' },
+      })
+      expect(body.items[1]).toMatchObject({ overdue: false, transaction: { state: 'unavailable', id: null } })
+      expect(body.warnings).toEqual(['Bill currency is not recorded; amounts are unaggregated.'])
+      const call = mocks.listBills.mock.calls[0][0]
+      expect(call.where.AND).toContainEqual(billOwnerWhere(userId))
+      expect(call.where.AND).toContainEqual({ status: { in: ['RECEIVED', 'APPROVED'] } })
+      expect(call.where.AND).toContainEqual({ dueDate: { not: null, lt: new Date('2026-11-27T00:00:00Z') } })
+      expect(result.result.content[0].text).not.toContain('fileUrl')
+    })
+
+    it('lists work orders without free text or document links', async () => {
+      mocks.listWorkOrders.mockResolvedValue([{
+        id: 'wo-1', status: 'ASSIGNED', agreedCost: null,
+        scheduledDate: new Date('2026-12-01T00:00:00Z'), completedDate: null,
+        createdAt: new Date('2026-11-02T09:00:00Z'), workspaceId: 'project-1', vendorId: 'ven-1',
+        vendor: { id: 'ven-1', name: 'Northwind' }, title: 'Fix', description: 'Unit 4 tenant Jane',
+      }])
+      const result = await rpcBodyForTool('list_work_orders', {})
+      const body = JSON.parse(result.result.content[0].text)
+      expect(body.items[0]).toEqual({
+        id: 'wo-1', projectId: 'project-1', vendorId: 'ven-1', vendorName: 'Northwind', status: 'ASSIGNED',
+        agreedCost: null, currency: null, currencyKnown: false,
+        scheduledDate: '2026-12-01', completedDate: null, createdAt: '2026-11-02T09:00:00.000Z',
+      })
+      expect(mocks.listWorkOrders.mock.calls[0][0].where.AND).toContainEqual(workOrderOwnerWhere(userId))
+      expect(result.result.content[0].text).not.toContain('tenant Jane')
+      expect(result.result.content[0].text).not.toContain('title')
+    })
+
+    it('lists receipt metadata without loading OCR text and redacts foreign links', async () => {
+      mocks.listReceipts
+        .mockResolvedValueOnce([
+          { id: 'rcpt-1', status: 'READY', createdAt: new Date('2026-11-20T14:05:00Z'), originalSizeKb: 812,
+            mimeType: 'image/jpeg', transaction: { id: 'tx-1', account: { userId } },
+            workspace: { id: 'project-1', userId }, invoiceLineItem: { invoiceId: 'inv-1' } },
+          { id: 'rcpt-2', status: 'PROCESSING', createdAt: new Date('2026-11-21T14:05:00Z'), originalSizeKb: 100,
+            mimeType: 'application/pdf', transaction: { id: 'foreign-tx', account: { userId: 'other' } },
+            workspace: { id: 'foreign-project', userId: 'other' }, invoiceLineItem: { invoiceId: 'foreign-inv' } },
+        ])
+        .mockResolvedValueOnce([{ id: 'rcpt-1' }])
+      mocks.listInvoiceLineItems.mockResolvedValue([{ receiptId: 'rcpt-1', invoiceId: 'inv-1' }])
+
+      const result = await rpcBodyForTool('list_receipts', {})
+      const body = JSON.parse(result.result.content[0].text)
+      expect(body.items[0]).toEqual({
+        id: 'rcpt-1', status: 'READY', createdAt: '2026-11-20T14:05:00.000Z', sizeKb: 812,
+        mimeType: 'image/jpeg', ocrPresent: true,
+        transaction: { state: 'owned', id: 'tx-1' }, invoice: { state: 'owned', id: 'inv-1' }, projectId: 'project-1',
+      })
+      expect(body.items[1]).toMatchObject({
+        ocrPresent: false, transaction: { state: 'unavailable', id: null },
+        invoice: { state: 'unavailable', id: null }, projectId: null,
+      })
+      const [main, ocr] = mocks.listReceipts.mock.calls
+      expect(main[0].select).not.toHaveProperty('ocrMarkdown')
+      expect(main[0].select).not.toHaveProperty('extractedData')
+      expect(ocr[0]).toMatchObject({ select: { id: true }, where: { ocrMarkdown: { not: null } } })
+      expect(mocks.listInvoiceLineItems).toHaveBeenCalledWith({
+        where: { receiptId: { in: ['rcpt-1', 'rcpt-2'] }, invoice: invoiceStrictOwnerWhere(userId) },
+        select: { receiptId: true, invoiceId: true },
+      })
+      expect(result.result.content[0].text).not.toContain('ocrMarkdown')
+    })
+
+    it('denies tenants and caller-supplied user IDs across obligations tools', async () => {
+      mocks.getUser.mockResolvedValue({ publicMetadata: { role: 'tenant' } })
+      for (const name of ['list_invoices', 'list_bills', 'list_work_orders', 'list_receipts']) {
+        expect((await rpcBodyForTool(name, {})).result).toMatchObject({
+          isError: true, content: [{ text: 'Finance access denied.' }],
+        })
+      }
+      for (const mock of [mocks.listInvoices, mocks.listBills, mocks.listWorkOrders, mocks.listReceipts]) expect(mock).not.toHaveBeenCalled()
+
+      mocks.getUser.mockResolvedValue({ publicMetadata: {} })
+      await rpcBodyForTool('list_invoices', { userId: 'another-user' })
+      expect(mocks.listInvoices).not.toHaveBeenCalled()
+    })
   })
 })

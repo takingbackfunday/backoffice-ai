@@ -13,6 +13,9 @@ Backoffice exposes a remote Streamable HTTP MCP endpoint at `/mcp`. OpenCode and
 | Categories and groups | List categories and category groups | Create and edit both |
 | Categorization rules | Preview one proposed condition against a bounded set of ledger rows | None; no saved-rule management or rule apply |
 | Payees | List payees | Create and edit payees and their default categories |
+| Invoices (opt-in; off by default) | List owned invoice summaries with line-item total, non-voided payments, outstanding balance and an overdue flag | None |
+| Bills and work orders (opt-in; off by default) | List owned bills and work orders with status, amounts, dates, vendor and owned bank-transaction link | None |
+| Receipts (opt-in; off by default) | List owned receipt metadata and OCR presence only | None |
 | Accountant export | Preview an explicit account and date scope with totals, coverage and a download path | None; the workbook is downloaded from the authenticated app route |
 
 The transaction report uses inclusive UTC calendar dates, groups by currency without converting currencies, and includes transfers. It is not a profit, balance or net-worth report. Amounts are decimal strings (negative for expenses). Use list tools to resolve record IDs before writing. Omit a field to leave it unchanged; send `null` to clear an optional relationship or note.
@@ -107,7 +110,30 @@ preview_finance_export({
 
 Then open the returned relative path on the Backoffice app origin to download the workbook.
 
-This release does **not** cover every Finance screen. Receipt workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, dashboard/pivot parity, deletes, project creation, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
+## Obligations and evidence (opt-in, read-only)
+
+These four tools are **off by default** and require `MCP_OBLIGATIONS_READS_ENABLED=1`. They are read-only, use the existing `finance:read` scope, and deny tenant users. They never add obligation amounts to bank totals, never infer reconciliation, and never return files, OCR text, thumbnails, hashes, document URLs, line items, notes, or contact details. Each list returns `{ items, nextPage, warnings }`.
+
+| Tool | Returns |
+| --- | --- |
+| `list_invoices` | `id`, `invoiceNumber`, stored `status`, `issueDate`, `dueDate`, `currency`, `total`, `paid`, `outstanding`, `overdue`, an ownership-scoped `party` (`type`/`id`/display `name`), and owned `projectId` |
+| `list_bills` | `id`, `billNumber`, `status`, `amount`, dates, owned `workOrderId`/`projectId`, `vendorId`, vendor name, `overdue`, and a `transaction` link state |
+| `list_work_orders` | `id`, `status`, owned `projectId`, `vendorId`, vendor name, `agreedCost`, schedule/completion dates, `createdAt` |
+| `list_receipts` | `id`, `status`, `createdAt`, `sizeKb`, `mimeType`, `ocrPresent` boolean, owned link IDs, and link state |
+
+Ownership is enforced per record. Invoice ownership is the union of the client, lease, tenant and applicant paths; when more than one path is present, **every** present path must resolve to the caller, otherwise the record is excluded. Bills require the parent work order, its project and the vendor to be owned. Receipts are owner-scoped; a linked transaction or invoice from another owner is reported as `{"state":"unavailable","id":null}` instead of exposing its ID.
+
+`total` sums non-forgiven line items (`quantity × unitPrice`) and `paid` sums non-voided payments, using the same helper as the invoice screen. `outstanding = total − paid`; a `VOID` invoice reports `0.00` outstanding and is never overdue. An obligation is `overdue` only when it is past its due date (a record due today is not overdue) and still open. Bills and work orders have **no stored currency**, so they return `currency: null` and `currencyKnown: false` with a warning; their amounts must not be summed as a currency total. There is no aggregate, aging bucket, FX conversion, or portfolio total.
+
+```text
+list_invoices({ status: ["SENT", "PARTIAL"], dueTo: "2026-11-30", asOf: "2026-11-28" })
+list_bills({ overdueOnly: true, asOf: "2026-11-28" })
+list_receipts({ status: ["NEEDS_REVIEW", "READY"], hasOcr: true })
+```
+
+Invoice filters are `status`, `issueFrom`/`issueTo`, `dueFrom`/`dueTo`, `currency`, and `projectId`. Bills add `workOrderId`, `vendorId`, `paid`, and `overdueOnly`. Work orders use `status`, `projectId`, `vendorId`, and schedule/completion ranges. Receipts use `status`, `createdFrom`/`createdTo`, `hasOcr`, `transactionLinked`, and `invoiceLinked`. All use the standard `page`/`limit`; date ranges are inclusive UTC days and at most 366 days. A missing or foreign filter ID returns `Record not found.` rather than an empty list. See the [read-only obligations SDD](sdd-mcp-obligations-reads.md) for the full contract, PII allowlist, and tests.
+
+This release does **not** cover every Finance screen. Receipt file access, upload/attach and OCR-review workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, dashboard/pivot parity, deletes, project creation, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
 
 ## Enable the server (operator)
 
