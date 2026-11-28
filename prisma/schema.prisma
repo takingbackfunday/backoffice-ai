@@ -135,6 +135,43 @@ model ImportBatch {
   createdAt    DateTime      @default(now())
 }
 
+enum LedgerChangeSetState {
+  PENDING
+  APPLIED
+  DISCARDED
+}
+
+// Keep the review/audit snapshot independent of live ledger relations.
+model LedgerChangeSet {
+  id               String               @id @default(uuid()) @db.Uuid
+  userId           String
+  requestId        String               @db.Uuid
+  requestHash      String
+  payloadVersion   Int
+  reviewVersion    String
+  payload          Json
+  selectedCount    Int
+  changedCount     Int
+  state            LedgerChangeSetState @default(PENDING)
+  createdAt        DateTime             @default(now())
+  expiresAt        DateTime
+  purgeAt          DateTime
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+
+  @@unique([userId, requestId])
+  @@index([userId, createdAt])
+  @@index([purgeAt, id])
+}
+
+// After a snapshot is purged, keep only the owner-scoped idempotency key.
+model RetiredLedgerChangeSetRequest {
+  userId    String
+  requestId String @db.Uuid
+
+  @@id([userId, requestId])
+}
+
 model ImportProfile {
   id         String   @id @default(cuid())
   userId     String

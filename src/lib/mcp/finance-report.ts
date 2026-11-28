@@ -4,7 +4,7 @@ import type { Prisma } from '@/generated/prisma/client'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import {
-  FinanceInputError, financeTransactionWhere, id, transactionListSelect,
+  FinanceInputError, financeTransactionWhere, id, resolveLedgerCategory, transactionListSelect,
 } from './finance-data'
 
 export const ACCOUNTANT_EXPORT_PATH = '/api/finance/accountant-export'
@@ -164,25 +164,17 @@ function exportSelect(userId: string) {
 type ExportRowSource = Prisma.TransactionGetPayload<{ select: ReturnType<typeof exportSelect> }>
 
 function categoryFor(row: ExportRowSource, userId: string): ExportCategory {
-  const current = row.categoryId
-  if (current !== null) {
-    if (row.categoryRef && row.categoryRef.userId === userId) {
-      const group = row.categoryRef.group?.userId === userId ? row.categoryRef.group : null
-      return {
-        key: `category:${row.categoryRef.id}`,
-        id: row.categoryRef.id,
-        label: row.categoryRef.name,
-        group: group?.name ?? '',
-        taxType: group?.taxType ?? null,
-        scheduleRef: group?.scheduleRef ?? null,
-      }
+  const category = resolveLedgerCategory(userId, row)
+  if (category.state === 'current') {
+    const { id, name, group: relatedGroup } = category.record
+    const group = relatedGroup?.userId === userId ? relatedGroup : null
+    return {
+      key: `category:${id}`, id, label: name, group: group?.name ?? '',
+      taxType: group?.taxType ?? null, scheduleRef: group?.scheduleRef ?? null,
     }
-    // A current category ID that cannot be resolved as owned is uncategorized.
-    return { key: 'uncategorized', id: null, label: 'Uncategorized', group: '', taxType: null, scheduleRef: null }
   }
-  const legacy = row.category?.trim()
-  if (legacy) {
-    return { key: `legacy:${legacy}`, id: null, label: legacy, group: '', taxType: null, scheduleRef: null }
+  if (category.state === 'legacy') {
+    return { key: `legacy:${category.label}`, id: null, label: category.label, group: '', taxType: null, scheduleRef: null }
   }
   return { key: 'uncategorized', id: null, label: 'Uncategorized', group: '', taxType: null, scheduleRef: null }
 }

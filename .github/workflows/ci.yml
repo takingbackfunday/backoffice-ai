@@ -66,6 +66,14 @@ jobs:
           pnpm prisma db push --accept-data-loss
           pnpm validate:sql
 
+      - name: Verify atomic ledger proposals on disposable PostgreSQL
+        env:
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_ledger_test
+          LEDGER_CHANGE_SETS_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_ledger_test
+        run: |
+          pnpm prisma db push
+          pnpm test:ledger-postgres
+
       - name: Build
         env:
           DATABASE_URL: postgresql://x:x@localhost/x

@@ -6,22 +6,72 @@ Backoffice exposes a remote Streamable HTTP MCP endpoint at `/mcp`. OpenCode and
 
 | Area | Read | Create / edit |
 | --- | --- | --- |
-| Accounts | List accounts and available institutions | Create a bookkeeping account; rename an existing account |
+| Accounts | List accounts and available institutions; list recorded import batches for an account | Create a bookkeeping account; rename an existing account |
 | Projects | List projects and get one project by ID (ID, name, slug, type and active status only) | Not available in this release |
-| Transactions | List and filter by date, account, category, payee, project or description; summarize inflow, outflow and net by currency, optionally filtered by project | Record or edit a manual transaction; change its category, payee, tags and notes |
+| Transactions | List and filter by date, account, category, payee, project, description or signed amount; summarize inflow, outflow and net by currency | Record or edit a manual transaction; change its category, payee, tags and notes |
+| Ledger change sets (opt-in; off by default) | Check the status of one owned proposal | Propose bulk category/project edits; only the signed-in owner can apply them in Backoffice |
 | Categories and groups | List categories and category groups | Create and edit both |
+| Categorization rules | Preview one proposed condition against a bounded set of ledger rows | None; no saved-rule management or rule apply |
 | Payees | List payees | Create and edit payees and their default categories |
 | Accountant export | Preview an explicit account and date scope with totals, coverage and a download path | None; the workbook is downloaded from the authenticated app route |
 
 The transaction report uses inclusive UTC calendar dates, groups by currency without converting currencies, and includes transfers. It is not a profit, balance or net-worth report. Amounts are decimal strings (negative for expenses). Use list tools to resolve record IDs before writing. Omit a field to leave it unchanged; send `null` to clear an optional relationship or note.
 
-Both `list_transactions` and `summarize_transactions` accept `projectId`: pass a project ID to select that project, pass `null` to select only transactions with no project, or omit it to include both. A transaction whose `projectId` points at another user's project still appears when no project filter is applied, but its `projectId` and `projectName` are returned as `null`; it does not count as unassigned under the `null` filter. Individual transaction responses (list, create and update) include `projectId` and `projectName`, both `null` when no owned project is linked. Summaries still return currency totals, not individual transactions or a per-project breakdown. The MCP cannot assign or change a transaction's project.
+Both `list_transactions` and `summarize_transactions` accept `projectId`: pass a project ID to select that project, pass `null` to select only transactions with no project, or omit it to include both. A transaction whose `projectId` points at another user's project still appears when no project filter is applied, but its `projectId` and `projectName` are returned as `null`; it does not count as unassigned under the `null` filter. Individual transaction responses (list, create and update) include `projectId` and `projectName`, both `null` when no owned project is linked. Summaries still return currency totals, not individual transactions or a per-project breakdown. Direct MCP edits cannot assign a project; the optional change-set flow requires approval in Backoffice.
 
 `list_transactions` now includes rows linked to an invoice payment or bill, as well as rows linked to a project. Each **list item** adds `linkage: { invoicePayment, pendingInvoicePaymentSuggestion, bill }` with boolean flags. Flags report visible ownership-scoped evidence only: they are not edit eligibility, reconciliation, or proof that a bank row was matched. Invoice-payment and bill amounts are not added to bank amounts, and a linked row contributes to totals exactly once. Because previously excluded rows now appear in reads, historical totals from `summarize_transactions` may increase or decrease. Create and update responses keep their previous shape and do not include `linkage`.
 
 Project discovery is read-only. `list_projects` accepts the usual `page` and `limit` plus an optional `isActive` boolean (omit it to include both active and inactive projects) and returns `{ items, nextPage }`, ordered by name and then ID. Each item is exactly `{ id, name, slug, type, isActive }` using the database project type. `get_project` accepts `{ id }` and returns the same shape; a missing or foreign ID returns `Record not found.`. Project queries are independent of transaction visibility and never return contacts, addresses, tenant data, or arbitrary nested records. Ownership always comes from the authenticated token, never from a caller-supplied user ID.
 
 Edit protections are unchanged. A transaction with **any** invoice payment (including voided), **any** invoice-payment suggestion (including dismissed), or **any** bill link cannot be edited through the MCP; the update itself enforces this and returns `Record not found.` for foreign, protected, or missing IDs.
+
+## Ledger review
+
+- **Amount filters:** `list_transactions` and `summarize_transactions` accept `currency` (an uppercase three-letter code), and optional `amountMin` and `amountMax` as signed decimal strings. Bounds are inclusive: for example, `-50.00` to `-5.00` selects debits with magnitudes 5–50. Specify a currency with either bound; the filter applies to accounts in that currency without FX. Omitting both bounds preserves existing results, except when also specifying a currency filter.
+- **Missing category IDs:** `categoryId: null` in either tool selects rows with no stored category ID. Some still have a legacy category label. To identify uncategorized matches using the accountant export definition, use `categoryState: "uncategorized"` in the rule preview instead.
+- **Import history:** `list_import_batches({ accountId, page?, limit? })` returns `{ items, nextPage }` newest first (ID breaks ties). Items contain `id`, `accountId`, `createdAt` (UTC ISO timestamp), `rowCount` (recorded imported rows), and `skippedCount`. A foreign or missing account returns `Record not found.`. There are no filenames, raw rows, credentials, or bank-session details. Absence of batches or successful imports does not establish statement coverage or reconciliation.
+
+### Rule preview
+
+`preview_categorization_rule` takes `dateFrom`, `dateTo` (inclusive UTC ISO days, at most 366 days), 1–50 distinct owned `accountIds`, optional `projectId` and amount filters as above, optional `categoryState`, and `conditions: { op, defs }`. Omitted `categoryState` includes all rows; `current` means the category is owned, `legacy` means no stored ID and a nonblank legacy label, and `uncategorized` covers blank labels with no ID or stored IDs that do not resolve as owned. A supplied project ID must be owned even if it has no rows; `null` means physically unassigned. Missing or foreign selected accounts or projects fail the entire request.
+
+`op` is `and` or `or`; `defs` contains 1–10 `{ field, operator, value }` conditions. Supported combinations:
+
+| Field | Operators | Value |
+| --- | --- | --- |
+| `description`, `payeeName`, `accountName`, `currency` | `contains`, `not_contains`, `equals`, `not_equals`, `starts_with`, `ends_with` | Nonempty text up to 200 characters; case-insensitive |
+| `tag` | `contains`, `not_contains` | One tag up to 100 characters; case-insensitive exact membership |
+| `amount` | `gt`, `gte`, `lt`, `lte`, `equals`, `not_equals` | Signed decimal string; requires `currency` in scope |
+
+The response contains `{ scope, evaluatedCount, matchCount, examples, examplesTruncated, warning }`. Counts cover the entire selected set after the category filter. If more than 2,000 rows match the account/date/project/currency/amount scope **before** category and rule evaluation, the request fails without partial counts. Up to 20 matching examples (newest first, then ID) contain only transaction and account IDs, date, amount, currency, description clipped to 240 characters with a truncation flag, and category state. This is a read-only match preview, not a simulation of rule priority, edit eligibility, or changes that applying a rule would make.
+
+```text
+preview_categorization_rule({
+  dateFrom: "2026-11-01", dateTo: "2026-11-30", accountIds: ["account_id"],
+  currency: "EUR", amountMin: "-50.00", amountMax: "-5.00",
+  categoryState: "uncategorized",
+  conditions: { op: "and", defs: [{ field: "description", operator: "contains", value: "coffee" }] }
+})
+```
+
+## Approved ledger change sets (C2)
+
+1. Use `list_transactions` to identify the exact owned transaction IDs and `list_categories` or `list_projects` to resolve destinations. Rule-preview examples are not a complete selection or approval.
+2. With `finance:read` and `finance:write`, call `propose_transaction_change_set` with one shared patch for 1–25 distinct explicit IDs. Omit a field to leave it unchanged; use `null` to clear it. An explicit category edit also clears the legacy category label. Project destinations must be active and owned. Missing, foreign, or protected rows reject the whole request; exact no-ops are counted but not written, and an all-no-op proposal is rejected.
+3. Present the returned `reviewPath` on the configured Backoffice origin. Do not fetch or approve it for the user. The signed-in owner can see each before/after change, select **Approve and apply** or **Discard**, and view the terminal receipt. A stale or expired review applies nothing. Stale reviews can be discarded until expiry. The ledger writes and audit decision commit together; there is no automatic undo.
+4. After the user acts, call `get_transaction_change_set({ id })` with `finance:read` to check the outcome. Both tools return only `{ id, status, selectedCount, changedCount, createdAt, expiresAt, resolvedAt, reviewPath }`. Status is `pending`, `applied`, `discarded`, or `expired`; a stale proposal remains `pending` until discarded or expired.
+
+```text
+propose_transaction_change_set({
+  requestId: "f62067b0-d411-4867-88a9-619424be3bd6",
+  transactionIds: ["transaction_id_1", "transaction_id_2"],
+  changes: { categoryId: "travel_category_id", projectId: "project_a_id" }
+})
+```
+
+Generate a new `requestId` UUID for a new intent. If the proposal request times out, retry the same normalized request with the same UUID to recover its ID/current status while the receipt is retained, even after expiry. Reusing the UUID for a different patch or different transaction IDs fails. Proposals expire after 30 minutes; an owner can create at most 30 in a rolling 24 hours. Expired and discarded snapshots are retained for 30 days from expiry or discard, and applied receipts for 12 months from approval. After that, the review link and status are unavailable; retrying the original request ID returns a retired error and does not create a proposal. If an in-app action times out, reload the review or check its status before trying again; do not create a replacement while the outcome is unknown. `confirmed`, OAuth consent, and knowledge of the review URL are not approval.
+
+The feature requires `MCP_FINANCE_CHANGE_SETS_ENABLED=1` and a valid `MCP_RESOURCE_URL`. Leave it disabled outside a separately authorized release. The additive schema, operational retention/account-erasure setup, and live test-account verification are release gates. For local integration tests, use a **disposable** PostgreSQL database: apply the schema with `DIRECT_URL` explicitly set to that database, then run `LEDGER_CHANGE_SETS_TEST_DATABASE_URL=<same-url> pnpm test:ledger-postgres`. The test URL must use `127.0.0.1` or `[::1]`, an explicit port, and a database name ending in `_test`. The suite writes synthetic fixtures. See the [C2 SDD](sdd-mcp-ledger-change-sets.md) for the contract and [C2 release review](c2-release-review.md) for the operations checklist.
 
 ## Accountant export
 
@@ -57,13 +107,13 @@ preview_finance_export({
 
 Then open the returned relative path on the Backoffice app origin to download the workbook.
 
-This release does **not** cover every Finance screen. Receipt workflows, categorization rules, general-purpose import/export or scheduled exports, live bank connections, dashboard/pivot parity, deletes, project creation or assignment, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials.
+This release does **not** cover every Finance screen. Receipt workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, dashboard/pivot parity, deletes, project creation, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
 
 ## Enable the server (operator)
 
 1. In the intended Clerk instance, add an MCP server under **Agents → MCP servers** with the exact public URL (for example, `https://backoffice.cv/mcp`). Use a development instance and `http://localhost:3000/mcp` for local testing. Ensure that Clerk issues OAuth tokens with an audience. Keep PKCE enabled.
 2. Create the Clerk OAuth custom scopes `finance:read` and `finance:write`. Allow them for the intended OAuth clients and advertise them in Clerk. Set `finance:read` as the relevant default for dynamic clients. Use [CIMD](https://clerk.com/docs/guides/configure/auth-strategies/oauth/client-id-metadata-documents) where possible, or follow the client's instructions for a pre-registered OAuth application if needed. Do not enable public dynamic registration just to troubleshoot sign-in.
-3. Fly.io sets `MCP_RESOURCE_URL=https://backoffice.cv/mcp` in `fly.toml` when deployed. For other environments, set `MCP_RESOURCE_URL` to the **same exact URL** registered for that environment, including `/mcp` and no trailing slash. Leave it unset to disable the connector. The issuer is derived from the existing Clerk publishable key; the production connector requires `https://clerk.backoffice.cv`. The existing Clerk server secret stays on the server. No database migration is needed.
+3. Fly.io sets `MCP_RESOURCE_URL=https://backoffice.cv/mcp` in `fly.toml` when deployed. For other environments, set `MCP_RESOURCE_URL` to the **same exact URL** registered for that environment, including `/mcp` and no trailing slash. Leave it unset to disable the connector. The issuer is derived from the existing Clerk publishable key; the production connector requires `https://clerk.backoffice.cv`. The existing Clerk server secret stays on the server. The existing catalog needs no new table; opt-in C2 requires the additive schema and a separate release decision.
 4. Verify that an anonymous request to `/mcp` gets `401` with a `WWW-Authenticate` challenge (not a redirect), and that `/.well-known/oauth-protected-resource/mcp` advertises the expected resource and scopes. Then use a test account to connect from each client, list accounts, try a write with only read permission, approve write consent, and check that the test entry appears in the Backoffice UI.
 
 ### OAuth verification tests
@@ -99,4 +149,5 @@ Example prompts:
 - “List my Backoffice accounts and show November inflows and outflows by currency.”
 - “List my active projects, then show November transactions for Main Street with any invoice or bill linkage.”
 - “Preview my 2025 accountant export for my two business accounts, then give me the Backoffice download link.”
+- “Show the latest import batches for my EUR account, then preview which uncategorized debits last month match a coffee rule. Don't change anything.”
 - “Find transactions with ‘coffee’ in the description last month. Show me the IDs and proposed category changes before editing anything.”
