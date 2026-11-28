@@ -142,6 +142,8 @@ This release does **not** cover every Finance screen. Receipt file access, uploa
 3. Fly.io sets `MCP_RESOURCE_URL=https://backoffice.cv/mcp` in `fly.toml` when deployed. For other environments, set `MCP_RESOURCE_URL` to the **same exact URL** registered for that environment, including `/mcp` and no trailing slash. Leave it unset to disable the connector. The issuer is derived from the existing Clerk publishable key; the production connector requires `https://clerk.backoffice.cv`. The existing Clerk server secret stays on the server. The existing catalog needs no new table; opt-in C2 requires the additive schema and a separate release decision.
 4. Verify that an anonymous request to `/mcp` gets `401` with a `WWW-Authenticate` challenge (not a redirect), and that `/.well-known/oauth-protected-resource/mcp` advertises the expected resource and scopes. Then use a test account to connect from each client, list accounts, try a write with only read permission, approve write consent, and check that the test entry appears in the Backoffice UI.
 
+For a disposable app that cannot touch production data or production Clerk settings, follow the [staging preview runbook](staging-mcp-preview.md).
+
 ### OAuth verification tests
 
 Run `pnpm test src/lib/mcp/finance.test.ts` for metadata, Clerk SDK verification of signed test JWTs, opaque-token checks, rejected credentials, and concurrent user isolation. The HTTP handler uses the installed MCP SDK's per-request stateless lifecycle.
