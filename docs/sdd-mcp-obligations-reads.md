@@ -246,7 +246,7 @@ Add the obligation suites to `src/lib/mcp/finance.test.ts`, reusing its existing
 | Coverage | Inventory test passes with the flag on; the four tool names appear exactly once in the inventory table. |
 | Isolation | Two concurrent callers get only their own rows; tenant denied; no caller-supplied `userId` accepted. |
 
-Because the Prisma client is mocked, also assert the **shape** of the ownership predicate passed to Prisma (as `finance-report.test.ts` does for linkage). Mocks cannot prove SQL semantics; if a disposable PostgreSQL database is available, add one optional integration test that inserts two owners and one conflicting-ownership invoice and verifies only the valid rows are returned. Do not make the default suite require a database.
+Because the Prisma client is mocked, also assert the **shape** of the ownership predicate passed to Prisma (as `finance-report.test.ts` does for linkage). Mocks cannot prove SQL semantics, so `src/lib/mcp/obligations-data.postgres.ts` adds an opt-in suite that seeds two owners and conflicting-ownership records, then verifies real SQL behavior. Run it with `pnpm test:obligations-postgres` against a disposable URL in `MCP_OBLIGATIONS_TEST_DATABASE_URL`; the config refuses non-loopback or non-`_test` databases, and the default suite never requires a database. CI runs it against the disposable service Postgres. The suite includes a real-SQL regression for the bill `overdueOnly` status predicate, which mocked Prisma cannot catch.
 
 ## 10. Decisions (accepted defaults)
 
@@ -283,5 +283,6 @@ These were product/privacy choices, accepted as proposed on 2026-11-28 before im
 
 - Code: `src/lib/mcp/obligations-data.ts` (ownership predicates, schemas, serializers) and gated registration in `src/lib/mcp/finance-tools.ts`.
 - Tests: eight obligation cases added to `src/lib/mcp/finance.test.ts`, including the enabled-catalog inventory check and the disabled-catalog count.
+- Integration: `src/lib/mcp/obligations-data.postgres.ts` with `vitest.obligations-postgres.config.ts`, run via `pnpm test:obligations-postgres`; CI provisions a disposable database. It covers strict ownership across all four invoice paths, bill/work-order/vendor ownership, receipt link redaction, money/void/overdue parity, and foreign filter rejection against real SQL.
 - Docs: [finance MCP contract](finance-mcp.md#obligations-and-evidence-opt-in-read-only) and the [parity inventory](mcp-product-parity.md) rows for Receivables, Payables, and Receipt evidence.
 - Not done: no production deployment, no flag set in Fly, no Clerk change, no schema change, no write path.
