@@ -2,19 +2,23 @@ import { clerkClient } from '@clerk/nextjs/server'
 import { isClerkAuthInfo, requireAdditionalScopes } from '@clerk/mcp-tools/next'
 import type { McpServer, StandardSchemaWithJSON } from '@modelcontextprotocol/server'
 import { z } from 'zod/v4'
+import { changeSetOrigin } from '@/lib/finance/ledger-change-sets/config'
+import { LedgerChangeSetError, proposalId, proposalInput } from '@/lib/finance/ledger-change-sets/policy'
+import { changeSets } from '@/lib/finance/ledger-change-sets/server'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { canUseFinance, FINANCE_WRITE } from './finance-access'
 import { buildFinanceExport, previewFinanceExport } from './finance-report'
+import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
 import {
-  accountSelect, categorySelect, createTransaction, dateFilters, FinanceInputError, groupSelect, id,
+  accountSelect, amountFilters, categorySelect, createTransaction, currencyCode, dateFilters, FinanceInputError, groupSelect, id,
   institutionWhere, name, paged, pagination, payeeSelect, projectSelect, requireCategory, requireGroup,
   serializeTransactionList, transactionFields, transactionFilter, transactionListSelect, updateTransaction,
 } from './finance-data'
 
 const pageSchema = z.strictObject(pagination)
 const type = z.enum(['CREDIT_CARD', 'DEBIT_CARD', 'CHECKING', 'SAVINGS', 'BUSINESS_CHECKING', 'TRUST_ACCOUNT'])
-const currency = z.string().regex(/^[A-Z]{3}$/).default('USD')
+const currency = currencyCode.default('USD')
 const groupFields = {
   name, sortOrder: z.number().int().min(0).max(10000).optional(),
   taxType: z.enum(['income', 'expense', 'non_deductible']).nullable().optional(),
@@ -24,7 +28,8 @@ const categoryFields = { name, groupId: id, sortOrder: groupFields.sortOrder }
 const payeeFields = { name, defaultCategoryId: id.nullable().optional() }
 const institutionSelect = { id: true, name: true, country: true, isGlobal: true } as const
 const filterFields = {
-  ...dateFilters, accountId: id.optional(), categoryId: id.optional(), payeeId: id.optional(),
+  ...dateFilters, ...amountFilters, accountId: id.optional(), payeeId: id.optional(),
+  categoryId: id.nullable().optional().describe('Filter by current category ID. Pass null for no stored category ID (may still have a legacy category label).'),
   projectId: id.nullable().optional().describe('Filter to one project by ID. Pass null for unassigned transactions or omit to include both assigned and unassigned.'),
 }
 
@@ -64,7 +69,7 @@ export function registerFinanceTools(server: McpServer) {
         const data = await run(userId, args)
         return { content: [{ type: 'text' as const, text: JSON.stringify(data) }] }
       } catch (cause) {
-        if (cause instanceof FinanceInputError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -97,6 +102,20 @@ export function registerFinanceTools(server: McpServer) {
 
   edit('update_account', 'Rename a bookkeeping account without changing its currency or bank connection.', { name }, (userId, { id, changes }) =>
     prisma.account.update({ where: { id, userId }, data: changes, select: accountSelect }))
+
+  tool('list_import_batches', 'List recorded transaction import batches for one owned account, newest first. Returns import timestamps and stored row/skip counts, not filenames, statement coverage, or reconciliation evidence.',
+    z.strictObject({ ...pagination, accountId: id }), false, async (userId, input) => {
+      const { accountId } = input
+      if (!await prisma.account.findFirst({ where: { id: accountId, userId }, select: { id: true } })) {
+        throw new FinanceInputError('Record not found.')
+      }
+      const result = await paged(input, window => prisma.importBatch.findMany({
+        where: { accountId, account: { userId } },
+        select: { id: true, accountId: true, createdAt: true, rowCount: true, skippedCount: true },
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], ...window,
+      }))
+      return { ...result, items: result.items.map(row => ({ ...row, createdAt: row.createdAt.toISOString() })) }
+    })
 
   tool('list_projects', 'List your projects (workspaces) with their ID, name, slug, type and active status. Read-only discovery; no contacts, addresses or tenant data.',
     z.strictObject({ ...pagination, isActive: z.boolean().optional().describe('Omit to include both active and inactive projects.') }), false, (userId, input) =>
@@ -140,7 +159,7 @@ export function registerFinanceTools(server: McpServer) {
     return prisma.payee.update({ where: { id, userId }, data: changes, select: payeeSelect })
   })
 
-  tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring or inclusive UTC dates. Invoice-payment and bill-linked rows are included; linkage flags report visible evidence, not edit eligibility.',
+  tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring, inclusive UTC dates, or signed amount in one currency. Invoice-payment and bill-linked rows are included; linkage flags report visible evidence, not edit eligibility.',
     z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }), false, async (userId, input) => {
       const where = transactionFilter(userId, input)
       const result = await paged(input, window => prisma.transaction.findMany({ where, select: transactionListSelect(userId), orderBy: [{ date: 'desc' }, { id: 'asc' }], ...window }))
@@ -151,12 +170,23 @@ export function registerFinanceTools(server: McpServer) {
   edit('update_transaction', 'Edit one transaction, including category, payee, tags and notes. Pass null to clear nullable fields.', transactionFields, (userId, { id, changes }) =>
     updateTransaction(userId, id, changes))
 
-  tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Includes transfers and is not a profit or net-worth report.',
+  if (changeSetOrigin()) {
+    tool('propose_transaction_change_set', 'Save a proposal for one category and/or project patch across 1–25 explicit owned transactions. Does not edit the ledger. Present the relative review path on the configured Backoffice origin so the signed-in owner can review and approve it there; do not fetch or approve it yourself.',
+      proposalInput, true, changeSets.propose)
+    tool('get_transaction_change_set', 'Check the status of one owned ledger change set. Returns metadata, not the changes. Open the relative review path in Backoffice to review or see a receipt.',
+      z.strictObject({ id: proposalId }), false, (userId, { id }) => changeSets.status(userId, id))
+  }
+
+  tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Optionally filter signed amounts within one currency. Includes transfers and is not a profit or net-worth report.',
     z.strictObject({ ...filterFields, dateFrom: z.iso.date(), dateTo: z.iso.date() }), false, async (userId, input) => {
       const where = transactionFilter(userId, input)
-      const group = (positive: boolean) => prisma.transaction.groupBy({
-        by: ['accountId'], where: { ...where, amount: positive ? { gte: 0 } : { lt: 0 } }, _sum: { amount: true }, _count: { _all: true },
-      })
+      const group = (positive: boolean) => {
+        const sign = { amount: positive ? { gte: 0 } : { lt: 0 } }
+        return prisma.transaction.groupBy({
+          by: ['accountId'], where: where.amount ? { AND: [where, sign] } : { ...where, ...sign },
+          _sum: { amount: true }, _count: { _all: true },
+        })
+      }
       const [inflows, outflows, accounts] = await Promise.all([
         group(true), group(false), prisma.account.findMany({ where: { userId, id: input.accountId }, select: { id: true, currency: true } }),
       ])
@@ -176,6 +206,9 @@ export function registerFinanceTools(server: McpServer) {
         currency, inflow: item.inflow.toFixed(2), outflow: item.outflow.toFixed(2), net: item.inflow.minus(item.outflow).toFixed(2), count: item.count,
       })) }
     })
+
+  tool('preview_categorization_rule', 'Preview one proposed categorization condition over owned transactions in explicit accounts and dates. Optionally limit to genuinely uncategorized transactions, using the same category resolution as accountant export. Returns an exact match count and up to 20 examples, or fails when scope exceeds 2,000 candidates. Does not save or apply a rule.',
+    rulePreviewSchema, false, previewCategorizationRule)
 
   tool('preview_finance_export', 'Preview an accountant export for explicit owned accounts and an inclusive UTC date range. Returns scope, per-currency gross and categorized-transfer-excluded totals, account coverage and a relative authenticated download path; it returns no ledger rows or descriptions. Use the configured Backoffice app origin for the path, do not fetch the file yourself or forward it to third parties. The workbook is recomputed on download and may differ if the books change.',
     z.strictObject({

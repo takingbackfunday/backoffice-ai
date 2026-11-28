@@ -3,11 +3,15 @@ import { buildDuplicateHash } from '@/lib/dedup'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod/v4'
+import { editableTransactionWhere, financeTransactionWhere, id } from './finance-scope'
+
+export { editableTransactionWhere, financeTransactionWhere, id } from './finance-scope'
 
 export class FinanceInputError extends Error {}
 
-export const id = z.string().trim().min(1).max(128)
 export const name = z.string().trim().min(1).max(200)
+export const signedAmount = z.string().regex(/^-?\d{1,10}(?:\.\d{1,2})?$/)
+export const currencyCode = z.string().regex(/^[A-Z]{3}$/)
 export const pagination = {
   page: z.number().int().min(1).max(1000).default(1),
   limit: z.number().int().min(1).max(100).default(25),
@@ -27,6 +31,19 @@ export const groupSelect = { id: true, name: true, sortOrder: true, scheduleRef:
 export const payeeSelect = { id: true, name: true, defaultCategoryId: true } satisfies Prisma.PayeeSelect
 export const projectSelect = { id: true, name: true, slug: true, type: true, isActive: true } satisfies Prisma.WorkspaceSelect
 
+/** Resolve category state identically for ledger review and the accountant export. */
+export function resolveLedgerCategory<T extends { userId: string }>(
+  userId: string, row: { categoryId: string | null; category: string | null; categoryRef: T | null },
+) {
+  if (row.categoryId !== null) {
+    return row.categoryRef?.userId === userId
+      ? { state: 'current' as const, record: row.categoryRef }
+      : { state: 'uncategorized' as const }
+  }
+  const label = row.category?.trim()
+  return label ? { state: 'legacy' as const, label } : { state: 'uncategorized' as const }
+}
+
 export function institutionWhere(userId: string) {
   return { OR: [{ isGlobal: true }, { createdByUserId: userId }] }
 }
@@ -41,20 +58,6 @@ export async function requireGroup(userId: string, groupId: string | undefined) 
   if (groupId && !await prisma.categoryGroup.findFirst({ where: { id: groupId, userId }, select: { id: true } })) {
     throw new FinanceInputError('Category group not found.')
   }
-}
-
-/** Read scope: every transaction in an account owned by the caller. */
-export function financeTransactionWhere(userId: string): Prisma.TransactionWhereInput {
-  return { account: { userId } }
-}
-
-/**
- * Write eligibility: the read scope plus every existing relationship exclusion.
- * Any invoice payment (including voided), any suggestion (including dismissed),
- * or any bill link still blocks edits in this milestone.
- */
-export function editableTransactionWhere(userId: string): Prisma.TransactionWhereInput {
-  return { ...financeTransactionWhere(userId), invoicePayment: null, invoicePaymentSuggestions: { none: {} }, bill: null }
 }
 
 /**
@@ -121,7 +124,7 @@ export function serializeTransactionList(userId: string, row: TransactionListRow
 
 export const transactionInput = z.strictObject({
   date: z.iso.date(),
-  amount: z.string().regex(/^-?\d{1,10}(?:\.\d{1,2})?$/).describe('Signed decimal string in the account currency; expenses negative, income positive.'),
+  amount: signedAmount.describe('Signed decimal string in the account currency; expenses negative, income positive.'),
   description: z.string().trim().min(1).max(1000),
   categoryId: id.nullable().optional(),
   payeeId: id.nullable().optional(),
@@ -132,12 +135,26 @@ export const transactionFields = transactionInput.shape
 type TransactionInput = z.infer<typeof transactionInput>
 
 export const dateFilters = { dateFrom: z.iso.date().optional(), dateTo: z.iso.date().optional() }
+export const amountFilters = {
+  currency: currencyCode.optional().describe('Filter to accounts in this currency; required with amount bounds. No currency conversion.'),
+  amountMin: signedAmount.optional().describe('Inclusive lower bound on signed amounts in the selected currency.'),
+  amountMax: signedAmount.optional().describe('Inclusive upper bound on signed amounts in the selected currency.'),
+}
 
-export function transactionFilter(userId: string, input: { accountId?: string; categoryId?: string; payeeId?: string; projectId?: string | null; search?: string; dateFrom?: string; dateTo?: string }): Prisma.TransactionWhereInput {
-  const { accountId, categoryId, payeeId, projectId, search, dateFrom, dateTo } = input
+type TransactionFilters = { accountId?: string; categoryId?: string | null; payeeId?: string; projectId?: string | null; search?: string; dateFrom?: string; dateTo?: string }
+  & z.infer<z.ZodObject<typeof amountFilters>>
+
+export function transactionFilter(userId: string, input: TransactionFilters): Prisma.TransactionWhereInput {
+  const { accountId, categoryId, payeeId, projectId, search, dateFrom, dateTo, currency, amountMin, amountMax } = input
   if (dateFrom && dateTo && dateFrom > dateTo) throw new FinanceInputError('dateFrom must be on or before dateTo.')
+  if ((amountMin !== undefined || amountMax !== undefined) && !currency) throw new FinanceInputError('Specify currency when filtering by amount.')
+  if (amountMin !== undefined && amountMax !== undefined && money(amountMin).gt(amountMax)) {
+    throw new FinanceInputError('amountMin must be less than or equal to amountMax.')
+  }
   return {
     ...financeTransactionWhere(userId), accountId, categoryId, payeeId,
+    ...(currency ? { account: { userId, currency } } : {}),
+    ...(amountMin !== undefined || amountMax !== undefined ? { amount: { gte: amountMin, lte: amountMax } } : {}),
     ...(projectId !== undefined ? { workspaceId: projectId } : {}),
     ...(projectId ? { workspace: { userId } } : {}),
     ...(search ? { description: { contains: search, mode: 'insensitive' } } : {}),

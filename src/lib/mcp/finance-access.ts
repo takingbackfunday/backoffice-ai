@@ -5,7 +5,7 @@ import { getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/serv
 export const FINANCE_READ = 'finance:read'
 export const FINANCE_WRITE = 'finance:write'
 
-export function financeMcpConfig() {
+export function financeMcpResourceUrl() {
   const value = process.env.MCP_RESOURCE_URL
   if (!value) return null
   const url = new URL(value)
@@ -13,6 +13,13 @@ export function financeMcpConfig() {
   if ((url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || value !== `${url.origin}/mcp`) {
     throw new Error('MCP_RESOURCE_URL must be the exact HTTPS /mcp URL (HTTP allowed on loopback)')
   }
+  return url
+}
+
+export function financeMcpConfig() {
+  const url = financeMcpResourceUrl()
+  if (!url) return null
+  const value = url.href
   const publishableKey = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY
   if (!publishableKey) throw new Error('MCP requires NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY')
   const metadata = generateProtectedResourceMetadata({ resourceUrl: value, publishableKey, properties: {
