@@ -11,6 +11,10 @@ import { canUseFinance, FINANCE_WRITE } from './finance-access'
 import { buildFinanceExport, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
 import {
+  billListSchema, invoiceListSchema, listBills, listInvoices, listReceipts, listWorkOrders,
+  obligationsReadsEnabled, receiptListSchema, workOrderListSchema,
+} from './obligations-data'
+import {
   accountSelect, amountFilters, categorySelect, createTransaction, currencyCode, dateFilters, FinanceInputError, groupSelect, id,
   institutionWhere, name, paged, pagination, payeeSelect, projectSelect, requireCategory, requireGroup,
   serializeTransactionList, transactionFields, transactionFilter, transactionListSelect, updateTransaction,
@@ -216,4 +220,15 @@ export function registerFinanceTools(server: McpServer) {
       accountIds: z.array(id).min(1).max(50).describe('1-50 distinct owned account IDs. There is no implicit all-accounts export.'),
       projectId: id.nullable().optional().describe('Filter to one owned project by ID. Pass null for physically unassigned transactions or omit to include both.'),
     }), false, (userId, input) => buildFinanceExport(userId, input).then(previewFinanceExport))
+
+  if (obligationsReadsEnabled()) {
+    tool('list_invoices', 'List owned invoice summaries: status, issue and due dates, currency, line-item total, non-voided payments, outstanding balance and an overdue flag. Returns no line items, notes or contact details, and does not reconcile invoices to bank activity.',
+      invoiceListSchema, false, listInvoices)
+    tool('list_bills', 'List owned bills with status, amounts and dates. Returns a linked bank transaction ID only when that transaction is owned. Bill currency is not recorded, so amounts are unaggregated and are not a currency total.',
+      billListSchema, false, listBills)
+    tool('list_work_orders', 'List owned work orders with status, vendor ID and name, agreed cost and schedule dates. Returns no description or document links.',
+      workOrderListSchema, false, listWorkOrders)
+    tool('list_receipts', 'List owned receipt metadata. Reports OCR presence as a boolean only; never returns OCR text, extracted fields, hashes, thumbnails or file URLs. Linked transaction and invoice IDs are returned only when owned.',
+      receiptListSchema, false, listReceipts)
+  }
 }

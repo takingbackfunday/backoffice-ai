@@ -74,6 +74,14 @@ jobs:
           pnpm prisma db push
           pnpm test:ledger-postgres
 
+      - name: Verify read-only obligations ownership on disposable PostgreSQL
+        env:
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_obligations_test
+          MCP_OBLIGATIONS_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_obligations_test
+        run: |
+          pnpm prisma db push
+          pnpm test:obligations-postgres
+
       - name: Build
         env:
           DATABASE_URL: postgresql://x:x@localhost/x
