@@ -320,7 +320,7 @@ New users: sign-up → Clerk redirects to `/dashboard` → `/dashboard` redirect
 ### Bank import worker
 - Before continuing bank-import work, consult local-only `docs/bank-import/SESSION_HANDOFF.md` and `docs/bank-import/SDD-dynamic-bank-connections.md` when available. These private documents are intentionally untracked; ask for sanitized context if missing. The dynamic design is not implemented yet.
 - `src/worker/**` and `src/lib/bank-import/**` execute in plain Node via `tsx`; never import Next.js, Clerk, React or client components there.
-- Human sign-in/2FA is required every session. A user/bank semantic export playbook is persisted only after a successful agent-led CSV capture; it contains no credentials or page text.
+- Human sign-in/2FA is required every session. A user/bank semantic export playbook is persisted only after a verified CSV capture and a complete agent-led or safely observed takeover route; it contains only fixed intents/postconditions/navigation cues, never credentials or page text. Unsupported manual actions still permit capture/review but must not train a partial flow.
 - Closing the Browser Use CDP connection does not stop the cloud browser. Always call `stopBrowser`; never log or return live-view/download URLs except the owner-scoped live-view API.
 - Bank-import traces use `BankImportEvent.type = 'trace'`, are sanitized, owner-downloadable as JSON and retained for 30 days. Never log bank-page text/labels, credentials, OTPs, transaction data, filenames or full URLs.
 - Bank-import dates are calendar strings (`YYYY-MM-DD`). `Transaction.date` is `timestamp without time zone` at midnight UTC; do not use `AT TIME ZONE` in bank-import date queries.
