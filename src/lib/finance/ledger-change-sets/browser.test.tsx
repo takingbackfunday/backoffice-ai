@@ -182,7 +182,7 @@ describe('review page', () => {
   })
 })
 
-it('keeps middleware protection/no-store for the review and delegates auth only for exact POST action paths', async () => {
+it('keeps middleware protection/no-store for the review and delegates all API paths to route auth', async () => {
   const event = {} as NextFetchEvent
   const browser = (path: string, method: string) => middleware(new NextRequest(`${origin}${path}`, { method }), event)
   await browser(`/api/finance/change-sets/${id}/apply`, 'POST')
@@ -190,7 +190,9 @@ it('keeps middleware protection/no-store for the review and delegates auth only 
   expect(mocks.protect).not.toHaveBeenCalled()
   const review = await browser(summary.reviewPath, 'GET')
   expect(review?.headers.get('cache-control')).toBe('private, no-store')
+  expect(mocks.protect).toHaveBeenCalledTimes(1)
   await browser(`/api/finance/change-sets/${id}/apply`, 'GET')
   await browser(`/api/finance/change-sets/${id}/apply/extra`, 'POST')
-  expect(mocks.protect).toHaveBeenCalledTimes(3)
+  await browser(`/api/transactions`, 'GET')
+  expect(mocks.protect).toHaveBeenCalledTimes(1)
 })

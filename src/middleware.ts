@@ -14,16 +14,21 @@ const isPublicRoute = createRouteMatcher([
 
 export default clerkMiddleware(async (auth, req) => {
   const path = req.nextUrl.pathname
-  // These handlers perform their own session-only auth and return JSON 401s.
-  const isChangeSetAction = req.method === 'POST' && /^\/api\/finance\/change-sets\/[^/]+\/(apply|discard)$/.test(path)
-  if (isChangeSetAction) return NextResponse.next()
+  // API routes perform their own auth and return JSON 401s: authedRoute /
+  // taxCloseRoute session checks, change-set actions, cron secrets
+  // (/api/internal/*, /api/rent/generate), webhooks, public tokens, and
+  // uploadthing. Let them through untouched so Clerk's page redirect/404
+  // never replaces the JSON contract.
+  if (path === '/api' || path.startsWith('/api/')) return NextResponse.next()
   if (/^\/transactions\/change-sets\/[^/]+$/.test(path)) {
     await auth.protect()
     const response = NextResponse.next()
     response.headers.set('Cache-Control', 'private, no-store')
     return response
   }
-  if (!isPublicRoute(req)) auth.protect()
+  // Pages: enforce at the edge so unauthenticated requests get Clerk's 307
+  // to /sign-in instead of a 200 skeleton plus meta-refresh redirect.
+  if (!isPublicRoute(req)) await auth.protect()
 
   const { userId, sessionClaims } = await auth()
   const url = req.nextUrl
