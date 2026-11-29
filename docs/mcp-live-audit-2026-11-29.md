@@ -137,4 +137,13 @@ Branch: `fix/mcp-audit-followups`. Property parity (units/leases/tenants/mainten
 | Terse descriptions | Fixed | `list_category_groups`, `list_categories` and `list_payees` now document ordering and follow-up lookups. |
 | Obligations/Studio positive paths unverified live | Addressed | The two-tenant mocked suite now validates the new output schemas and covers owned/foreign rows, redaction, totals, void/overdue, quote costing and time-job redaction. `pnpm seed:mcp-test` + [`docs/mcp-test-account.md`](mcp-test-account.md) seed a disposable loopback `_test` database for a live run, with explicit guardrails; no production rows were created. |
 
-Verification: `pnpm test` 75 files / 1002 tests passed. `pnpm exec tsc --noEmit`, `pnpm lint`, `pnpm build`, `pnpm test:tz`, `pnpm run build:capabilities --check` and `git diff --check` are run before handoff. No production deploy, DDL, or Clerk change was made.
+Verification: `pnpm test` 75 files / 1002 tests passed. `pnpm exec tsc --noEmit`, `pnpm lint` (0 errors), `pnpm build`, `pnpm test:tz`, `pnpm run build:capabilities --check` and `git diff --check` passed. No DDL or Clerk change was made.
+
+### Deployment
+
+- PR [#5](https://github.com/takingbackfunday/backoffice-ai/pull/5), merge `c18b43f`.
+- CI and Fly deploy on `main` both succeeded; image `deployment-01M8JQW09QYFB9V6R66FPK035V`, machine version 278.
+- `/api/health` = 200. Both `MCP_OBLIGATIONS_READS_ENABLED` and `MCP_STUDIO_READS_ENABLED` remain deployed.
+- Live read-only catalog: **21 tools**; no `create_*`/`update_*` tools.
+- Live `search`: `"%"` → 0 rows (was 1,101), `"Z%le"` → 0 rows, `"Zelle"` → matches; `title`, `outputSchema` and `structuredContent` are present.
+- A read-only OpenCode session must reconnect or `/reload` to drop the previously cached write tools.
