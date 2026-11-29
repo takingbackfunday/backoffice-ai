@@ -1406,3 +1406,203 @@ model BankImportPlaybook {
 
   @@unique([userId, bankKey])
 }
+
+// ── Rental tax-year close ───────────────────────────────────────────────────
+// Proposed additions per docs/sdd-rental-tax-close.md. A close is scoped to a
+// workspace, tax year, explicit accounts, and filing owner(s). Amounts are
+// Decimal(14,2); the pure core in src/lib/tax-close works in integer cents and
+// is the single source of the reconciliation/allocation/bridge rules.
+
+enum TaxCloseStatus {
+  DRAFT
+  RECONCILED
+  NEEDS_REVIEW
+}
+
+model TaxClose {
+  id              String              @id @default(cuid())
+  userId          String
+  workspaceId     String?             @map("projectId")
+  taxYear         Int
+  filingOwner     String?
+  accountIds      String[]
+  status          TaxCloseStatus      @default(DRAFT)
+  statements      StatementPeriod[]
+  allocationSets  AllocationSet[]
+  movementMatches MovementMatch[]
+  snapshots       CloseSnapshot[]
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@index([userId, taxYear])
+  @@index([workspaceId])
+}
+
+enum StatementPeriodStatus {
+  UNVERIFIED
+  RECONCILED
+  NEEDS_REVIEW
+  MISMATCHED
+}
+
+model StatementPeriod {
+  id                String                @id @default(cuid())
+  userId            String
+  closeId           String
+  close             TaxClose              @relation(fields: [closeId], references: [id], onDelete: Cascade)
+  accountId         String
+  period            String
+  currency          String
+  openingBalance    Decimal               @db.Decimal(14, 2)
+  closingBalance    Decimal               @db.Decimal(14, 2)
+  statementActivity Decimal               @db.Decimal(14, 2) @default(0)
+  status            StatementPeriodStatus @default(UNVERIFIED)
+  sourceEvidence    String?
+  reviewedByUserId  String?
+  lines             StatementLine[]
+  timingItems       TimingItem[]
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  @@unique([closeId, accountId, period])
+  @@index([userId])
+}
+
+model StatementLine {
+  id            String          @id @default(cuid())
+  userId        String
+  periodId      String
+  period        StatementPeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  date          DateTime        @db.Date
+  amount        Decimal         @db.Decimal(14, 2)
+  reference     String?
+  transactionId String?
+  evidenceRef   String?
+  createdAt     DateTime        @default(now())
+
+  @@index([periodId])
+  @@index([userId])
+  @@index([transactionId])
+}
+
+enum TimingItemState {
+  OUTSTANDING
+  CLEARED
+}
+
+model TimingItem {
+  id                   String          @id @default(cuid())
+  userId               String
+  periodId             String
+  period               StatementPeriod @relation(fields: [periodId], references: [id], onDelete: Cascade)
+  amount               Decimal         @db.Decimal(14, 2)
+  reason               String
+  state                TimingItemState @default(OUTSTANDING)
+  clearedTransactionId String?
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+
+  @@index([periodId])
+  @@index([userId])
+}
+
+enum AllocationTreatment {
+  RENT_INCOME
+  REFUNDABLE_DEPOSIT
+  EXPENSE
+  EXCLUDED
+  UNRESOLVED
+}
+
+model AllocationSet {
+  id             String           @id @default(cuid())
+  userId         String
+  closeId        String
+  close          TaxClose         @relation(fields: [closeId], references: [id], onDelete: Cascade)
+  transactionId  String
+  version        Int              @default(1)
+  isActive       Boolean          @default(true)
+  currency       String
+  sourceAmount   Decimal          @db.Decimal(14, 2)
+  idempotencyKey String?
+  reviewerUserId String?
+  supersededById String?
+  supersededBy   AllocationSet?   @relation("AllocationSupersede", fields: [supersededById], references: [id])
+  supersedes     AllocationSet[]  @relation("AllocationSupersede")
+  lines          AllocationLine[]
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@unique([closeId, transactionId, version])
+  @@unique([userId, idempotencyKey])
+  @@index([userId])
+  @@index([closeId])
+  @@index([transactionId, isActive])
+}
+
+model AllocationLine {
+  id          String              @id @default(cuid())
+  userId      String
+  setId       String
+  set         AllocationSet       @relation(fields: [setId], references: [id], onDelete: Cascade)
+  amount      Decimal             @db.Decimal(14, 2)
+  treatment   AllocationTreatment
+  workspaceId String?             @map("projectId")
+  filingOwner String?
+  tenantRef   String?
+  depositRef  String?
+  evidenceRef String?
+  sortOrder   Int                 @default(0)
+  createdAt   DateTime            @default(now())
+
+  @@index([setId])
+  @@index([userId])
+}
+
+enum MovementMatchKind {
+  TRANSFER
+  CARD_SETTLEMENT
+}
+
+model MovementMatch {
+  id                String            @id @default(cuid())
+  userId            String
+  closeId           String
+  close             TaxClose          @relation(fields: [closeId], references: [id], onDelete: Cascade)
+  kind              MovementMatchKind
+  fromTransactionId String
+  toTransactionId   String
+  matchedAmount     Decimal           @db.Decimal(14, 2)
+  remainderAmount   Decimal           @db.Decimal(14, 2) @default(0)
+  reviewerUserId    String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@index([closeId])
+  @@index([userId])
+  @@index([fromTransactionId])
+  @@index([toTransactionId])
+}
+
+model CloseSnapshot {
+  id                 String   @id @default(cuid())
+  userId             String
+  closeId            String
+  close              TaxClose @relation(fields: [closeId], references: [id], onDelete: Cascade)
+  revision           Int
+  contentHash        String
+  scope              Json
+  sourceVersions     Json
+  allocationVersions Json
+  taxMapVersion      String
+  totals             Json
+  unresolvedItems    Json
+  evidenceRefs       Json
+  isDraft            Boolean  @default(true)
+  createdByUserId    String?
+  createdAt          DateTime @default(now())
+
+  @@unique([closeId, revision])
+  @@index([userId])
+  @@index([contentHash])
+}
