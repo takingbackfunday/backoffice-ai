@@ -16,8 +16,11 @@ import {
   applyAllocationSchema, applyAllocationTool, createTaxCloseSchema, createTaxCloseTool,
   exportTaxCloseSchema, exportTaxCloseTool,
   freezeTaxCloseSchema, freezeTaxCloseTool, getCloseStatusSchema, getCloseStatusTool,
+  getStatementPeriodDetailSchema, getStatementPeriodDetailTool,
+  listCloseSnapshotsSchema, listCloseSnapshotsTool, listCloseTransactionsSchema, listCloseTransactionsTool,
   listTaxClosesSchema, listTaxClosesTool,
   previewAllocationSchema, previewAllocationTool, previewTaxCloseSchema, previewTaxCloseTool,
+  proposeCloseMovementsSchema, proposeCloseMovementsTool,
   taxCloseEnabled,
 } from './tax-close-data'
 import {
@@ -300,6 +303,14 @@ export function registerFinanceTools(server: McpServer) {
       previewAllocationSchema, false, previewAllocationTool)
     tool('preview_tax_close', 'Summarize one owned rental tax close: reconciliation statuses, the disjoint bridge, property totals, deposit balances, candidate tax lines and unresolved items. Unresolved items stay visible and are excluded from candidate tax lines.',
       previewTaxCloseSchema, false, previewTaxCloseTool)
+    tool('list_close_transactions', 'List in-scope transactions for one owned close with their active allocation split (if any), newest first. Returns at most limit rows (max 500); truncated is true when the result hits the limit.',
+      listCloseTransactionsSchema, false, listCloseTransactionsTool)
+    tool('propose_close_movements', 'Propose movement matches for in-scope transactions — opposite-leg transfers and card settlements within the date window. Persists nothing; writing a match uses apply_movement_match.',
+      proposeCloseMovementsSchema, false, proposeCloseMovementsTool)
+    tool('list_close_snapshots', 'List frozen snapshots for one owned close, most recent revision first. Use IDs with export_tax_close.',
+      listCloseSnapshotsSchema, false, listCloseSnapshotsTool)
+    tool('get_statement_period_detail', 'Get one owned statement period with its lines, timing items, statuses, balances, and in-scope ledger entries for reconciliation.',
+      getStatementPeriodDetailSchema, false, getStatementPeriodDetailTool)
     tool('export_tax_close', 'Return a stored, reproducible tax-close snapshot by ID: revision, content hash, totals and a relative authenticated download path. Preview and download agree to the cent even after later edits. Use the configured Backoffice origin for the path and do not fetch or forward the file yourself.',
       exportTaxCloseSchema, false, exportTaxCloseTool)
     tool('apply_allocation', 'Replace the active split of one owned transaction, assigning each portion a treatment, property and filing owner. Requires finance:write, the expected revision from preview_allocation, and an idempotency key; a stale revision is rejected without changing the books.',

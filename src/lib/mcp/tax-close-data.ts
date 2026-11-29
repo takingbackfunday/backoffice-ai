@@ -1,6 +1,7 @@
 import { z } from 'zod/v4'
 import {
-  applyAllocation, createTaxClose, getCloseStatus, listTaxCloses, previewAllocation, TaxCloseServiceError,
+  applyAllocation, createTaxClose, getCloseStatus, getStatementPeriodDetail, listCloseSnapshots,
+  listCloseTransactions, listTaxCloses, previewAllocation, proposeCloseMovements, TaxCloseServiceError,
 } from '@/lib/tax-close/service'
 import {
   buildTaxCloseReport, freezeTaxClose, getTaxCloseSnapshot, TaxCloseReport, taxCloseExportPath,
@@ -44,6 +45,14 @@ export const applyAllocationSchema = z.strictObject({
   idempotencyKey: z.string().trim().min(1).max(200).describe('Unique per intended change; a repeat returns the applied set.'),
 })
 export const previewTaxCloseSchema = z.strictObject({ closeId: id })
+export const listCloseTransactionsSchema = z.strictObject({
+  closeId: id, limit: z.number().int().min(1).max(500).optional(),
+})
+export const proposeCloseMovementsSchema = z.strictObject({
+  closeId: id, windowDays: z.number().int().min(1).max(60).optional(),
+})
+export const listCloseSnapshotsSchema = z.strictObject({ closeId: id })
+export const getStatementPeriodDetailSchema = z.strictObject({ periodId: id })
 export const freezeTaxCloseSchema = z.strictObject({
   closeId: id, isDraft: z.boolean().optional().describe('Defaults to draft when unresolved items remain.'),
 })
@@ -59,6 +68,23 @@ export const createTaxCloseTool = (userId: string, input: z.infer<typeof createT
 
 export const getCloseStatusTool = (userId: string, input: z.infer<typeof getCloseStatusSchema>) =>
   getCloseStatus(userId, input.closeId)
+
+export const listCloseTransactionsTool = async (userId: string, input: z.infer<typeof listCloseTransactionsSchema>) => {
+  const limit = input.limit ?? 500
+  const items = await listCloseTransactions(userId, input.closeId, limit)
+  return { items, count: items.length, limit, truncated: items.length === limit }
+}
+
+export const proposeCloseMovementsTool = (userId: string, input: z.infer<typeof proposeCloseMovementsSchema>) =>
+  proposeCloseMovements(userId, input.closeId, input.windowDays ?? 5)
+
+export const listCloseSnapshotsTool = async (userId: string, input: z.infer<typeof listCloseSnapshotsSchema>) => {
+  const items = await listCloseSnapshots(userId, input.closeId)
+  return { items, nextPage: null }
+}
+
+export const getStatementPeriodDetailTool = (userId: string, input: z.infer<typeof getStatementPeriodDetailSchema>) =>
+  getStatementPeriodDetail(userId, input.periodId)
 
 export const previewAllocationTool = (userId: string, input: z.infer<typeof previewAllocationSchema>) =>
   previewAllocation(userId, input)

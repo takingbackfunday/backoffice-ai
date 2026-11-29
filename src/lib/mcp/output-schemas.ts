@@ -157,6 +157,39 @@ const closeSummary = z.object({
   accountIds: z.array(text), status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
   createdAt: timestamp, updatedAt: timestamp,
 })
+const allocationInputLine = z.object({
+  amountCents: z.number().int(),
+  treatment: z.enum(['rent_income', 'refundable_deposit', 'expense', 'excluded', 'unresolved']),
+  workspaceId: text.nullable().optional(), filingOwner: text.nullable().optional(),
+  tenantRef: text.nullable().optional(), depositRef: text.nullable().optional(), evidenceRef: text.nullable().optional(),
+})
+const closeTransactionRow = z.object({
+  id: text, accountId: text, accountName: text, date: day, amountCents: z.number().int(),
+  description: text, currency: text,
+  allocation: z.object({
+    version: z.number().int(), revision: z.number().int(), lines: z.array(allocationInputLine),
+  }).nullable(),
+})
+const proposedMatch = z.object({
+  kind: z.enum(['TRANSFER', 'CARD_SETTLEMENT']),
+  fromTransactionId: text, toTransactionId: text,
+  matchedCents: z.number().int(), remainderCents: z.number().int(),
+})
+const snapshotSummary = z.object({
+  id: text, revision: z.number().int(), contentHash: text, isDraft: z.boolean(),
+  taxMapVersion: text, createdAt: timestamp,
+})
+const periodDetail = z.object({
+  periodId: text, closeId: text, accountId: text, period: text, currency: text, status: periodStatus,
+  openingBalanceCents: z.number().int(), closingBalanceCents: z.number().int(), statementActivityCents: z.number().int(),
+  sourceEvidence: text.nullable(),
+  lines: z.array(z.object({ id: text, date: day, amountCents: z.number().int(), reference: text.nullable(), transactionId: text.nullable() })),
+  timingItems: z.array(z.object({
+    id: text, amountCents: z.number().int(), reason: text,
+    state: z.enum(['OUTSTANDING', 'CLEARED']), clearedTransactionId: text.nullable(),
+  })),
+  ledgerEntries: z.array(z.object({ id: text, date: day, amountCents: z.number().int(), description: text })),
+})
 
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
@@ -200,6 +233,10 @@ export const toolTitles: Record<string, string> = {
   freeze_tax_close: 'Freeze tax close',
   list_tax_closes: 'List tax closes',
   create_tax_close: 'Create tax close',
+  list_close_transactions: 'List close transactions',
+  propose_close_movements: 'Propose close movements',
+  list_close_snapshots: 'List close snapshots',
+  get_statement_period_detail: 'Get statement period detail',
 }
 
 /** Read-only tools with a declared output shape. */
@@ -233,6 +270,14 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_quotes: page(quote),
   get_quote: quoteDetail,
   list_tax_closes: page(closeSummary),
+  list_close_transactions: z.object({
+    items: z.array(closeTransactionRow), count: z.number().int(), limit: z.number().int(), truncated: z.boolean(),
+  }),
+  propose_close_movements: z.object({
+    matches: z.array(proposedMatch), unmatchedTransactionIds: z.array(text),
+  }),
+  list_close_snapshots: page(snapshotSummary),
+  get_statement_period_detail: periodDetail,
   get_close_status: closeStatus,
   preview_allocation: z.object({
     transactionId: text, currency: text, sourceAmountCents: z.number().int(), revision: z.number().int(),

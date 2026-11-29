@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
 
-import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema } from './tax-close-data'
+import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, getStatementPeriodDetailSchema } from './tax-close-data'
 import { TaxCloseReport } from '@/lib/tax-close/report'
 
 const report: TaxCloseReport = {
@@ -76,5 +76,29 @@ describe('listTaxClosesSchema', () => {
   it('accepts only an empty object', () => {
     expect(listTaxClosesSchema.safeParse({}).success).toBe(true)
     expect(listTaxClosesSchema.safeParse({ userId: 'another-user' }).success).toBe(false)
+  })
+})
+
+describe('close read schemas', () => {
+  it('bounds listCloseTransactions limit and rejects unknown keys', () => {
+    expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1' }).success).toBe(true)
+    expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', limit: 500 }).success).toBe(true)
+    expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', limit: 501 }).success).toBe(false)
+    expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', limit: 0 }).success).toBe(false)
+    expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', userId: 'another-user' }).success).toBe(false)
+  })
+
+  it('bounds proposeCloseMovements windowDays to 1-60', () => {
+    expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1' }).success).toBe(true)
+    expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1', windowDays: 60 }).success).toBe(true)
+    expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1', windowDays: 61 }).success).toBe(false)
+    expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1', windowDays: 0 }).success).toBe(false)
+  })
+
+  it('accepts only closeId/periodId for snapshot and period reads', () => {
+    expect(listCloseSnapshotsSchema.safeParse({ closeId: 'close-1' }).success).toBe(true)
+    expect(listCloseSnapshotsSchema.safeParse({ closeId: 'close-1', userId: 'another-user' }).success).toBe(false)
+    expect(getStatementPeriodDetailSchema.safeParse({ periodId: 'period-1' }).success).toBe(true)
+    expect(getStatementPeriodDetailSchema.safeParse({ periodId: 'period-1', closeId: 'close-1' }).success).toBe(false)
   })
 })

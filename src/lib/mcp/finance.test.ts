@@ -21,7 +21,9 @@ const mocks = vi.hoisted(() => ({
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
   listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
   listJobs: vi.fn(), findJob: vi.fn(), listTimeEntries: vi.fn(), listQuotes: vi.fn(), findQuote: vi.fn(),
-  taxCloseFindMany: vi.fn(),
+  taxCloseFindMany: vi.fn(), taxCloseFindFirst: vi.fn(),
+  statementPeriodFindFirst: vi.fn(), statementPeriodFindMany: vi.fn(),
+  allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
 }))
 vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, status: mocks.getChangeSet } }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
@@ -47,7 +49,10 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   job: { findMany: mocks.listJobs, findFirst: mocks.findJob },
   timeEntry: { findMany: mocks.listTimeEntries },
   quote: { findMany: mocks.listQuotes, findFirst: mocks.findQuote },
-  taxClose: { findMany: mocks.taxCloseFindMany },
+  taxClose: { findMany: mocks.taxCloseFindMany, findFirst: mocks.taxCloseFindFirst },
+  statementPeriod: { findFirst: mocks.statementPeriodFindFirst, findMany: mocks.statementPeriodFindMany },
+  allocationSet: { findMany: mocks.allocationSetFindMany },
+  closeSnapshot: { findMany: mocks.closeSnapshotFindMany },
 } }))
 
 const endpoint = 'https://backoffice.cv/mcp'
@@ -376,7 +381,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ)
     const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; annotations: object; outputSchema?: unknown; title?: string }[]
-    for (const name of ['list_tax_closes', 'create_tax_close', 'get_close_status', 'preview_allocation', 'preview_tax_close', 'export_tax_close', 'apply_allocation', 'freeze_tax_close']) {
+    for (const name of ['list_tax_closes', 'create_tax_close', 'get_close_status', 'preview_allocation', 'preview_tax_close', 'export_tax_close', 'apply_allocation', 'freeze_tax_close', 'list_close_transactions', 'propose_close_movements', 'list_close_snapshots', 'get_statement_period_detail']) {
       expect(tools.map(tool => tool.name)).toContain(name)
     }
     expect(tools.find(tool => tool.name === 'list_tax_closes')).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false }, title: 'List tax closes' })
@@ -396,6 +401,44 @@ describe('finance MCP', () => {
     const listed = await rpcBodyForTool('list_tax_closes', {})
     expect(mocks.taxCloseFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId } }))
     expect(JSON.parse(listed.result.content[0].text)).toMatchObject({ items: [{ id: 'close-1', taxYear: 2025 }], nextPage: null })
+  })
+
+  it('returns owner-scoped close transactions, movements, snapshots, and period detail', async () => {
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    grant(FINANCE_READ)
+    const close = { id: 'close-1', userId, taxYear: 2025, workspaceId: null, status: 'DRAFT' as const, accountIds: ['acct-1'], filingOwner: null, createdAt: new Date(), updatedAt: new Date() }
+    mocks.taxCloseFindFirst.mockResolvedValue(close)
+
+    mocks.listTransactions.mockResolvedValue([{
+      id: 'tx-1', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 15)), amount: money('100.00'),
+      description: 'Rent', account: { name: 'Checking', currency: 'USD', type: 'CHECKING' },
+    }])
+    mocks.allocationSetFindMany.mockResolvedValue([])
+    const txs = await rpcBodyForTool('list_close_transactions', { closeId: 'close-1', limit: 10 })
+    expect(JSON.parse(txs.result.content[0].text)).toMatchObject({ items: [{ id: 'tx-1' }], count: 1, limit: 10, truncated: false })
+
+    mocks.listTransactions.mockResolvedValue([
+      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING' } },
+      { id: 'tx-in', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'CHECKING' } },
+    ])
+    const moves = await rpcBodyForTool('propose_close_movements', { closeId: 'close-1', windowDays: 5 })
+    expect(JSON.parse(moves.result.content[0].text)).toMatchObject({ matches: [{ kind: 'TRANSFER', matchedCents: 50000 }] })
+
+    mocks.closeSnapshotFindMany.mockResolvedValue([{
+      id: 'snap-1', revision: 1, contentHash: 'hash-1', isDraft: true, taxMapVersion: 'v1',
+      createdAt: new Date('2026-11-29T00:00:00.000Z'),
+    }])
+    const snaps = await rpcBodyForTool('list_close_snapshots', { closeId: 'close-1' })
+    expect(JSON.parse(snaps.result.content[0].text)).toMatchObject({ items: [{ id: 'snap-1', revision: 1 }], nextPage: null })
+
+    mocks.statementPeriodFindFirst.mockResolvedValue({
+      id: 'period-1', userId, closeId: 'close-1', accountId: 'acct-1', period: '2025-01', currency: 'USD',
+      status: 'UNVERIFIED', openingBalance: money('0.00'), closingBalance: money('0.00'), statementActivity: money('0.00'),
+      sourceEvidence: null, lines: [], timingItems: [],
+    })
+    mocks.listTransactions.mockResolvedValue([])
+    const detail = await rpcBodyForTool('get_statement_period_detail', { periodId: 'period-1' })
+    expect(JSON.parse(detail.result.content[0].text)).toMatchObject({ periodId: 'period-1', status: 'unverified' })
   })
 
   it('does not create a transaction with a category outside the owner scope', async () => {
