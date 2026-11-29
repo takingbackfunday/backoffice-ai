@@ -15,6 +15,7 @@
 
 import { prisma } from '@/lib/prisma'
 import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSourceInput, AllocationTreatment, validateAllocationSet } from './allocate'
+import { proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { centsFromDecimal, Cents } from './types'
 
@@ -347,4 +348,367 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
     sourceAmountCents: source.amountCents,
     lines: input.lines,
   }
+}
+
+// ── Close lifecycle, periods, and in-scope reads (app UI + future tools) ──
+
+export type TaxCloseSummary = {
+  id: string
+  taxYear: number
+  workspaceId: string | null
+  filingOwner: string | null
+  accountIds: string[]
+  status: 'DRAFT' | 'RECONCILED' | 'NEEDS_REVIEW'
+  createdAt: string
+  updatedAt: string
+}
+
+export async function listTaxCloses(userId: string): Promise<TaxCloseSummary[]> {
+  const closes = await prisma.taxClose.findMany({
+    where: { userId },
+    orderBy: [{ taxYear: 'desc' }, { createdAt: 'desc' }],
+  })
+  return closes.map(close => ({
+    id: close.id,
+    taxYear: close.taxYear,
+    workspaceId: close.workspaceId,
+    filingOwner: close.filingOwner,
+    accountIds: close.accountIds,
+    status: close.status,
+    createdAt: close.createdAt.toISOString(),
+    updatedAt: close.updatedAt.toISOString(),
+  }))
+}
+
+export type CreateTaxCloseInput = {
+  taxYear: number
+  workspaceId?: string | null
+  filingOwner?: string | null
+  accountIds: string[]
+}
+
+/**
+ * Create a close and seed one `unverified` statement period per account per
+ * month, so the status view always shows explicit period coverage (a missing
+ * statement stays unverified, even in a zero-activity month — PRD P0).
+ */
+export async function createTaxClose(userId: string, input: CreateTaxCloseInput): Promise<TaxCloseSummary> {
+  if (!Number.isInteger(input.taxYear) || input.taxYear < 2000 || input.taxYear > 2100) {
+    throw new TaxCloseServiceError('taxYear must be a four-digit year.', 400)
+  }
+  const accountIds = [...new Set(input.accountIds)]
+  if (accountIds.length === 0) throw new TaxCloseServiceError('At least one account is required.', 400)
+
+  const accounts = await prisma.account.findMany({
+    where: { userId, id: { in: accountIds } },
+    select: { id: true, currency: true },
+  })
+  if (accounts.length !== accountIds.length) throw new TaxCloseServiceError('Record not found.', 404)
+
+  if (input.workspaceId) {
+    const workspace = await prisma.workspace.findFirst({ where: { id: input.workspaceId, userId } })
+    if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
+  }
+
+  const created = await prisma.$transaction(async txn => {
+    const close = await txn.taxClose.create({
+      data: {
+        userId,
+        taxYear: input.taxYear,
+        workspaceId: input.workspaceId ?? null,
+        filingOwner: input.filingOwner?.trim() ? input.filingOwner.trim() : null,
+        accountIds,
+      },
+    })
+    const periods: { userId: string; closeId: string; accountId: string; period: string; currency: string; openingBalance: string; closingBalance: string }[] = []
+    for (const account of accounts) {
+      for (let month = 1; month <= 12; month += 1) {
+        periods.push({
+          userId, closeId: close.id, accountId: account.id,
+          period: `${input.taxYear}-${String(month).padStart(2, '0')}`,
+          currency: account.currency,
+          openingBalance: '0.00', closingBalance: '0.00',
+        })
+      }
+    }
+    await txn.statementPeriod.createMany({ data: periods })
+    return close
+  })
+
+  return {
+    id: created.id,
+    taxYear: created.taxYear,
+    workspaceId: created.workspaceId,
+    filingOwner: created.filingOwner,
+    accountIds: created.accountIds,
+    status: created.status,
+    createdAt: created.createdAt.toISOString(),
+    updatedAt: created.updatedAt.toISOString(),
+  }
+}
+
+export type StatementLineInputDto = {
+  date: string
+  amountCents: Cents
+  reference?: string | null
+  transactionId?: string | null
+}
+
+export type UpsertStatementPeriodInput = {
+  closeId: string
+  accountId: string
+  period: string
+  openingBalanceCents: Cents
+  closingBalanceCents: Cents
+  sourceEvidence?: string | null
+  lines: StatementLineInputDto[]
+  timingItems: TimingItemInput[]
+}
+
+const DECIMAL_2 = (cents: Cents) => (cents / 100).toFixed(2)
+
+/**
+ * Create or replace a statement period (balances, lines, timing items)
+ * atomically. Saving new statement data resets the period to `unverified`
+ * so the next `reconcileStatementPeriod` re-derives its status — a stale
+ * `reconciled` badge must never survive new evidence.
+ */
+export async function upsertStatementPeriod(
+  userId: string,
+  input: UpsertStatementPeriodInput,
+): Promise<{ periodId: string; status: StatementPeriodStatus }> {
+  const close = await requireClose(userId, input.closeId)
+  if (!close.accountIds.includes(input.accountId)) {
+    throw new TaxCloseServiceError('Account is not in this close.', 400)
+  }
+  periodRange(input.period) // validates `YYYY-MM` shape
+  if (Number(input.period.slice(0, 4)) !== close.taxYear) {
+    throw new TaxCloseServiceError('Period does not belong to this tax year.', 400)
+  }
+
+  const account = await prisma.account.findFirst({
+    where: { id: input.accountId, userId },
+    select: { currency: true },
+  })
+  if (!account) throw new TaxCloseServiceError('Record not found.', 404)
+
+  if (input.lines.length > 500) throw new TaxCloseServiceError('Too many lines.', 400)
+  for (const line of input.lines) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(line.date)) throw new TaxCloseServiceError(`Invalid line date: ${line.date}`, 400)
+  }
+
+  const existing = await prisma.statementPeriod.findFirst({
+    where: { closeId: input.closeId, accountId: input.accountId, period: input.period, userId },
+  })
+
+  const written = await prisma.$transaction(async txn => {
+    const data = {
+      userId,
+      currency: account.currency,
+      openingBalance: DECIMAL_2(input.openingBalanceCents),
+      closingBalance: DECIMAL_2(input.closingBalanceCents),
+      sourceEvidence: input.sourceEvidence?.trim() ? input.sourceEvidence.trim() : null,
+      status: 'UNVERIFIED' as const,
+    }
+    const period = existing
+      ? await txn.statementPeriod.update({ where: { id: existing.id }, data })
+      : await txn.statementPeriod.create({
+          data: {
+            ...data, closeId: input.closeId, accountId: input.accountId, period: input.period,
+            statementActivity: '0.00',
+          },
+        })
+    if (existing) {
+      await txn.statementLine.deleteMany({ where: { periodId: period.id } })
+      await txn.timingItem.deleteMany({ where: { periodId: period.id } })
+    }
+    if (input.lines.length > 0) {
+      await txn.statementLine.createMany({
+        data: input.lines.map(line => ({
+          userId, periodId: period.id,
+          date: new Date(`${line.date}T00:00:00Z`),
+          amount: DECIMAL_2(line.amountCents),
+          reference: line.reference ?? null,
+          transactionId: line.transactionId ?? null,
+        })),
+      })
+    }
+    if (input.timingItems.length > 0) {
+      await txn.timingItem.createMany({
+        data: input.timingItems.map(item => ({
+          userId, periodId: period.id,
+          amount: DECIMAL_2(item.amountCents),
+          reason: item.reason,
+          state: item.clearedByTransactionId ? ('CLEARED' as const) : ('OUTSTANDING' as const),
+          clearedTransactionId: item.clearedByTransactionId ?? null,
+        })),
+      })
+    }
+    return period
+  })
+
+  return { periodId: written.id, status: 'unverified' }
+}
+
+export type StatementPeriodDetail = {
+  periodId: string
+  closeId: string
+  accountId: string
+  period: string
+  currency: string
+  status: StatementPeriodStatus
+  openingBalanceCents: Cents
+  closingBalanceCents: Cents
+  statementActivityCents: Cents
+  sourceEvidence: string | null
+  lines: { id: string; date: string; amountCents: Cents; reference: string | null; transactionId: string | null }[]
+  timingItems: { id: string; amountCents: Cents; reason: string; state: 'OUTSTANDING' | 'CLEARED'; clearedTransactionId: string | null }[]
+  ledgerEntries: { id: string; date: string; amountCents: Cents; description: string }[]
+}
+
+export async function getStatementPeriodDetail(userId: string, periodId: string): Promise<StatementPeriodDetail> {
+  const period = await prisma.statementPeriod.findFirst({
+    where: { id: periodId, userId },
+    include: { lines: true, timingItems: true },
+  })
+  if (!period) throw new TaxCloseServiceError('Record not found.', 404)
+
+  const { from, to } = periodRange(period.period)
+  const ledger = await prisma.transaction.findMany({
+    where: { accountId: period.accountId, account: { userId }, date: { gte: from, lt: to } },
+    select: { id: true, date: true, amount: true, description: true },
+    orderBy: { date: 'asc' },
+  })
+
+  return {
+    periodId: period.id,
+    closeId: period.closeId,
+    accountId: period.accountId,
+    period: period.period,
+    currency: period.currency,
+    status: STATUS_FROM_DB[period.status],
+    openingBalanceCents: centsFromDecimal(period.openingBalance),
+    closingBalanceCents: centsFromDecimal(period.closingBalance),
+    statementActivityCents: centsFromDecimal(period.statementActivity),
+    sourceEvidence: period.sourceEvidence,
+    lines: period.lines.map(line => ({
+      id: line.id,
+      date: toIsoDate(line.date),
+      amountCents: centsFromDecimal(line.amount),
+      reference: line.reference,
+      transactionId: line.transactionId,
+    })),
+    timingItems: period.timingItems.map(item => ({
+      id: item.id,
+      amountCents: centsFromDecimal(item.amount),
+      reason: item.reason,
+      state: item.state,
+      clearedTransactionId: item.clearedTransactionId,
+    })),
+    ledgerEntries: ledger.map(entry => ({
+      id: entry.id,
+      date: toIsoDate(entry.date),
+      amountCents: centsFromDecimal(entry.amount),
+      description: entry.description,
+    })),
+  }
+}
+
+export type CloseTransactionRow = {
+  id: string
+  accountId: string
+  accountName: string
+  date: string
+  amountCents: Cents
+  description: string
+  currency: string
+  allocation: { version: number; revision: number; lines: AllocationLineInput[] } | null
+}
+
+/** In-scope transactions for the splits screen, with their active allocation. */
+export async function listCloseTransactions(userId: string, closeId: string, limit = 500): Promise<CloseTransactionRow[]> {
+  const close = await requireClose(userId, closeId)
+  const from = new Date(Date.UTC(close.taxYear, 0, 1))
+  const to = new Date(Date.UTC(close.taxYear + 1, 0, 1))
+  const [transactions, sets] = await Promise.all([
+    prisma.transaction.findMany({
+      where: { accountId: { in: close.accountIds }, account: { userId }, date: { gte: from, lt: to } },
+      select: { id: true, accountId: true, date: true, amount: true, description: true, account: { select: { name: true, currency: true } } },
+      orderBy: { date: 'desc' },
+      take: limit,
+    }),
+    prisma.allocationSet.findMany({ where: { closeId, userId, isActive: true }, include: { lines: { orderBy: { sortOrder: 'asc' } } } }),
+  ])
+  const setByTx = new Map(sets.map(set => [set.transactionId, set]))
+  return transactions.map(tx => {
+    const set = setByTx.get(tx.id)
+    return {
+      id: tx.id,
+      accountId: tx.accountId,
+      accountName: tx.account.name,
+      date: toIsoDate(tx.date),
+      amountCents: centsFromDecimal(tx.amount),
+      description: tx.description,
+      currency: tx.account.currency,
+      allocation: set
+        ? {
+            version: set.version,
+            revision: set.version,
+            lines: set.lines.map(line => ({
+              amountCents: centsFromDecimal(line.amount),
+              treatment: line.treatment.toLowerCase() as AllocationTreatment,
+              workspaceId: line.workspaceId,
+              filingOwner: line.filingOwner,
+              tenantRef: line.tenantRef,
+              depositRef: line.depositRef,
+              evidenceRef: line.evidenceRef,
+            })),
+          }
+        : null,
+    }
+  })
+}
+
+/**
+ * Proposal-only movement scan over in-scope transactions. Persists nothing —
+ * writing a `MovementMatch` is a separate, deliberately gated step (see
+ * remaining work). Legs on credit-card accounts are treated as card
+ * settlements; all other opposite legs are treated as transfers.
+ */
+export async function proposeCloseMovements(userId: string, closeId: string, windowDays = 5): Promise<MovementMatchResult> {
+  const close = await requireClose(userId, closeId)
+  const from = new Date(Date.UTC(close.taxYear, 0, 1))
+  const to = new Date(Date.UTC(close.taxYear + 1, 0, 1))
+  const transactions = await prisma.transaction.findMany({
+    where: { accountId: { in: close.accountIds }, account: { userId }, date: { gte: from, lt: to } },
+    select: { id: true, accountId: true, date: true, amount: true, account: { select: { type: true } } },
+    orderBy: { date: 'asc' },
+  })
+  const legs: MovementLeg[] = transactions.map(tx => ({
+    transactionId: tx.id,
+    accountId: tx.accountId,
+    date: toIsoDate(tx.date),
+    amountCents: centsFromDecimal(tx.amount),
+    kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
+  }))
+  return proposeMovementMatches(legs, { windowDays })
+}
+
+export type CloseSnapshotSummary = {
+  id: string
+  revision: number
+  contentHash: string
+  isDraft: boolean
+  taxMapVersion: string
+  createdAt: string
+}
+
+export async function listCloseSnapshots(userId: string, closeId: string): Promise<CloseSnapshotSummary[]> {
+  await requireClose(userId, closeId)
+  const snapshots = await prisma.closeSnapshot.findMany({
+    where: { closeId, userId },
+    orderBy: { revision: 'desc' },
+    select: { id: true, revision: true, contentHash: true, isDraft: true, taxMapVersion: true, createdAt: true },
+  })
+  return snapshots.map(snapshot => ({ ...snapshot, createdAt: snapshot.createdAt.toISOString() }))
 }

@@ -1,0 +1,184 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { money } from '@/lib/money'
+import {
+  createTaxClose, listCloseTransactions, listTaxCloses, proposeCloseMovements,
+  upsertStatementPeriod,
+} from './service'
+
+const mocks = vi.hoisted(() => ({
+  taxCloseFindFirst: vi.fn(),
+  taxCloseFindMany: vi.fn(),
+  taxCloseCreate: vi.fn(),
+  accountFindMany: vi.fn(),
+  accountFindFirst: vi.fn(),
+  workspaceFindFirst: vi.fn(),
+  periodFindFirst: vi.fn(),
+  periodUpdate: vi.fn(),
+  periodCreate: vi.fn(),
+  periodCreateMany: vi.fn(),
+  lineDeleteMany: vi.fn(),
+  lineCreateMany: vi.fn(),
+  timingDeleteMany: vi.fn(),
+  timingCreateMany: vi.fn(),
+  txFindMany: vi.fn(),
+  setFindMany: vi.fn(),
+  snapshotFindMany: vi.fn(),
+  runTransaction: vi.fn(),
+  txn: {} as Record<string, unknown>,
+}))
+
+vi.mock('@/lib/prisma', () => ({
+  prisma: {
+    taxClose: { findFirst: mocks.taxCloseFindFirst, findMany: mocks.taxCloseFindMany },
+    account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
+    workspace: { findFirst: mocks.workspaceFindFirst },
+    statementPeriod: { findFirst: mocks.periodFindFirst },
+    transaction: { findMany: mocks.txFindMany },
+    allocationSet: { findMany: mocks.setFindMany },
+    closeSnapshot: { findMany: mocks.snapshotFindMany },
+    $transaction: mocks.runTransaction,
+  },
+}))
+
+const CLOSE = { id: 'close-1', userId: 'user-1', taxYear: 2025, workspaceId: null, status: 'DRAFT' as const, accountIds: ['acct-1'], filingOwner: null, createdAt: new Date(), updatedAt: new Date() }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.taxCloseFindFirst.mockResolvedValue(CLOSE)
+  mocks.accountFindMany.mockResolvedValue([{ id: 'acct-1', currency: 'USD' }])
+  mocks.accountFindFirst.mockResolvedValue({ currency: 'USD' })
+  mocks.periodFindFirst.mockResolvedValue(null)
+  mocks.taxCloseCreate.mockResolvedValue(CLOSE)
+  mocks.periodCreateMany.mockResolvedValue({})
+  mocks.periodCreate.mockResolvedValue({ id: 'period-1' })
+  mocks.periodUpdate.mockResolvedValue({ id: 'period-1' })
+  mocks.lineDeleteMany.mockResolvedValue({})
+  mocks.lineCreateMany.mockResolvedValue({})
+  mocks.timingDeleteMany.mockResolvedValue({})
+  mocks.timingCreateMany.mockResolvedValue({})
+  mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
+    taxClose: { create: mocks.taxCloseCreate },
+    statementPeriod: { create: mocks.periodCreate, update: mocks.periodUpdate, createMany: mocks.periodCreateMany },
+    statementLine: { deleteMany: mocks.lineDeleteMany, createMany: mocks.lineCreateMany },
+    timingItem: { deleteMany: mocks.timingDeleteMany, createMany: mocks.timingCreateMany },
+  }))
+})
+
+describe('createTaxClose', () => {
+  it('rejects a non-four-digit year and empty accounts', async () => {
+    await expect(createTaxClose('user-1', { taxYear: 999, accountIds: ['acct-1'] })).rejects.toMatchObject({ status: 400 })
+    await expect(createTaxClose('user-1', { taxYear: 2025, accountIds: [] })).rejects.toMatchObject({ status: 400 })
+    await expect(createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-1'], workspaceId: 'ws-x' })).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('seeds one unverified period per account per month', async () => {
+    const summary = await createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-1', 'acct-1'] })
+    expect(summary.id).toBe('close-1')
+    expect(summary.accountIds).toEqual(['acct-1'])
+    const periods = mocks.periodCreateMany.mock.calls[0][0].data as { accountId: string; period: string }[]
+    expect(periods).toHaveLength(12)
+    expect(periods[0].period).toBe('2025-01')
+    expect(periods[11].period).toBe('2025-12')
+  })
+
+  it('returns 404 when an account is not owned', async () => {
+    mocks.accountFindMany.mockResolvedValue([])
+    await expect(createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-x'] })).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe('listTaxCloses', () => {
+  it('maps createdAt/updatedAt to ISO strings', async () => {
+    mocks.taxCloseFindMany.mockResolvedValue([CLOSE])
+    const [summary] = await listTaxCloses('user-1')
+    expect(summary.taxYear).toBe(2025)
+    expect(typeof summary.createdAt).toBe('string')
+  })
+})
+
+describe('upsertStatementPeriod', () => {
+  it('rejects periods outside the close scope', async () => {
+    mocks.taxCloseFindFirst.mockResolvedValue({ ...CLOSE, accountIds: ['acct-1'] })
+    await expect(upsertStatementPeriod('user-1', {
+      closeId: 'close-1', accountId: 'acct-2', period: '2025-01',
+      openingBalanceCents: 0, closingBalanceCents: 0, lines: [], timingItems: [],
+    })).rejects.toMatchObject({ status: 400 })
+    await expect(upsertStatementPeriod('user-1', {
+      closeId: 'close-1', accountId: 'acct-1', period: '2024-01',
+      openingBalanceCents: 0, closingBalanceCents: 0, lines: [], timingItems: [],
+    })).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('creates the period with its lines and timing items', async () => {
+    mocks.periodCreate.mockResolvedValue({ id: 'period-9' })
+    const result = await upsertStatementPeriod('user-1', {
+      closeId: 'close-1', accountId: 'acct-1', period: '2025-01',
+      openingBalanceCents: 100_00, closingBalanceCents: 150_00,
+      lines: [{ date: '2025-01-15', amountCents: 50_00, reference: 'check-1', transactionId: 'tx-1' }],
+      timingItems: [{ amountCents: 5_00, reason: 'outstanding check' }],
+    })
+    expect(result).toEqual({ periodId: 'period-9', status: 'unverified' })
+    expect(mocks.periodCreate).toHaveBeenCalledOnce()
+    expect(mocks.lineCreateMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ periodId: 'period-9', amount: '50.00' })],
+    })
+    expect(mocks.timingCreateMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({ periodId: 'period-9', state: 'OUTSTANDING' })],
+    })
+  })
+
+  it('resets the period to unverified and replaces lines on update', async () => {
+    mocks.periodFindFirst.mockResolvedValue({ id: 'period-1', userId: 'user-1' })
+    mocks.periodUpdate.mockResolvedValue({ id: 'period-1' })
+    await upsertStatementPeriod('user-1', {
+      closeId: 'close-1', accountId: 'acct-1', period: '2025-03',
+      openingBalanceCents: 0, closingBalanceCents: 10_00, lines: [], timingItems: [],
+    })
+    expect(mocks.periodUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'period-1' },
+      data: expect.objectContaining({ status: 'UNVERIFIED' }),
+    }))
+    expect(mocks.lineDeleteMany).toHaveBeenCalled()
+    expect(mocks.timingDeleteMany).toHaveBeenCalled()
+  })
+})
+
+describe('listCloseTransactions', () => {
+  it('joins active allocation sets onto in-scope transactions', async () => {
+    mocks.txFindMany.mockResolvedValue([
+      { id: 'tx-1', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 15)), amount: money('2940.00'), description: 'Rent + deposit', account: { name: 'Checking', currency: 'USD' } },
+    ])
+    mocks.setFindMany.mockResolvedValue([
+      {
+        id: 'set-1', transactionId: 'tx-1', version: 2, isActive: true,
+        lines: [{ amount: money('2940.00'), treatment: 'REFUNDABLE_DEPOSIT', workspaceId: null, filingOwner: null, tenantRef: null, depositRef: 'dep-1', evidenceRef: null }],
+      },
+    ])
+    const [row] = await listCloseTransactions('user-1', 'close-1')
+    expect(row.amountCents).toBe(294_000)
+    expect(row.allocation?.revision).toBe(2)
+    expect(row.allocation?.lines[0]).toMatchObject({ treatment: 'refundable_deposit', depositRef: 'dep-1' })
+  })
+})
+
+describe('proposeCloseMovements', () => {
+  it('proposes an exact opposite-leg transfer within the window', async () => {
+    mocks.txFindMany.mockResolvedValue([
+      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING' } },
+      { id: 'tx-in', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'SAVINGS' } },
+    ])
+    const result = await proposeCloseMovements('user-1', 'close-1')
+    expect(result.matches).toHaveLength(1)
+    expect(result.matches[0]).toMatchObject({ kind: 'TRANSFER', matchedCents: 50_000 })
+    expect(result.unmatchedTransactionIds).toEqual([])
+  })
+
+  it('tags credit-card legs as card settlements', async () => {
+    mocks.txFindMany.mockResolvedValue([
+      { id: 'tx-pay', accountId: 'acct-card', date: new Date(Date.UTC(2025, 0, 3)), amount: money('-800.00'), account: { type: 'CREDIT_CARD' } },
+      { id: 'tx-settle', accountId: 'acct-check', date: new Date(Date.UTC(2025, 0, 5)), amount: money('800.00'), account: { type: 'CREDIT_CARD' } },
+    ])
+    const result = await proposeCloseMovements('user-1', 'close-1')
+    expect(result.matches[0]?.kind).toBe('CARD_SETTLEMENT')
+  })
+})

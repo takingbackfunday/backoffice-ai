@@ -135,6 +135,7 @@ export function Sidebar() {
     }
     if (businessType === 'property' || businessType === 'both') {
       items.push({ href: '/portfolio', label: 'Properties', icon: '🏘️' })
+      items.push({ href: '/tax-close', label: 'Tax Close', icon: '🧾' })
     }
     if (businessType === 'personal' || !businessType) {
       items.push({ href: '/projects', label: 'Projects', icon: '📁' })
