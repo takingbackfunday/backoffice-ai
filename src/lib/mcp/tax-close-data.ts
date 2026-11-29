@@ -1,6 +1,6 @@
 import { z } from 'zod/v4'
 import {
-  applyAllocation, createTaxClose, getCloseStatus, getStatementPeriodDetail, listCloseSnapshots,
+  applyAllocation, applyMovementMatch, createTaxClose, getCloseStatus, getStatementPeriodDetail, listCloseSnapshots,
   listCloseTransactions, listTaxCloses, previewAllocation, proposeCloseMovements, TaxCloseServiceError,
 } from '@/lib/tax-close/service'
 import {
@@ -53,6 +53,15 @@ export const proposeCloseMovementsSchema = z.strictObject({
 })
 export const listCloseSnapshotsSchema = z.strictObject({ closeId: id })
 export const getStatementPeriodDetailSchema = z.strictObject({ periodId: id })
+export const applyMovementMatchSchema = z.strictObject({
+  closeId: id,
+  kind: z.enum(['TRANSFER', 'CARD_SETTLEMENT']),
+  fromTransactionId: id,
+  toTransactionId: id,
+  matchedCents: z.number().int().min(1).max(1_000_000_000_000),
+  remainderCents: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000).optional(),
+  idempotencyKey: z.string().trim().min(1).max(200).describe('Unique per intended match; a retry of the same match returns the applied row.'),
+})
 export const freezeTaxCloseSchema = z.strictObject({
   closeId: id, isDraft: z.boolean().optional().describe('Defaults to draft when unresolved items remain.'),
 })
@@ -85,6 +94,9 @@ export const listCloseSnapshotsTool = async (userId: string, input: z.infer<type
 
 export const getStatementPeriodDetailTool = (userId: string, input: z.infer<typeof getStatementPeriodDetailSchema>) =>
   getStatementPeriodDetail(userId, input.periodId)
+
+export const applyMovementMatchTool = (userId: string, input: z.infer<typeof applyMovementMatchSchema>) =>
+  applyMovementMatch(userId, input)
 
 export const previewAllocationTool = (userId: string, input: z.infer<typeof previewAllocationSchema>) =>
   previewAllocation(userId, input)

@@ -237,6 +237,7 @@ export const toolTitles: Record<string, string> = {
   propose_close_movements: 'Propose close movements',
   list_close_snapshots: 'List close snapshots',
   get_statement_period_detail: 'Get statement period detail',
+  apply_movement_match: 'Apply movement match',
 }
 
 /** Read-only tools with a declared output shape. */

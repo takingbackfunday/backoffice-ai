@@ -13,7 +13,8 @@ import { buildFinanceExport, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import {
-  applyAllocationSchema, applyAllocationTool, createTaxCloseSchema, createTaxCloseTool,
+  applyAllocationSchema, applyAllocationTool, applyMovementMatchSchema, applyMovementMatchTool,
+  createTaxCloseSchema, createTaxCloseTool,
   exportTaxCloseSchema, exportTaxCloseTool,
   freezeTaxCloseSchema, freezeTaxCloseTool, getCloseStatusSchema, getCloseStatusTool,
   getStatementPeriodDetailSchema, getStatementPeriodDetailTool,
@@ -317,5 +318,7 @@ export function registerFinanceTools(server: McpServer) {
       applyAllocationSchema, true, applyAllocationTool)
     tool('freeze_tax_close', 'Freeze the current rental tax close into an immutable snapshot for the preparer. Requires finance:write. Returns the snapshot ID, revision, content hash and download path.',
       freezeTaxCloseSchema, true, (userId, input) => freezeTaxCloseTool(userId, input, userId))
+    tool('apply_movement_match', 'Persist one movement match between the two legs of a transfer or card settlement. Requires finance:write. A retry of the same legs and amounts returns the applied match; reusing a leg for a different match conflicts and writes nothing.',
+      applyMovementMatchSchema, true, applyMovementMatchTool)
   }
 }

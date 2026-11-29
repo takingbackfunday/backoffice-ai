@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { money } from '@/lib/money'
 import {
-  createTaxClose, listCloseTransactions, listTaxCloses, proposeCloseMovements,
+  applyMovementMatch, createTaxClose, listCloseTransactions, listTaxCloses, proposeCloseMovements,
   upsertStatementPeriod,
 } from './service'
 
@@ -21,8 +21,11 @@ const mocks = vi.hoisted(() => ({
   timingDeleteMany: vi.fn(),
   timingCreateMany: vi.fn(),
   txFindMany: vi.fn(),
+  txFindFirst: vi.fn(),
   setFindMany: vi.fn(),
   snapshotFindMany: vi.fn(),
+  movementFindMany: vi.fn(),
+  movementCreate: vi.fn(),
   runTransaction: vi.fn(),
   txn: {} as Record<string, unknown>,
 }))
@@ -33,9 +36,10 @@ vi.mock('@/lib/prisma', () => ({
     account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
     workspace: { findFirst: mocks.workspaceFindFirst },
     statementPeriod: { findFirst: mocks.periodFindFirst },
-    transaction: { findMany: mocks.txFindMany },
+    transaction: { findMany: mocks.txFindMany, findFirst: mocks.txFindFirst },
     allocationSet: { findMany: mocks.setFindMany },
     closeSnapshot: { findMany: mocks.snapshotFindMany },
+    movementMatch: { findMany: mocks.movementFindMany, create: mocks.movementCreate },
     $transaction: mocks.runTransaction,
   },
 }))
@@ -56,6 +60,15 @@ beforeEach(() => {
   mocks.lineCreateMany.mockResolvedValue({})
   mocks.timingDeleteMany.mockResolvedValue({})
   mocks.timingCreateMany.mockResolvedValue({})
+  mocks.txFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+    id: where.id, accountId: 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
+    amount: money(where.id === 'tx-in' ? '500.00' : '-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
+  }))
+  mocks.movementFindMany.mockResolvedValue([])
+  mocks.movementCreate.mockResolvedValue({
+    id: 'match-1', closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
+    matchedAmount: money('500.00'), remainderAmount: money('0.00'),
+  })
   mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
     taxClose: { create: mocks.taxCloseCreate },
     statementPeriod: { create: mocks.periodCreate, update: mocks.periodUpdate, createMany: mocks.periodCreateMany },
@@ -180,5 +193,50 @@ describe('proposeCloseMovements', () => {
     ])
     const result = await proposeCloseMovements('user-1', 'close-1')
     expect(result.matches[0]?.kind).toBe('CARD_SETTLEMENT')
+  })
+})
+
+describe('applyMovementMatch', () => {
+  const input = {
+    closeId: 'close-1', kind: 'TRANSFER' as const, fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
+    matchedCents: 50_000, remainderCents: 0, idempotencyKey: 'match-key-1',
+  }
+  it('creates an exact transfer match', async () => {
+    const result = await applyMovementMatch('user-1', input)
+    expect(result).toMatchObject({ matchId: 'match-1', matchedCents: 50_000 })
+    expect(mocks.movementCreate).toHaveBeenCalledOnce()
+  })
+
+  it('returns the applied match on natural-key retry instead of writing again', async () => {
+    mocks.movementFindMany.mockResolvedValue([{
+      id: 'match-1', closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
+      matchedAmount: money('500.00'), remainderAmount: money('0.00'),
+    }])
+    const result = await applyMovementMatch('user-1', input)
+    expect(result.matchId).toBe('match-1')
+    expect(mocks.movementCreate).not.toHaveBeenCalled()
+  })
+
+  it('conflicts when a leg is already matched differently', async () => {
+    mocks.movementFindMany.mockResolvedValue([{
+      id: 'match-9', closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-other',
+      matchedAmount: money('500.00'), remainderAmount: money('0.00'),
+    }])
+    await expect(applyMovementMatch('user-1', input)).rejects.toMatchObject({ status: 409 })
+    expect(mocks.movementCreate).not.toHaveBeenCalled()
+  })
+
+  it('rejects same-direction, overmatched, and kind-mismatched legs', async () => {
+    mocks.txFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+      id: where.id, accountId: 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
+      amount: money('-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
+    }))
+    await expect(applyMovementMatch('user-1', input)).rejects.toMatchObject({ status: 400 })
+    mocks.txFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+      id: where.id, accountId: 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
+      amount: money(where.id === 'tx-in' ? '500.00' : '-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
+    }))
+    await expect(applyMovementMatch('user-1', { ...input, matchedCents: 60_000 })).rejects.toMatchObject({ status: 400 })
+    await expect(applyMovementMatch('user-1', { ...input, kind: 'CARD_SETTLEMENT' })).rejects.toMatchObject({ status: 400 })
   })
 })

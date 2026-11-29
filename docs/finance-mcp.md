@@ -24,7 +24,7 @@ All tools are always published, including writes. A read-only token calling a wr
 | Receipts (opt-in; off by default) | List owned receipt metadata and OCR presence only | None |
 | Jobs, time and quotes (opt-in; off by default) | List owned jobs, time entries and quotes; read one job or quote with its sections and line items | None |
 | Accountant export | Preview an explicit account and date scope with totals, coverage and a download path | None; the workbook is downloaded from the authenticated app route |
-| Rental tax close (opt-in; off by default) | List closes, check period statuses, list in-scope transactions/snapshots, preview allocations/bridge/movements, export frozen snapshot | Create a close; replace allocation splits; freeze handoff |
+| Rental tax close (opt-in; off by default) | List closes, check period statuses, list in-scope transactions/snapshots, preview allocations/bridge/movements, export frozen snapshot | Create a close; replace allocation splits; persist movement matches; freeze handoff |
 
 The transaction report uses inclusive UTC calendar dates, groups by currency without converting currencies, and includes transfers. It is not a profit, balance or net-worth report. Amounts are decimal strings (negative for expenses). Use list tools to resolve record IDs before writing. Omit a field to leave it unchanged; send `null` to clear an optional relationship or note.
 
@@ -120,17 +120,19 @@ Then open the returned relative path on the Backoffice app origin to download th
 
 ## Rental tax close (opt-in)
 
-These twelve tools are **off by default** and require `MCP_TAX_CLOSE_ENABLED=1`. Read tools use `finance:read`; `create_tax_close`, `apply_allocation`, and `freeze_tax_close` additionally require `finance:write`. All tools are owner-scoped; a missing or foreign workspace, account, or close returns `Record not found.` (or `Account is not in this close.`).
+These thirteen tools are **off by default** and require `MCP_TAX_CLOSE_ENABLED=1`. Read tools use `finance:read`; `create_tax_close`, `apply_allocation`, `freeze_tax_close`, and `apply_movement_match` additionally require `finance:write`. All tools are owner-scoped; a missing or foreign workspace, account, or close returns `Record not found.` (or `Account is not in this close.`).
 
 - `list_tax_closes({})` returns `{ items, nextPage: null }` with owned closes newest first.
 - `create_tax_close({ taxYear, workspaceId?, filingOwner?, accountIds })` creates one `DRAFT` close and seeds one `unverified` statement period per month per selected account (12 × accounts). `workspaceId` omitted or `null` means owner-level. It does not mutate the ledger and is not idempotent — repeating it creates a duplicate close.
 - `get_close_status`, `preview_allocation`, `preview_tax_close`, `export_tax_close`, `list_close_transactions`, `propose_close_movements`, `list_close_snapshots`, and `get_statement_period_detail` are read-only. `list_close_transactions` takes `{ closeId, limit? }` (1–500, default 500) and returns `{ items, count, limit, truncated }` where `truncated` is true when the result hits the limit. `propose_close_movements` takes `{ closeId, windowDays? }` (1–60, default 5) and persists nothing. `apply_allocation` requires the `expectedRevision` from `preview_allocation` and an `idempotencyKey`; `freeze_tax_close` returns a snapshot ID and `downloadPath`.
+- `apply_movement_match({ closeId, kind, fromTransactionId, toTransactionId, matchedCents, remainderCents?, idempotencyKey })` persists one transfer or card-settlement match. Legs must be owned, in-scope, opposite directions, in the tax year, with `remainderCents` equal to the larger leg's remainder and `kind` matching both legs' account types. A retry of the same legs and amounts returns the applied match; reusing a leg for a different match returns 409 and writes nothing. Until a stored unique key is added, idempotency is enforced by natural key (no schema change).
 
 ```text
 list_tax_closes({})
 create_tax_close({ taxYear: 2025, workspaceId: null, accountIds: ["account_id_1"] })
 list_close_transactions({ closeId: "close_id", limit: 100 })
 propose_close_movements({ closeId: "close_id", windowDays: 5 })
+apply_movement_match({ closeId: "close_id", kind: "TRANSFER", fromTransactionId: "tx_out", toTransactionId: "tx_in", matchedCents: 50000, remainderCents: 0, idempotencyKey: "move-2025-001" })
 ```
 
 ## Obligations and evidence (opt-in, read-only)

@@ -381,17 +381,22 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ)
     const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; annotations: object; outputSchema?: unknown; title?: string }[]
-    for (const name of ['list_tax_closes', 'create_tax_close', 'get_close_status', 'preview_allocation', 'preview_tax_close', 'export_tax_close', 'apply_allocation', 'freeze_tax_close', 'list_close_transactions', 'propose_close_movements', 'list_close_snapshots', 'get_statement_period_detail']) {
+    for (const name of ['list_tax_closes', 'create_tax_close', 'get_close_status', 'preview_allocation', 'preview_tax_close', 'export_tax_close', 'apply_allocation', 'freeze_tax_close', 'list_close_transactions', 'propose_close_movements', 'list_close_snapshots', 'get_statement_period_detail', 'apply_movement_match']) {
       expect(tools.map(tool => tool.name)).toContain(name)
     }
     expect(tools.find(tool => tool.name === 'list_tax_closes')).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false }, title: 'List tax closes' })
     expect(tools.find(tool => tool.name === 'create_tax_close')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Create tax close' })
+    expect(tools.find(tool => tool.name === 'apply_movement_match')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Apply movement match' })
     expect(tools.find(tool => tool.name === 'list_tax_closes')?.outputSchema).toBeDefined()
     expect(tools.find(tool => tool.name === 'create_tax_close')?.outputSchema).toBeUndefined()
 
     const denied = await rpc('tools/call', { name: 'create_tax_close', arguments: { taxYear: 2025, accountIds: ['acc'] } })
     expect(denied.status).toBe(403)
     expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+
+    const deniedMatch = await rpc('tools/call', { name: 'apply_movement_match', arguments: { closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-a', toTransactionId: 'tx-b', matchedCents: 100, idempotencyKey: 'key-1' } })
+    expect(deniedMatch.status).toBe(403)
+    expect(deniedMatch.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
 
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.taxCloseFindMany.mockResolvedValue([{

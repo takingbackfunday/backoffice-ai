@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
 
-import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, getStatementPeriodDetailSchema } from './tax-close-data'
+import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, getStatementPeriodDetailSchema, applyMovementMatchSchema } from './tax-close-data'
 import { TaxCloseReport } from '@/lib/tax-close/report'
 
 const report: TaxCloseReport = {
@@ -100,5 +100,16 @@ describe('close read schemas', () => {
     expect(listCloseSnapshotsSchema.safeParse({ closeId: 'close-1', userId: 'another-user' }).success).toBe(false)
     expect(getStatementPeriodDetailSchema.safeParse({ periodId: 'period-1' }).success).toBe(true)
     expect(getStatementPeriodDetailSchema.safeParse({ periodId: 'period-1', closeId: 'close-1' }).success).toBe(false)
+  })
+})
+
+describe('applyMovementMatchSchema', () => {
+  it('accepts a transfer match and rejects invalid legs/amounts', () => {
+    const base = { closeId: 'close-1', kind: 'TRANSFER' as const, fromTransactionId: 'tx-a', toTransactionId: 'tx-b', matchedCents: 50000, idempotencyKey: 'key-1' }
+    expect(applyMovementMatchSchema.safeParse(base).success).toBe(true)
+    expect(applyMovementMatchSchema.safeParse({ ...base, matchedCents: 0 }).success).toBe(false)
+    expect(applyMovementMatchSchema.safeParse({ ...base, kind: 'UNKNOWN' }).success).toBe(false)
+    expect(applyMovementMatchSchema.safeParse({ ...base, idempotencyKey: '' }).success).toBe(false)
+    expect(applyMovementMatchSchema.safeParse({ ...base, userId: 'another-user' }).success).toBe(false)
   })
 })

@@ -694,6 +694,153 @@ export async function proposeCloseMovements(userId: string, closeId: string, win
   return proposeMovementMatches(legs, { windowDays })
 }
 
+export type ApplyMovementMatchInput = {
+  closeId: string
+  kind: 'TRANSFER' | 'CARD_SETTLEMENT'
+  fromTransactionId: string
+  toTransactionId: string
+  matchedCents: Cents
+  remainderCents?: Cents
+  idempotencyKey: string
+  reviewerUserId?: string | null
+}
+
+export type AppliedMovementMatch = {
+  matchId: string
+  closeId: string
+  kind: 'TRANSFER' | 'CARD_SETTLEMENT'
+  fromTransactionId: string
+  toTransactionId: string
+  matchedCents: Cents
+  remainderCents: Cents
+}
+
+function toAppliedMatch(row: {
+  id: string; closeId: string; kind: 'TRANSFER' | 'CARD_SETTLEMENT';
+  fromTransactionId: string; toTransactionId: string;
+  matchedAmount: Parameters<typeof centsFromDecimal>[0]; remainderAmount: Parameters<typeof centsFromDecimal>[0];
+}): AppliedMovementMatch {
+  return {
+    matchId: row.id,
+    closeId: row.closeId,
+    kind: row.kind,
+    fromTransactionId: row.fromTransactionId,
+    toTransactionId: row.toTransactionId,
+    matchedCents: centsFromDecimal(row.matchedAmount),
+    remainderCents: centsFromDecimal(row.remainderAmount),
+  }
+}
+
+/**
+ * Persist one movement match. Validates ownership, close scope, opposite
+ * legs, amount consistency, and kind against the legs' account types. A
+ * retry with the same natural key (close, kind, legs, amounts) returns the
+ * already-applied match instead of writing again; reusing either leg for a
+ * different match returns a conflict and writes nothing. No schema change is
+ * required — `idempotencyKey` is validated and the natural key provides
+ * idempotency until a stored unique key is added post-rotation.
+ */
+export async function applyMovementMatch(userId: string, input: ApplyMovementMatchInput): Promise<AppliedMovementMatch> {
+  const key = input.idempotencyKey.trim()
+  if (!key || key.length > 200) throw new TaxCloseServiceError('idempotencyKey is required.', 400)
+  const matchedCents = input.matchedCents
+  const remainderCents = input.remainderCents ?? 0
+  if (!Number.isInteger(matchedCents) || matchedCents <= 0) {
+    throw new TaxCloseServiceError('matchedCents must be positive.', 400)
+  }
+  if (!Number.isInteger(remainderCents)) {
+    throw new TaxCloseServiceError('remainderCents must be integer cents.', 400)
+  }
+  if (input.fromTransactionId === input.toTransactionId) {
+    throw new TaxCloseServiceError('fromTransactionId and toTransactionId must differ.', 400)
+  }
+  if (input.kind !== 'TRANSFER' && input.kind !== 'CARD_SETTLEMENT') {
+    throw new TaxCloseServiceError('kind is invalid.', 400)
+  }
+
+  const close = await requireClose(userId, input.closeId)
+  const [fromTx, toTx] = await Promise.all([
+    prisma.transaction.findFirst({
+      where: { id: input.fromTransactionId, account: { userId } },
+      select: { id: true, accountId: true, account: { select: { type: true, currency: true } }, amount: true, date: true },
+    }),
+    prisma.transaction.findFirst({
+      where: { id: input.toTransactionId, account: { userId } },
+      select: { id: true, accountId: true, account: { select: { type: true, currency: true } }, amount: true, date: true },
+    }),
+  ])
+  if (!fromTx || !toTx) throw new TaxCloseServiceError('Record not found.', 404)
+  if (!close.accountIds.includes(fromTx.accountId) || !close.accountIds.includes(toTx.accountId)) {
+    throw new TaxCloseServiceError('Transaction is not in this close.', 400)
+  }
+  const fromCents = centsFromDecimal(fromTx.amount)
+  const toCents = centsFromDecimal(toTx.amount)
+  if (fromCents === 0 || toCents === 0 || (fromCents < 0) === (toCents < 0)) {
+    throw new TaxCloseServiceError('Movement legs must be opposite directions.', 400)
+  }
+  const minLeg = Math.min(Math.abs(fromCents), Math.abs(toCents))
+  if (matchedCents > minLeg) {
+    throw new TaxCloseServiceError('matchedCents exceeds the smaller leg.', 400)
+  }
+  const largerCents = Math.abs(fromCents) >= Math.abs(toCents) ? fromCents : toCents
+  const expectedRemainder = largerCents - Math.sign(largerCents) * matchedCents
+  if (remainderCents !== expectedRemainder) {
+    throw new TaxCloseServiceError(
+      `remainderCents must be ${expectedRemainder} for these legs.`, 400,
+    )
+  }
+  const expectedKind = fromTx.account.type === 'CREDIT_CARD' && toTx.account.type === 'CREDIT_CARD'
+    ? 'CARD_SETTLEMENT'
+    : 'TRANSFER'
+  if (input.kind !== expectedKind) {
+    throw new TaxCloseServiceError(`kind must be ${expectedKind}.`, 400)
+  }
+  const yearFrom = new Date(Date.UTC(close.taxYear, 0, 1))
+  const yearTo = new Date(Date.UTC(close.taxYear + 1, 0, 1))
+  for (const tx of [fromTx, toTx]) {
+    if (tx.date < yearFrom || tx.date >= yearTo) {
+      throw new TaxCloseServiceError('Transaction is outside this tax year.', 400)
+    }
+  }
+
+  const sameLegs = await prisma.movementMatch.findMany({
+    where: {
+      closeId: input.closeId,
+      userId,
+      OR: [
+        { fromTransactionId: input.fromTransactionId },
+        { toTransactionId: input.fromTransactionId },
+        { fromTransactionId: input.toTransactionId },
+        { toTransactionId: input.toTransactionId },
+      ],
+    },
+  })
+  const same = sameLegs.find(row =>
+    row.kind === input.kind &&
+    row.fromTransactionId === input.fromTransactionId &&
+    row.toTransactionId === input.toTransactionId &&
+    centsFromDecimal(row.matchedAmount) === matchedCents &&
+    centsFromDecimal(row.remainderAmount) === remainderCents)
+  if (same) return toAppliedMatch(same)
+  if (sameLegs.length > 0) {
+    throw new TaxCloseServiceError('A movement leg is already matched.', 409)
+  }
+
+  const created = await prisma.movementMatch.create({
+    data: {
+      userId,
+      closeId: input.closeId,
+      kind: input.kind,
+      fromTransactionId: input.fromTransactionId,
+      toTransactionId: input.toTransactionId,
+      matchedAmount: (matchedCents / 100).toFixed(2),
+      remainderAmount: (remainderCents / 100).toFixed(2),
+      reviewerUserId: input.reviewerUserId ?? null,
+    },
+  })
+  return toAppliedMatch(created)
+}
+
 export type CloseSnapshotSummary = {
   id: string
   revision: number
