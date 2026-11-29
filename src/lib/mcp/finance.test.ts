@@ -10,6 +10,7 @@ import { money } from '@/lib/money'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
 import { invoiceOwnerWhere, transactionFilter } from './finance-data'
 import { billOwnerWhere, invoiceStrictOwnerWhere, workOrderOwnerWhere } from './obligations-data'
+import { jobOwnerWhere, quoteOwnerWhere } from './studio-data'
 import { RULE_PREVIEW_ROW_LIMIT } from './finance-rule-preview'
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   proposeChangeSet: vi.fn(), getChangeSet: vi.fn(),
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
   listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
+  listJobs: vi.fn(), findJob: vi.fn(), listTimeEntries: vi.fn(), listQuotes: vi.fn(), findQuote: vi.fn(),
 }))
 vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, status: mocks.getChangeSet } }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
@@ -39,6 +41,9 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   vendor: { findFirst: mocks.findVendor },
   receipt: { findMany: mocks.listReceipts },
   invoiceLineItem: { findMany: mocks.listInvoiceLineItems },
+  job: { findMany: mocks.listJobs, findFirst: mocks.findJob },
+  timeEntry: { findMany: mocks.listTimeEntries },
+  quote: { findMany: mocks.listQuotes, findFirst: mocks.findQuote },
 } }))
 
 const endpoint = 'https://backoffice.cv/mcp'
@@ -118,6 +123,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_RESOURCE_URL', endpoint)
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', undefined)
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
+    vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ)
@@ -230,6 +236,7 @@ describe('finance MCP', () => {
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1')
+    vi.stubEnv('MCP_STUDIO_READS_ENABLED', '1')
     const pages = readdirSync(new URL('../../app/', import.meta.url), { encoding: 'utf8', recursive: true })
       .map(path => path.split(sep))
       .filter(segments => segments.at(-1) === 'page.tsx')
@@ -924,6 +931,212 @@ describe('finance MCP', () => {
       mocks.getUser.mockResolvedValue({ publicMetadata: {} })
       await rpcBodyForTool('list_invoices', { userId: 'another-user' })
       expect(mocks.listInvoices).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('studio reads', () => {
+    beforeEach(() => vi.stubEnv('MCP_STUDIO_READS_ENABLED', '1'))
+
+    const jobRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'job-1', name: 'Website build', description: 'Full redesign for Acme',
+      status: 'ACTIVE', budgetAmount: money('12000.00'),
+      startDate: new Date('2026-01-05T00:00:00Z'), endDate: null,
+      billingType: null, defaultRate: money('95.00'),
+      createdAt: new Date('2026-01-01T10:00:00Z'), updatedAt: new Date('2026-02-01T10:00:00Z'),
+      clientProfileId: 'cp-1',
+      clientProfile: { workspaceId: 'project-1', company: 'Acme Ltd', workspace: { name: 'Acme retainer' } },
+      ...overrides,
+    })
+
+    const timeRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'te-1', date: new Date('2026-11-20T00:00:00Z'), minutes: 90, description: 'Design review',
+      billable: true, rate: money('95.00'), workspaceId: 'project-1', jobId: 'job-1',
+      createdAt: new Date('2026-11-20T17:00:00Z'), updatedAt: new Date('2026-11-20T17:00:00Z'),
+      job: { id: 'job-1', name: 'Website build', clientProfile: { workspace: { userId } } },
+      ...overrides,
+    })
+
+    const quoteRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'quote-1', quoteNumber: 'Q-001', title: 'Phase 1', status: 'SENT', version: 2, currency: 'EUR',
+      validUntil: new Date('2026-12-15T00:00:00Z'), totalQuoted: money('5000.00'),
+      sentAt: new Date('2026-11-01T09:00:00Z'), signedAt: null, isAmendment: false,
+      createdAt: new Date('2026-10-28T09:00:00Z'), updatedAt: new Date('2026-11-01T09:00:00Z'),
+      jobId: 'job-1', clientProfileId: 'cp-1',
+      job: { id: 'job-1', name: 'Website build' },
+      clientProfile: { workspaceId: 'project-1', workspace: { name: 'Acme retainer' } },
+      ...overrides,
+    })
+
+    async function toolNames() {
+      const body = await rpcBody(await rpc('tools/list'))
+      return body.result.tools as { name: string; annotations: { readOnlyHint: boolean } }[]
+    }
+
+    it('is absent unless the flag is exactly 1 and is always read-only', async () => {
+      const on = await toolNames()
+      for (const name of ['list_jobs', 'get_job', 'list_time_entries', 'list_quotes', 'get_quote']) {
+        expect(on.map(tool => tool.name)).toContain(name)
+        expect(on.find(tool => tool.name === name)!.annotations.readOnlyHint).toBe(true)
+      }
+
+      vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
+      const off = (await toolNames()).map(tool => tool.name)
+      expect(off).toHaveLength(22)
+      expect(off).not.toContain('list_jobs')
+
+      vi.stubEnv('MCP_STUDIO_READS_ENABLED', 'true')
+      expect((await toolNames()).map(tool => tool.name)).not.toContain('list_jobs')
+    })
+
+    it('lists owned jobs without contact details or description', async () => {
+      mocks.listJobs.mockResolvedValue([jobRow()])
+      mocks.findProject.mockResolvedValue({ id: 'project-1' })
+      const result = await rpcBodyForTool('list_jobs', { status: ['ACTIVE', 'ACTIVE'], projectId: 'project-1' })
+      const body = JSON.parse(result.result.content[0].text)
+      expect(body.items[0]).toEqual({
+        id: 'job-1', name: 'Website build', status: 'ACTIVE',
+        projectId: 'project-1', projectName: 'Acme retainer', clientProfileId: 'cp-1', clientName: 'Acme Ltd',
+        budgetAmount: '12000.00', startDate: '2026-01-05', endDate: null,
+        billingType: null, defaultRate: '95.00',
+        createdAt: '2026-01-01T10:00:00.000Z', updatedAt: '2026-02-01T10:00:00.000Z',
+      })
+      const call = mocks.listJobs.mock.calls[0][0]
+      expect(call.where.AND).toContainEqual(jobOwnerWhere(userId))
+      expect(call.where.AND).toContainEqual({ status: { in: ['ACTIVE'] } })
+      expect(call.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'asc' }])
+      expect(mocks.findProject).toHaveBeenCalledWith({ where: { id: 'project-1', userId }, select: { id: true } })
+      for (const forbidden of ['contactName', 'email', 'phone', 'address', 'Full redesign']) {
+        expect(result.result.content[0].text).not.toContain(forbidden)
+      }
+    })
+
+    it('gets one job with its description and hides missing or foreign IDs', async () => {
+      mocks.findJob.mockResolvedValueOnce(jobRow())
+      const owned = await rpcBodyForTool('get_job', { id: 'job-1' })
+      expect(JSON.parse(owned.result.content[0].text)).toMatchObject({ id: 'job-1', description: 'Full redesign for Acme' })
+      expect(mocks.findJob).toHaveBeenCalledWith({ where: { id: 'job-1', ...jobOwnerWhere(userId) }, select: expect.any(Object) })
+
+      for (const id of ['missing-job', 'foreign-job']) {
+        mocks.findJob.mockResolvedValueOnce(null)
+        expect((await rpcBodyForTool('get_job', { id })).result).toMatchObject({
+          isError: true, content: [{ text: 'Record not found.' }],
+        })
+      }
+    })
+
+    it('lists owned time entries, redacting a foreign job link and keeping exact money', async () => {
+      mocks.listTimeEntries.mockResolvedValue([
+        timeRow(),
+        timeRow({
+          id: 'te-2', jobId: 'foreign-job', rate: null,
+          job: { id: 'foreign-job', name: 'Secret job', clientProfile: { workspace: { userId: 'other' } } },
+        }),
+      ])
+      mocks.findProject.mockResolvedValue({ id: 'project-1' })
+      mocks.findJob.mockResolvedValue({ id: 'job-1' })
+      const result = await rpcBodyForTool('list_time_entries', {
+        dateFrom: '2026-11-01', dateTo: '2026-11-30', jobId: 'job-1', projectId: 'project-1', billable: true,
+      })
+      const body = JSON.parse(result.result.content[0].text)
+      expect(body.items[0]).toEqual({
+        id: 'te-1', date: '2026-11-20', minutes: 90, description: 'Design review', billable: true,
+        rate: '95.00', projectId: 'project-1', jobId: 'job-1', jobName: 'Website build',
+        createdAt: '2026-11-20T17:00:00.000Z', updatedAt: '2026-11-20T17:00:00.000Z',
+      })
+      expect(body.items[1]).toMatchObject({ rate: null, jobId: null, jobName: null, projectId: 'project-1' })
+      const call = mocks.listTimeEntries.mock.calls[0][0]
+      expect(call.where.AND).toContainEqual({ userId, workspace: { userId } })
+      expect(call.where.AND).toContainEqual({ date: { gte: new Date('2026-11-01T00:00:00Z'), lte: new Date('2026-11-30T23:59:59.999Z') } })
+      expect(call.orderBy).toEqual([{ date: 'desc' }, { id: 'asc' }])
+      expect(result.result.content[0].text).not.toContain('Secret job')
+    })
+
+    it('rejects bad time ranges and foreign filters before querying', async () => {
+      expect((await rpcBodyForTool('list_time_entries', { dateFrom: '2026-11-30', dateTo: '2026-11-01' })).result)
+        .toMatchObject({ isError: true, content: [{ text: 'dateFrom must be on or before dateTo.' }] })
+      expect((await rpcBodyForTool('list_time_entries', { dateFrom: '2025-01-01', dateTo: '2026-01-02' })).result)
+        .toMatchObject({ isError: true, content: [{ text: 'The date range must be at most 366 days.' }] })
+
+      mocks.findProject.mockResolvedValue(null)
+      mocks.findJob.mockResolvedValue(null)
+      expect((await rpcBodyForTool('list_time_entries', { projectId: 'foreign-project' })).result)
+        .toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+      expect((await rpcBodyForTool('list_time_entries', { jobId: 'foreign-job' })).result)
+        .toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+      expect(mocks.listTimeEntries).not.toHaveBeenCalled()
+    })
+
+    it('lists quotes with client-facing totals only and both ownership paths', async () => {
+      mocks.listQuotes.mockResolvedValue([quoteRow({
+        totalCost: money('2500.00'), overrides: { secret: true },
+      })])
+      mocks.findProject.mockResolvedValue({ id: 'project-1' })
+      mocks.findJob.mockResolvedValue({ id: 'job-1' })
+      const result = await rpcBodyForTool('list_quotes', { status: ['SENT'], projectId: 'project-1', currency: 'EUR' })
+      const body = JSON.parse(result.result.content[0].text)
+      expect(body.items[0]).toEqual({
+        id: 'quote-1', quoteNumber: 'Q-001', title: 'Phase 1', status: 'SENT', version: 2, currency: 'EUR',
+        validUntil: '2026-12-15', totalQuoted: '5000.00',
+        sentAt: '2026-11-01T09:00:00.000Z', signedAt: null, isAmendment: false,
+        jobId: 'job-1', jobName: 'Website build', clientProfileId: 'cp-1',
+        projectId: 'project-1', projectName: 'Acme retainer',
+        createdAt: '2026-10-28T09:00:00.000Z', updatedAt: '2026-11-01T09:00:00.000Z',
+      })
+      const call = mocks.listQuotes.mock.calls[0][0]
+      expect(call.where.AND).toContainEqual(quoteOwnerWhere(userId))
+      expect(call.where.AND).toContainEqual({ status: { in: ['SENT'] } })
+      expect(call.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'asc' }])
+      for (const forbidden of ['totalCost', 'costRate', 'internalNotes', 'riskLevel', 'marginPercent', 'priceManual', 'overrides']) {
+        expect(result.result.content[0].text).not.toContain(forbidden)
+      }
+    })
+
+    it('returns quote sections and client-facing line items without internal costing', async () => {
+      mocks.findQuote.mockResolvedValueOnce({
+        ...quoteRow(),
+        sections: [{
+          id: 'sec-1', name: 'Discovery', sortOrder: 0,
+          items: [
+            { id: 'item-1', description: 'Workshop', quantity: money('2'), unit: 'day', unitPrice: money('1000.00'),
+              isOptional: false, sortOrder: 0, costRate: money('400.00'), internalNotes: 'partner rate',
+              riskLevel: 'low', marginPercent: money('60'), priceManual: true, tags: ['design'] },
+          ],
+        }],
+      })
+      const result = await rpcBodyForTool('get_quote', { id: 'quote-1' })
+      const body = JSON.parse(result.result.content[0].text)
+      expect(body.sections).toEqual([{
+        id: 'sec-1', name: 'Discovery', sortOrder: 0,
+        items: [{ id: 'item-1', description: 'Workshop', quantity: '2', unit: 'day', unitPrice: '1000.00',
+          isOptional: false, sortOrder: 0 }],
+      }])
+      for (const forbidden of ['costRate', 'internalNotes', 'riskLevel', 'marginPercent', 'priceManual', 'partner rate']) {
+        expect(result.result.content[0].text).not.toContain(forbidden)
+      }
+
+      mocks.findQuote.mockResolvedValueOnce(null)
+      expect((await rpcBodyForTool('get_quote', { id: 'foreign-quote' })).result).toMatchObject({
+        isError: true, content: [{ text: 'Record not found.' }],
+      })
+    })
+
+    it('denies tenants and never accepts a caller-supplied user ID', async () => {
+      mocks.getUser.mockResolvedValue({ publicMetadata: { role: 'tenant' } })
+      for (const [name, args] of [
+        ['list_jobs', {}], ['get_job', { id: 'job-1' }], ['list_time_entries', {}],
+        ['list_quotes', {}], ['get_quote', { id: 'quote-1' }],
+      ] as const) {
+        expect((await rpcBodyForTool(name, args)).result).toMatchObject({
+          isError: true, content: [{ text: 'Finance access denied.' }],
+        })
+      }
+      for (const mock of [mocks.listJobs, mocks.findJob, mocks.listTimeEntries, mocks.listQuotes, mocks.findQuote]) {
+        expect(mock).not.toHaveBeenCalled()
+      }
+
+      mocks.getUser.mockResolvedValue({ publicMetadata: {} })
+      await rpcBodyForTool('list_jobs', { userId: 'another-user' })
+      expect(mocks.listJobs).not.toHaveBeenCalled()
     })
   })
 })

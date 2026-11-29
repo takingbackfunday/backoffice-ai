@@ -16,6 +16,7 @@ Backoffice exposes a remote Streamable HTTP MCP endpoint at `/mcp`. OpenCode and
 | Invoices (opt-in; off by default) | List owned invoice summaries with line-item total, non-voided payments, outstanding balance and an overdue flag | None |
 | Bills and work orders (opt-in; off by default) | List owned bills and work orders with status, amounts, dates, vendor and owned bank-transaction link | None |
 | Receipts (opt-in; off by default) | List owned receipt metadata and OCR presence only | None |
+| Jobs, time and quotes (opt-in; off by default) | List owned jobs, time entries and quotes; read one job or quote with its sections and line items | None |
 | Accountant export | Preview an explicit account and date scope with totals, coverage and a download path | None; the workbook is downloaded from the authenticated app route |
 
 The transaction report uses inclusive UTC calendar dates, groups by currency without converting currencies, and includes transfers. It is not a profit, balance or net-worth report. Amounts are decimal strings (negative for expenses). Use list tools to resolve record IDs before writing. Omit a field to leave it unchanged; send `null` to clear an optional relationship or note.
@@ -134,6 +135,31 @@ list_receipts({ status: ["NEEDS_REVIEW", "READY"], hasOcr: true })
 Invoice filters are `status`, `issueFrom`/`issueTo`, `dueFrom`/`dueTo`, `currency`, and `projectId`. Bills add `workOrderId`, `vendorId`, `paid`, and `overdueOnly`. Work orders use `status`, `projectId`, `vendorId`, and schedule/completion ranges. Receipts use `status`, `createdFrom`/`createdTo`, `hasOcr`, `transactionLinked`, and `invoiceLinked`. All use the standard `page`/`limit`; date ranges are inclusive UTC days and at most 366 days. A missing or foreign filter ID returns `Record not found.` rather than an empty list. See the [read-only obligations SDD](sdd-mcp-obligations-reads.md) for the full contract, PII allowlist, and tests.
 
 This release does **not** cover every Finance screen. Receipt file access, upload/attach and OCR-review workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, dashboard/pivot parity, deletes, project creation, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
+
+## Client delivery reads (opt-in, read-only)
+
+These five tools are **off by default** and require `MCP_STUDIO_READS_ENABLED=1`. They are read-only and use the existing `finance:read` scope; tenant users are denied. Amounts are fixed-two-decimal strings, calendar dates are `YYYY-MM-DD` UTC, and audit timestamps are UTC ISO strings.
+
+| Tool | Returns |
+| --- | --- |
+| `list_jobs` | `id`, `name`, `status`, `projectId`, `projectName`, `clientProfileId`, `clientName` (business name only), `budgetAmount`, `startDate`, `endDate`, `billingType`, `defaultRate`, `createdAt`, `updatedAt` |
+| `get_job` | The list fields plus `description` |
+| `list_time_entries` | `id`, `date`, `minutes`, `description`, `billable`, `rate`, `projectId`, `jobId`, `jobName`, `createdAt`, `updatedAt` |
+| `list_quotes` | `id`, `quoteNumber`, `title`, `status`, `version`, `currency`, `validUntil`, `totalQuoted`, `sentAt`, `signedAt`, `isAmendment`, `jobId`, `jobName`, `clientProfileId`, `projectId`, `projectName`, `createdAt`, `updatedAt` |
+| `get_quote` | The list fields plus ordered `sections` with client-facing line items (`description`, `quantity`, `unit`, `unitPrice`, `isOptional`) |
+
+Ownership comes from the token. Jobs require their client profile's workspace to belong to the caller. Quotes require **both** the job and the client profile to resolve to the caller, so a disagreement fails closed. Time entries require their own `userId` and workspace owner. A time entry linked to another owner's job stays visible but returns `jobId` and `jobName` as `null`.
+
+`list_jobs` filters on `status` and `projectId`; `list_time_entries` on inclusive UTC `dateFrom`/`dateTo` (at most 366 days), `jobId`, `projectId` and `billable`; `list_quotes` on `status`, `jobId`, `projectId` and `currency`. A missing or foreign filter ID returns `Record not found.`.
+
+Excluded by design: contact names, emails, phones and addresses; job and quote free-text notes (`description` is available on `get_job`, while quote `scopeNotes`, `terms` and `notes` stay in the app); all internal quote costing and margin fields (`totalCost`, `costRate`, `internalNotes`, `riskLevel`, `marginPercent`, `priceManual`, margin tags); files, PDFs, signing, sending, invoicing and every write. Time entries have no invoice link, so these tools cannot report “unbilled” time.
+
+```text
+list_jobs({ status: ["ACTIVE"], projectId: "project_id" })
+list_time_entries({ dateFrom: "2026-11-01", dateTo: "2026-11-30", jobId: "job_id", billable: true })
+list_quotes({ status: ["SENT"], projectId: "project_id", currency: "EUR" })
+get_quote({ id: "quote_id" })
+```
 
 ## Enable the server (operator)
 
