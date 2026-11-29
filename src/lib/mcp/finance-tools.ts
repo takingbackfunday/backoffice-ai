@@ -8,6 +8,7 @@ import { changeSets } from '@/lib/finance/ledger-change-sets/server'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { canUseFinance, FINANCE_WRITE } from './finance-access'
+import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
 import {
@@ -17,6 +18,7 @@ import {
 import {
   accountSelect, amountFilters, categorySelect, createTransaction, currencyCode, dateFilters, FinanceInputError, groupSelect, id,
   institutionWhere, name, paged, pagination, payeeSelect, projectSelect, requireCategory, requireGroup,
+  requireOwnedAccount, requireOwnedCategoryFilter, requireOwnedGroup, requireOwnedPayee, requireOwnedProject,
   serializeTransactionList, transactionFields, transactionFilter, transactionListSelect, updateTransaction,
 } from './finance-data'
 import {
@@ -45,25 +47,45 @@ function error(text: string) {
   return { isError: true, content: [{ type: 'text' as const, text }] }
 }
 
+async function requireTransactionFilterOwnership(userId: string, input: {
+  accountId?: string; payeeId?: string; categoryId?: string | null; projectId?: string | null
+}) {
+  await Promise.all([
+    requireOwnedAccount(userId, input.accountId),
+    requireOwnedPayee(userId, input.payeeId),
+    requireOwnedCategoryFilter(userId, input.categoryId),
+    requireOwnedProject(userId, input.projectId),
+  ])
+}
+
 function updateSchema<T extends z.ZodRawShape>(fields: T) {
   return z.strictObject({ id, changes: z.strictObject(fields).partial() })
 }
 
-export function registerFinanceTools(server: McpServer) {
-  function tool<S extends z.ZodType>(toolName: string, description: string, inputSchema: S, write: boolean, run: (userId: string, input: z.output<S>) => Promise<unknown>) {
-    // The repository uses Zod 3.25, whose bundled Zod 4 has validation but not Standard JSON Schema.
-    const schema: StandardSchemaWithJSON<unknown, z.output<S>> = {
-      '~standard': {
-        ...inputSchema['~standard'],
-        jsonSchema: {
-          input: () => z.toJSONSchema(inputSchema, { io: 'input' }),
-          output: () => z.toJSONSchema(inputSchema, { io: 'output' }),
-        },
+function standardSchema<T extends z.ZodType>(schema: T): StandardSchemaWithJSON<unknown, z.output<T>> {
+  // The repository uses Zod 3.25, whose bundled Zod 4 has validation but not Standard JSON Schema.
+  return {
+    '~standard': {
+      ...schema['~standard'],
+      jsonSchema: {
+        input: () => z.toJSONSchema(schema, { io: 'input' }),
+        output: () => z.toJSONSchema(schema, { io: 'output' }),
       },
-    }
+    },
+  }
+}
+
+export function registerFinanceTools(server: McpServer, { writes = true }: { writes?: boolean } = {}) {
+  function tool<S extends z.ZodType>(toolName: string, description: string, inputSchema: S, write: boolean, run: (userId: string, input: z.output<S>) => Promise<unknown>) {
+    // A read-only connection should not discover tools it cannot call. The
+    // per-call scope check below remains as defense in depth.
+    if (write && !writes) return
+    const output = toolOutputs[toolName]
     server.registerTool(toolName, {
+      title: toolTitles[toolName],
       description: write ? `${description} Requires finance:write.` : description,
-      inputSchema: schema,
+      inputSchema: standardSchema(inputSchema),
+      ...(output ? { outputSchema: standardSchema(output) } : {}),
       annotations: { readOnlyHint: !write, destructiveHint: write, openWorldHint: false },
       ...(write ? { scopeChallenge: requireAdditionalScopes(FINANCE_WRITE) } : {}),
     }, async (args, ctx) => {
@@ -75,7 +97,13 @@ export function registerFinanceTools(server: McpServer) {
         const user = await (await clerkClient()).users.getUser(userId)
         if (!canUseFinance(auth.scopes, write, user.publicMetadata.role)) return error('Finance access denied.')
         const data = await run(userId, args)
-        return { content: [{ type: 'text' as const, text: JSON.stringify(data) }] }
+        const structured = output && data && typeof data === 'object' && !Array.isArray(data)
+          ? data as Record<string, unknown>
+          : undefined
+        return {
+          content: [{ type: 'text' as const, text: JSON.stringify(data) }],
+          ...(structured ? { structuredContent: structured } : {}),
+        }
       } catch (cause) {
         if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
@@ -138,15 +166,17 @@ export function registerFinanceTools(server: McpServer) {
       return project
     })
 
-  tool('list_category_groups', 'List your finance category groups.', pageSchema, false, (userId, input) =>
+  tool('list_category_groups', 'List your finance category groups, ordered by sort order then ID. Groups are the top level of the category tree; use list_categories with a groupId to read one group\'s categories.', pageSchema, false, (userId, input) =>
     paged(input, window => prisma.categoryGroup.findMany({ where: { userId }, select: groupSelect, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], ...window })))
   tool('create_category_group', 'Create a finance category group.', z.strictObject(groupFields), true, (userId, input) =>
     prisma.categoryGroup.create({ data: { ...input, userId }, select: groupSelect }))
   edit('update_category_group', 'Update a finance category group.', groupFields, (userId, { id, changes }) =>
     prisma.categoryGroup.update({ where: { id, userId }, data: changes, select: groupSelect }))
 
-  tool('list_categories', 'List your finance categories, optionally by category group.', z.strictObject({ ...pagination, groupId: id.optional() }), false, (userId, input) =>
-    paged(input, window => prisma.category.findMany({ where: { userId, groupId: input.groupId }, select: categorySelect, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], ...window })))
+  tool('list_categories', 'List your finance categories, optionally by category group. Ordered by sort order then ID.', z.strictObject({ ...pagination, groupId: id.optional() }), false, async (userId, input) => {
+    await requireOwnedGroup(userId, input.groupId)
+    return paged(input, window => prisma.category.findMany({ where: { userId, groupId: input.groupId }, select: categorySelect, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], ...window }))
+  })
   tool('create_category', 'Create a category in one of your finance category groups.', z.strictObject(categoryFields), true, async (userId, input) => {
     await requireGroup(userId, input.groupId)
     return prisma.category.create({ data: { ...input, userId }, select: categorySelect })
@@ -156,7 +186,7 @@ export function registerFinanceTools(server: McpServer) {
     return prisma.category.update({ where: { id, userId }, data: changes, select: categorySelect })
   })
 
-  tool('list_payees', 'List your transaction payees.', pageSchema, false, (userId, input) =>
+  tool('list_payees', 'List your transaction payees, ordered by name then ID. A payee may carry a default category; resolve defaultCategoryId with list_categories.', pageSchema, false, (userId, input) =>
     paged(input, window => prisma.payee.findMany({ where: { userId }, select: payeeSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window })))
   tool('create_payee', 'Create a payee, optionally with a default category.', z.strictObject(payeeFields), true, async (userId, input) => {
     await requireCategory(userId, input.defaultCategoryId)
@@ -169,6 +199,7 @@ export function registerFinanceTools(server: McpServer) {
 
   tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring, inclusive UTC dates, or signed amount in one currency. Invoice-payment and bill-linked rows are included; linkage flags report visible evidence, not edit eligibility.',
     z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }), false, async (userId, input) => {
+      await requireTransactionFilterOwnership(userId, input)
       const where = transactionFilter(userId, input)
       const result = await paged(input, window => prisma.transaction.findMany({ where, select: transactionListSelect(userId), orderBy: [{ date: 'desc' }, { id: 'asc' }], ...window }))
       return { ...result, items: result.items.map(row => serializeTransactionList(userId, row)) }
@@ -187,6 +218,7 @@ export function registerFinanceTools(server: McpServer) {
 
   tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Optionally filter signed amounts within one currency. Includes transfers and is not a profit or net-worth report.',
     z.strictObject({ ...filterFields, dateFrom: z.iso.date(), dateTo: z.iso.date() }), false, async (userId, input) => {
+      await requireTransactionFilterOwnership(userId, input)
       const where = transactionFilter(userId, input)
       const group = (positive: boolean) => {
         const sign = { amount: positive ? { gte: 0 } : { lt: 0 } }

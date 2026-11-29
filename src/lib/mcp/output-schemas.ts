@@ -1,0 +1,193 @@
+import { z } from 'zod/v4'
+
+const text = z.string()
+const money = z.string()
+const day = z.string()
+const timestamp = z.string()
+const page = <T extends z.ZodType>(item: T) => z.object({
+  items: z.array(item),
+  nextPage: z.number().int().nullable(),
+})
+const warnings = { warnings: z.array(z.string()) }
+const linkedId = z.object({
+  state: z.enum(['none', 'owned', 'unavailable']),
+  id: z.string().nullable(),
+})
+
+const institution = z.object({ id: text, name: text, country: text, isGlobal: z.boolean() })
+const account = z.object({
+  id: text, name: text,
+  type: z.enum(['CREDIT_CARD', 'DEBIT_CARD', 'CHECKING', 'SAVINGS', 'BUSINESS_CHECKING', 'TRUST_ACCOUNT']),
+  currency: text, institutionSchemaId: text, lastImportAt: timestamp.nullable(),
+})
+const importBatch = z.object({
+  id: text, accountId: text, createdAt: timestamp, rowCount: z.number().int(), skippedCount: z.number().int(),
+})
+const project = z.object({
+  id: text, name: text, slug: text, type: z.enum(['CLIENT', 'PROPERTY', 'OTHER']), isActive: z.boolean(),
+})
+const categoryGroup = z.object({
+  id: text, name: text, sortOrder: z.number().int(), scheduleRef: text.nullable(), taxType: text.nullable(),
+})
+const category = z.object({ id: text, name: text, groupId: text, sortOrder: z.number().int() })
+const payee = z.object({ id: text, name: text, defaultCategoryId: text.nullable() })
+const transaction = z.object({
+  id: text, date: day, amount: money, description: text,
+  categoryId: text.nullable(), category: text.nullable(), accountId: text, payeeId: text.nullable(),
+  notes: text.nullable(), tags: z.array(text), currency: text,
+  projectId: text.nullable(), projectName: text.nullable(),
+  linkage: z.object({
+    invoicePayment: z.boolean(), pendingInvoicePaymentSuggestion: z.boolean(), bill: z.boolean(),
+  }),
+})
+const currencyTotal = z.object({
+  currency: text, inflow: money, outflow: money, net: money, count: z.number().int(),
+})
+const ruleScope = z.object({
+  dateFrom: day, dateTo: day, accountIds: z.array(text),
+  projectId: text.nullable().optional(), currency: text.optional(),
+  amountMin: money.optional(), amountMax: money.optional(),
+  categoryState: z.enum(['uncategorized', 'current', 'legacy']).optional(),
+})
+const ruleExample = z.object({
+  id: text, accountId: text, date: day, amount: money, currency: text,
+  description: text, descriptionTruncated: z.boolean(),
+  categoryState: z.enum(['uncategorized', 'current', 'legacy']),
+})
+const exportScope = z.object({
+  dateFrom: day, dateTo: day, accountIds: z.array(text), projectId: text.nullable().optional(),
+})
+const coverage = z.object({
+  accountId: text, accountName: text, currency: text, lastImportAt: timestamp.nullable(),
+  rowCount: z.number().int(), firstObservedDate: day.nullable(), lastObservedDate: day.nullable(),
+  reconciliationStatus: z.literal('not_verified'),
+})
+const invoice = z.object({
+  id: text, invoiceNumber: text,
+  status: z.enum(['DRAFT', 'SENT', 'PARTIAL', 'PAID', 'OVERDUE', 'VOID']),
+  issueDate: day, dueDate: day, currency: text,
+  total: money, paid: money, outstanding: money, overdue: z.boolean(),
+  party: z.object({
+    type: z.enum(['client', 'tenant', 'applicant']).nullable(),
+    id: text.nullable(), name: text.nullable(),
+  }),
+  projectId: text.nullable(),
+})
+const bill = z.object({
+  id: text, billNumber: text.nullable(),
+  status: z.enum(['RECEIVED', 'APPROVED', 'PAID', 'VOID']),
+  workOrderId: text, projectId: text, vendorId: text, vendorName: text,
+  amount: money, currency: z.null(), currencyKnown: z.literal(false),
+  issueDate: day, dueDate: day.nullable(), paidDate: day.nullable(), overdue: z.boolean(),
+  transaction: linkedId,
+})
+const workOrder = z.object({
+  id: text, projectId: text, vendorId: text.nullable(), vendorName: text.nullable(),
+  status: z.enum(['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED', 'BILLED', 'PAID', 'CANCELLED']),
+  agreedCost: money.nullable(), currency: z.null(), currencyKnown: z.literal(false),
+  scheduledDate: day.nullable(), completedDate: day.nullable(), createdAt: timestamp,
+})
+const receipt = z.object({
+  id: text,
+  status: z.enum(['PROCESSING', 'NEEDS_REVIEW', 'READY', 'INVOICED', 'FAILED']),
+  createdAt: timestamp, sizeKb: z.number(), mimeType: text, ocrPresent: z.boolean(),
+  transaction: linkedId, invoice: linkedId, projectId: text.nullable(),
+})
+const job = z.object({
+  id: text, name: text,
+  status: z.enum(['DRAFT', 'ACTIVE', 'ON_HOLD', 'COMPLETED', 'CANCELLED']),
+  projectId: text, projectName: text, clientProfileId: text, clientName: text.nullable(),
+  budgetAmount: money.nullable(), startDate: day.nullable(), endDate: day.nullable(),
+  billingType: z.enum(['HOURLY', 'FIXED', 'RETAINER', 'MILESTONE']).nullable(),
+  defaultRate: money.nullable(), createdAt: timestamp, updatedAt: timestamp,
+})
+const timeEntry = z.object({
+  id: text, date: day, minutes: z.number().int(), description: text, billable: z.boolean(),
+  rate: money.nullable(), projectId: text, jobId: text.nullable(), jobName: text.nullable(),
+  createdAt: timestamp, updatedAt: timestamp,
+})
+const quote = z.object({
+  id: text, quoteNumber: text, title: text,
+  status: z.enum(['DRAFT', 'SENT', 'ACCEPTED', 'REJECTED', 'SUPERSEDED', 'AMENDED', 'INVOICED']),
+  version: z.number().int(), currency: text, validUntil: day.nullable(), totalQuoted: money.nullable(),
+  sentAt: timestamp.nullable(), signedAt: timestamp.nullable(), isAmendment: z.boolean(),
+  jobId: text, jobName: text, clientProfileId: text, projectId: text, projectName: text,
+  createdAt: timestamp, updatedAt: timestamp,
+})
+const quoteDetail = quote.extend({
+  sections: z.array(z.object({
+    id: text, name: text, sortOrder: z.number().int(),
+    items: z.array(z.object({
+      id: text, description: text, quantity: text, unit: text.nullable(),
+      unitPrice: money, isOptional: z.boolean(), sortOrder: z.number().int(),
+    })),
+  })),
+})
+
+export const toolTitles: Record<string, string> = {
+  list_institutions: 'List institutions',
+  list_accounts: 'List accounts',
+  create_account: 'Create account',
+  update_account: 'Update account',
+  list_import_batches: 'List import batches',
+  list_projects: 'List projects',
+  get_project: 'Get project',
+  list_category_groups: 'List category groups',
+  create_category_group: 'Create category group',
+  update_category_group: 'Update category group',
+  list_categories: 'List categories',
+  create_category: 'Create category',
+  update_category: 'Update category',
+  list_payees: 'List payees',
+  create_payee: 'Create payee',
+  update_payee: 'Update payee',
+  list_transactions: 'List transactions',
+  create_transaction: 'Create transaction',
+  update_transaction: 'Update transaction',
+  summarize_transactions: 'Summarize transactions',
+  preview_categorization_rule: 'Preview categorization rule',
+  preview_finance_export: 'Preview accountant export',
+  propose_transaction_change_set: 'Propose transaction change set',
+  get_transaction_change_set: 'Get transaction change set',
+  list_invoices: 'List invoices',
+  list_bills: 'List bills',
+  list_work_orders: 'List work orders',
+  list_receipts: 'List receipts',
+  list_jobs: 'List jobs',
+  get_job: 'Get job',
+  list_time_entries: 'List time entries',
+  list_quotes: 'List quotes',
+  get_quote: 'Get quote',
+}
+
+/** Read-only tools with a declared output shape. */
+export const toolOutputs: Record<string, z.ZodType> = {
+  list_institutions: page(institution),
+  list_accounts: page(account),
+  list_import_batches: page(importBatch),
+  list_projects: page(project),
+  get_project: project,
+  list_category_groups: page(categoryGroup),
+  list_categories: page(category),
+  list_payees: page(payee),
+  list_transactions: page(transaction),
+  summarize_transactions: z.object({ dateFrom: day, dateTo: day, currencies: z.array(currencyTotal) }),
+  preview_categorization_rule: z.object({
+    scope: ruleScope, evaluatedCount: z.number().int(), matchCount: z.number().int(),
+    examples: z.array(ruleExample), examplesTruncated: z.boolean(), warning: text,
+  }),
+  preview_finance_export: z.object({
+    scope: exportScope, generatedAt: timestamp, rowCount: z.number().int(),
+    currencies: z.array(z.object({ currency: text, all: currencyTotal.omit({ currency: true }), excludingCategorizedTransfers: currencyTotal.omit({ currency: true }) })),
+    coverage: z.array(coverage), warnings: z.array(text), downloadPath: text,
+  }),
+  list_invoices: page(invoice).extend(warnings),
+  list_bills: page(bill).extend(warnings),
+  list_work_orders: page(workOrder).extend(warnings),
+  list_receipts: page(receipt).extend(warnings),
+  list_jobs: page(job),
+  get_job: job.extend({ description: text.nullable() }),
+  list_time_entries: page(timeEntry),
+  list_quotes: page(quote),
+  get_quote: quoteDetail,
+}

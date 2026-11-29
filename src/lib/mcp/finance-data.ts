@@ -61,6 +61,39 @@ export async function requireGroup(userId: string, groupId: string | undefined) 
 }
 
 /**
+ * Read filters treat a missing or foreign ID as "Record not found." instead of
+ * silently returning an empty page, matching obligations, Studio and export.
+ */
+async function requireOwned(userId: string, id: string | null | undefined, find: (where: { id: string; userId: string }) => Promise<unknown>) {
+  if (id && !await find({ id, userId })) throw new FinanceInputError('Record not found.')
+}
+
+export function requireOwnedAccount(userId: string, accountId: string | undefined) {
+  return requireOwned(userId, accountId, where => prisma.account.findFirst({ where, select: { id: true } }))
+}
+
+export function requireOwnedPayee(userId: string, payeeId: string | undefined) {
+  return requireOwned(userId, payeeId, where => prisma.payee.findFirst({ where, select: { id: true } }))
+}
+
+export function requireOwnedProject(userId: string, projectId: string | null | undefined) {
+  return requireOwned(userId, projectId, where => prisma.workspace.findFirst({ where, select: { id: true } }))
+}
+
+export function requireOwnedGroup(userId: string, groupId: string | undefined) {
+  return requireOwned(userId, groupId, where => prisma.categoryGroup.findFirst({ where, select: { id: true } }))
+}
+
+/**
+ * Default categories are virtual (`default-<userId>-...`) and may not have a
+ * Category row. A foreign default ID still has to fail closed.
+ */
+export async function requireOwnedCategoryFilter(userId: string, categoryId: string | null | undefined) {
+  if (!categoryId || categoryId.startsWith(`default-${userId}-`)) return
+  await requireOwned(userId, categoryId, where => prisma.category.findFirst({ where, select: { id: true } }))
+}
+
+/**
  * Invoice ownership paths from `requireInvoice`, without a workspace ID
  * restriction. Invoice has no direct workspace relation.
  */
@@ -144,6 +177,14 @@ export const amountFilters = {
 type TransactionFilters = { accountId?: string; categoryId?: string | null; payeeId?: string; projectId?: string | null; search?: string; dateFrom?: string; dateTo?: string }
   & z.infer<z.ZodObject<typeof amountFilters>>
 
+/**
+ * Prisma's `contains` becomes `LIKE '%' || value || '%'`; escape the LIKE
+ * metacharacters so a user searching for "50%" or "A_B" gets a literal match.
+ */
+export function escapeLike(value: string) {
+  return value.replace(/[\\%_]/g, char => `\\${char}`)
+}
+
 export function transactionFilter(userId: string, input: TransactionFilters): Prisma.TransactionWhereInput {
   const { accountId, categoryId, payeeId, projectId, search, dateFrom, dateTo, currency, amountMin, amountMax } = input
   if (dateFrom && dateTo && dateFrom > dateTo) throw new FinanceInputError('dateFrom must be on or before dateTo.')
@@ -157,7 +198,7 @@ export function transactionFilter(userId: string, input: TransactionFilters): Pr
     ...(amountMin !== undefined || amountMax !== undefined ? { amount: { gte: amountMin, lte: amountMax } } : {}),
     ...(projectId !== undefined ? { workspaceId: projectId } : {}),
     ...(projectId ? { workspace: { userId } } : {}),
-    ...(search ? { description: { contains: search, mode: 'insensitive' } } : {}),
+    ...(search ? { description: { contains: escapeLike(search), mode: 'insensitive' } } : {}),
     ...(dateFrom || dateTo ? { date: {
       gte: dateFrom ? new Date(`${dateFrom}T00:00:00Z`) : undefined,
       lte: dateTo ? new Date(`${dateTo}T23:59:59.999Z`) : undefined,
