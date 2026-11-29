@@ -141,8 +141,8 @@ Verification: `pnpm test` 75 files / 1002 tests passed. `pnpm exec tsc --noEmit`
 
 ### Deployment
 
-- PR [#5](https://github.com/takingbackfunday/backoffice-ai/pull/5), merge `c18b43f`.
-- CI and Fly deploy on `main` both succeeded; image `deployment-01M8JQW09QYFB9V6R66FPK035V`, machine version 278.
+- PR [#5](https://github.com/takingbackfunday/backoffice-ai/pull/5), merge `c18b43f`; follow-up docs commit `db13f2d`.
+- CI and Fly deploy on `main` both succeeded (see the `Deploy to Fly.io` run for the current image).
 - `/api/health` = 200. Both `MCP_OBLIGATIONS_READS_ENABLED` and `MCP_STUDIO_READS_ENABLED` remain deployed.
 - Live read-only catalog: **21 tools**; no `create_*`/`update_*` tools.
 - Live `search`: `"%"` → 0 rows (was 1,101), `"Z%le"` → 0 rows, `"Zelle"` → matches; `title`, `outputSchema` and `structuredContent` are present.
