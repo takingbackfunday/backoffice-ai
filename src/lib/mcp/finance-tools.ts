@@ -82,11 +82,10 @@ function standardSchema<T extends z.ZodType>(schema: T): StandardSchemaWithJSON<
   }
 }
 
-export function registerFinanceTools(server: McpServer, { writes = true }: { writes?: boolean } = {}) {
+export function registerFinanceTools(server: McpServer) {
   function tool<S extends z.ZodType>(toolName: string, description: string, inputSchema: S, write: boolean, run: (userId: string, input: z.output<S>) => Promise<unknown>) {
-    // A read-only connection should not discover tools it cannot call. The
-    // per-call scope check below remains as defense in depth.
-    if (write && !writes) return
+    // Writes stay published so clients can discover them; the scope check
+    // below + scopeChallenge steer read-only tokens to re-authenticate.
     const output = toolOutputs[toolName]
     server.registerTool(toolName, {
       title: toolTitles[toolName],

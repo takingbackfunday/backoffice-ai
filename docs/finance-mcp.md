@@ -6,7 +6,7 @@ Every tool advertises a human-readable title and strict input schema. Read tools
 
 `list_transactions` `search` is a case-insensitive **literal** substring match on the bank description. `%`, `_` and `\` are escaped and match themselves; they are not SQL `LIKE` wildcards. An explicit missing or foreign `accountId`, `payeeId`, `categoryId` or `projectId` filter returns `Record not found.` rather than a silent empty page, matching obligations, Studio and export. Default category IDs (`default-<userId>-...`) are accepted without a `Category` row. `list_categories` applies the same rule to `groupId`.
 
-Write tools are published only when the connection has `finance:write`; a read-only token sees only read tools (12 in the base catalog, 21 with both opt-in flags). A stale client that calls a hidden write tool receives the normal unknown-tool error. The route still preserves the OAuth `403` + `WWW-Authenticate` challenge for any token missing a required scope, and its `error_description` points at the challenge instead of only saying "Insufficient scope." Tool descriptions also state the `finance:write` requirement.
+All tools are always published, including writes. A read-only token calling a write receives the OAuth `403` + `WWW-Authenticate` challenge naming `finance:write`, with an `error_description` pointing at the challenge instead of only saying "Insufficient scope" — reconnect with that scope to proceed. Tool descriptions also state the `finance:write` requirement. Per-call scope checks remain as defense in depth.
 
 ## Available tools
 
@@ -193,7 +193,7 @@ opencode mcp add backoffice --url https://backoffice.cv/mcp
 opencode mcp list
 ```
 
-Open `/mcps` in OpenCode and sign in. If the client doesn't offer additional consent when you try a write, request both scopes up front using `oauth.scope: "finance:read finance:write"` in the `mcp.servers.backoffice` settings and reconnect. Do not add the write scope to a connection that only needs reads.
+Open `/mcps` in OpenCode and sign in. Write tools are always listed; calling one without `finance:write` returns a `403` challenge naming that scope, which triggers re-auth with the additional scope. To get writes immediately, request both scopes up front using `oauth.scope: "finance:read finance:write"` in the `mcp.servers.backoffice` settings and reconnect. Do not add the write scope to a connection that only needs reads.
 
 **Claude Code**
 

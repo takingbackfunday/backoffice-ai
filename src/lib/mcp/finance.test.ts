@@ -243,13 +243,13 @@ describe('finance MCP', () => {
     expect(mocks.authenticateRequest).toHaveBeenCalledWith(expect.any(Request), { acceptsToken: 'oauth_token', audience: endpoint })
   })
 
-  it('publishes only the tools the connection can call', async () => {
+  it('publishes the full catalog so read-only clients can discover writes and re-authenticate', async () => {
     const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
     grant(FINANCE_READ)
     const readOnly = await names()
-    expect(readOnly).toHaveLength(12)
+    expect(readOnly).toHaveLength(22)
     for (const write of ['create_transaction', 'update_transaction', 'create_payee', 'update_account']) {
-      expect(readOnly).not.toContain(write)
+      expect(readOnly).toContain(write)
     }
     grant(FINANCE_READ, FINANCE_WRITE)
     expect(await names()).toHaveLength(22)
@@ -307,11 +307,11 @@ describe('finance MCP', () => {
     expect(tools.find(tool => tool.name === 'get_transaction_change_set')).toMatchObject({ annotations: { readOnlyHint: true } })
     const call = { name: 'propose_transaction_change_set', arguments: args }
     grant(FINANCE_READ)
-    const readOnlyNames = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
-    expect(readOnlyNames).not.toContain('propose_transaction_change_set')
+    const names = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(names).toContain('propose_transaction_change_set')
     const denied = await rpc('tools/call', call)
-    expect(denied.status).toBe(200)
-    expect((await rpcBody(denied)).error).toBeDefined()
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
     expect(mocks.proposeChangeSet).not.toHaveBeenCalled()
 
     grant(FINANCE_WRITE)
@@ -354,14 +354,14 @@ describe('finance MCP', () => {
     expect(mocks.listAccounts).not.toHaveBeenCalled()
   })
 
-  it('hides writes without consent and denies tenant users', async () => {
+  it('publishes writes and challenges read-only tokens to re-authenticate', async () => {
     const call = { name: 'create_transaction', arguments: { accountId: 'acc', date: '2026-11-26', amount: '-2.10', description: 'Coffee' } }
     grant(FINANCE_READ)
-    const readOnlyNames = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
-    expect(readOnlyNames).not.toContain('create_transaction')
+    const names = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(names).toContain('create_transaction')
     const denied = await rpc('tools/call', call)
-    expect(denied.status).toBe(200)
-    expect((await rpcBody(denied)).error).toBeDefined()
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
     expect(mocks.createTransaction).not.toHaveBeenCalled()
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.getUser.mockResolvedValue({ publicMetadata: { role: 'tenant' } })
