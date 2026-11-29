@@ -8,14 +8,14 @@ import { GET as getResourceMetadata } from '@/app/.well-known/oauth-protected-re
 import { GET as getAuthorizationMetadata } from '@/app/.well-known/oauth-authorization-server/route'
 import { money } from '@/lib/money'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
-import { invoiceOwnerWhere, transactionFilter } from './finance-data'
+import { escapeLike, invoiceOwnerWhere, transactionFilter } from './finance-data'
 import { billOwnerWhere, invoiceStrictOwnerWhere, workOrderOwnerWhere } from './obligations-data'
 import { jobOwnerWhere, quoteOwnerWhere } from './studio-data'
 import { RULE_PREVIEW_ROW_LIMIT } from './finance-rule-preview'
 
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
-  findAccount: vi.fn(), findCategory: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
+  findAccount: vi.fn(), findCategory: vi.fn(), findPayee: vi.fn(), findGroup: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
   listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), listImportBatches: vi.fn(),
   proposeChangeSet: vi.fn(), getChangeSet: vi.fn(),
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
@@ -29,7 +29,9 @@ vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
 }) }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount },
-  category: { findFirst: mocks.findCategory }, transaction: {
+  payee: { findFirst: mocks.findPayee },
+  category: { findFirst: mocks.findCategory },
+  categoryGroup: { findFirst: mocks.findGroup }, transaction: {
     create: mocks.createTransaction, update: mocks.updateTransaction,
     findMany: mocks.listTransactions, groupBy: mocks.groupTransactions,
   },
@@ -53,7 +55,9 @@ const userId = 'user_finance_owner'
 const project = { id: 'project-1', name: 'Main Street', userId }
 const transaction = { id: 'tx', date: new Date('2026-11-26'), amount: money('-2.10'), account: { currency: 'EUR' } }
 const listed = (overrides: Record<string, unknown> = {}) => ({
-  ...transaction, invoicePayment: null, invoicePaymentSuggestions: [], bill: null, ...overrides,
+  ...transaction, description: 'Coffee shop', categoryId: null, category: null,
+  accountId: 'acc', payeeId: null, notes: null, tags: [],
+  invoicePayment: null, invoicePaymentSuggestions: [], bill: null, ...overrides,
 })
 const noLinkage = { invoicePayment: false, pendingInvoicePaymentSuggestion: false, bill: false }
 const previewArgs = {
@@ -126,7 +130,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
-    grant(FINANCE_READ)
+    grant(FINANCE_READ, FINANCE_WRITE)
     mocks.getUser.mockResolvedValue({ publicMetadata: {} })
     mocks.listAccounts.mockResolvedValue([])
   })
@@ -199,7 +203,10 @@ describe('finance MCP', () => {
     const call = { name: 'list_accounts', arguments: {} }
     mocks.listAccounts.mockImplementation(async ({ where }) => {
       await new Promise(resolve => setTimeout(resolve, where.userId === users[0] ? 10 : 1))
-      return [{ id: `account_${where.userId}` }]
+      return [{
+        id: `account_${where.userId}`, name: 'Checking', type: 'CHECKING', currency: 'USD',
+        institutionSchemaId: 'inst', lastImportAt: null,
+      }]
     })
     const tokens = users.map(sub => signedToken({ sub }))
     const checkCall = async (index: number, id: number) => {
@@ -208,7 +215,10 @@ describe('finance MCP', () => {
       expect(response.headers.get('mcp-session-id')).toBeNull()
       const reply = await rpcBody(response)
       expect(reply.id).toBe(id)
-      expect(JSON.parse(reply.result.content[0].text).items).toEqual([{ id: `account_${users[index]}` }])
+      expect(JSON.parse(reply.result.content[0].text).items).toEqual([{
+        id: `account_${users[index]}`, name: 'Checking', type: 'CHECKING', currency: 'USD',
+        institutionSchemaId: 'inst', lastImportAt: null,
+      }])
     }
     await checkCall(0, 11)
     await Promise.all([checkCall(0, 12), checkCall(1, 13), checkCall(0, 14)])
@@ -231,6 +241,40 @@ describe('finance MCP', () => {
       expect(tools.find(x => x.name === name)?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false })
     }
     expect(mocks.authenticateRequest).toHaveBeenCalledWith(expect.any(Request), { acceptsToken: 'oauth_token', audience: endpoint })
+  })
+
+  it('publishes only the tools the connection can call', async () => {
+    const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    grant(FINANCE_READ)
+    const readOnly = await names()
+    expect(readOnly).toHaveLength(12)
+    for (const write of ['create_transaction', 'update_transaction', 'create_payee', 'update_account']) {
+      expect(readOnly).not.toContain(write)
+    }
+    grant(FINANCE_READ, FINANCE_WRITE)
+    expect(await names()).toHaveLength(22)
+  })
+
+  it('advertises titles and typed output schemas for read tools', async () => {
+    const listedTools = await rpcBody(await rpc('tools/list'))
+    const tools = listedTools.result.tools as {
+      name: string; title?: string; outputSchema?: Record<string, unknown>
+    }[]
+    expect(tools.find(tool => tool.name === 'list_transactions')).toMatchObject({
+      title: 'List transactions',
+      outputSchema: { type: 'object', properties: { items: { type: 'array' }, nextPage: {} } },
+    })
+    expect(tools.find(tool => tool.name === 'create_transaction')?.outputSchema).toBeUndefined()
+    for (const tool of tools.filter(tool => /^(list|get|summarize|preview)_/.test(tool.name))) {
+      expect(tool.outputSchema, tool.name).toBeDefined()
+      expect(tool.title, tool.name).toBeTruthy()
+    }
+
+    const projectRow = { id: 'project-1', name: 'Main Street', slug: 'main-street', type: 'CLIENT', isActive: true }
+    mocks.listProjects.mockResolvedValue([projectRow])
+    const reply = await rpcBody(await rpc('tools/call', { name: 'list_projects', arguments: {} }))
+    expect(reply.result.structuredContent).toEqual({ items: [projectRow], nextPage: null })
+    expect(JSON.parse(reply.result.content[0].text)).toEqual(reply.result.structuredContent)
   })
 
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
@@ -262,13 +306,21 @@ describe('finance MCP', () => {
     })
     expect(tools.find(tool => tool.name === 'get_transaction_change_set')).toMatchObject({ annotations: { readOnlyHint: true } })
     const call = { name: 'propose_transaction_change_set', arguments: args }
+    grant(FINANCE_READ)
+    const readOnlyNames = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(readOnlyNames).not.toContain('propose_transaction_change_set')
     const denied = await rpc('tools/call', call)
-    expect(denied.status).toBe(403)
-    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+    expect(denied.status).toBe(200)
+    expect((await rpcBody(denied)).error).toBeDefined()
     expect(mocks.proposeChangeSet).not.toHaveBeenCalled()
 
     grant(FINANCE_WRITE)
-    expect((await rpc('tools/call', call)).status).toBe(403)
+    const missingRead = await rpc('tools/call', call)
+    expect(missingRead.status).toBe(403)
+    expect(await missingRead.json()).toMatchObject({
+      error: 'insufficient_scope',
+      error_description: expect.stringContaining('WWW-Authenticate'),
+    })
     grant(FINANCE_READ, FINANCE_WRITE)
     for (const invalid of [{ ...args, confirmed: true }, { ...args, transactionIds: ['tx-1', ' tx-1 '] }]) {
       await rpcBodyForTool(call.name, invalid)
@@ -302,11 +354,15 @@ describe('finance MCP', () => {
     expect(mocks.listAccounts).not.toHaveBeenCalled()
   })
 
-  it('requires additional consent for writes and denies tenant users', async () => {
+  it('hides writes without consent and denies tenant users', async () => {
     const call = { name: 'create_transaction', arguments: { accountId: 'acc', date: '2026-11-26', amount: '-2.10', description: 'Coffee' } }
+    grant(FINANCE_READ)
+    const readOnlyNames = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(readOnlyNames).not.toContain('create_transaction')
     const denied = await rpc('tools/call', call)
-    expect(denied.status).toBe(403)
-    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+    expect(denied.status).toBe(200)
+    expect((await rpcBody(denied)).error).toBeDefined()
+    expect(mocks.createTransaction).not.toHaveBeenCalled()
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.getUser.mockResolvedValue({ publicMetadata: { role: 'tenant' } })
     const tenant = await rpcBody(await rpc('tools/call', call))
@@ -403,6 +459,55 @@ describe('finance MCP', () => {
     expect(() => transactionFilter(userId, { dateFrom: '2026-12-01', dateTo: '2026-11-30' })).toThrow()
   })
 
+  it('treats LIKE metacharacters in search as literal text', () => {
+    expect(escapeLike('50%_\\')).toBe('50\\%\\_\\\\')
+    expect(transactionFilter(userId, { search: '50%' })).toMatchObject({
+      description: { contains: '50\\%', mode: 'insensitive' },
+    })
+    expect(transactionFilter(userId, { search: 'A_B' })).toMatchObject({
+      description: { contains: 'A\\_B', mode: 'insensitive' },
+    })
+    expect(transactionFilter(userId, { search: 'Z%le' })).toMatchObject({
+      description: { contains: 'Z\\%le', mode: 'insensitive' },
+    })
+  })
+
+  it.each([
+    ['account', { accountId: 'foreign' }, () => mocks.findAccount],
+    ['payee', { payeeId: 'foreign' }, () => mocks.findPayee],
+    ['project', { projectId: 'foreign' }, () => mocks.findProject],
+    ['category', { categoryId: 'foreign' }, () => mocks.findCategory],
+  ] as const)('returns Record not found for a foreign transaction %s filter', async (_label, filter, mock) => {
+    mock().mockResolvedValue(null)
+    const result = await rpcBodyForTool('list_transactions', { dateFrom: '2026-11-01', dateTo: '2026-11-30', ...filter })
+    expect(result.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+    expect(mocks.listTransactions).not.toHaveBeenCalled()
+  })
+
+  it('returns Record not found for a foreign summary account and category list group', async () => {
+    mocks.findAccount.mockResolvedValue(null)
+    const summary = await rpcBodyForTool('summarize_transactions', {
+      dateFrom: '2026-11-01', dateTo: '2026-11-30', accountId: 'foreign',
+    })
+    expect(summary.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+    expect(mocks.groupTransactions).not.toHaveBeenCalled()
+
+    mocks.findAccount.mockResolvedValue({ id: 'acc' })
+    mocks.findGroup.mockResolvedValue(null)
+    const groups = await rpcBodyForTool('list_categories', { groupId: 'foreign' })
+    expect(groups.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+    expect(mocks.findCategory).not.toHaveBeenCalled()
+  })
+
+  it('allows a virtual default category ID in a transaction filter', async () => {
+    mocks.listTransactions.mockResolvedValue([])
+    const result = await rpcBodyForTool('list_transactions', {
+      categoryId: `default-${userId}-rent`,
+    })
+    expect(result.result.isError).toBeUndefined()
+    expect(mocks.findCategory).not.toHaveBeenCalled()
+  })
+
   it('annotates visible linkage on list items without leaking nested records', async () => {
     mocks.listTransactions.mockResolvedValue([
       listed({ id: 'live', workspace: project, invoicePayment: { id: 'payment-1' },
@@ -459,9 +564,9 @@ describe('finance MCP', () => {
     ])
     const result = await rpcBody(await rpc('tools/call', { name: 'list_transactions', arguments: {} }))
     expect(JSON.parse(result.result.content[0].text)).toEqual({ nextPage: null, items: [
-      { id: 'tx', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: project.id, projectName: project.name, linkage: noLinkage },
-      { id: 'unassigned', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
-      { id: 'foreign-link', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
+      { id: 'tx', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], currency: 'EUR', projectId: project.id, projectName: project.name, linkage: noLinkage },
+      { id: 'unassigned', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
+      { id: 'foreign-link', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
     ] })
     expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('workspaceId')
   })
@@ -472,6 +577,8 @@ describe('finance MCP', () => {
     ['physically unassigned', null, { workspaceId: null }],
   ] as const)('applies projectId %s to lists and both summary aggregations', async (_label, projectId, scope) => {
     mocks.listTransactions.mockResolvedValue([])
+    mocks.findAccount.mockResolvedValue({ id: 'acc' })
+    mocks.findProject.mockResolvedValue({ id: project.id })
     mocks.listAccounts.mockResolvedValue([{ id: 'acc', currency: 'EUR' }])
     mocks.groupTransactions.mockResolvedValueOnce([]).mockResolvedValueOnce([
       { accountId: 'acc', _sum: { amount: money('-2.10') }, _count: { _all: 1 } },

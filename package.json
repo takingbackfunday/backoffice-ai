@@ -10,6 +10,7 @@
     "build:capabilities": "tsx scripts/build-site-capabilities.ts",
     "db:push": "prisma db push",
     "db:seed": "prisma db seed",
+    "seed:mcp-test": "tsx scripts/seed-mcp-test-account.ts",
     "db:studio": "prisma studio",
     "test": "vitest run",
     "test:ledger-postgres": "vitest run --config vitest.ledger-postgres.config.ts",

@@ -2,6 +2,12 @@
 
 Backoffice exposes a remote Streamable HTTP MCP endpoint at `/mcp`. OpenCode and Claude Code discover named tools from that endpoint; there is no separate REST API or local MCP process to install. Tools operate on the signed-in user's Backoffice records.
 
+Every tool advertises a human-readable title and strict input schema. Read tools also advertise an `outputSchema`; successful calls return the same JSON object in both a `text` content block and `structuredContent`, so typed clients can validate the result without reparsing prose. Read tools are annotated `readOnlyHint: true`; write tools remain destructive and require `finance:write`.
+
+`list_transactions` `search` is a case-insensitive **literal** substring match on the bank description. `%`, `_` and `\` are escaped and match themselves; they are not SQL `LIKE` wildcards. An explicit missing or foreign `accountId`, `payeeId`, `categoryId` or `projectId` filter returns `Record not found.` rather than a silent empty page, matching obligations, Studio and export. Default category IDs (`default-<userId>-...`) are accepted without a `Category` row. `list_categories` applies the same rule to `groupId`.
+
+Write tools are published only when the connection has `finance:write`; a read-only token sees only read tools (12 in the base catalog, 21 with both opt-in flags). A stale client that calls a hidden write tool receives the normal unknown-tool error. The route still preserves the OAuth `403` + `WWW-Authenticate` challenge for any token missing a required scope, and its `error_description` points at the challenge instead of only saying "Insufficient scope." Tool descriptions also state the `finance:write` requirement.
+
 ## Available tools
 
 | Area | Read | Create / edit |
