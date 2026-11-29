@@ -1,0 +1,60 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/prisma', () => ({ prisma: {} }))
+
+import { summarizeTaxClose, taxCloseEnabled } from './tax-close-data'
+import { TaxCloseReport } from '@/lib/tax-close/report'
+
+const report: TaxCloseReport = {
+  closeId: 'close-1',
+  taxYear: 2025,
+  workspaceId: 'prop-a',
+  generatedAt: '2025-12-01T00:00:00.000Z',
+  reconciliation: {
+    closeId: 'close-1', taxYear: 2025, workspaceId: 'prop-a', status: 'DRAFT',
+    periods: [{ periodId: 'p1', accountId: 'acct-1', period: '2025-01', currency: 'USD', status: 'reconciled' }],
+    counts: { unverified: 0, reconciled: 1, needs_review: 0, mismatched: 0 },
+  },
+  bridge: {
+    buckets: {
+      candidate: { inflowCents: 50_000, outflowCents: 20_000, netCents: 30_000, count: 2 },
+      excluded: { inflowCents: 54_000, outflowCents: 0, netCents: 54_000, count: 2 },
+      unresolved: { inflowCents: 0, outflowCents: 5_000, netCents: -5_000, count: 1 },
+    },
+    candidateIncomeCents: 50_000, candidateExpenseCents: 20_000,
+    grossNetCents: 79_000, accountedNetCents: 79_000, unresolvedNetCents: -5_000,
+    ties: true, violations: [],
+  },
+  propertyTotals: [{ workspaceId: 'prop-a', rentIncomeCents: 260_000, expenseCents: 0, refundableDepositCents: 34_000 }],
+  depositBalances: [{ depositRef: 'dep-1', deltaCents: 34_000 }],
+  candidateTaxLines: { rentIncomeCents: 50_000, expenseCents: 20_000 },
+  unresolvedItems: [{ transactionId: 'tx-1', amountCents: -5_000, reason: 'no allocation set' }],
+  allocationVersions: { 'tx-2940': 2 },
+}
+
+afterEach(() => { delete process.env.MCP_TAX_CLOSE_ENABLED })
+
+describe('taxCloseEnabled', () => {
+  it('is off unless MCP_TAX_CLOSE_ENABLED=1', () => {
+    expect(taxCloseEnabled()).toBe(false)
+    process.env.MCP_TAX_CLOSE_ENABLED = '1'
+    expect(taxCloseEnabled()).toBe(true)
+  })
+})
+
+describe('summarizeTaxClose', () => {
+  it('passes through the report and counts unresolved items', () => {
+    const summary = summarizeTaxClose(report)
+    expect(summary.closeId).toBe('close-1')
+    expect(summary.unresolvedCount).toBe(1)
+    expect(summary.candidateTaxLines).toEqual({ rentIncomeCents: 50_000, expenseCents: 20_000 })
+    expect(summary.bridge.ties).toBe(true)
+  })
+
+  it('caps the visible unresolved items without hiding the true count', () => {
+    const many = { ...report, unresolvedItems: Array.from({ length: 150 }, (_, i) => ({ transactionId: `tx-${i}`, amountCents: -100, reason: 'no allocation set' })) }
+    const summary = summarizeTaxClose(many)
+    expect(summary.unresolvedItems).toHaveLength(100)
+    expect(summary.unresolvedCount).toBe(150)
+  })
+})

@@ -11,6 +11,13 @@ import { canUseFinance, FINANCE_WRITE } from './finance-access'
 import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
+import { TaxCloseServiceError } from '@/lib/tax-close/service'
+import {
+  applyAllocationSchema, applyAllocationTool, exportTaxCloseSchema, exportTaxCloseTool,
+  freezeTaxCloseSchema, freezeTaxCloseTool, getCloseStatusSchema, getCloseStatusTool,
+  previewAllocationSchema, previewAllocationTool, previewTaxCloseSchema, previewTaxCloseTool,
+  taxCloseEnabled,
+} from './tax-close-data'
 import {
   billListSchema, invoiceListSchema, listBills, listInvoices, listReceipts, listWorkOrders,
   obligationsReadsEnabled, receiptListSchema, workOrderListSchema,
@@ -105,7 +112,7 @@ export function registerFinanceTools(server: McpServer, { writes = true }: { wri
           ...(structured ? { structuredContent: structured } : {}),
         }
       } catch (cause) {
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof TaxCloseServiceError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -279,5 +286,20 @@ export function registerFinanceTools(server: McpServer, { writes = true }: { wri
       quoteListSchema, false, listQuotes)
     tool('get_quote', 'Get one owned quote with its sections and line items: description, quantity, unit and unit price. Internal cost, margin, risk and notes are never returned.',
       z.strictObject({ id }), false, getQuote)
+  }
+
+  if (taxCloseEnabled()) {
+    tool('get_close_status', 'Report the reconciliation status of every account period in one owned rental tax close. Returns explicit per-period statuses (unverified, reconciled, needs_review, mismatched) and counts; a missing statement stays unverified even in a zero-activity month.',
+      getCloseStatusSchema, false, getCloseStatusTool)
+    tool('preview_allocation', 'Preview a proposed split of one owned transaction into rent, refundable deposits, expenses or an explicit unresolved remainder. Returns the current revision, whether the parts sum to the source row to the cent, and the change to property totals and deposit balances. Does not write.',
+      previewAllocationSchema, false, previewAllocationTool)
+    tool('preview_tax_close', 'Summarize one owned rental tax close: reconciliation statuses, the disjoint bridge, property totals, deposit balances, candidate tax lines and unresolved items. Unresolved items stay visible and are excluded from candidate tax lines.',
+      previewTaxCloseSchema, false, previewTaxCloseTool)
+    tool('export_tax_close', 'Return a stored, reproducible tax-close snapshot by ID: revision, content hash, totals and a relative authenticated download path. Preview and download agree to the cent even after later edits. Use the configured Backoffice origin for the path and do not fetch or forward the file yourself.',
+      exportTaxCloseSchema, false, exportTaxCloseTool)
+    tool('apply_allocation', 'Replace the active split of one owned transaction, assigning each portion a treatment, property and filing owner. Requires finance:write, the expected revision from preview_allocation, and an idempotency key; a stale revision is rejected without changing the books.',
+      applyAllocationSchema, true, applyAllocationTool)
+    tool('freeze_tax_close', 'Freeze the current rental tax close into an immutable snapshot for the preparer. Requires finance:write. Returns the snapshot ID, revision, content hash and download path.',
+      freezeTaxCloseSchema, true, (userId, input) => freezeTaxCloseTool(userId, input, userId))
   }
 }

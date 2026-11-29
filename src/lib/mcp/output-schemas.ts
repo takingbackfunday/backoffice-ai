@@ -124,6 +124,35 @@ const quoteDetail = quote.extend({
   })),
 })
 
+const propertyTotal = z.object({
+  workspaceId: text, rentIncomeCents: z.number().int(), expenseCents: z.number().int(), refundableDepositCents: z.number().int(),
+})
+const depositBalance = z.object({ depositRef: text, deltaCents: z.number().int() })
+const allocationEffects = z.object({
+  rentIncomeCents: z.number().int(), expenseCents: z.number().int(), refundableDepositCents: z.number().int(),
+  excludedCents: z.number().int(), unresolvedCents: z.number().int(),
+  propertyTotals: z.array(propertyTotal), depositBalances: z.array(depositBalance),
+})
+const bridgeBucket = z.object({
+  inflowCents: z.number().int(), outflowCents: z.number().int(), netCents: z.number().int(), count: z.number().int(),
+})
+const bridge = z.object({
+  buckets: z.object({ candidate: bridgeBucket, excluded: bridgeBucket, unresolved: bridgeBucket }),
+  candidateIncomeCents: z.number().int(), candidateExpenseCents: z.number().int(),
+  grossNetCents: z.number().int(), accountedNetCents: z.number().int(), unresolvedNetCents: z.number().int(),
+  ties: z.boolean(), violations: z.array(text),
+})
+const periodStatus = z.enum(['unverified', 'reconciled', 'needs_review', 'mismatched'])
+const closeStatus = z.object({
+  closeId: text, taxYear: z.number().int(), workspaceId: text.nullable(),
+  status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
+  periods: z.array(z.object({ periodId: text, accountId: text, period: text, currency: text, status: periodStatus })),
+  counts: z.object({
+    unverified: z.number().int(), reconciled: z.number().int(), needs_review: z.number().int(), mismatched: z.number().int(),
+  }),
+})
+const unresolvedItem = z.object({ transactionId: text, amountCents: z.number().int(), reason: text })
+
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
   list_accounts: 'List accounts',
@@ -158,6 +187,12 @@ export const toolTitles: Record<string, string> = {
   list_time_entries: 'List time entries',
   list_quotes: 'List quotes',
   get_quote: 'Get quote',
+  get_close_status: 'Get close status',
+  preview_allocation: 'Preview allocation',
+  preview_tax_close: 'Preview tax close',
+  export_tax_close: 'Export tax close',
+  apply_allocation: 'Apply allocation',
+  freeze_tax_close: 'Freeze tax close',
 }
 
 /** Read-only tools with a declared output shape. */
@@ -190,4 +225,17 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_time_entries: page(timeEntry),
   list_quotes: page(quote),
   get_quote: quoteDetail,
+  get_close_status: closeStatus,
+  preview_allocation: z.object({
+    transactionId: text, currency: text, sourceAmountCents: z.number().int(), revision: z.number().int(),
+    validation: z.object({ ok: z.boolean(), differenceCents: z.number().int(), errors: z.array(text) }),
+    proposed: allocationEffects, delta: allocationEffects,
+  }),
+  preview_tax_close: z.object({
+    closeId: text, taxYear: z.number().int(), workspaceId: text.nullable(), generatedAt: timestamp,
+    reconciliation: closeStatus, bridge,
+    propertyTotals: z.array(propertyTotal), depositBalances: z.array(depositBalance),
+    candidateTaxLines: z.object({ rentIncomeCents: z.number().int(), expenseCents: z.number().int() }),
+    unresolvedItems: z.array(unresolvedItem), unresolvedCount: z.number().int(),
+  }),
 }

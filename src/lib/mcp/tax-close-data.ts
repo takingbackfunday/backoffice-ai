@@ -1,0 +1,102 @@
+import { z } from 'zod/v4'
+import {
+  applyAllocation, getCloseStatus, previewAllocation, TaxCloseServiceError,
+} from '@/lib/tax-close/service'
+import {
+  buildTaxCloseReport, freezeTaxClose, getTaxCloseSnapshot, TaxCloseReport, taxCloseExportPath,
+} from '@/lib/tax-close/report'
+import { id } from './finance-data'
+
+/**
+ * Opt-in rental tax-year-close tools. Default off; the MCP endpoint already
+ * requires MCP_RESOURCE_URL. Read tools are available on a read-only
+ * connection; writes additionally require finance:write.
+ */
+export function taxCloseEnabled() {
+  return process.env.MCP_TAX_CLOSE_ENABLED === '1'
+}
+
+const treatment = z.enum(['rent_income', 'refundable_deposit', 'expense', 'excluded', 'unresolved'])
+const allocationLine = z.strictObject({
+  amountCents: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000),
+  treatment,
+  workspaceId: id.nullable().optional().describe('Project (property) this portion belongs to.'),
+  filingOwner: z.string().trim().max(200).nullable().optional(),
+  tenantRef: z.string().trim().max(200).nullable().optional(),
+  depositRef: z.string().trim().max(200).nullable().optional().describe('Deposit bucket this portion credits.'),
+  evidenceRef: z.string().trim().max(500).nullable().optional(),
+})
+
+export const getCloseStatusSchema = z.strictObject({ closeId: id })
+export const previewAllocationSchema = z.strictObject({
+  closeId: id, transactionId: id, lines: z.array(allocationLine).min(1).max(50),
+})
+export const applyAllocationSchema = z.strictObject({
+  closeId: id, transactionId: id, lines: z.array(allocationLine).min(1).max(50),
+  expectedRevision: z.number().int().min(0).describe('Revision returned by preview_allocation; a stale value is rejected.'),
+  idempotencyKey: z.string().trim().min(1).max(200).describe('Unique per intended change; a repeat returns the applied set.'),
+})
+export const previewTaxCloseSchema = z.strictObject({ closeId: id })
+export const freezeTaxCloseSchema = z.strictObject({
+  closeId: id, isDraft: z.boolean().optional().describe('Defaults to draft when unresolved items remain.'),
+})
+export const exportTaxCloseSchema = z.strictObject({ snapshotId: id })
+
+export const getCloseStatusTool = (userId: string, input: z.infer<typeof getCloseStatusSchema>) =>
+  getCloseStatus(userId, input.closeId)
+
+export const previewAllocationTool = (userId: string, input: z.infer<typeof previewAllocationSchema>) =>
+  previewAllocation(userId, input)
+
+export const applyAllocationTool = (userId: string, input: z.infer<typeof applyAllocationSchema>) =>
+  applyAllocation(userId, input)
+
+/** A bounded summary of the report: unresolved items are capped, never dropped. */
+export function summarizeTaxClose(report: TaxCloseReport, limit = 100) {
+  return {
+    closeId: report.closeId,
+    taxYear: report.taxYear,
+    workspaceId: report.workspaceId,
+    generatedAt: report.generatedAt,
+    reconciliation: report.reconciliation,
+    bridge: report.bridge,
+    propertyTotals: report.propertyTotals,
+    depositBalances: report.depositBalances,
+    candidateTaxLines: report.candidateTaxLines,
+    unresolvedItems: report.unresolvedItems.slice(0, limit),
+    unresolvedCount: report.unresolvedItems.length,
+  }
+}
+
+export async function previewTaxCloseTool(userId: string, input: z.infer<typeof previewTaxCloseSchema>) {
+  return summarizeTaxClose(await buildTaxCloseReport(userId, input.closeId))
+}
+
+export async function freezeTaxCloseTool(userId: string, input: z.infer<typeof freezeTaxCloseSchema>, createdByUserId: string | null) {
+  const frozen = await freezeTaxClose(userId, input.closeId, { createdByUserId, isDraft: input.isDraft })
+  return {
+    snapshotId: frozen.id,
+    revision: frozen.revision,
+    contentHash: frozen.contentHash,
+    isDraft: frozen.isDraft,
+    taxMapVersion: frozen.taxMapVersion,
+    createdAt: frozen.createdAt,
+    downloadPath: taxCloseExportPath(frozen.id),
+  }
+}
+
+export async function exportTaxCloseTool(userId: string, input: z.infer<typeof exportTaxCloseSchema>) {
+  const snapshot = await getTaxCloseSnapshot(userId, input.snapshotId)
+  return {
+    snapshotId: snapshot.id,
+    revision: snapshot.revision,
+    contentHash: snapshot.contentHash,
+    isDraft: snapshot.isDraft,
+    taxMapVersion: snapshot.taxMapVersion,
+    createdAt: snapshot.createdAt.toISOString(),
+    downloadPath: taxCloseExportPath(snapshot.id),
+    totals: snapshot.totals,
+  }
+}
+
+export { TaxCloseServiceError }
