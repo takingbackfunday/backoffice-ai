@@ -24,6 +24,7 @@ All tools are always published, including writes. A read-only token calling a wr
 | Receipts (opt-in; off by default) | List owned receipt metadata and OCR presence only | None |
 | Jobs, time and quotes (opt-in; off by default) | List owned jobs, time entries and quotes; read one job or quote with its sections and line items | None |
 | Accountant export | Preview an explicit account and date scope with totals, coverage and a download path | None; the workbook is downloaded from the authenticated app route |
+| Rental tax close (opt-in; off by default) | List closes; check period statuses; preview allocations and bridge; export frozen snapshot | Create a close; replace allocation splits; freeze handoff |
 
 The transaction report uses inclusive UTC calendar dates, groups by currency without converting currencies, and includes transfers. It is not a profit, balance or net-worth report. Amounts are decimal strings (negative for expenses). Use list tools to resolve record IDs before writing. Omit a field to leave it unchanged; send `null` to clear an optional relationship or note.
 
@@ -116,6 +117,19 @@ preview_finance_export({
 ```
 
 Then open the returned relative path on the Backoffice app origin to download the workbook.
+
+## Rental tax close (opt-in)
+
+These eight tools are **off by default** and require `MCP_TAX_CLOSE_ENABLED=1`. Read tools use `finance:read`; `create_tax_close`, `apply_allocation`, and `freeze_tax_close` additionally require `finance:write`. All tools are owner-scoped; a missing or foreign workspace, account, or close returns `Record not found.` (or `Account is not in this close.`).
+
+- `list_tax_closes({})` returns `{ items, nextPage: null }` with owned closes newest first.
+- `create_tax_close({ taxYear, workspaceId?, filingOwner?, accountIds })` creates one `DRAFT` close and seeds one `unverified` statement period per month per selected account (12 × accounts). `workspaceId` omitted or `null` means owner-level. It does not mutate the ledger and is not idempotent — repeating it creates a duplicate close.
+- `get_close_status`, `preview_allocation`, `preview_tax_close`, and `export_tax_close` are read-only. `apply_allocation` requires the `expectedRevision` from `preview_allocation` and an `idempotencyKey`; `freeze_tax_close` returns a snapshot ID and `downloadPath`.
+
+```text
+list_tax_closes({})
+create_tax_close({ taxYear: 2025, workspaceId: null, accountIds: ["account_id_1"] })
+```
 
 ## Obligations and evidence (opt-in, read-only)
 

@@ -1,6 +1,6 @@
 import { z } from 'zod/v4'
 import {
-  applyAllocation, getCloseStatus, previewAllocation, TaxCloseServiceError,
+  applyAllocation, createTaxClose, getCloseStatus, listTaxCloses, previewAllocation, TaxCloseServiceError,
 } from '@/lib/tax-close/service'
 import {
   buildTaxCloseReport, freezeTaxClose, getTaxCloseSnapshot, TaxCloseReport, taxCloseExportPath,
@@ -27,6 +27,13 @@ const allocationLine = z.strictObject({
   evidenceRef: z.string().trim().max(500).nullable().optional(),
 })
 
+export const listTaxClosesSchema = z.strictObject({})
+export const createTaxCloseSchema = z.strictObject({
+  taxYear: z.number().int().min(2000).max(2100),
+  workspaceId: id.nullable().optional().describe('Property (project) scope. Omit or pass null for an owner-level close.'),
+  filingOwner: z.string().trim().max(200).nullable().optional(),
+  accountIds: z.array(id).min(1).max(100),
+})
 export const getCloseStatusSchema = z.strictObject({ closeId: id })
 export const previewAllocationSchema = z.strictObject({
   closeId: id, transactionId: id, lines: z.array(allocationLine).min(1).max(50),
@@ -41,6 +48,14 @@ export const freezeTaxCloseSchema = z.strictObject({
   closeId: id, isDraft: z.boolean().optional().describe('Defaults to draft when unresolved items remain.'),
 })
 export const exportTaxCloseSchema = z.strictObject({ snapshotId: id })
+
+export const listTaxClosesTool = async (userId: string, input: z.infer<typeof listTaxClosesSchema>) => {
+  void input
+  return { items: await listTaxCloses(userId), nextPage: null }
+}
+
+export const createTaxCloseTool = (userId: string, input: z.infer<typeof createTaxCloseSchema>) =>
+  createTaxClose(userId, input)
 
 export const getCloseStatusTool = (userId: string, input: z.infer<typeof getCloseStatusSchema>) =>
   getCloseStatus(userId, input.closeId)

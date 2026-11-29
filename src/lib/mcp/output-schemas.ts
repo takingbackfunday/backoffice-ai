@@ -152,6 +152,11 @@ const closeStatus = z.object({
   }),
 })
 const unresolvedItem = z.object({ transactionId: text, amountCents: z.number().int(), reason: text })
+const closeSummary = z.object({
+  id: text, taxYear: z.number().int(), workspaceId: text.nullable(), filingOwner: text.nullable(),
+  accountIds: z.array(text), status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
+  createdAt: timestamp, updatedAt: timestamp,
+})
 
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
@@ -193,6 +198,8 @@ export const toolTitles: Record<string, string> = {
   export_tax_close: 'Export tax close',
   apply_allocation: 'Apply allocation',
   freeze_tax_close: 'Freeze tax close',
+  list_tax_closes: 'List tax closes',
+  create_tax_close: 'Create tax close',
 }
 
 /** Read-only tools with a declared output shape. */
@@ -225,6 +232,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_time_entries: page(timeEntry),
   list_quotes: page(quote),
   get_quote: quoteDetail,
+  list_tax_closes: page(closeSummary),
   get_close_status: closeStatus,
   preview_allocation: z.object({
     transactionId: text, currency: text, sourceAmountCents: z.number().int(), revision: z.number().int(),

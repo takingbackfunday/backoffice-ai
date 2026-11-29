@@ -13,8 +13,10 @@ import { buildFinanceExport, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import {
-  applyAllocationSchema, applyAllocationTool, exportTaxCloseSchema, exportTaxCloseTool,
+  applyAllocationSchema, applyAllocationTool, createTaxCloseSchema, createTaxCloseTool,
+  exportTaxCloseSchema, exportTaxCloseTool,
   freezeTaxCloseSchema, freezeTaxCloseTool, getCloseStatusSchema, getCloseStatusTool,
+  listTaxClosesSchema, listTaxClosesTool,
   previewAllocationSchema, previewAllocationTool, previewTaxCloseSchema, previewTaxCloseTool,
   taxCloseEnabled,
 } from './tax-close-data'
@@ -288,6 +290,10 @@ export function registerFinanceTools(server: McpServer) {
   }
 
   if (taxCloseEnabled()) {
+    tool('list_tax_closes', 'List your owned rental tax-year closes, newest first. Use the returned IDs with the other tax-close tools.',
+      listTaxClosesSchema, false, listTaxClosesTool)
+    tool('create_tax_close', 'Create one owned rental tax close and seed one unverified statement period per month per selected account. Omit or pass null for workspaceId for an owner-level close. Does not mutate the ledger.',
+      createTaxCloseSchema, true, createTaxCloseTool)
     tool('get_close_status', 'Report the reconciliation status of every account period in one owned rental tax close. Returns explicit per-period statuses (unverified, reconciled, needs_review, mismatched) and counts; a missing statement stays unverified even in a zero-activity month.',
       getCloseStatusSchema, false, getCloseStatusTool)
     tool('preview_allocation', 'Preview a proposed split of one owned transaction into rent, refundable deposits, expenses or an explicit unresolved remainder. Returns the current revision, whether the parts sum to the source row to the cent, and the change to property totals and deposit balances. Does not write.',

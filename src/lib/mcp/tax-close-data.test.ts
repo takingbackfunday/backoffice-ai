@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
 
-import { summarizeTaxClose, taxCloseEnabled } from './tax-close-data'
+import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema } from './tax-close-data'
 import { TaxCloseReport } from '@/lib/tax-close/report'
 
 const report: TaxCloseReport = {
@@ -56,5 +56,25 @@ describe('summarizeTaxClose', () => {
     const summary = summarizeTaxClose(many)
     expect(summary.unresolvedItems).toHaveLength(100)
     expect(summary.unresolvedCount).toBe(150)
+  })
+})
+
+describe('createTaxCloseSchema', () => {
+  it('accepts an owner-level 2025 close over many accounts', () => {
+    const parsed = createTaxCloseSchema.safeParse({ taxYear: 2025, workspaceId: null, filingOwner: null, accountIds: ['acct-1', 'acct-2'] })
+    expect(parsed.success).toBe(true)
+  })
+
+  it('rejects a non-four-digit year, empty accounts, and unknown keys', () => {
+    expect(createTaxCloseSchema.safeParse({ taxYear: 999, accountIds: ['acct-1'] }).success).toBe(false)
+    expect(createTaxCloseSchema.safeParse({ taxYear: 2025, accountIds: [] }).success).toBe(false)
+    expect(createTaxCloseSchema.safeParse({ taxYear: 2025, accountIds: ['acct-1'], userId: 'another-user' }).success).toBe(false)
+  })
+})
+
+describe('listTaxClosesSchema', () => {
+  it('accepts only an empty object', () => {
+    expect(listTaxClosesSchema.safeParse({}).success).toBe(true)
+    expect(listTaxClosesSchema.safeParse({ userId: 'another-user' }).success).toBe(false)
   })
 })

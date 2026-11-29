@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
   listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
   listJobs: vi.fn(), findJob: vi.fn(), listTimeEntries: vi.fn(), listQuotes: vi.fn(), findQuote: vi.fn(),
+  taxCloseFindMany: vi.fn(),
 }))
 vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, status: mocks.getChangeSet } }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
@@ -46,6 +47,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   job: { findMany: mocks.listJobs, findFirst: mocks.findJob },
   timeEntry: { findMany: mocks.listTimeEntries },
   quote: { findMany: mocks.listQuotes, findFirst: mocks.findQuote },
+  taxClose: { findMany: mocks.taxCloseFindMany },
 } }))
 
 const endpoint = 'https://backoffice.cv/mcp'
@@ -368,6 +370,32 @@ describe('finance MCP', () => {
     const tenant = await rpcBody(await rpc('tools/call', call))
     expect(tenant.result.isError).toBe(true)
     expect(mocks.findAccount).not.toHaveBeenCalled()
+  })
+
+  it('exposes tax-close catalog when enabled and challenges read-only create_tax_close', async () => {
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    grant(FINANCE_READ)
+    const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; annotations: object; outputSchema?: unknown; title?: string }[]
+    for (const name of ['list_tax_closes', 'create_tax_close', 'get_close_status', 'preview_allocation', 'preview_tax_close', 'export_tax_close', 'apply_allocation', 'freeze_tax_close']) {
+      expect(tools.map(tool => tool.name)).toContain(name)
+    }
+    expect(tools.find(tool => tool.name === 'list_tax_closes')).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false }, title: 'List tax closes' })
+    expect(tools.find(tool => tool.name === 'create_tax_close')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Create tax close' })
+    expect(tools.find(tool => tool.name === 'list_tax_closes')?.outputSchema).toBeDefined()
+    expect(tools.find(tool => tool.name === 'create_tax_close')?.outputSchema).toBeUndefined()
+
+    const denied = await rpc('tools/call', { name: 'create_tax_close', arguments: { taxYear: 2025, accountIds: ['acc'] } })
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+
+    grant(FINANCE_READ, FINANCE_WRITE)
+    mocks.taxCloseFindMany.mockResolvedValue([{
+      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null,
+      accountIds: ['acc'], status: 'DRAFT', createdAt: new Date('2026-11-29T00:00:00.000Z'), updatedAt: new Date('2026-11-29T00:00:00.000Z'),
+    }])
+    const listed = await rpcBodyForTool('list_tax_closes', {})
+    expect(mocks.taxCloseFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId } }))
+    expect(JSON.parse(listed.result.content[0].text)).toMatchObject({ items: [{ id: 'close-1', taxYear: 2025 }], nextPage: null })
   })
 
   it('does not create a transaction with a category outside the owner scope', async () => {
