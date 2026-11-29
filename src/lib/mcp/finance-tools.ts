@@ -19,6 +19,10 @@ import {
   institutionWhere, name, paged, pagination, payeeSelect, projectSelect, requireCategory, requireGroup,
   serializeTransactionList, transactionFields, transactionFilter, transactionListSelect, updateTransaction,
 } from './finance-data'
+import {
+  getJob, getQuote, jobListSchema, listJobs, listQuotes, listTimeEntries, quoteListSchema, studioReadsEnabled,
+  timeEntryListSchema,
+} from './studio-data'
 
 const pageSchema = z.strictObject(pagination)
 const type = z.enum(['CREDIT_CARD', 'DEBIT_CARD', 'CHECKING', 'SAVINGS', 'BUSINESS_CHECKING', 'TRUST_ACCOUNT'])
@@ -230,5 +234,18 @@ export function registerFinanceTools(server: McpServer) {
       workOrderListSchema, false, listWorkOrders)
     tool('list_receipts', 'List owned receipt metadata. Reports OCR presence as a boolean only; never returns OCR text, extracted fields, hashes, thumbnails or file URLs. Linked transaction and invoice IDs are returned only when owned.',
       receiptListSchema, false, listReceipts)
+  }
+
+  if (studioReadsEnabled()) {
+    tool('list_jobs', 'List owned client jobs with status, budget, dates, billing type and rate. Returns the client business name only; no contact details, addresses or job description.',
+      jobListSchema, false, listJobs)
+    tool('get_job', 'Get one owned client job, including its description. Identifiers are derived from the signed-in token.',
+      z.strictObject({ id }), false, getJob)
+    tool('list_time_entries', 'List owned time entries with date, minutes, billable flag and rate, optionally by date range, job or project. A job link from another owner is omitted from the row.',
+      timeEntryListSchema, false, listTimeEntries)
+    tool('list_quotes', 'List owned quotes with status, version, currency and the stored client-facing total. Internal cost, margin and manual-pricing fields are never returned.',
+      quoteListSchema, false, listQuotes)
+    tool('get_quote', 'Get one owned quote with its sections and line items: description, quantity, unit and unit price. Internal cost, margin, risk and notes are never returned.',
+      z.strictObject({ id }), false, getQuote)
   }
 }
