@@ -196,6 +196,17 @@ const snapshotSummary = z.object({
   id: text, revision: z.number().int(), contentHash: text, isDraft: z.boolean(),
   taxMapVersion: text, createdAt: timestamp,
 })
+const reviewStageSummary = z.object({
+  id: text, label: text, reviewed: z.boolean(), pending: z.number().int(), forPreparer: z.number().int(),
+})
+const nextAction = z.object({
+  kind: z.enum(['statement_coverage', 'filing_ownership', 'bridge_review', 'movement_review', 'allocation_review']),
+  action: text, reason: text, evidence: z.array(text),
+  resolution: z.enum(['user_or_app', 'mcp_review']),
+})
+const priorityStatementAccount = z.object({
+  accountId: text, accountName: text, months: z.array(text), ledgerRowsInThoseMonths: z.number().int(),
+}).nullable()
 const periodDetail = z.object({
   periodId: text, closeId: text, accountId: text, period: text, currency: text, status: periodStatus,
   openingBalanceCents: z.number().int(), closingBalanceCents: z.number().int(), statementActivityCents: z.number().int(),
@@ -264,6 +275,9 @@ export const toolTitles: Record<string, string> = {
   list_close_snapshots: 'List close snapshots',
   get_statement_period_detail: 'Get statement period detail',
   apply_movement_match: 'Apply movement match',
+  delete_tax_close: 'Delete tax close',
+  set_close_review_stage: 'Set close review stage',
+  get_tax_close_workflow: 'Get tax close workflow',
 }
 
 /** Read-only tools with a declared output shape. */
@@ -313,9 +327,28 @@ export const toolOutputs: Record<string, z.ZodType> = {
   get_statement_period_detail: periodDetail,
   get_close_status: closeStatus,
   get_close_review_progress: z.object({
-    closeId: text, nextStage: text.nullable(),
-    stages: z.array(z.object({ id: text, label: text, reviewed: z.boolean(), pending: z.number().int(), forPreparer: z.number().int() })),
+    closeId: text, nextStage: text.nullable(), stages: z.array(reviewStageSummary),
   }),
+  set_close_review_stage: z.object({
+    revision: z.number().int(), nextStage: text.nullable(), stages: z.array(reviewStageSummary),
+  }),
+  get_tax_close_workflow: z.object({
+    closeId: text, taxYear: z.number().int(), status: text,
+    readiness: z.object({
+      readyForHandoff: z.boolean(), unresolvedCount: z.number().int(), unreconciledPeriods: z.number().int(),
+      candidateIncomeCents: z.number().int(), candidateExpenseCents: z.number().int(),
+      snapshotCount: z.number().int(), latestSnapshot: snapshotSummary.nullable(),
+    }),
+    saved: z.object({ revision: z.number().int(), nextStage: text.nullable(), stages: z.array(reviewStageSummary) }),
+    live: z.object({
+      stages: z.array(z.object({ stage: text, pending: z.number().int(), blockers: z.array(text), evidence: z.array(text) })),
+      totalPending: z.number().int(), readyForHandoff: z.boolean(),
+    }),
+    nextActions: z.array(nextAction),
+    priorityStatementAccount,
+    movementReview: z.object({ proposedCount: z.number().int(), refundLabelConflictCount: z.number().int() }),
+  }),
+  delete_tax_close: z.object({ id: text, deleted: z.literal(true) }),
   preview_allocation: z.object({
     transactionId: text, currency: text, sourceAmountCents: z.number().int(), revision: z.number().int(),
     validation: z.object({ ok: z.boolean(), differenceCents: z.number().int(), errors: z.array(text) }),

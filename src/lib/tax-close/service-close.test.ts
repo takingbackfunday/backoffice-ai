@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { money } from '@/lib/money'
 import {
-  applyMovementMatch, createTaxClose, listCloseTransactions, listTaxCloses, proposeCloseMovements,
+  applyMovementMatch, createTaxClose, deleteTaxClose, listCloseTransactions, listTaxCloses, proposeCloseMovements,
   upsertStatementPeriod,
 } from './service'
 
@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   taxCloseFindFirst: vi.fn(),
   taxCloseFindMany: vi.fn(),
   taxCloseCreate: vi.fn(),
+  taxCloseDeleteMany: vi.fn(),
   accountFindMany: vi.fn(),
   accountFindFirst: vi.fn(),
   workspaceFindFirst: vi.fn(),
@@ -32,7 +33,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    taxClose: { findFirst: mocks.taxCloseFindFirst, findMany: mocks.taxCloseFindMany },
+    taxClose: { findFirst: mocks.taxCloseFindFirst, findMany: mocks.taxCloseFindMany, deleteMany: mocks.taxCloseDeleteMany },
     account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
     workspace: { findFirst: mocks.workspaceFindFirst },
     statementPeriod: { findFirst: mocks.periodFindFirst },
@@ -254,5 +255,29 @@ describe('applyMovementMatch', () => {
     }))
     await expect(applyMovementMatch('user-1', { ...input, matchedCents: 60_000 })).rejects.toMatchObject({ status: 400 })
     await expect(applyMovementMatch('user-1', { ...input, kind: 'CARD_SETTLEMENT' })).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+describe('deleteTaxClose', () => {
+  it('refuses a foreign close and a close with frozen snapshots unless forced', async () => {
+    mocks.taxCloseFindFirst.mockResolvedValueOnce(null)
+    await expect(deleteTaxClose('user-1', 'close-1')).rejects.toMatchObject({ status: 404 })
+
+    mocks.taxCloseFindFirst.mockResolvedValueOnce({ ...CLOSE, _count: { snapshots: 1 } })
+    await expect(deleteTaxClose('user-1', 'close-1')).rejects.toMatchObject({ status: 409 })
+    expect(mocks.taxCloseDeleteMany).not.toHaveBeenCalled()
+  })
+
+  it('deletes an owned close without snapshots', async () => {
+    mocks.taxCloseFindFirst.mockResolvedValueOnce({ ...CLOSE, _count: { snapshots: 0 } })
+    mocks.taxCloseDeleteMany.mockResolvedValueOnce({ count: 1 })
+    await expect(deleteTaxClose('user-1', 'close-1')).resolves.toEqual({ id: 'close-1', deleted: true })
+    expect(mocks.taxCloseDeleteMany).toHaveBeenCalledWith({ where: { id: 'close-1', userId: 'user-1' } })
+  })
+
+  it('forces deletion when frozen snapshots exist', async () => {
+    mocks.taxCloseFindFirst.mockResolvedValueOnce({ ...CLOSE, _count: { snapshots: 2 } })
+    mocks.taxCloseDeleteMany.mockResolvedValueOnce({ count: 1 })
+    await expect(deleteTaxClose('user-1', 'close-1', { force: true })).resolves.toEqual({ id: 'close-1', deleted: true })
   })
 })

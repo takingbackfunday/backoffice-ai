@@ -17,14 +17,15 @@ import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-pre
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import {
   applyAllocationSchema, applyAllocationTool, applyMovementMatchSchema, applyMovementMatchTool,
-  createTaxCloseSchema, createTaxCloseTool,
+  createTaxCloseSchema, createTaxCloseTool, deleteTaxCloseSchema, deleteTaxCloseTool,
   exportTaxCloseSchema, exportTaxCloseTool,
   freezeTaxCloseSchema, freezeTaxCloseTool, getCloseReviewProgressTool, getCloseStatusSchema, getCloseStatusTool,
-  getStatementPeriodDetailSchema, getStatementPeriodDetailTool,
+  getStatementPeriodDetailSchema, getStatementPeriodDetailTool, getTaxCloseWorkflowSchema, getTaxCloseWorkflowTool,
   listCloseSnapshotsSchema, listCloseSnapshotsTool, listCloseTransactionsSchema, listCloseTransactionsTool,
   listTaxClosesSchema, listTaxClosesTool,
   previewAllocationSchema, previewAllocationTool, previewTaxCloseSchema, previewTaxCloseTool,
   proposeCloseMovementsSchema, proposeCloseMovementsTool,
+  setCloseReviewStageSchema, setCloseReviewStageTool,
   taxCloseEnabled,
 } from './tax-close-data'
 import {
@@ -411,12 +412,16 @@ export function registerFinanceTools(server: McpServer) {
       createTaxCloseSchema, true, createTaxCloseTool)
     tool('get_close_status', 'Report the reconciliation status of every account period in one owned rental tax close. Returns explicit per-period statuses (unverified, reconciled, needs_review, mismatched) and counts; a missing statement stays unverified even in a zero-activity month.',
       getCloseStatusSchema, false, getCloseStatusTool)
-    tool('get_close_review_progress', 'Read the saved draft checklist for one owned rental close: the next stage and counts of pending and preparer-deferred items. Does not return notes or imply bank reconciliation or final approval.',
+    tool('get_close_review_progress', 'Read the saved draft checklist for one owned rental close: the next stage and counts of pending and preparer-deferred items. Does not return notes or imply bank reconciliation or final approval. Use get_tax_close_workflow to merge saved progress with live blockers.',
       getCloseStatusSchema, false, getCloseReviewProgressTool)
+    tool('set_close_review_stage', 'Mark one saved checklist stage reviewed or reopened. Refuses to mark a stage reviewed while it still has pending items and rejects a stale revision. The saved checklist records human review; live blockers are reported by get_tax_close_workflow.',
+      setCloseReviewStageSchema, true, setCloseReviewStageTool)
     tool('preview_allocation', 'Preview a proposed split of one owned transaction into rent, refundable deposits, expenses or an explicit unresolved remainder. Returns the current revision, whether the parts sum to the source row to the cent, and the change to property totals and deposit balances. Does not write.',
       previewAllocationSchema, false, previewAllocationTool)
     tool('preview_tax_close', 'Read-only assessment for preparing a rental tax-year handoff. Returns reconciliation, bridge, property and deposit totals, candidate tax lines, unresolved items, and a prioritized nextActions queue with a statement target and possible card-payment refund label conflicts. Surface the first concrete evidence requests; proposals are not verified matches. Does not approve, reconcile, or write.',
       previewTaxCloseSchema, false, previewTaxCloseTool)
+    tool('get_tax_close_workflow', 'One guided view for a rental tax-close handoff: saved checklist progress, live per-stage blockers, readiness, unresolved and unreconciled counts, and the prioritized next actions. Saved stage completion never suppresses a live blocker. Read-only.',
+      getTaxCloseWorkflowSchema, false, getTaxCloseWorkflowTool)
     tool('list_close_transactions', 'List in-scope transactions for one owned close with their active allocation split (if any), newest first. Returns at most limit rows (max 500); truncated is true when the result hits the limit.',
       listCloseTransactionsSchema, false, listCloseTransactionsTool)
     tool('propose_close_movements', 'Propose unique exact opposite-leg movements between different accounts in the same currency. Amount and date alone do not prove a match; review the source evidence before using apply_movement_match. Persists nothing.',
@@ -433,5 +438,7 @@ export function registerFinanceTools(server: McpServer) {
       freezeTaxCloseSchema, true, (userId, input) => freezeTaxCloseTool(userId, input, userId))
     tool('apply_movement_match', 'Persist one movement match between the two legs of a transfer or card settlement. Requires finance:write. A retry of the same legs and amounts returns the applied match; reusing a leg for a different match conflicts and writes nothing.',
       applyMovementMatchSchema, true, applyMovementMatchTool)
+    tool('delete_tax_close', 'Permanently delete one owned rental tax close and its dependent rows. Refuses when frozen snapshots exist unless force is true, because snapshots are immutable evidence. Requires finance:write.',
+      deleteTaxCloseSchema, true, deleteTaxCloseTool)
   }
 }

@@ -23,7 +23,8 @@ const mocks = vi.hoisted(() => ({
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
   listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
   listJobs: vi.fn(), findJob: vi.fn(), listTimeEntries: vi.fn(), listQuotes: vi.fn(), findQuote: vi.fn(),
-  taxCloseFindMany: vi.fn(), taxCloseFindFirst: vi.fn(),
+  taxCloseFindMany: vi.fn(), taxCloseFindFirst: vi.fn(), taxCloseDeleteMany: vi.fn(),
+  reviewCreateMany: vi.fn(), reviewUpdateMany: vi.fn(),
   statementPeriodFindFirst: vi.fn(), statementPeriodFindMany: vi.fn(),
   allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
   movementMatchFindMany: vi.fn(),
@@ -53,7 +54,8 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   job: { findMany: mocks.listJobs, findFirst: mocks.findJob },
   timeEntry: { findMany: mocks.listTimeEntries },
   quote: { findMany: mocks.listQuotes, findFirst: mocks.findQuote },
-  taxClose: { findMany: mocks.taxCloseFindMany, findFirst: mocks.taxCloseFindFirst },
+  taxClose: { findMany: mocks.taxCloseFindMany, findFirst: mocks.taxCloseFindFirst, deleteMany: mocks.taxCloseDeleteMany },
+  taxCloseReviewProgress: { createMany: mocks.reviewCreateMany, updateMany: mocks.reviewUpdateMany },
   statementPeriod: { findFirst: mocks.statementPeriodFindFirst, findMany: mocks.statementPeriodFindMany },
   allocationSet: { findMany: mocks.allocationSetFindMany },
   movementMatch: { findMany: mocks.movementMatchFindMany },
@@ -489,13 +491,16 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ)
     const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; annotations: object; outputSchema?: unknown; title?: string }[]
-    for (const name of ['list_tax_closes', 'create_tax_close', 'get_close_status', 'preview_allocation', 'preview_tax_close', 'export_tax_close', 'apply_allocation', 'freeze_tax_close', 'list_close_transactions', 'propose_close_movements', 'list_close_snapshots', 'get_statement_period_detail', 'apply_movement_match']) {
+    for (const name of ['list_tax_closes', 'create_tax_close', 'get_close_status', 'preview_allocation', 'preview_tax_close', 'export_tax_close', 'apply_allocation', 'freeze_tax_close', 'list_close_transactions', 'propose_close_movements', 'list_close_snapshots', 'get_statement_period_detail', 'apply_movement_match', 'delete_tax_close', 'set_close_review_stage', 'get_tax_close_workflow']) {
       expect(tools.map(tool => tool.name)).toContain(name)
     }
     expect(tools.find(tool => tool.name === 'list_tax_closes')).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false }, title: 'List tax closes' })
     expect(tools.find(tool => tool.name === 'get_close_review_progress')).toMatchObject({ annotations: { readOnlyHint: true }, title: 'Get close review progress' })
     expect(tools.find(tool => tool.name === 'create_tax_close')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Create tax close' })
     expect(tools.find(tool => tool.name === 'apply_movement_match')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Apply movement match' })
+    expect(tools.find(tool => tool.name === 'delete_tax_close')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Delete tax close' })
+    expect(tools.find(tool => tool.name === 'set_close_review_stage')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Set close review stage' })
+    expect(tools.find(tool => tool.name === 'get_tax_close_workflow')).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false }, title: 'Get tax close workflow' })
     expect(tools.find(tool => tool.name === 'list_tax_closes')?.outputSchema).toBeDefined()
     expect(tools.find(tool => tool.name === 'create_tax_close')?.outputSchema).toBeUndefined()
 
@@ -528,6 +533,23 @@ describe('finance MCP', () => {
     expect(mocks.taxCloseFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'close-1', userId } }))
     expect(JSON.parse(result.result.content[0].text)).toMatchObject({ closeId: 'close-1', nextStage: 'rent' })
     expect(result.result.content[0].text).not.toContain('private note')
+  })
+
+  it('advances a saved review stage and deletes a close without snapshots', async () => {
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    grant(FINANCE_READ, FINANCE_WRITE)
+    mocks.taxCloseFindFirst.mockResolvedValue({ reviewProgress: { revision: 1, state: { items: [], completedStages: [] } } })
+    mocks.reviewUpdateMany.mockResolvedValue({ count: 1 })
+    const staged = await rpcBodyForTool('set_close_review_stage', { closeId: 'close-1', stage: 'scope', reviewed: true, revision: 1 })
+    expect(JSON.parse(staged.result.content[0].text)).toMatchObject({ revision: 2, nextStage: 'rent' })
+
+    mocks.taxCloseFindFirst.mockResolvedValue({
+      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null, accountIds: ['acc'], status: 'DRAFT',
+      createdAt: new Date(), updatedAt: new Date(), _count: { snapshots: 0 },
+    })
+    mocks.taxCloseDeleteMany.mockResolvedValue({ count: 1 })
+    const deleted = await rpcBodyForTool('delete_tax_close', { closeId: 'close-1' })
+    expect(JSON.parse(deleted.result.content[0].text)).toEqual({ id: 'close-1', deleted: true })
   })
 
   it('prioritizes statement evidence and ownership and surfaces refund-labeled payment proposals in a read-only 2025 assessment', async () => {

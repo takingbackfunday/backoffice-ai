@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { ApiError, CloseStatus, taxApi } from './fmt'
 import { ReconciliationSection } from './reconciliation-section'
 import { SplitSection } from './split-section'
@@ -14,8 +15,11 @@ export function TaxCloseDetailClient({
   accounts: { id: string; name: string }[]
   workspaces: { id: string; name: string }[]
 }) {
+  const router = useRouter()
   const [status, setStatus] = useState(initialStatus)
   const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -25,15 +29,52 @@ export function TaxCloseDetailClient({
     }
   }, [initialStatus.closeId])
 
+  async function remove(force: boolean) {
+    if (deleting) return
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      await taxApi(`/api/finance/tax-close/${initialStatus.closeId}${force ? '?force=true' : ''}`, { method: 'DELETE' })
+      router.push('/tax-close')
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && !force) {
+        if (window.confirm('This close has frozen snapshots. Delete the snapshots and the close permanently?')) {
+          await remove(true)
+          return
+        }
+      }
+      setDeleteError(err instanceof ApiError ? err.message : 'Could not delete the close.')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  function confirmDelete() {
+    if (window.confirm('Delete this tax close and all its dependent rows? This cannot be undone.')) {
+      void remove(false)
+    }
+  }
+
   return (
     <div className="space-y-10 max-w-5xl">
       <div className="flex items-baseline justify-between gap-3 flex-wrap">
         <p className="text-xs text-muted-foreground">
           Close status: <span className="font-medium">{status.status}</span> · {status.taxYear}
         </p>
-        <button type="button" onClick={refresh} className="text-xs underline">Refresh</button>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={refresh} className="text-xs underline">Refresh</button>
+          <button
+            type="button"
+            onClick={confirmDelete}
+            disabled={deleting}
+            className="text-xs text-red-600 underline disabled:opacity-50"
+          >
+            {deleting ? 'Deleting…' : 'Delete close'}
+          </button>
+        </div>
       </div>
       {refreshError && <p className="text-xs text-red-600" role="alert">{refreshError}</p>}
+      {deleteError && <p className="text-xs text-red-600" role="alert">{deleteError}</p>}
 
       <ReviewProgressSection key={status.closeId} closeId={status.closeId} reconciled={status.counts.reconciled ?? 0} periods={status.periods.length} />
 

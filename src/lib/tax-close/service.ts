@@ -459,6 +459,33 @@ export async function createTaxClose(userId: string, input: CreateTaxCloseInput)
   }
 }
 
+/**
+ * Permanently delete one owned close and its dependent rows (periods,
+ * allocations, movement matches, review progress, snapshots). Frozen
+ * snapshots are immutable evidence, so deletion refuses when any exist
+ * unless `force` is explicitly set.
+ */
+export async function deleteTaxClose(
+  userId: string,
+  closeId: string,
+  options: { force?: boolean } = {},
+): Promise<{ id: string; deleted: true }> {
+  const close = await prisma.taxClose.findFirst({
+    where: { id: closeId, userId },
+    select: { id: true, _count: { select: { snapshots: true } } },
+  })
+  if (!close) throw new TaxCloseServiceError('Record not found.', 404)
+  if (close._count.snapshots > 0 && !options.force) {
+    throw new TaxCloseServiceError(
+      'Close has frozen snapshots. Pass force to delete them with the close.',
+      409,
+    )
+  }
+  const result = await prisma.taxClose.deleteMany({ where: { id: closeId, userId } })
+  if (result.count !== 1) throw new TaxCloseServiceError('Record not found.', 404)
+  return { id: closeId, deleted: true }
+}
+
 export type StatementLineInputDto = {
   date: string
   amountCents: Cents

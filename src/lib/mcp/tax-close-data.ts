@@ -1,6 +1,6 @@
 import { z } from 'zod/v4'
 import {
-  applyAllocation, applyMovementMatch, createTaxClose, getCloseStatus, getStatementPeriodDetail, listCloseSnapshots,
+  applyAllocation, applyMovementMatch, createTaxClose, deleteTaxClose, getCloseStatus, getStatementPeriodDetail, listCloseSnapshots,
   listCloseTransactions, listTaxCloses, previewAllocation, proposeCloseMovements, TaxCloseServiceError,
 } from '@/lib/tax-close/service'
 import {
@@ -8,7 +8,8 @@ import {
 } from '@/lib/tax-close/report'
 import { id } from './finance-data'
 import { summarizeReviewProgress } from '@/lib/tax-close/review-progress'
-import { getReviewProgress } from '@/lib/tax-close/review-progress-data'
+import { getReviewProgress, setReviewStage } from '@/lib/tax-close/review-progress-data'
+import { deriveLiveReview } from '@/lib/tax-close/review-live'
 
 /**
  * Opt-in rental tax-year-close tools. Default off; the MCP endpoint already
@@ -68,6 +69,17 @@ export const freezeTaxCloseSchema = z.strictObject({
   closeId: id, isDraft: z.boolean().optional().describe('Defaults to true. Final approval is app-only; false is rejected.'),
 })
 export const exportTaxCloseSchema = z.strictObject({ snapshotId: id })
+export const deleteTaxCloseSchema = z.strictObject({
+  closeId: id,
+  force: z.boolean().optional().describe('Also delete frozen snapshots. Refused by default because snapshots are immutable evidence.'),
+})
+export const setCloseReviewStageSchema = z.strictObject({
+  closeId: id,
+  stage: z.enum(['scope', 'rent', 'expenses', 'handoff']),
+  reviewed: z.boolean(),
+  revision: z.number().int().min(0).optional().describe('Current review revision. A stale revision is rejected.'),
+})
+export const getTaxCloseWorkflowSchema = z.strictObject({ closeId: id })
 
 export const listTaxClosesTool = async (userId: string, input: z.infer<typeof listTaxClosesSchema>) => {
   void input
@@ -84,6 +96,14 @@ export async function getCloseReviewProgressTool(userId: string, input: z.infer<
   const { state } = await getReviewProgress(userId, input.closeId)
   return { closeId: input.closeId, ...summarizeReviewProgress(state) }
 }
+
+export const setCloseReviewStageTool = (userId: string, input: z.infer<typeof setCloseReviewStageSchema>) =>
+  setReviewStage(userId, input.closeId, {
+    stage: input.stage, reviewed: input.reviewed, revision: input.revision,
+  })
+
+export const deleteTaxCloseTool = (userId: string, input: z.infer<typeof deleteTaxCloseSchema>) =>
+  deleteTaxClose(userId, input.closeId, { force: input.force })
 
 export const listCloseTransactionsTool = async (userId: string, input: z.infer<typeof listCloseTransactionsSchema>) => {
   const limit = input.limit ?? 500
@@ -131,6 +151,52 @@ export function summarizeTaxClose(report: TaxCloseReport, limit = 100) {
 export async function previewTaxCloseTool(userId: string, input: z.infer<typeof previewTaxCloseSchema>) {
   const { report, ...assessment } = await assessTaxClose(userId, input.closeId)
   return { ...summarizeTaxClose(report), ...assessment }
+}
+
+/**
+ * One guided view for a tax-close handoff: saved checklist progress, live
+ * per-stage blockers, readiness, and the prioritized next actions. The saved
+ * checklist records human review; live blockers always reflect the books.
+ */
+export async function getTaxCloseWorkflowTool(userId: string, input: z.infer<typeof getTaxCloseWorkflowSchema>) {
+  const [assessment, progress, snapshots] = await Promise.all([
+    assessTaxClose(userId, input.closeId),
+    getReviewProgress(userId, input.closeId),
+    listCloseSnapshots(userId, input.closeId),
+  ])
+  const { report, nextActions, priorityStatementAccount, movementReview } = assessment
+  const saved = summarizeReviewProgress(progress.state)
+  const live = deriveLiveReview({
+    nextActions,
+    unresolvedItems: report.unresolvedItems,
+    periods: report.reconciliation.periods,
+    proposedMovementCount: movementReview.proposedCount,
+    depositCount: report.depositBalances.length,
+    snapshotCount: snapshots.length,
+  })
+  const unreconciledPeriods = report.reconciliation.periods.filter(period => period.status !== 'reconciled').length
+  return {
+    closeId: input.closeId,
+    taxYear: report.taxYear,
+    status: report.reconciliation.status,
+    readiness: {
+      readyForHandoff: live.readyForHandoff,
+      unresolvedCount: report.unresolvedItems.length,
+      unreconciledPeriods,
+      candidateIncomeCents: report.candidateTaxLines.rentIncomeCents,
+      candidateExpenseCents: report.candidateTaxLines.expenseCents,
+      snapshotCount: snapshots.length,
+      latestSnapshot: snapshots[0] ?? null,
+    },
+    saved: { revision: progress.revision, ...saved },
+    live,
+    nextActions,
+    priorityStatementAccount,
+    movementReview: {
+      proposedCount: movementReview.proposedCount,
+      refundLabelConflictCount: movementReview.refundLabelConflictCount,
+    },
+  }
 }
 
 export async function freezeTaxCloseTool(userId: string, input: z.infer<typeof freezeTaxCloseSchema>, createdByUserId: string | null) {

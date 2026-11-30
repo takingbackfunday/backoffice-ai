@@ -32,6 +32,7 @@ export const reviewUpdateSchema = z.object({ revision: z.int().min(0).max(2_147_
 
 export type ReviewProgress = z.infer<typeof reviewUpdateSchema>
 export type ReviewItem = z.infer<typeof item>
+export type ReviewStage = z.infer<typeof stageId>
 
 export function isPending(row: ReviewItem) {
   return row.status === 'open' || row.status === 'later'
