@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => ({
   taxCloseFindMany: vi.fn(), taxCloseFindFirst: vi.fn(),
   statementPeriodFindFirst: vi.fn(), statementPeriodFindMany: vi.fn(),
   allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
+  movementMatchFindMany: vi.fn(),
 }))
 vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, status: mocks.getChangeSet } }))
 vi.mock('@/lib/finance/property-changes/server', () => ({ propertyChanges: { preview: mocks.previewPropertyChange, review: mocks.reviewPropertyChange, applyWithApproval: mocks.applyPropertyChange } }))
@@ -55,6 +56,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   taxClose: { findMany: mocks.taxCloseFindMany, findFirst: mocks.taxCloseFindFirst },
   statementPeriod: { findFirst: mocks.statementPeriodFindFirst, findMany: mocks.statementPeriodFindMany },
   allocationSet: { findMany: mocks.allocationSetFindMany },
+  movementMatch: { findMany: mocks.movementMatchFindMany },
   closeSnapshot: { findMany: mocks.closeSnapshotFindMany },
 } }))
 
@@ -239,6 +241,9 @@ describe('finance MCP', () => {
   it('negotiates legacy MCP and advertises strict finance-only tools', async () => {
     const init = await rpcBody(await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } }))
     expect(init.result.serverInfo.name).toBe('backoffice-finance')
+    expect(init.result.instructions).toContain('run the read-only assessment by default')
+    expect(init.result.instructions).toContain('Ask before creating a close')
+    expect(init.result.instructions).toContain('do not present candidate totals as filing figures')
     const listedTools = await rpcBody(await rpc('tools/list'))
     const tools = listedTools.result.tools as { name: string; inputSchema: Record<string, unknown>; annotations: Record<string, unknown> }[]
     expect(tools.map(x => x.name).sort()).toEqual([
@@ -523,6 +528,60 @@ describe('finance MCP', () => {
     expect(mocks.taxCloseFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'close-1', userId } }))
     expect(JSON.parse(result.result.content[0].text)).toMatchObject({ closeId: 'close-1', nextStage: 'rent' })
     expect(result.result.content[0].text).not.toContain('private note')
+  })
+
+  it('prioritizes statement evidence and ownership and surfaces refund-labeled payment proposals in a read-only 2025 assessment', async () => {
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    grant(FINANCE_READ)
+    const accounts = [{ id: 'checking', name: 'BOA Business X9114' }, { id: 'card', name: 'Discover X6613' }]
+    mocks.taxCloseFindFirst.mockResolvedValue({ id: 'close-1', userId, taxYear: 2025, workspaceId: null,
+      filingOwner: null, status: 'DRAFT', accountIds: accounts.map(row => row.id) })
+    mocks.listAccounts.mockResolvedValue(accounts)
+    const periods = accounts.flatMap(account => Array.from({ length: 12 }, (_, i) => {
+      const period = `2025-${String(i + 1).padStart(2, '0')}`
+      return { id: `${account.id}:${period}`, accountId: account.id, period, status: 'UNVERIFIED', currency: 'USD' }
+    }))
+    mocks.statementPeriodFindMany.mockResolvedValue(periods)
+    mocks.allocationSetFindMany.mockResolvedValue([])
+    mocks.movementMatchFindMany.mockResolvedValue([])
+    const tx = (id: string, accountId: string, date: string, amount: string, category: string | null, categoryId: string | null = null) => ({
+      id, accountId, date: new Date(date), amount: money(amount), category, categoryId, categoryRef: null,
+      account: { currency: 'USD', type: accountId === 'card' ? 'CREDIT_CARD' : 'CHECKING' },
+    })
+    mocks.listTransactions.mockResolvedValue([
+      tx('debit-a', 'checking', '2025-02-02', '-293.07', 'Credit card payment'),
+      tx('credit-a', 'card', '2025-02-01', '293.07', 'Bank credit / refund'),
+      tx('debit-b', 'checking', '2025-03-02', '-337.98', 'Credit card payment'),
+      tx('credit-b', 'card', '2025-03-01', '337.98', null, 'owned-cat'),
+      tx('rent', 'checking', '2025-04-01', '1500.00', 'Rents received'),
+    ].map(row => row.id === 'credit-b' ? { ...row, categoryRef: { userId, name: 'Bank credit / refund' } } : row))
+
+    const result = await rpcBodyForTool('preview_tax_close', { closeId: 'close-1' })
+    expect(result.result.isError).not.toBe(true)
+    const assessment = result.result.structuredContent
+    expect(assessment).toMatchObject({
+      taxYear: 2025, reconciliation: { status: 'DRAFT', counts: { unverified: 24 } }, unresolvedCount: 5,
+      candidateTaxLines: { rentIncomeCents: 0, expenseCents: 0 },
+      priorityStatementAccount: { accountName: 'BOA Business X9114', ledgerRowsInThoseMonths: 3 },
+      movementReview: { proposedCount: 2, refundLabelConflictCount: 2, refundLabelConflicts: expect.arrayContaining([
+        expect.objectContaining({ toTransactionId: 'credit-a', matchedCents: 29307 }),
+        expect.objectContaining({ toTransactionId: 'credit-b', matchedCents: 33798 }),
+      ]) },
+    })
+    expect(assessment.priorityStatementAccount.months).toHaveLength(12)
+    expect(assessment.nextActions.map((action: { kind: string }) => action.kind)).toEqual([
+      'statement_coverage', 'filing_ownership', 'movement_review', 'allocation_review',
+    ])
+    expect(mocks.listAccounts).toHaveBeenCalledWith(expect.objectContaining({ where: { userId, id: { in: ['checking', 'card'] } } }))
+    expect(mocks.createTransaction).not.toHaveBeenCalled()
+    expect(mocks.updateTransaction).not.toHaveBeenCalled()
+
+    mocks.statementPeriodFindMany.mockResolvedValue(periods.map(row => row.id === 'checking:2025-02' ? { ...row, status: 'RECONCILED' } : row))
+    mocks.movementMatchFindMany.mockResolvedValue([{ fromTransactionId: 'debit-a', toTransactionId: 'credit-a', matchedAmount: money('293.07') }])
+    const updated = (await rpcBodyForTool('preview_tax_close', { closeId: 'close-1' })).result.structuredContent
+    expect(updated).toMatchObject({ unresolvedCount: 3,
+      priorityStatementAccount: { accountName: 'Discover X6613', ledgerRowsInThoseMonths: 2 },
+      movementReview: { proposedCount: 1, refundLabelConflictCount: 1, refundLabelConflicts: [{ toTransactionId: 'credit-b' }] } })
   })
 
   it('returns owner-scoped close transactions, movements, snapshots, and period detail', async () => {

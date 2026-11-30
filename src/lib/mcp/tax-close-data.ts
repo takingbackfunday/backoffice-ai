@@ -4,7 +4,7 @@ import {
   listCloseTransactions, listTaxCloses, previewAllocation, proposeCloseMovements, TaxCloseServiceError,
 } from '@/lib/tax-close/service'
 import {
-  buildTaxCloseReport, freezeTaxClose, getTaxCloseSnapshot, TaxCloseReport, taxCloseExportPath,
+  assessTaxClose, freezeTaxClose, getTaxCloseSnapshot, TaxCloseReport, taxCloseExportPath,
 } from '@/lib/tax-close/report'
 import { id } from './finance-data'
 import { summarizeReviewProgress } from '@/lib/tax-close/review-progress'
@@ -129,7 +129,8 @@ export function summarizeTaxClose(report: TaxCloseReport, limit = 100) {
 }
 
 export async function previewTaxCloseTool(userId: string, input: z.infer<typeof previewTaxCloseSchema>) {
-  return summarizeTaxClose(await buildTaxCloseReport(userId, input.closeId))
+  const { report, ...assessment } = await assessTaxClose(userId, input.closeId)
+  return { ...summarizeTaxClose(report), ...assessment }
 }
 
 export async function freezeTaxCloseTool(userId: string, input: z.infer<typeof freezeTaxCloseSchema>, createdByUserId: string | null) {

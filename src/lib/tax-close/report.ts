@@ -21,6 +21,7 @@ import { closeTransactionScope, getCloseStatus, CloseStatus, TaxCloseServiceErro
 import { reconcilePeriod } from './reconcile'
 import { createHash } from 'node:crypto'
 import { centsFromDecimal, Cents } from './types'
+import { proposeMovementMatches } from './movements'
 
 /** Tax-line mapping version recorded on every snapshot. */
 export const TAX_MAP_VERSION = '2025.1'
@@ -53,6 +54,65 @@ export async function buildTaxCloseReport(userId: string, closeId: string): Prom
   return (await loadReport(userId, closeId, prisma)).report
 }
 
+/** Live review hints, not final approval or changes to the saved checklist. */
+export async function assessTaxClose(userId: string, closeId: string) {
+  const { report, close, transactions, acceptedSets, movements } = await loadReport(userId, closeId, prisma)
+  const accounts = await prisma.account.findMany({ where: { userId, id: { in: close.accountIds } }, select: { id: true, name: true } })
+  const periods = new Map(report.reconciliation.periods.map(period => [`${period.accountId}:${period.period}`, period.status]))
+  const activity = new Map<string, number>()
+  for (const tx of transactions) {
+    const key = `${tx.accountId}:${toIsoDate(tx.date).slice(0, 7)}`
+    activity.set(key, (activity.get(key) ?? 0) + 1)
+  }
+  const statementTargets = accounts.map(account => {
+    const months = Array.from({ length: 12 }, (_, index) => `${close.taxYear}-${String(index + 1).padStart(2, '0')}`)
+      .filter(month => periods.get(`${account.id}:${month}`) !== 'reconciled')
+    return { accountId: account.id, accountName: account.name, months,
+      ledgerRowsInThoseMonths: months.reduce((sum, month) => sum + (activity.get(`${account.id}:${month}`) ?? 0), 0) }
+  }).filter(account => account.months.length > 0).sort((a, b) => b.ledgerRowsInThoseMonths - a.ledgerRowsInThoseMonths ||
+    b.months.length - a.months.length || a.accountId.localeCompare(b.accountId))
+
+  const claimed = new Set(movements.flatMap(match => [match.fromTransactionId, match.toTransactionId]))
+  const proposed = proposeMovementMatches(transactions.filter(tx => !claimed.has(tx.id)).map(tx => ({
+    transactionId: tx.id, accountId: tx.accountId, date: toIsoDate(tx.date), currency: tx.account.currency,
+    amountCents: centsFromDecimal(tx.amount), kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
+  })), { windowDays: 5 })
+  const byId = new Map(transactions.map(tx => [tx.id, tx]))
+  const refundLabelConflicts = proposed.matches.flatMap(match => {
+    const tx = byId.get(match.toTransactionId)
+    const category = tx?.categoryId ? (tx.categoryRef?.userId === userId ? tx.categoryRef.name : null) : tx?.category
+    if (match.kind !== 'CARD_SETTLEMENT' || !tx || tx.account.type !== 'CREDIT_CARD' || !category || !/\brefund\b/i.test(category)) return []
+    return [{ ...match, creditAccountId: tx.accountId, creditDate: toIsoDate(tx.date), category }]
+  })
+
+  const allocationLines = acceptedSets.flatMap(set => set.lines)
+  const missingAttribution = allocationLines.filter(line => ['RENT_INCOME', 'EXPENSE'].includes(line.treatment) &&
+    (!line.workspaceId || !line.filingOwner?.trim())).length
+  const nextActions: { kind: string; action: string; reason: string; evidence: string[]; resolution: 'user_or_app' | 'mcp_review' }[] = []
+  const unreadyMonths = statementTargets.reduce((sum, account) => sum + account.months.length, 0)
+  if (unreadyMonths) nextActions.push({ kind: 'statement_coverage', action: 'Provide or review statements for the priority account first.',
+    reason: `${unreadyMonths} expected account-months are not marked reconciled; zero ledger rows do not prove inactivity.`,
+    evidence: ['Bank or card statements for the listed months, or opening/closure evidence where applicable.'], resolution: 'user_or_app' })
+  if (missingAttribution || (!close.filingOwner?.trim() && report.unresolvedItems.length)) nextActions.push({ kind: 'filing_ownership',
+    action: 'Confirm the filing owner and ownership share for each rental in scope.',
+    reason: missingAttribution ? `${missingAttribution} candidate lines are missing a property or filing owner.` : 'This close has unresolved items and no close-level filing owner; confirm ownership before assigning them.',
+    evidence: ['Property-to-owner list, ownership percentages, and any ownership changes during the tax year.'], resolution: 'user_or_app' })
+  if (!report.bridge.ties || report.bridge.violations.length) nextActions.push({ kind: 'bridge_review', action: 'Review the bank-to-tax bridge before relying on candidate totals.',
+    reason: 'The preview found bridge exceptions.', evidence: ['Source ledger and allocation detail for bridge exceptions.'], resolution: 'mcp_review' })
+  if (proposed.matches.length) nextActions.push({ kind: 'movement_review', action: 'Verify proposed transfers and card payments, starting with refund-label conflicts.',
+    reason: `${proposed.matches.length} exact opposite-leg proposals are not verified matches.`,
+    evidence: ['Statement evidence for both legs; amount and date alone do not prove a match.'], resolution: 'mcp_review' })
+  if (report.unresolvedItems.length || allocationLines.some(line => line.treatment === 'REFUNDABLE_DEPOSIT')) nextActions.push({
+    kind: 'allocation_review', action: 'Substantiate rent, deposits and expenses before assigning tax treatment.',
+    reason: report.unresolvedItems.length ? `${report.unresolvedItems.length} allocation items are unresolved and excluded from candidate tax lines.` : 'Refundable deposit activity requires separate substantiation.',
+    evidence: ['Rent rolls and deposit schedules', 'Property-tax and lender statements', 'Receipts and invoices for material expenses and improvements'], resolution: 'mcp_review' })
+
+  return { report, nextActions, priorityStatementAccount: statementTargets[0] ?? null, movementReview: {
+    proposedCount: proposed.matches.length, refundLabelConflictCount: refundLabelConflicts.length,
+    refundLabelConflicts: refundLabelConflicts.slice(0, 10),
+  } }
+}
+
 async function loadReport(userId: string, closeId: string, db: Prisma.TransactionClient) {
   const close = await db.taxClose.findFirst({ where: { id: closeId, userId } })
   if (!close) throw new TaxCloseServiceError('Record not found.', 404)
@@ -64,7 +124,8 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     db.transaction.findMany({
       where: closeTransactionScope(userId, close),
       orderBy: { id: 'asc' },
-      select: { id: true, amount: true, accountId: true, date: true, updatedAt: true, account: { select: { currency: true } } },
+      select: { id: true, amount: true, accountId: true, date: true, updatedAt: true, category: true, categoryId: true,
+        categoryRef: { select: { name: true, userId: true } }, account: { select: { currency: true, type: true } } },
     }),
   ])
 

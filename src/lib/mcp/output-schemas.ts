@@ -303,6 +303,17 @@ export const toolOutputs: Record<string, z.ZodType> = {
     propertyTotals: z.array(propertyTotal), depositBalances: z.array(depositBalance),
     candidateTaxLines: z.object({ rentIncomeCents: z.number().int(), expenseCents: z.number().int() }),
     unresolvedItems: z.array(unresolvedItem), unresolvedCount: z.number().int(),
+    nextActions: z.array(z.object({
+      kind: z.enum(['statement_coverage', 'filing_ownership', 'bridge_review', 'movement_review', 'allocation_review']),
+      action: text, reason: text, evidence: z.array(text), resolution: z.enum(['user_or_app', 'mcp_review']),
+    })),
+    priorityStatementAccount: z.object({
+      accountId: text, accountName: text, months: z.array(text), ledgerRowsInThoseMonths: z.number().int(),
+    }).nullable(),
+    movementReview: z.object({
+      proposedCount: z.number().int(), refundLabelConflictCount: z.number().int(),
+      refundLabelConflicts: z.array(proposedMatch.extend({ creditAccountId: text, creditDate: day, category: text })),
+    }),
   }),
   preview_transaction_property_change: z.object({
     intentId: text, expiresAt: timestamp, before: propertySide, after: propertySide,

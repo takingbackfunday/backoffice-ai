@@ -398,7 +398,7 @@ export function registerFinanceTools(server: McpServer) {
   }
 
   if (taxCloseEnabled()) {
-    tool('list_tax_closes', 'List your owned rental tax-year closes, newest first. Use the returned IDs with the other tax-close tools.',
+    tool('list_tax_closes', 'Start here for year-end tax-prep, tax-readiness or accountant-handoff requests. List owned rental closes, newest first. Match the requested year and scope, then run preview_tax_close without waiting for a separate request; the rental close is not a full return.',
       listTaxClosesSchema, false, listTaxClosesTool)
     tool('create_tax_close', 'Create one owned rental tax close and seed one unverified statement period per month per selected account. Omit or pass null for workspaceId for an owner-level close. Does not mutate the ledger.',
       createTaxCloseSchema, true, createTaxCloseTool)
@@ -408,7 +408,7 @@ export function registerFinanceTools(server: McpServer) {
       getCloseStatusSchema, false, getCloseReviewProgressTool)
     tool('preview_allocation', 'Preview a proposed split of one owned transaction into rent, refundable deposits, expenses or an explicit unresolved remainder. Returns the current revision, whether the parts sum to the source row to the cent, and the change to property totals and deposit balances. Does not write.',
       previewAllocationSchema, false, previewAllocationTool)
-    tool('preview_tax_close', 'Summarize one owned rental tax close: reconciliation statuses, the disjoint bridge, property totals, deposit balances, candidate tax lines and unresolved items. Unresolved items stay visible and are excluded from candidate tax lines.',
+    tool('preview_tax_close', 'Read-only assessment for preparing a rental tax-year handoff. Returns reconciliation, bridge, property and deposit totals, candidate tax lines, unresolved items, and a prioritized nextActions queue with a statement target and possible card-payment refund label conflicts. Surface the first concrete evidence requests; proposals are not verified matches. Does not approve, reconcile, or write.',
       previewTaxCloseSchema, false, previewTaxCloseTool)
     tool('list_close_transactions', 'List in-scope transactions for one owned close with their active allocation split (if any), newest first. Returns at most limit rows (max 500); truncated is true when the result hits the limit.',
       listCloseTransactionsSchema, false, listCloseTransactionsTool)
