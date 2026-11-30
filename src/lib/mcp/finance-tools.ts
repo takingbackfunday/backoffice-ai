@@ -5,6 +5,9 @@ import { z } from 'zod/v4'
 import { changeSetOrigin } from '@/lib/finance/ledger-change-sets/config'
 import { LedgerChangeSetError, proposalId, proposalInput } from '@/lib/finance/ledger-change-sets/policy'
 import { changeSets } from '@/lib/finance/ledger-change-sets/server'
+import { propertyChangeEnabled } from '@/lib/finance/property-changes/config'
+import { applyInput, previewInput, PropertyChangeError, stale as propertyStale } from '@/lib/finance/property-changes/policy'
+import { propertyChanges } from '@/lib/finance/property-changes/server'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { canUseFinance, FINANCE_WRITE } from './finance-access'
@@ -88,8 +91,61 @@ function standardSchema<T extends z.ZodType>(schema: T): StandardSchemaWithJSON<
   }
 }
 
+type ToolContext = {
+  elicit?: (params: {
+    mode: 'form'
+    message: string
+    requestedSchema: Record<string, unknown>
+  }) => Promise<{ action: string; content?: Record<string, unknown> }>
+  clientName?: string | null
+  clientVersion?: string | null
+}
+
+type PropertyReviewPayload = Awaited<ReturnType<typeof propertyChanges.review>>['payload']
+
+function describeProject(side: { projectId: string | null; projectName: string | null }) {
+  return side.projectName ?? (side.projectId === null ? 'No project' : side.projectId)
+}
+
+function elicitationMessage(payload: PropertyReviewPayload) {
+  const impact = payload.closeImpact.length === 0
+    ? 'No owned DRAFT tax close includes this transaction.'
+    : payload.closeImpact.map(entry => `Close ${entry.closeId} (${entry.taxYear}) allocation: ${
+        entry.allocationProjects.length === 0 ? 'no project' : entry.allocationProjects.map(p => p.projectName ?? p.projectId).join(', ')
+      }`).join('; ')
+  return [
+    `Approve this single-transaction property change?`,
+    `Transaction ${payload.transactionId} in ${payload.accountName} on ${payload.date.slice(0, 10)} for ${payload.amount} ${payload.currency}.`,
+    `Before: ${describeProject(payload.before)}. After: ${describeProject(payload.after)}.`,
+    `${payload.sideEffects}. ${impact}`,
+    `Choosing Approve applies exactly this move and nothing else. Choosing Decline applies nothing.`,
+  ].join(' ')
+}
+
+async function elicitApproval(toolContext: ToolContext, payload: PropertyReviewPayload): Promise<'approve' | 'decline' | 'cancel' | 'unavailable'> {
+  if (!toolContext.elicit) return 'unavailable'
+  let result: { action: string; content?: Record<string, unknown> }
+  try {
+    result = await toolContext.elicit({
+      mode: 'form',
+      message: elicitationMessage(payload),
+      requestedSchema: {
+        type: 'object',
+        properties: { decision: { type: 'string', enum: ['approve', 'decline'], description: 'Approve applies exactly this property move; decline applies nothing.' } },
+        required: ['decision'],
+      },
+    })
+  } catch {
+    return 'unavailable'
+  }
+  if (result.action === 'decline') return 'decline'
+  if (result.action === 'cancel') return 'cancel'
+  if (result.action !== 'accept') return 'unavailable'
+  return result.content?.decision === 'approve' ? 'approve' : 'decline'
+}
+
 export function registerFinanceTools(server: McpServer) {
-  function tool<S extends z.ZodType>(toolName: string, description: string, inputSchema: S, write: boolean, run: (userId: string, input: z.output<S>) => Promise<unknown>) {
+  function tool<S extends z.ZodType>(toolName: string, description: string, inputSchema: S, write: boolean, run: (userId: string, input: z.output<S>, toolContext: ToolContext) => Promise<unknown>) {
     // Writes stay published so clients can discover them; the scope check
     // below + scopeChallenge steer read-only tokens to re-authenticate.
     const output = toolOutputs[toolName]
@@ -108,7 +164,14 @@ export function registerFinanceTools(server: McpServer) {
       try {
         const user = await (await clerkClient()).users.getUser(userId)
         if (!canUseFinance(auth.scopes, write, user.publicMetadata.role)) return error('Finance access denied.')
-        const data = await run(userId, args)
+        const elicitation = (ctx as unknown as { mcpReq?: { elicitInput?: ToolContext['elicit'] } }).mcpReq?.elicitInput
+        const client = typeof (server as unknown as { getClientVersion?: () => { name: string; version: string } | undefined }).getClientVersion === 'function'
+          ? (server as unknown as { getClientVersion: () => { name: string; version: string } | undefined }).getClientVersion()
+          : undefined
+        const data = await run(userId, args, {
+          elicit: typeof elicitation === 'function' ? elicitation : undefined,
+          clientName: client?.name ?? null, clientVersion: client?.version ?? null,
+        })
         const structured = output && data && typeof data === 'object' && !Array.isArray(data)
           ? data as Record<string, unknown>
           : undefined
@@ -117,7 +180,7 @@ export function registerFinanceTools(server: McpServer) {
           ...(structured ? { structuredContent: structured } : {}),
         }
       } catch (cause) {
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof TaxCloseServiceError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -223,9 +286,50 @@ export function registerFinanceTools(server: McpServer) {
 
   if (changeSetOrigin()) {
     tool('propose_transaction_change_set', 'Save a proposal for one category and/or project patch across 1–25 explicit owned transactions. Does not edit the ledger. Present the relative review path on the configured Backoffice origin so the signed-in owner can review and approve it there; do not fetch or approve it yourself.',
-      proposalInput, true, changeSets.propose)
+      proposalInput, true, (userId, input) => changeSets.propose(userId, input))
     tool('get_transaction_change_set', 'Check the status of one owned ledger change set. Returns metadata, not the changes. Open the relative review path in Backoffice to review or see a receipt.',
       z.strictObject({ id: proposalId }), false, (userId, { id }) => changeSets.status(userId, id))
+  }
+
+  if (propertyChangeEnabled()) {
+    tool('preview_transaction_property_change', 'Preview moving one owned transaction to one owned active project, or clearing its project. Stores a short-lived intent and shows exact before/after values, side effects (none: invoice matching is not run) and tax-close impact. Does not edit the ledger. Present the exact before/after values and the review path so the owner can approve in this conversation or at the Backoffice review page.',
+      previewInput, true, (userId, input) => propertyChanges.preview(userId, input))
+    tool('apply_transaction_property_change', 'Apply one previewed property move by ID only. The server asks the owner directly: via an MCP approval prompt when the client supports it, otherwise by returning a Backoffice review link (pending_approval) for the owner to approve there. Applies only if the row has not changed since the preview, changes only the project, and never runs invoice matching.',
+      applyInput, true, async (userId, { intentId }, toolContext) => {
+        const current = await propertyChanges.review(userId, intentId)
+        const context = {
+          intentId,
+          expiresAt: current.summary.expiresAt,
+          reviewPath: current.summary.reviewPath,
+          before: current.payload.before, after: current.payload.after,
+          transactionId: current.payload.transactionId,
+          accountLabel: current.payload.accountName, date: current.payload.date.slice(0, 10),
+          amount: current.payload.amount, currency: current.payload.currency,
+        }
+        if (current.summary.status === 'applied') {
+          return {
+            status: 'applied', ...context, receiptId: intentId,
+            approvalChannel: current.summary.approvalChannel, resolvedAt: current.summary.resolvedAt,
+          }
+        }
+        if (current.summary.status === 'discarded') throw new PropertyChangeError(409, 'This property change has already been resolved.')
+        if (current.summary.status === 'expired') throw new PropertyChangeError(410, 'This property change expired. Nothing was applied.')
+        if (current.isStale) throw propertyStale()
+
+        const decision = await elicitApproval(toolContext, current.payload)
+        if (decision === 'approve') {
+          return propertyChanges.applyWithApproval(userId, intentId, {
+            channel: 'mcp_elicitation', clientName: toolContext.clientName, clientVersion: toolContext.clientVersion,
+          })
+        }
+        if (decision === 'decline' || decision === 'cancel') {
+          return { status: decision === 'decline' ? 'declined' : 'cancelled', ...context }
+        }
+        return {
+          status: 'pending_approval', ...context,
+          sideEffects: current.payload.sideEffects, closeImpact: current.payload.closeImpact,
+        }
+      })
   }
 
   tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Optionally filter signed amounts within one currency. Includes transfers and is not a profit or net-worth report.',
@@ -308,7 +412,7 @@ export function registerFinanceTools(server: McpServer) {
       previewTaxCloseSchema, false, previewTaxCloseTool)
     tool('list_close_transactions', 'List in-scope transactions for one owned close with their active allocation split (if any), newest first. Returns at most limit rows (max 500); truncated is true when the result hits the limit.',
       listCloseTransactionsSchema, false, listCloseTransactionsTool)
-    tool('propose_close_movements', 'Propose movement matches for in-scope transactions — opposite-leg transfers and card settlements within the date window. Persists nothing; writing a match uses apply_movement_match.',
+    tool('propose_close_movements', 'Propose unique exact opposite-leg movements between different accounts in the same currency. Amount and date alone do not prove a match; review the source evidence before using apply_movement_match. Persists nothing.',
       proposeCloseMovementsSchema, false, proposeCloseMovementsTool)
     tool('list_close_snapshots', 'List frozen snapshots for one owned close, most recent revision first. Use IDs with export_tax_close.',
       listCloseSnapshotsSchema, false, listCloseSnapshotsTool)
@@ -318,7 +422,7 @@ export function registerFinanceTools(server: McpServer) {
       exportTaxCloseSchema, false, exportTaxCloseTool)
     tool('apply_allocation', 'Replace the active split of one owned transaction, assigning each portion a treatment, property and filing owner. Requires finance:write, the expected revision from preview_allocation, and an idempotency key; a stale revision is rejected without changing the books.',
       applyAllocationSchema, true, applyAllocationTool)
-    tool('freeze_tax_close', 'Freeze the current rental tax close into an immutable snapshot for the preparer. Requires finance:write. Returns the snapshot ID, revision, content hash and download path.',
+    tool('freeze_tax_close', 'Freeze the current rental tax close into an immutable draft workpaper. Final approval is app-only. Returns the snapshot ID, revision, content hash and download path.',
       freezeTaxCloseSchema, true, (userId, input) => freezeTaxCloseTool(userId, input, userId))
     tool('apply_movement_match', 'Persist one movement match between the two legs of a transfer or card settlement. Requires finance:write. A retry of the same legs and amounts returns the applied match; reusing a leg for a different match conflicts and writes nothing.',
       applyMovementMatchSchema, true, applyMovementMatchTool)

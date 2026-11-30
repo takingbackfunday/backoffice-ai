@@ -1177,6 +1177,31 @@ const _data: any[] = [
     ]
   },
   {
+    "route": "/transactions/property-changes/[id]",
+    "title": "Property change",
+    "purpose": "Review one exact transaction property move in Backoffice, then approve it or discard it. Approving changes only that transaction project and never runs invoice matching.",
+    "jobsToBeDone": [
+      "Compare before and after project for the one transaction",
+      "Approve and apply the single move or discard it",
+      "Check status and view the receipt"
+    ],
+    "deepLinks": {},
+    "reads": [
+      "PropertyChangeIntent",
+      "Transaction",
+      "Project",
+      "TaxClose",
+      "AllocationSet"
+    ],
+    "writes": [
+      "PropertyChangeIntent",
+      "Transaction"
+    ],
+    "relatedRoutes": [
+      "/transactions"
+    ]
+  },
+  {
     "route": "/upload",
     "title": "Import transactions",
     "purpose": "Import bank transactions from files or fetch a Chase/N26 CSV through the attended bank-browser assistant, then review and map it before import.",
@@ -1281,7 +1306,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     37,
     40,
     43,
-    44
+    45
   ],
   "financial": [
     0,
@@ -1352,7 +1377,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     32,
     36,
     37,
-    46
+    47
   ],
   "view": [
     1,
@@ -1373,8 +1398,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     35,
     36,
     42,
-    45,
-    46
+    44,
+    46,
+    47
   ],
   "balances": [
     1,
@@ -1392,7 +1418,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     10,
     35,
     42,
-    43
+    43,
+    44
   ],
   "counts": [
     1,
@@ -1407,8 +1434,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     22,
     34,
     37,
-    44,
-    46
+    45,
+    47
   ],
   "current": [
     1,
@@ -1438,7 +1465,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "fetch": [
     2,
-    44
+    45
   ],
   "transactions": [
     2,
@@ -1450,7 +1477,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     42,
     43,
     44,
-    45
+    45,
+    46
   ],
   "from": [
     2,
@@ -1459,11 +1487,11 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     15,
     38,
     43,
-    44
+    45
   ],
   "supported": [
     2,
-    44
+    45
   ],
   "banks": [
     2
@@ -1473,7 +1501,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "browser": [
     2,
-    44
+    45
   ],
   "data": [
     2,
@@ -1486,7 +1514,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "chase": [
     2,
-    44
+    45
   ],
   "forget": [
     2
@@ -1650,12 +1678,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     11,
     35,
     43,
-    44
+    45
   ],
   "range": [
     4,
     8,
-    44
+    45
   ],
   "track": [
     4,
@@ -1669,7 +1697,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     4,
     6,
     7,
-    46
+    47
   ],
   "expense": [
     4,
@@ -1705,8 +1733,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "vendors": [
     5,
-    45,
-    46
+    46,
+    47
   ],
   "merchants": [
     5
@@ -1721,7 +1749,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     32,
     34,
     38,
-    46
+    47
   ],
   "change": [
     5,
@@ -1730,7 +1758,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     22,
     32,
     37,
-    42
+    42,
+    44
   ],
   "payee": [
     5,
@@ -1783,7 +1812,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     33,
     34,
     42,
-    43
+    43,
+    44
   ],
   "time": [
     6,
@@ -1793,7 +1823,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "compare": [
     6,
-    42
+    42,
+    44
   ],
   "different": [
     6
@@ -1852,7 +1883,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     31,
     33,
     34,
-    41
+    41,
+    44
   ],
   "showing": [
     7
@@ -1896,7 +1928,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     22,
     24,
     29,
-    46
+    47
   ],
   "monthly": [
     7
@@ -1916,7 +1948,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     28,
     30,
     32,
-    42
+    42,
+    44
   ],
   "which": [
     7,
@@ -1930,7 +1963,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     32,
     36,
     39,
-    44
+    45
   ],
   "leases": [
     7,
@@ -1977,7 +2010,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     28,
     31,
     34,
-    46
+    47
   ],
   "financials": [
     8,
@@ -1997,7 +2030,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     21,
     27,
     30,
-    45
+    44,
+    46
   ],
   "receipts": [
     8,
@@ -2007,7 +2041,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     8,
     36,
     43,
-    44
+    45
   ],
   "attributed": [
     8
@@ -2025,7 +2059,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     29,
     30,
     32,
-    45
+    46
   ],
   "categorise": [
     8,
@@ -2035,7 +2069,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "linked": [
     8,
     13,
-    45
+    46
   ],
   "filter": [
     8,
@@ -2114,7 +2148,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     36,
     37,
     43,
-    45
+    46
   ],
   "invoice": [
     9,
@@ -2125,7 +2159,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     27,
     29,
     37,
-    39
+    39,
+    44
   ],
   "modify": [
     9,
@@ -2166,7 +2201,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     11,
     37,
     39,
-    46
+    47
   ],
   "instructions": [
     9,
@@ -2196,7 +2231,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "changes": [
     9,
-    10
+    10,
+    44
   ],
   "download": [
     9,
@@ -2237,15 +2273,15 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     30,
     34,
     40,
-    45,
-    46
+    46,
+    47
   ],
   "history": [
     10,
     19,
     27,
     30,
-    46
+    47
   ],
   "status": [
     10,
@@ -2262,7 +2298,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     31,
     32,
     39,
-    42
+    42,
+    44
   ],
   "send": [
     10,
@@ -2308,7 +2345,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     38,
     40,
     42,
-    44
+    44,
+    45
   ],
   "sent": [
     10,
@@ -2322,7 +2360,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     12,
     27,
     30,
-    46
+    47
   ],
   "outstanding": [
     10,
@@ -2373,7 +2411,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     22,
     28,
     34,
-    46
+    47
   ],
   "make": [
     10
@@ -2397,7 +2435,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     36,
     39,
     43,
-    45
+    46
   ],
   "client": [
     11,
@@ -2416,7 +2454,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "apply": [
     11,
     23,
-    42
+    42,
+    44
   ],
   "list": [
     12,
@@ -2468,16 +2507,16 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     38,
     39,
     40,
-    45,
-    46
+    46,
+    47
   ],
   "orders": [
     13,
     14,
     21,
     32,
-    45,
-    46
+    46,
+    47
   ],
   "cost": [
     13,
@@ -2494,7 +2533,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     32,
     34,
     39,
-    46
+    47
   ],
   "revenue": [
     13
@@ -2507,7 +2546,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     32,
     34,
     39,
-    45
+    46
   ],
   "bill": [
     13,
@@ -2571,7 +2610,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     25,
     27,
     30,
-    45
+    46
   ],
   "fixed": [
     14
@@ -2695,7 +2734,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "bills": [
     17,
-    45
+    46
   ],
   "full": [
     17,
@@ -2710,8 +2749,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     18,
     32,
     35,
-    45,
-    46
+    46,
+    47
   ],
   "once": [
     17
@@ -2740,7 +2779,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "assigned": [
     18,
     28,
-    45
+    46
   ],
   "conversation": [
     19,
@@ -2812,8 +2851,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     28,
     30,
     37,
-    45,
-    46
+    46,
+    47
   ],
   "upcoming": [
     21
@@ -2825,8 +2864,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     21,
     27,
     28,
-    45,
-    46
+    46,
+    47
   ],
   "phone": [
     21,
@@ -2877,7 +2916,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     22,
     38,
     42,
-    44
+    44,
+    45
   ],
   "submitting": [
     22
@@ -2919,7 +2959,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     23,
     36,
     37,
-    44
+    45
   ],
   "auto": [
     23,
@@ -3067,8 +3107,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "upload": [
     35,
-    44,
-    45
+    45,
+    46
   ],
   "automatically": [
     35
@@ -3078,7 +3118,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "receipt": [
     35,
-    42
+    42,
+    44
   ],
   "image": [
     35
@@ -3090,7 +3131,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     35
   ],
   "matching": [
-    35
+    35,
+    44
   ],
   "retry": [
     35
@@ -3102,11 +3144,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     35
   ],
   "that": [
-    36
+    36,
+    44
   ],
   "import": [
     36,
-    44
+    45
   ],
   "accept": [
     36
@@ -3123,7 +3166,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "suggestions": [
     36,
-    44
+    45
   ],
   "settings": [
     37,
@@ -3147,7 +3190,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "preview": [
     37,
-    44
+    45
   ],
   "address": [
     37
@@ -3253,7 +3296,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "money": [
     39,
-    44
+    45
   ],
   "unsent": [
     39
@@ -3277,7 +3320,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "statement": [
     40,
-    44
+    45
   ],
   "periods": [
     40
@@ -3345,7 +3388,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     41
   ],
   "exact": [
-    42
+    42,
+    44
   ],
   "edits": [
     42
@@ -3361,20 +3405,25 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "then": [
     42,
-    44
+    44,
+    45
   ],
   "approve": [
-    42
+    42,
+    44
   ],
   "discard": [
-    42
+    42,
+    44
   ],
   "backoffice": [
-    42
+    42,
+    44
   ],
   "after": [
     42,
-    44
+    44,
+    45
   ],
   "values": [
     42
@@ -3409,83 +3458,98 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "edited": [
     43
   ],
-  "files": [
+  "move": [
     44
+  ],
+  "approving": [
+    44
+  ],
+  "only": [
+    44
+  ],
+  "never": [
+    44
+  ],
+  "runs": [
+    44
+  ],
+  "files": [
+    45
   ],
   "through": [
-    44
+    45
   ],
   "attended": [
-    44
+    45
   ],
   "assistant": [
-    44
+    45
   ],
   "drop": [
-    44
+    45
   ],
   "file": [
-    44
+    45
   ],
   "signing": [
-    44
+    45
   ],
   "confirming": [
-    44
+    45
   ],
   "extract": [
-    44
+    45
   ],
   "excel": [
-    44
+    45
   ],
   "separate": [
-    44
+    45
   ],
   "columns": [
-    44
+    45
   ],
   "right": [
-    44
+    45
   ],
   "fields": [
-    44
+    45
   ],
   "will": [
-    44
+    45
   ],
   "imported": [
-    44
+    45
   ],
   "duplicates": [
-    44
+    45
   ],
   "trigger": [
-    44
+    45
   ],
   "automatic": [
-    44
+    45
   ],
   "uploaded": [
-    45
+    46
   ],
   "documents": [
-    45,
-    46
+    46,
+    47
   ],
   "payments": [
-    45
+    46
   ],
   "contracts": [
-    45
+    46
   ],
   "insurance": [
-    45
+    46
   ],
   "vendorid": [
-    45
+    46
   ],
   "subcontractors": [
-    46
+    47
   ]
 }

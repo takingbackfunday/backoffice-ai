@@ -20,7 +20,7 @@ export default clerkMiddleware(async (auth, req) => {
   // uploadthing. Let them through untouched so Clerk's page redirect/404
   // never replaces the JSON contract.
   if (path === '/api' || path.startsWith('/api/')) return NextResponse.next()
-  if (/^\/transactions\/change-sets\/[^/]+$/.test(path)) {
+  if (/^\/transactions\/(change-sets|property-changes)\/[^/]+$/.test(path)) {
     await auth.protect()
     const response = NextResponse.next()
     response.headers.set('Cache-Control', 'private, no-store')
@@ -57,7 +57,10 @@ export const config = {
     '/((?!_next|mcp/?$|.*\\..*).*)',
     // Still authenticate malformed ID segments (including a dot) on these routes.
     '/transactions/change-sets/:id',
+    '/transactions/property-changes/:id',
     '/api/finance/change-sets/:id/apply',
     '/api/finance/change-sets/:id/discard',
+    '/api/finance/property-changes/:id/apply',
+    '/api/finance/property-changes/:id/discard',
   ],
 }

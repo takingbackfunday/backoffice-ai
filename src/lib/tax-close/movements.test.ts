@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { MovementLeg, proposeMovementMatches } from './movements'
 
 const leg = (over: Partial<MovementLeg> & { transactionId: string; amountCents: number }): MovementLeg => ({
-  accountId: 'acct-1', date: '2025-01-10', ...over,
+  accountId: 'acct-1', currency: 'USD', date: '2025-01-10', ...over,
 })
 
 describe('proposeMovementMatches', () => {
@@ -17,26 +17,29 @@ describe('proposeMovementMatches', () => {
     expect(result.unmatchedTransactionIds).toEqual([])
   })
 
-  it('classifies a card purchase and settlement pair as CARD_SETTLEMENT', () => {
+  it('classifies a bank debit and card credit as a settlement, not the purchase', () => {
     const result = proposeMovementMatches([
-      leg({ transactionId: 'pay', amountCents: 200_000, date: '2025-01-10', kind: 'card_settlement' }),
-      leg({ transactionId: 'buy', amountCents: -200_000, date: '2025-01-11', kind: 'card_settlement' }),
+      leg({ transactionId: 'pay', amountCents: -200_000 }),
+      leg({ transactionId: 'credit', amountCents: 200_000, accountId: 'card', kind: 'card_settlement' }),
+      leg({ transactionId: 'buy', amountCents: -200_000, accountId: 'card', kind: 'card_settlement' }),
     ])
     expect(result.matches[0]).toMatchObject({ kind: 'CARD_SETTLEMENT', matchedCents: 200_000 })
+    expect(result.unmatchedTransactionIds).toEqual(['buy'])
   })
 
-  it('leaves the remainder visible on a partial match', () => {
+  it('leaves unequal legs for manual review', () => {
     const result = proposeMovementMatches([
       leg({ transactionId: 'big', amountCents: -100_000, date: '2025-01-10' }),
-      leg({ transactionId: 'small', amountCents: 60_000, date: '2025-01-11' }),
+      leg({ transactionId: 'small', amountCents: 60_000, date: '2025-01-11', accountId: 'acct-2' }),
     ])
-    expect(result.matches[0]).toMatchObject({ matchedCents: 60_000, remainderCents: -40_000 })
+    expect(result.matches).toEqual([])
+    expect(result.unmatchedTransactionIds).toEqual(['big', 'small'])
   })
 
   it('does not match legs outside the date window', () => {
     const result = proposeMovementMatches([
       leg({ transactionId: 'out', amountCents: -200_000, date: '2025-01-01' }),
-      leg({ transactionId: 'in', amountCents: 200_000, date: '2025-02-01' }),
+      leg({ transactionId: 'in', amountCents: 200_000, date: '2025-02-01', accountId: 'acct-2' }),
     ])
     expect(result.matches).toEqual([])
     expect(result.unmatchedTransactionIds).toEqual(['out', 'in'])
@@ -50,12 +53,21 @@ describe('proposeMovementMatches', () => {
     expect(result.matches).toEqual([])
   })
 
-  it('is deterministic — the smallest date gap wins', () => {
+  it('does not break ambiguous ties by date or transaction ID', () => {
     const result = proposeMovementMatches([
       leg({ transactionId: 'out', amountCents: -200_000, date: '2025-01-10' }),
-      leg({ transactionId: 'far', amountCents: 200_000, date: '2025-01-14' }),
-      leg({ transactionId: 'near', amountCents: 200_000, date: '2025-01-11' }),
+      leg({ transactionId: 'far', amountCents: 200_000, date: '2025-01-14', accountId: 'acct-2' }),
+      leg({ transactionId: 'near', amountCents: 200_000, date: '2025-01-11', accountId: 'acct-2' }),
     ])
-    expect(result.matches[0].toTransactionId).toBe('near')
+    expect(result.matches).toEqual([])
+  })
+
+  it('rejects same-account and cross-currency exact pairs', () => {
+    const result = proposeMovementMatches([
+      leg({ transactionId: 'out', amountCents: -200_000 }),
+      leg({ transactionId: 'same-account', amountCents: 200_000 }),
+      leg({ transactionId: 'different-currency', amountCents: 200_000, accountId: 'acct-2', currency: 'EUR' }),
+    ])
+    expect(result.matches).toEqual([])
   })
 })

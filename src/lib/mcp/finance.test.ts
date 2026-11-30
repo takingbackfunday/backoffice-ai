@@ -8,6 +8,7 @@ import { GET as getResourceMetadata } from '@/app/.well-known/oauth-protected-re
 import { GET as getAuthorizationMetadata } from '@/app/.well-known/oauth-authorization-server/route'
 import { money } from '@/lib/money'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
+import { PropertyChangeError } from '@/lib/finance/property-changes/policy'
 import { escapeLike, invoiceOwnerWhere, transactionFilter } from './finance-data'
 import { billOwnerWhere, invoiceStrictOwnerWhere, workOrderOwnerWhere } from './obligations-data'
 import { jobOwnerWhere, quoteOwnerWhere } from './studio-data'
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   findAccount: vi.fn(), findCategory: vi.fn(), findPayee: vi.fn(), findGroup: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
   listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), listImportBatches: vi.fn(),
   proposeChangeSet: vi.fn(), getChangeSet: vi.fn(),
+  previewPropertyChange: vi.fn(), reviewPropertyChange: vi.fn(), applyPropertyChange: vi.fn(),
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
   listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
   listJobs: vi.fn(), findJob: vi.fn(), listTimeEntries: vi.fn(), listQuotes: vi.fn(), findQuote: vi.fn(),
@@ -26,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
 }))
 vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, status: mocks.getChangeSet } }))
+vi.mock('@/lib/finance/property-changes/server', () => ({ propertyChanges: { preview: mocks.previewPropertyChange, review: mocks.reviewPropertyChange, applyWithApproval: mocks.applyPropertyChange } }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
   authenticateRequest: mocks.authenticateRequest, users: { getUser: mocks.getUser },
   idPOAuthAccessToken: { verify: mocks.verifyOpaque },
@@ -133,6 +136,7 @@ describe('finance MCP', () => {
     vi.resetAllMocks()
     vi.stubEnv('MCP_RESOURCE_URL', endpoint)
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', undefined)
+    vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', undefined)
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
@@ -286,6 +290,7 @@ describe('finance MCP', () => {
 
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
+    vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', '1')
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1')
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', '1')
     const pages = readdirSync(new URL('../../app/', import.meta.url), { encoding: 'utf8', recursive: true })
@@ -350,6 +355,104 @@ describe('finance MCP', () => {
     }
     expect(mocks.proposeChangeSet).toHaveBeenCalledTimes(1)
     expect(mocks.getChangeSet).toHaveBeenCalledTimes(1)
+  })
+
+  it('gates property preview/apply by flag, write consent, owner role and strict IDs', async () => {
+    const intentId = '12345678-abcd-4333-8444-1234567890ab'
+    const preview = {
+      intentId, expiresAt: '2026-11-28T10:10:00.000Z',
+      before: { projectId: 'business', projectName: 'Business' },
+      after: { projectId: 'rockbluff', projectName: 'Rockbluff' },
+      transactionId: 'tx-1', accountLabel: 'EUR account', date: '2026-11-02', amount: '-20.00', currency: 'EUR',
+      sideEffects: 'none: invoice matching is not run', closeImpact: [], reviewPath: `/transactions/property-changes/${intentId}`,
+    }
+    const payload = {
+      version: 1, transactionId: 'tx-1', accountId: 'acc', accountName: 'EUR account', currency: 'EUR',
+      date: '2026-11-02T00:00:00.000Z', amount: '-20.00',
+      before: preview.before, after: preview.after, sideEffects: preview.sideEffects, closeImpact: [],
+    }
+    const pendingReview = {
+      summary: { id: intentId, status: 'pending', createdAt: '2026-11-28T10:00:00.000Z', expiresAt: preview.expiresAt,
+        resolvedAt: null, approvalChannel: null, reviewPath: preview.reviewPath },
+      reviewVersion: 'a'.repeat(64), payload, isStale: false,
+    }
+
+    let names = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(names).not.toContain('preview_transaction_property_change')
+    expect(names).not.toContain('apply_transaction_property_change')
+
+    vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', '1')
+    names = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(names).toContain('preview_transaction_property_change')
+    expect(names).toContain('apply_transaction_property_change')
+    const listed = (await rpcBody(await rpc('tools/list'))).result.tools as {
+      name: string; title?: string; annotations: object; outputSchema?: unknown; inputSchema: object
+    }[]
+    expect(listed.find(tool => tool.name === 'preview_transaction_property_change')).toMatchObject({
+      title: 'Preview transaction property change', annotations: { readOnlyHint: false, destructiveHint: true },
+      inputSchema: { additionalProperties: false, properties: { transactionId: {}, projectId: {} } },
+    })
+    expect(listed.find(tool => tool.name === 'preview_transaction_property_change')?.outputSchema).toBeDefined()
+    expect(listed.find(tool => tool.name === 'apply_transaction_property_change')).toMatchObject({
+      title: 'Apply transaction property change', annotations: { readOnlyHint: false, destructiveHint: true },
+      inputSchema: { additionalProperties: false, properties: { intentId: {} } },
+    })
+    expect(listed.find(tool => tool.name === 'apply_transaction_property_change')?.outputSchema).toBeUndefined()
+
+    grant(FINANCE_READ)
+    for (const name of ['preview_transaction_property_change', 'apply_transaction_property_change']) {
+      const denied = await rpc('tools/call', { name, arguments: name.startsWith('preview') ? { transactionId: 'tx-1', projectId: null } : { intentId } })
+      expect(denied.status).toBe(403)
+      expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+    }
+    expect(mocks.previewPropertyChange).not.toHaveBeenCalled()
+    expect(mocks.reviewPropertyChange).not.toHaveBeenCalled()
+
+    grant(FINANCE_READ, FINANCE_WRITE)
+    for (const invalid of [
+      { transactionId: 'tx-1', projectId: null, confirmed: true },
+      { transactionId: 'tx-1', projectId: null, userId: 'another' },
+      { transactionId: 'tx-1' },
+    ]) await rpcBodyForTool('preview_transaction_property_change', invalid as object)
+    for (const invalid of [
+      { intentId, confirmed: true }, { intentId, projectId: 'p' }, { intentId, userId: 'another' },
+      { intentId, changes: { projectId: 'p' } },
+    ]) await rpcBodyForTool('apply_transaction_property_change', invalid as object)
+    expect(mocks.previewPropertyChange).not.toHaveBeenCalled()
+    expect(mocks.reviewPropertyChange).not.toHaveBeenCalled()
+
+    mocks.previewPropertyChange.mockResolvedValue(preview)
+    const previewed = await rpcBodyForTool('preview_transaction_property_change', { transactionId: 'tx-1', projectId: 'rockbluff' })
+    expect(JSON.parse(previewed.result.content[0].text)).toEqual(preview)
+    expect(previewed.result.structuredContent).toEqual(preview)
+    expect(mocks.previewPropertyChange).toHaveBeenCalledWith(userId, { transactionId: 'tx-1', projectId: 'rockbluff' })
+
+    mocks.reviewPropertyChange.mockResolvedValue(pendingReview)
+    const pendingCall = await rpcBodyForTool('apply_transaction_property_change', { intentId })
+    expect(JSON.parse(pendingCall.result.content[0].text)).toMatchObject({ status: 'pending_approval', intentId })
+    expect(mocks.applyPropertyChange).not.toHaveBeenCalled()
+
+    mocks.reviewPropertyChange.mockResolvedValue({
+      ...pendingReview,
+      summary: { ...pendingReview.summary, status: 'applied', resolvedAt: '2026-11-28T10:01:00.000Z', approvalChannel: 'mcp_elicitation' },
+    })
+    const replay = await rpcBodyForTool('apply_transaction_property_change', { intentId })
+    expect(JSON.parse(replay.result.content[0].text)).toMatchObject({ status: 'applied', receiptId: intentId, approvalChannel: 'mcp_elicitation' })
+    expect(mocks.applyPropertyChange).not.toHaveBeenCalled()
+
+    mocks.reviewPropertyChange.mockRejectedValueOnce(new PropertyChangeError(404, 'Record not found.'))
+    const missing = await rpcBodyForTool('apply_transaction_property_change', { intentId })
+    expect(missing.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+
+    mocks.getUser.mockResolvedValue({ publicMetadata: { role: 'tenant' } })
+    grant(FINANCE_READ, FINANCE_WRITE)
+    for (const [name, params] of [
+      ['preview_transaction_property_change', { transactionId: 'tx-1', projectId: null }],
+      ['apply_transaction_property_change', { intentId }],
+    ] as const) {
+      expect((await rpcBodyForTool(name, params as object)).result).toMatchObject({ isError: true, content: [{ text: 'Finance access denied.' }] })
+    }
+    expect(mocks.previewPropertyChange).toHaveBeenCalledTimes(1)
   })
 
   it('gets the owner from the token, and rejects a supplied user ID', async () => {
@@ -425,7 +528,7 @@ describe('finance MCP', () => {
   it('returns owner-scoped close transactions, movements, snapshots, and period detail', async () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ)
-    const close = { id: 'close-1', userId, taxYear: 2025, workspaceId: null, status: 'DRAFT' as const, accountIds: ['acct-1'], filingOwner: null, createdAt: new Date(), updatedAt: new Date() }
+    const close = { id: 'close-1', userId, taxYear: 2025, workspaceId: null, status: 'DRAFT' as const, accountIds: ['acct-1', 'acct-2'], filingOwner: null, createdAt: new Date(), updatedAt: new Date() }
     mocks.taxCloseFindFirst.mockResolvedValue(close)
 
     mocks.listTransactions.mockResolvedValue([{
@@ -437,8 +540,8 @@ describe('finance MCP', () => {
     expect(JSON.parse(txs.result.content[0].text)).toMatchObject({ items: [{ id: 'tx-1' }], count: 1, limit: 10, truncated: false })
 
     mocks.listTransactions.mockResolvedValue([
-      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING' } },
-      { id: 'tx-in', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'CHECKING' } },
+      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' } },
+      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'CHECKING', currency: 'USD' } },
     ])
     const moves = await rpcBodyForTool('propose_close_movements', { closeId: 'close-1', windowDays: 5 })
     expect(JSON.parse(moves.result.content[0].text)).toMatchObject({ matches: [{ kind: 'TRANSFER', matchedCents: 50000 }] })

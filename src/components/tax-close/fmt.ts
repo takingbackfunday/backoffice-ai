@@ -93,6 +93,7 @@ export type TaxCloseReportDto = {
   unresolvedItems: { transactionId: string; amountCents: number; reason: string }[]
   unresolvedCount: number
   allocationVersions: Record<string, number>
+  finalReview: { previewHash: string | null; blockers: string[]; unreadyPeriods: number; regime: 'SCHEDULE_E'; basis: 'CASH' }
 }
 export type ProposedMatch = { kind: string; fromTransactionId: string; toTransactionId: string; matchedCents: number; remainderCents: number }
 export type MovementProposal = { matches: ProposedMatch[]; unmatchedTransactionIds: string[] }

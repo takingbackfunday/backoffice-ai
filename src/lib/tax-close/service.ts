@@ -14,8 +14,9 @@
  */
 
 import { prisma } from '@/lib/prisma'
+import type { Prisma } from '@/generated/prisma/client'
 import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSourceInput, AllocationTreatment, validateAllocationSet } from './allocate'
-import { proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
+import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { centsFromDecimal, Cents } from './types'
 
@@ -61,9 +62,16 @@ async function requireClose(userId: string, closeId: string) {
   return close
 }
 
-async function requireOwnedTransaction(userId: string, transactionId: string) {
+export function closeTransactionScope(userId: string, close: { taxYear: number; accountIds: string[] }) {
+  return {
+    account: { userId }, accountId: { in: close.accountIds },
+    date: { gte: new Date(Date.UTC(close.taxYear, 0, 1)), lt: new Date(Date.UTC(close.taxYear + 1, 0, 1)) },
+  }
+}
+
+async function requireCloseTransaction(userId: string, close: { taxYear: number; accountIds: string[] }, transactionId: string) {
   const tx = await prisma.transaction.findFirst({
-    where: { id: transactionId, account: { userId } },
+    where: { id: transactionId, ...closeTransactionScope(userId, close) },
     select: { id: true, amount: true, account: { select: { currency: true } } },
   })
   if (!tx) throw new TaxCloseServiceError('Record not found.', 404)
@@ -89,7 +97,7 @@ export async function reconcileStatementPeriod(userId: string, periodId: string)
   })
 
   const result = reconcilePeriod({
-    statement: period.lines.length === 0 && period.statementActivity.equals(0) && period.openingBalance.equals(0) && period.closingBalance.equals(0)
+    statement: !period.sourceEvidence?.trim() && period.lines.length === 0 && period.statementActivity.equals(0) && period.openingBalance.equals(0) && period.closingBalance.equals(0)
       ? null
       : {
           accountId: period.accountId,
@@ -143,9 +151,10 @@ export type CloseStatus = {
   counts: Record<StatementPeriodStatus, number>
 }
 
-export async function getCloseStatus(userId: string, closeId: string): Promise<CloseStatus> {
-  const close = await requireClose(userId, closeId)
-  const periods = await prisma.statementPeriod.findMany({
+export async function getCloseStatus(userId: string, closeId: string, db: Prisma.TransactionClient = prisma): Promise<CloseStatus> {
+  const close = await db.taxClose.findFirst({ where: { id: closeId, userId } })
+  if (!close) throw new TaxCloseServiceError('Record not found.', 404)
+  const periods = await db.statementPeriod.findMany({
     where: { closeId, userId },
     select: { id: true, accountId: true, period: true, currency: true, status: true },
     orderBy: [{ accountId: 'asc' }, { period: 'asc' }],
@@ -202,8 +211,8 @@ export type AllocationPreview = {
 
 /** Read-only preview: what a proposed split would do to property totals and deposits. */
 export async function previewAllocation(userId: string, input: AllocationPreviewInput): Promise<AllocationPreview> {
-  await requireClose(userId, input.closeId)
-  const tx = await requireOwnedTransaction(userId, input.transactionId)
+  const close = await requireClose(userId, input.closeId)
+  const tx = await requireCloseTransaction(userId, close, input.transactionId)
   const source: AllocationSourceInput = {
     transactionId: tx.id,
     currency: tx.account.currency,
@@ -258,8 +267,8 @@ export type AppliedAllocation = {
  * `idempotencyKey` returns the already-applied set instead of writing again.
  */
 export async function applyAllocation(userId: string, input: ApplyAllocationInput): Promise<AppliedAllocation> {
-  await requireClose(userId, input.closeId)
-  const tx = await requireOwnedTransaction(userId, input.transactionId)
+  const close = await requireClose(userId, input.closeId)
+  const tx = await requireCloseTransaction(userId, close, input.transactionId)
   const source: AllocationSourceInput = {
     transactionId: tx.id,
     currency: tx.account.currency,
@@ -271,6 +280,9 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
     include: { lines: { orderBy: { sortOrder: 'asc' } } },
   })
   if (existingKey) {
+    if (existingKey.closeId !== input.closeId || existingKey.transactionId !== tx.id) {
+      throw new TaxCloseServiceError('Idempotency key belongs to another allocation.', 409)
+    }
     return {
       setId: existingKey.id,
       transactionId: existingKey.transactionId,
@@ -671,22 +683,19 @@ export async function listCloseTransactions(userId: string, closeId: string, lim
 
 /**
  * Proposal-only movement scan over in-scope transactions. Persists nothing —
- * writing a `MovementMatch` is a separate, deliberately gated step (see
- * remaining work). Legs on credit-card accounts are treated as card
- * settlements; all other opposite legs are treated as transfers.
+ * writing a `MovementMatch` is a separate step after human review.
  */
 export async function proposeCloseMovements(userId: string, closeId: string, windowDays = 5): Promise<MovementMatchResult> {
   const close = await requireClose(userId, closeId)
-  const from = new Date(Date.UTC(close.taxYear, 0, 1))
-  const to = new Date(Date.UTC(close.taxYear + 1, 0, 1))
   const transactions = await prisma.transaction.findMany({
-    where: { accountId: { in: close.accountIds }, account: { userId }, date: { gte: from, lt: to } },
-    select: { id: true, accountId: true, date: true, amount: true, account: { select: { type: true } } },
+    where: closeTransactionScope(userId, close),
+    select: { id: true, accountId: true, date: true, amount: true, account: { select: { type: true, currency: true } } },
     orderBy: { date: 'asc' },
   })
   const legs: MovementLeg[] = transactions.map(tx => ({
     transactionId: tx.id,
     accountId: tx.accountId,
+    currency: tx.account.currency,
     date: toIsoDate(tx.date),
     amountCents: centsFromDecimal(tx.amount),
     kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
@@ -773,14 +782,17 @@ export async function applyMovementMatch(userId: string, input: ApplyMovementMat
   if (!close.accountIds.includes(fromTx.accountId) || !close.accountIds.includes(toTx.accountId)) {
     throw new TaxCloseServiceError('Transaction is not in this close.', 400)
   }
+  if (fromTx.accountId === toTx.accountId || fromTx.account.currency !== toTx.account.currency) {
+    throw new TaxCloseServiceError('Movement legs must use different accounts in the same currency.', 400)
+  }
   const fromCents = centsFromDecimal(fromTx.amount)
   const toCents = centsFromDecimal(toTx.amount)
-  if (fromCents === 0 || toCents === 0 || (fromCents < 0) === (toCents < 0)) {
-    throw new TaxCloseServiceError('Movement legs must be opposite directions.', 400)
+  if (fromCents >= 0 || toCents <= 0) {
+    throw new TaxCloseServiceError('Movement must run from an outflow to an inflow.', 400)
   }
   const minLeg = Math.min(Math.abs(fromCents), Math.abs(toCents))
-  if (matchedCents > minLeg) {
-    throw new TaxCloseServiceError('matchedCents exceeds the smaller leg.', 400)
+  if (matchedCents !== minLeg) {
+    throw new TaxCloseServiceError('matchedCents must equal the smaller leg.', 400)
   }
   const largerCents = Math.abs(fromCents) >= Math.abs(toCents) ? fromCents : toCents
   const expectedRemainder = largerCents - Math.sign(largerCents) * matchedCents
@@ -789,9 +801,7 @@ export async function applyMovementMatch(userId: string, input: ApplyMovementMat
       `remainderCents must be ${expectedRemainder} for these legs.`, 400,
     )
   }
-  const expectedKind = fromTx.account.type === 'CREDIT_CARD' && toTx.account.type === 'CREDIT_CARD'
-    ? 'CARD_SETTLEMENT'
-    : 'TRANSFER'
+  const expectedKind = classifyMovementKind(fromTx.account.type === 'CREDIT_CARD', toTx.account.type === 'CREDIT_CARD')
   if (input.kind !== expectedKind) {
     throw new TaxCloseServiceError(`kind must be ${expectedKind}.`, 400)
   }

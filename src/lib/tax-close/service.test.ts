@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { money } from '@/lib/money'
-import { allocationDelta, applyAllocation, periodRange, TaxCloseServiceError, toIsoDate } from './service'
+import { allocationDelta, applyAllocation, periodRange, previewAllocation, TaxCloseServiceError, toIsoDate } from './service'
 
 const mocks = vi.hoisted(() => ({
   taxCloseFindFirst: vi.fn(),
@@ -28,7 +28,7 @@ const splitLines = [
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.taxCloseFindFirst.mockResolvedValue({ id: 'close-1', userId: 'user-1', taxYear: 2025, workspaceId: 'prop-a', status: 'DRAFT' })
+  mocks.taxCloseFindFirst.mockResolvedValue({ id: 'close-1', userId: 'user-1', taxYear: 2025, accountIds: ['acct-1'], workspaceId: 'prop-a', status: 'DRAFT' })
   mocks.transactionFindFirst.mockResolvedValue(source)
   mocks.setFindFirst.mockResolvedValue(null)
   mocks.setCreate.mockResolvedValue({ id: 'set-new', transactionId: 'tx-2940', version: 1, currency: 'USD' })
@@ -63,6 +63,18 @@ describe('allocationDelta', () => {
 })
 
 describe('applyAllocation', () => {
+  it('scopes both preview and apply to the close accounts and tax year', async () => {
+    mocks.transactionFindFirst.mockResolvedValue(null)
+    const input = { closeId: 'close-1', transactionId: 'out-of-scope', lines: splitLines }
+    await expect(previewAllocation('user-1', input)).rejects.toMatchObject({ status: 404 })
+    await expect(applyAllocation('user-1', { ...input, expectedRevision: 0, idempotencyKey: 'key' })).rejects.toMatchObject({ status: 404 })
+    for (const [query] of mocks.transactionFindFirst.mock.calls) {
+      expect(query.where).toEqual({ id: input.transactionId, account: { userId: 'user-1' }, accountId: { in: ['acct-1'] },
+        date: { gte: new Date('2025-01-01'), lt: new Date('2026-01-01') } })
+    }
+    expect(mocks.setCreate).not.toHaveBeenCalled()
+  })
+
   it('writes nothing and returns a conflict on a stale revision', async () => {
     mocks.setFindFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
       'idempotencyKey' in where ? null : { id: 'set-1', version: 2 })
@@ -77,7 +89,7 @@ describe('applyAllocation', () => {
     mocks.setFindFirst.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
       'idempotencyKey' in where
         ? {
-            id: 'set-existing', transactionId: 'tx-2940', version: 1, currency: 'USD',
+            id: 'set-existing', closeId: 'close-1', transactionId: 'tx-2940', version: 1, currency: 'USD',
             sourceAmount: money('2940.00'),
             lines: [{ amount: money('2940.00'), treatment: 'REFUNDABLE_DEPOSIT', workspaceId: null, filingOwner: null, tenantRef: null, depositRef: 'dep-1', evidenceRef: null }],
           }

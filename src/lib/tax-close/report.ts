@@ -16,8 +16,10 @@ import type { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { allocationEffects, AllocationEffects, AllocationTreatment } from './allocate'
 import { buildBridge, BridgeLineInput, BridgeResult } from './bridge'
-import { freezeSnapshot, FrozenSnapshot, SnapshotPayload } from './snapshot'
-import { getCloseStatus, CloseStatus, TaxCloseServiceError } from './service'
+import { canonicalJson, computeSnapshotHash, freezeSnapshot, FrozenSnapshot, SnapshotPayload } from './snapshot'
+import { closeTransactionScope, getCloseStatus, CloseStatus, TaxCloseServiceError, toIsoDate } from './service'
+import { reconcilePeriod } from './reconcile'
+import { createHash } from 'node:crypto'
 import { centsFromDecimal, Cents } from './types'
 
 /** Tax-line mapping version recorded on every snapshot. */
@@ -48,29 +50,65 @@ export type TaxCloseReport = {
 const toTreatment = (value: string): AllocationTreatment => value.toLowerCase() as AllocationTreatment
 
 export async function buildTaxCloseReport(userId: string, closeId: string): Promise<TaxCloseReport> {
-  const close = await prisma.taxClose.findFirst({ where: { id: closeId, userId } })
+  return (await loadReport(userId, closeId, prisma)).report
+}
+
+async function loadReport(userId: string, closeId: string, db: Prisma.TransactionClient) {
+  const close = await db.taxClose.findFirst({ where: { id: closeId, userId } })
   if (!close) throw new TaxCloseServiceError('Record not found.', 404)
 
-  const reconciliation = await getCloseStatus(userId, closeId)
-  const from = new Date(Date.UTC(close.taxYear, 0, 1))
-  const to = new Date(Date.UTC(close.taxYear + 1, 0, 1))
-
+  const reconciliation = await getCloseStatus(userId, closeId, db)
   const [sets, movements, transactions] = await Promise.all([
-    prisma.allocationSet.findMany({ where: { closeId, userId, isActive: true }, include: { lines: true } }),
-    prisma.movementMatch.findMany({ where: { closeId, userId } }),
-    prisma.transaction.findMany({
-      where: { account: { userId }, accountId: { in: close.accountIds }, date: { gte: from, lt: to } },
-      select: { id: true, amount: true },
+    db.allocationSet.findMany({ where: { closeId, userId, isActive: true }, orderBy: { id: 'asc' }, include: { lines: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } }),
+    db.movementMatch.findMany({ where: { closeId, userId }, orderBy: { id: 'asc' } }),
+    db.transaction.findMany({
+      where: closeTransactionScope(userId, close),
+      orderBy: { id: 'asc' },
+      select: { id: true, amount: true, accountId: true, date: true, updatedAt: true, account: { select: { currency: true } } },
     }),
   ])
 
-  const allocatedIds = new Set(sets.map(set => set.transactionId))
-  const txAmount = new Map(transactions.map(tx => [tx.id, centsFromDecimal(tx.amount)]))
+  const ledger = new Map(transactions.map(tx => [tx.id, { ...tx, cents: centsFromDecimal(tx.amount) }]))
   const lines: BridgeLineInput[] = []
   const unresolvedItems: UnresolvedItem[] = []
   const allocationVersions: Record<string, number> = {}
 
-  for (const set of sets) {
+  // Both sides of a movement are balance-sheet activity. The underlying card
+  // purchase is a separate ledger row and retains its own tax treatment.
+  const matchedById = new Map<string, number>()
+  const legCounts = new Map<string, number>()
+  for (const { fromTransactionId, toTransactionId } of movements) {
+    for (const id of [fromTransactionId, toTransactionId]) legCounts.set(id, (legCounts.get(id) ?? 0) + 1)
+  }
+  for (const movement of movements) {
+    const from = ledger.get(movement.fromTransactionId)
+    const to = ledger.get(movement.toTransactionId)
+    if (!from || !to || from.accountId === to.accountId || from.account.currency !== to.account.currency ||
+        from.cents * to.cents >= 0 || legCounts.get(from.id) !== 1 || legCounts.get(to.id) !== 1) continue
+    const matchedCents = centsFromDecimal(movement.matchedAmount)
+    if (matchedCents <= 0 || matchedCents > Math.min(Math.abs(from.cents), Math.abs(to.cents))) continue
+    matchedById.set(from.id, Math.sign(from.cents) * matchedCents)
+    matchedById.set(to.id, Math.sign(to.cents) * matchedCents)
+  }
+
+  const rejectedAllocations = new Map<string, string>()
+  const acceptedSets = sets.filter(set => {
+    const tx = ledger.get(set.transactionId)
+    if (!tx) return false
+    if (set.lines.length === 0 || set.lines.reduce((sum, line) => sum + centsFromDecimal(line.amount), 0) !== tx.cents) {
+      rejectedAllocations.set(tx.id, 'allocation no longer sums to the source row')
+      return false
+    }
+    const matched = matchedById.get(tx.id)
+    if (matched === undefined) return true
+    const excluded = set.lines.reduce((sum, line) => toTreatment(line.treatment) === 'excluded'
+      ? sum + centsFromDecimal(line.amount) : sum, 0)
+    if (Math.sign(excluded) === Math.sign(matched) && Math.abs(excluded) >= Math.abs(matched)) return true
+    rejectedAllocations.set(tx.id, 'allocation conflicts with matched movement')
+    return false
+  })
+  const allocatedIds = new Set(acceptedSets.map(set => set.transactionId))
+  for (const set of acceptedSets) {
     allocationVersions[set.transactionId] = set.version
     for (const line of set.lines) {
       const treatment = toTreatment(line.treatment)
@@ -82,41 +120,29 @@ export async function buildTaxCloseReport(userId: string, closeId: string): Prom
     }
   }
 
-  // Matched movements are excluded (balance-sheet/other) unless an allocation
-  // set already classifies them. A card settlement excludes the payment leg;
-  // an internal transfer excludes both legs.
-  const excludedIds = new Set<string>()
-  for (const movement of movements) {
-    const ids = movement.kind === 'TRANSFER'
-      ? [movement.fromTransactionId, movement.toTransactionId]
-      : [movement.toTransactionId]
-    for (const id of ids) {
-      if (allocatedIds.has(id) || excludedIds.has(id)) continue
-      const amountCents = txAmount.get(id)
-      if (amountCents === undefined) continue
-      excludedIds.add(id)
-      lines.push({ transactionId: id, amountCents, treatment: 'excluded', isMatchedSettlement: true })
+  for (const tx of ledger.values()) {
+    if (allocatedIds.has(tx.id)) continue
+    const conflict = rejectedAllocations.get(tx.id)
+    const matched = conflict ? undefined : matchedById.get(tx.id)
+    if (matched !== undefined) {
+      lines.push({ transactionId: tx.id, amountCents: matched, treatment: 'excluded', isMatchedSettlement: true })
+      if (matched === tx.cents) continue
     }
-  }
-
-  // Anything in scope with no allocation set and no movement match is visible
-  // as unresolved — never silently dropped and never a candidate tax line.
-  for (const tx of transactions) {
-    if (allocatedIds.has(tx.id) || excludedIds.has(tx.id)) continue
-    const amountCents = centsFromDecimal(tx.amount)
+    const amountCents = tx.cents - (matched ?? 0)
     lines.push({ transactionId: tx.id, amountCents, treatment: 'unresolved' })
-    unresolvedItems.push({ transactionId: tx.id, amountCents, reason: 'no allocation set' })
+    const reason = conflict ?? (matched !== undefined ? 'unmatched movement remainder' : 'no allocation set')
+    unresolvedItems.push({ transactionId: tx.id, amountCents, reason })
   }
 
-  const bridge = buildBridge(lines)
-  const effects = allocationEffects(sets.flatMap(set => set.lines.map(line => ({
+  const bridge = buildBridge(lines, [...ledger.values()].reduce((sum, tx) => sum + tx.cents, 0))
+  const effects = allocationEffects(acceptedSets.flatMap(set => set.lines.map(line => ({
     amountCents: centsFromDecimal(line.amount),
     treatment: toTreatment(line.treatment),
     workspaceId: line.workspaceId,
     depositRef: line.depositRef,
   }))))
 
-  return {
+  const report: TaxCloseReport = {
     closeId,
     taxYear: close.taxYear,
     workspaceId: close.workspaceId,
@@ -129,23 +155,14 @@ export async function buildTaxCloseReport(userId: string, closeId: string): Prom
     unresolvedItems: unresolvedItems.sort((a, b) => a.transactionId.localeCompare(b.transactionId)),
     allocationVersions,
   }
+  return { report, close, transactions, acceptedSets, movements, matchedById }
 }
 
 export type FrozenTaxClose = FrozenSnapshot & { id: string }
 
-export async function freezeTaxClose(
-  userId: string,
-  closeId: string,
-  options: { createdByUserId?: string | null; isDraft?: boolean } = {},
-): Promise<FrozenTaxClose> {
-  const report = await buildTaxCloseReport(userId, closeId)
-  const last = await prisma.closeSnapshot.findFirst({
-    where: { closeId, userId }, orderBy: { revision: 'desc' }, select: { revision: true },
-  })
-  const revision = (last?.revision ?? 0) + 1
-
-  const payload: SnapshotPayload = {
-    scope: { closeId, taxYear: report.taxYear, workspaceId: report.workspaceId },
+function snapshotPayload(report: TaxCloseReport): SnapshotPayload {
+  return {
+    scope: { closeId: report.closeId, taxYear: report.taxYear, workspaceId: report.workspaceId },
     sourceVersions: { reconciliation: report.reconciliation.counts, periods: report.reconciliation.periods },
     allocationVersions: report.allocationVersions,
     taxMapVersion: TAX_MAP_VERSION,
@@ -159,14 +176,158 @@ export async function freezeTaxClose(
     unresolvedItems: report.unresolvedItems,
     evidenceRefs: [],
   }
+}
+
+function digest(value: unknown): string {
+  return createHash('sha256').update(canonicalJson(value)).digest('hex')
+}
+
+async function loadFinalReview(db: Prisma.TransactionClient, userId: string, closeId: string) {
+  const { report, close, transactions, acceptedSets, movements, matchedById } = await loadReport(userId, closeId, db)
+  const periods = await db.statementPeriod.findMany({
+    where: { closeId, userId }, orderBy: [{ accountId: 'asc' }, { period: 'asc' }],
+    include: { lines: { orderBy: { id: 'asc' } }, timingItems: { orderBy: { id: 'asc' } } },
+  })
+  const ledgerByMonth = new Map<string, { id: string; date: string; amountCents: number }[]>()
+  for (const tx of transactions) {
+    const date = toIsoDate(tx.date)
+    const key = `${tx.accountId}:${date.slice(0, 7)}`
+    const entries = ledgerByMonth.get(key) ?? []
+    entries.push({ id: tx.id, date, amountCents: centsFromDecimal(tx.amount) })
+    ledgerByMonth.set(key, entries)
+  }
+  const expectedPeriods = new Set(close.accountIds.flatMap(accountId => Array.from({ length: 12 }, (_, index) =>
+    `${accountId}:${close.taxYear}-${String(index + 1).padStart(2, '0')}`)))
+  const statements = periods.map(period => {
+    const statement = {
+      accountId: period.accountId, period: period.period, currency: period.currency,
+      openingBalanceCents: centsFromDecimal(period.openingBalance), closingBalanceCents: centsFromDecimal(period.closingBalance),
+      lines: period.lines.map(line => ({ id: line.id, date: toIsoDate(line.date), amountCents: centsFromDecimal(line.amount),
+        transactionId: line.transactionId, reference: line.reference, evidenceRef: line.evidenceRef })),
+      timingItems: period.timingItems.map(item => ({ id: item.id, reason: item.reason, amountCents: centsFromDecimal(item.amount),
+        clearedByTransactionId: item.clearedTransactionId })),
+    }
+    return { id: period.id, sourceEvidence: period.sourceEvidence?.trim() || null, updatedAt: period.updatedAt.toISOString(), status: period.status, statement }
+  })
+  const accountCurrencies = await db.account.findMany({ where: { id: { in: close.accountIds }, userId },
+    select: { id: true, currency: true }, orderBy: { id: 'asc' } })
+  const currencyByAccount = new Map(accountCurrencies.map(account => [account.id, account.currency]))
+  let unreadyPeriods = 0
+  for (const row of statements) {
+    const key = `${row.statement.accountId}:${row.statement.period}`
+    if (!expectedPeriods.delete(key) || row.status !== 'RECONCILED' || !row.sourceEvidence ||
+        currencyByAccount.get(row.statement.accountId) !== row.statement.currency ||
+        reconcilePeriod({ statement: row.statement, ledgerEntries: ledgerByMonth.get(key) ?? [] }).status !== 'reconciled') {
+      unreadyPeriods++
+    }
+  }
+  unreadyPeriods += expectedPeriods.size
+
+  const allocationLines = acceptedSets.flatMap(set => set.lines)
+  const candidateLines = allocationLines.filter(line => line.treatment === 'RENT_INCOME' || line.treatment === 'EXPENSE')
+  const propertyIds = [...new Set(candidateLines.flatMap(line => line.workspaceId ? [line.workspaceId] : []))].sort()
+  const properties = propertyIds.length ? await db.workspace.findMany({ where: { id: { in: propertyIds }, userId, type: 'PROPERTY' },
+    select: { id: true }, orderBy: { id: 'asc' } }) : []
+  const ownedProperties = new Set(properties.map(property => property.id))
+  const unattributed = candidateLines.filter(line => !line.workspaceId || !ownedProperties.has(line.workspaceId) ||
+    (close.workspaceId && line.workspaceId !== close.workspaceId) || !line.filingOwner?.trim()).length
+
+  const blockers: string[] = []
+  if (!close.accountIds.length || currencyByAccount.size !== close.accountIds.length || new Set(currencyByAccount.values()).size !== 1) {
+    blockers.push('Final handoff requires at least one owned account and a single currency.')
+  }
+  if (unreadyPeriods) blockers.push(`${unreadyPeriods} account period(s) are missing or do not reconcile to current statement evidence.`)
+  if (report.unresolvedItems.length) blockers.push(`${report.unresolvedItems.length} allocation item(s) remain unresolved.`)
+  const ledgerGross = transactions.reduce((gross, tx) => {
+    const cents = centsFromDecimal(tx.amount)
+    if (cents >= 0) gross.inflow += cents
+    else gross.outflow -= cents
+    return gross
+  }, { inflow: 0, outflow: 0 })
+  const buckets = Object.values(report.bridge.buckets)
+  if (!report.bridge.ties || buckets.reduce((total, bucket) => total + bucket.inflowCents, 0) !== ledgerGross.inflow ||
+      buckets.reduce((total, bucket) => total + bucket.outflowCents, 0) !== ledgerGross.outflow) {
+    blockers.push('The bank-to-tax bridge does not tie to ledger inflows and outflows.')
+  }
+  if (matchedById.size !== movements.length * 2) blockers.push('One or more stored movement matches need review.')
+  if (unattributed) blockers.push(`${unattributed} candidate line(s) lack a valid property or filing owner.`)
+  if (allocationLines.some(line => line.treatment === 'REFUNDABLE_DEPOSIT')) {
+    blockers.push('Deposit activity needs documented substantiation; final handoff for deposits is not available yet.')
+  }
+
+  const base = snapshotPayload(report)
+  const payload: SnapshotPayload = {
+    ...base,
+    scope: { closeId, taxYear: close.taxYear, workspaceId: close.workspaceId, filingOwner: close.filingOwner,
+      accounts: accountCurrencies, regime: 'SCHEDULE_E', basis: 'CASH' },
+    sourceVersions: {
+      reconciliation: report.reconciliation.counts, periods: report.reconciliation.periods,
+      ledgerHash: digest(transactions.map(tx => [tx.id, tx.accountId, tx.date.toISOString(), tx.updatedAt.toISOString(), tx.amount.toString()])),
+      statementsHash: digest(statements),
+      allocationsHash: digest(acceptedSets.map(set => [set.id, set.version, set.lines.map(line => [line.id, line.amount.toString(),
+        line.treatment, line.workspaceId, line.filingOwner, line.tenantRef, line.depositRef, line.evidenceRef])])),
+      movementsHash: digest(movements.map(match => [match.id, match.kind, match.fromTransactionId, match.toTransactionId,
+        match.matchedAmount.toString(), match.remainderAmount.toString()])),
+    },
+    evidenceRefs: [...new Set([...statements.map(row => row.sourceEvidence), ...allocationLines.map(line => line.evidenceRef)]
+      .filter((ref): ref is string => Boolean(ref)))].sort(),
+  }
+  return { report, payload, blockers, unreadyPeriods, previewHash: blockers.length ? null : computeSnapshotHash(payload) }
+}
+
+export async function previewFinalTaxClose(userId: string, closeId: string) {
+  const { report, blockers, unreadyPeriods, previewHash } = await prisma.$transaction(
+    db => loadFinalReview(db, userId, closeId), { isolationLevel: 'RepeatableRead', timeout: 15_000 },
+  )
+  return { report, finalReview: { blockers, unreadyPeriods, previewHash, regime: 'SCHEDULE_E', basis: 'CASH' } }
+}
+
+/** Called only by the app's attended, session-authenticated approval route. */
+export async function approveFinalTaxClose(userId: string, closeId: string, previewHash: string): Promise<FrozenTaxClose> {
+  try {
+    return await prisma.$transaction(async db => {
+      const review = await loadFinalReview(db, userId, closeId)
+      if (review.blockers.length) throw new TaxCloseServiceError(`Final handoff is blocked. ${review.blockers.join(' ')}`, 409)
+      if (review.previewHash !== previewHash) throw new TaxCloseServiceError('The close changed after preview. Reload and review it before approving.', 409)
+      const existing = await db.closeSnapshot.findFirst({ where: { closeId, userId, contentHash: previewHash, isDraft: false } })
+      if (existing) return { ...freezeSnapshot(review.payload, { revision: existing.revision, isDraft: false,
+        createdByUserId: existing.createdByUserId, createdAt: existing.createdAt.toISOString() }), id: existing.id }
+      return persistSnapshot(db, userId, closeId, review.payload, false, userId)
+    }, { isolationLevel: 'Serializable', timeout: 15_000 })
+  } catch (error) {
+    if (typeof error === 'object' && error && 'code' in error && (error.code === 'P2034' || error.code === 'P2002')) {
+      throw new TaxCloseServiceError('The close was updated concurrently. Reload the preview and try again.', 409)
+    }
+    throw error
+  }
+}
+
+export async function freezeTaxClose(
+  userId: string,
+  closeId: string,
+  options: { createdByUserId?: string | null; isDraft?: boolean } = {},
+): Promise<FrozenTaxClose> {
+  if (options.isDraft === false) {
+    throw new TaxCloseServiceError('Final freeze requires preview-bound approval in the app.', 409)
+  }
+  const report = await buildTaxCloseReport(userId, closeId)
+  return persistSnapshot(prisma, userId, closeId, snapshotPayload(report), true, options.createdByUserId ?? null)
+}
+
+async function persistSnapshot(db: Prisma.TransactionClient, userId: string, closeId: string, payload: SnapshotPayload,
+  isDraft: boolean, createdByUserId: string | null): Promise<FrozenTaxClose> {
+  const last = await db.closeSnapshot.findFirst({
+    where: { closeId, userId }, orderBy: { revision: 'desc' }, select: { revision: true },
+  })
+  const revision = (last?.revision ?? 0) + 1
 
   const frozen = freezeSnapshot(payload, {
     revision,
-    createdByUserId: options.createdByUserId ?? null,
-    isDraft: options.isDraft ?? report.unresolvedItems.length > 0,
+    createdByUserId,
+    isDraft,
   })
 
-  const row = await prisma.closeSnapshot.create({
+  const row = await db.closeSnapshot.create({
     data: {
       userId,
       closeId,
@@ -232,6 +393,12 @@ export function buildTaxCloseWorkbook(snapshot: {
     [text('Rent income'), money2(Number(totals.rentIncomeCents ?? 0))],
     [text('Expense'), money2(Number(totals.expenseCents ?? 0))],
   ]
+  if (scope.regime) {
+    const accounts = asArray(scope.accounts).map(asRecord)
+    summary.push([text('Regime'), text(scope.regime)], [text('Basis'), text(scope.basis)],
+      [text('Accounts'), number(accounts.length)], [text('Currency'), text(accounts[0]?.currency)],
+      [text('Unresolved items'), number(asArray(snapshot.unresolvedItems).length)])
+  }
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(summary), 'Summary')
 
   const bridgeRows: Cell[][] = [[text('Bucket'), text('Inflow'), text('Outflow'), text('Net'), text('Count')]]

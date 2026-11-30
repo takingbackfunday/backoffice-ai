@@ -190,6 +190,11 @@ const periodDetail = z.object({
   })),
   ledgerEntries: z.array(z.object({ id: text, date: day, amountCents: z.number().int(), description: text })),
 })
+const propertySide = z.object({ projectId: text.nullable(), projectName: text.nullable() })
+const closeImpactEntry = z.object({
+  closeId: text, taxYear: z.number().int(),
+  allocationProjects: z.array(z.object({ projectId: text, projectName: text.nullable() })),
+})
 
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
@@ -216,6 +221,8 @@ export const toolTitles: Record<string, string> = {
   preview_finance_export: 'Preview accountant export',
   propose_transaction_change_set: 'Propose transaction change set',
   get_transaction_change_set: 'Get transaction change set',
+  preview_transaction_property_change: 'Preview transaction property change',
+  apply_transaction_property_change: 'Apply transaction property change',
   list_invoices: 'List invoices',
   list_bills: 'List bills',
   list_work_orders: 'List work orders',
@@ -296,5 +303,10 @@ export const toolOutputs: Record<string, z.ZodType> = {
     propertyTotals: z.array(propertyTotal), depositBalances: z.array(depositBalance),
     candidateTaxLines: z.object({ rentIncomeCents: z.number().int(), expenseCents: z.number().int() }),
     unresolvedItems: z.array(unresolvedItem), unresolvedCount: z.number().int(),
+  }),
+  preview_transaction_property_change: z.object({
+    intentId: text, expiresAt: timestamp, before: propertySide, after: propertySide,
+    transactionId: text, accountLabel: text, date: day, amount: money, currency: text,
+    sideEffects: text, closeImpact: z.array(closeImpactEntry), reviewPath: text,
   }),
 }

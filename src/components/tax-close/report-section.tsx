@@ -16,11 +16,14 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [confirmed, setConfirmed] = useState(false)
 
   async function loadReport() {
     setBusy(true)
     setError(null)
     setNotice(null)
+    setConfirmed(false)
+    setReport(null)
     try {
       setReport(await taxApi<TaxCloseReportDto>(`/api/finance/tax-close/${closeId}/report`))
     } catch (err) {
@@ -45,19 +48,27 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
     }
   }
 
-  async function freeze() {
+  async function freeze(final = false) {
+    const previewHash = report?.finalReview.previewHash
+    if (final && (!confirmed || !previewHash)) return
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
       const frozen = await taxApi<{ revision: number; isDraft: boolean; downloadPath: string }>(
-        `/api/finance/tax-close/${closeId}/freeze`,
-        { method: 'POST', body: {} },
+        `/api/finance/tax-close/${closeId}/${final ? 'approve' : 'freeze'}`,
+        { method: 'POST', body: final ? { previewHash, confirmed: true } : {} },
       )
-      setNotice(`Frozen revision ${frozen.revision}${frozen.isDraft ? ' (draft — unresolved items remain)' : ''}.`)
+      setNotice(`${frozen.isDraft ? 'Draft' : 'Final handoff'} saved as revision ${frozen.revision}.`)
+      setConfirmed(false)
+      if (final) setReport(null)
       onChanged()
       setSnapshots(await taxApi<SnapshotSummary[]>(`/api/finance/tax-close/${closeId}/snapshots`))
     } catch (err) {
+      if (final && err instanceof ApiError && err.status === 409) {
+        setConfirmed(false)
+        setReport(null)
+      }
       setError(err instanceof ApiError ? err.message : 'Could not freeze the close.')
     } finally {
       setBusy(false)
@@ -90,8 +101,8 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
         <button type="button" disabled={busy} onClick={propose} className="text-xs font-medium border rounded px-3 py-1.5 disabled:opacity-50">
           Scan movement matches
         </button>
-        <button type="button" disabled={busy} onClick={freeze} className="text-xs font-medium border rounded px-3 py-1.5 disabled:opacity-50">
-          Freeze handoff
+        <button type="button" disabled={busy} onClick={() => freeze()} className="text-xs font-medium border rounded px-3 py-1.5 disabled:opacity-50">
+          Save draft snapshot
         </button>
         <button type="button" disabled={busy} onClick={loadSnapshots} className="text-xs font-medium border rounded px-3 py-1.5 disabled:opacity-50">
           Snapshots
@@ -171,6 +182,27 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
               </ul>
             </details>
           )}
+          <div className="space-y-2 border-t pt-3">
+            <h3 className="font-semibold">{report.taxYear} final handoff · Schedule E · Cash basis</h3>
+            <p>{report.workspaceId ? `Property ${report.workspaceId}` : 'Owner-level close'} · {new Set(report.reconciliation.periods.map(period => period.accountId)).size} accounts with statement periods</p>
+            <p>{report.reconciliation.periods.length} statement periods recorded · {report.finalReview.unreadyPeriods} not ready</p>
+            {report.finalReview.blockers.length > 0 && (
+              <ul className="list-disc pl-4 text-muted-foreground">
+                {report.finalReview.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}
+              </ul>
+            )}
+            {report.finalReview.previewHash && (
+              <>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
+                  I reviewed this preview and approve it as the final handoff to my preparer.
+                </label>
+                <button type="button" disabled={busy || !confirmed} onClick={() => freeze(true)} className="font-medium border rounded px-3 py-1.5 disabled:opacity-50">
+                  Approve and freeze final handoff
+                </button>
+              </>
+            )}
+          </div>
         </div>
       )}
 

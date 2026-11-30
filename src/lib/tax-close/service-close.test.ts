@@ -61,7 +61,7 @@ beforeEach(() => {
   mocks.timingDeleteMany.mockResolvedValue({})
   mocks.timingCreateMany.mockResolvedValue({})
   mocks.txFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
-    id: where.id, accountId: 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
+    id: where.id, accountId: where.id === 'tx-in' ? 'acct-2' : 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
     amount: money(where.id === 'tx-in' ? '500.00' : '-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
   }))
   mocks.movementFindMany.mockResolvedValue([])
@@ -177,8 +177,8 @@ describe('listCloseTransactions', () => {
 describe('proposeCloseMovements', () => {
   it('proposes an exact opposite-leg transfer within the window', async () => {
     mocks.txFindMany.mockResolvedValue([
-      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING' } },
-      { id: 'tx-in', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'SAVINGS' } },
+      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' } },
+      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'SAVINGS', currency: 'USD' } },
     ])
     const result = await proposeCloseMovements('user-1', 'close-1')
     expect(result.matches).toHaveLength(1)
@@ -188,8 +188,8 @@ describe('proposeCloseMovements', () => {
 
   it('tags credit-card legs as card settlements', async () => {
     mocks.txFindMany.mockResolvedValue([
-      { id: 'tx-pay', accountId: 'acct-card', date: new Date(Date.UTC(2025, 0, 3)), amount: money('-800.00'), account: { type: 'CREDIT_CARD' } },
-      { id: 'tx-settle', accountId: 'acct-check', date: new Date(Date.UTC(2025, 0, 5)), amount: money('800.00'), account: { type: 'CREDIT_CARD' } },
+      { id: 'tx-pay', accountId: 'acct-check', date: new Date(Date.UTC(2025, 0, 3)), amount: money('-800.00'), account: { type: 'CHECKING', currency: 'USD' } },
+      { id: 'tx-settle', accountId: 'acct-card', date: new Date(Date.UTC(2025, 0, 5)), amount: money('800.00'), account: { type: 'CREDIT_CARD', currency: 'USD' } },
     ])
     const result = await proposeCloseMovements('user-1', 'close-1')
     expect(result.matches[0]?.kind).toBe('CARD_SETTLEMENT')
@@ -197,6 +197,10 @@ describe('proposeCloseMovements', () => {
 })
 
 describe('applyMovementMatch', () => {
+  beforeEach(() => {
+    mocks.taxCloseFindFirst.mockResolvedValue({ ...CLOSE, accountIds: ['acct-1', 'acct-2'] })
+  })
+
   const input = {
     closeId: 'close-1', kind: 'TRANSFER' as const, fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
     matchedCents: 50_000, remainderCents: 0, idempotencyKey: 'match-key-1',
@@ -226,14 +230,26 @@ describe('applyMovementMatch', () => {
     expect(mocks.movementCreate).not.toHaveBeenCalled()
   })
 
+  it('rejects same-account and cross-currency legs without writing', async () => {
+    for (const currencies of ['same-account', 'cross-currency']) {
+      mocks.txFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+        id: where.id, accountId: currencies === 'cross-currency' && where.id === 'tx-in' ? 'acct-2' : 'acct-1',
+        account: { type: 'CHECKING', currency: currencies === 'cross-currency' && where.id === 'tx-in' ? 'EUR' : 'USD' },
+        amount: money(where.id === 'tx-in' ? '500.00' : '-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
+      }))
+      await expect(applyMovementMatch('user-1', input)).rejects.toThrow('different accounts in the same currency')
+    }
+    expect(mocks.movementCreate).not.toHaveBeenCalled()
+  })
+
   it('rejects same-direction, overmatched, and kind-mismatched legs', async () => {
     mocks.txFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
-      id: where.id, accountId: 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
+      id: where.id, accountId: where.id === 'tx-in' ? 'acct-2' : 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
       amount: money('-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
     }))
     await expect(applyMovementMatch('user-1', input)).rejects.toMatchObject({ status: 400 })
     mocks.txFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
-      id: where.id, accountId: 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
+      id: where.id, accountId: where.id === 'tx-in' ? 'acct-2' : 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
       amount: money(where.id === 'tx-in' ? '500.00' : '-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
     }))
     await expect(applyMovementMatch('user-1', { ...input, matchedCents: 60_000 })).rejects.toMatchObject({ status: 400 })

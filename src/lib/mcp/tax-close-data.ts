@@ -65,7 +65,7 @@ export const applyMovementMatchSchema = z.strictObject({
   idempotencyKey: z.string().trim().min(1).max(200).describe('Unique per intended match; a retry of the same match returns the applied row.'),
 })
 export const freezeTaxCloseSchema = z.strictObject({
-  closeId: id, isDraft: z.boolean().optional().describe('Defaults to draft when unresolved items remain.'),
+  closeId: id, isDraft: z.boolean().optional().describe('Defaults to true. Final approval is app-only; false is rejected.'),
 })
 export const exportTaxCloseSchema = z.strictObject({ snapshotId: id })
 

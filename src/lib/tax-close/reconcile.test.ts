@@ -129,4 +129,31 @@ describe('reconcilePeriod — Rule 1', () => {
     ])
     expect(result.status).toBe('reconciled')
   })
+
+  it('rejects explicit links to mismatched amounts even when the net ties', () => {
+    const result = reconcilePeriod({
+      statement: jan({ lines: [
+        { id: 's1', date: '2025-01-05', amountCents: 50_000, transactionId: 'l1' },
+        { id: 's2', date: '2025-01-10', amountCents: -20_000, transactionId: 'l2' },
+      ] }),
+      ledgerEntries: [
+        { id: 'l1', date: '2025-01-05', amountCents: 60_000 },
+        { id: 'l2', date: '2025-01-10', amountCents: -30_000 },
+      ],
+    })
+    expect(result.status).toBe('mismatched')
+    expect(result.unexplainedDifferenceCents).toBe(0)
+    expect(result.matches).toEqual([])
+  })
+
+  it('does not accept an unmatched statement line hidden by a timing item', () => {
+    const result = reconcilePeriod({
+      statement: jan({ lines: [{ id: 's1', date: '2025-01-05', amountCents: 30_000 }],
+        timingItems: [{ id: 't1', amountCents: -30_000, reason: 'unmatched offset' }] }),
+      ledgerEntries: [],
+    })
+    expect(result.unexplainedDifferenceCents).toBe(0)
+    expect(result.status).toBe('mismatched')
+    expect(result.reasons).toContain('unmatched_statement_lines')
+  })
 })

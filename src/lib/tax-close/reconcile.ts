@@ -124,7 +124,8 @@ export function reconcilePeriod(input: ReconcileInput): ReconcileResult {
   // 1. Explicit links win.
   const remainingStatement = [...statement.lines].sort(byId)
   for (const line of remainingStatement) {
-    if (!line.transactionId || usedLedger.has(line.transactionId) || !ledgerById.has(line.transactionId)) continue
+    if (!line.transactionId || usedLedger.has(line.transactionId) ||
+        ledgerById.get(line.transactionId)?.amountCents !== line.amountCents) continue
     usedLedger.add(line.transactionId)
     matches.push({ statementLineId: line.id, ledgerEntryId: line.transactionId })
   }
@@ -132,7 +133,7 @@ export function reconcilePeriod(input: ReconcileInput): ReconcileResult {
 
   // 2. Then match remaining lines to entries on exact amount + date.
   for (const line of remainingStatement) {
-    if (matchedStatementIds.has(line.id)) continue
+    if (matchedStatementIds.has(line.id) || line.transactionId) continue
     const candidate = ledgerEntries.find(entry =>
       !usedLedger.has(entry.id) && entry.amountCents === line.amountCents && entry.date === line.date)
     if (!candidate) continue
@@ -146,21 +147,20 @@ export function reconcilePeriod(input: ReconcileInput): ReconcileResult {
 
   // 3. Timing items explain unmatched entries or documented differences.
   const timingItems: TimingItemResult[] = []
-  const explainedLedger = new Set<string>()
   const unexplainedLedger = new Set(unmatchedLedgerEntryIds)
   for (const item of statement.timingItems ?? []) {
-    const cleared = Boolean(item.clearedByTransactionId && ledgerById.has(item.clearedByTransactionId))
+    const cleared = Boolean(item.clearedByTransactionId && unexplainedLedger.has(item.clearedByTransactionId) &&
+      ledgerById.get(item.clearedByTransactionId)?.amountCents === item.amountCents)
     let explainsLedgerEntryId: string | null = null
     if (cleared && item.clearedByTransactionId) {
       explainsLedgerEntryId = item.clearedByTransactionId
-    } else {
+    } else if (!item.clearedByTransactionId) {
       // An outstanding item documents a ledger-only difference; bind it to one
       // unmatched entry of the same amount so the residual is not double-counted.
       const candidate = [...unexplainedLedger].find(id => ledgerById.get(id)?.amountCents === item.amountCents)
       if (candidate) explainsLedgerEntryId = candidate
     }
     if (explainsLedgerEntryId) {
-      explainedLedger.add(explainsLedgerEntryId)
       unexplainedLedger.delete(explainsLedgerEntryId)
     }
     timingItems.push({
@@ -180,12 +180,13 @@ export function reconcilePeriod(input: ReconcileInput): ReconcileResult {
   if (!balanceTies) reasons.push('balance_mismatch')
   if (unmatchedStatementLineIds.length > 0) reasons.push('unmatched_statement_lines')
   if (unexplainedLedger.size > 0) reasons.push('unmatched_ledger_entries')
+  if (timingItems.some(item => !item.explainsLedgerEntryId)) reasons.push('unmatched_timing_items')
   if (unexplainedDifferenceCents !== 0) reasons.push('unexplained_difference')
 
   let status: ReconciliationStatus
   if (input.reviewRequired) {
     status = 'needs_review'
-  } else if (!balanceTies || unexplainedLedger.size > 0 || unexplainedDifferenceCents !== 0) {
+  } else if (reasons.length > 0) {
     status = 'mismatched'
   } else {
     status = 'reconciled'

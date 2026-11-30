@@ -141,6 +141,12 @@ enum LedgerChangeSetState {
   DISCARDED
 }
 
+enum PropertyChangeIntentState {
+  PENDING
+  APPLIED
+  DISCARDED
+}
+
 // Keep the review/audit snapshot independent of live ledger relations.
 model LedgerChangeSet {
   id               String               @id @default(uuid()) @db.Uuid
@@ -162,6 +168,32 @@ model LedgerChangeSet {
   @@unique([userId, requestId])
   @@index([userId, createdAt])
   @@index([purgeAt, id])
+}
+
+// Single-transaction property reassignment intent. See SDD
+// docs/sdd-mcp-transaction-property-reassignment.md. Kept independent of
+// live ledger relations so the audit payload survives later edits.
+model PropertyChangeIntent {
+  id                       String                      @id @default(uuid()) @db.Uuid
+  userId                   String
+  transactionId            String
+  fingerprint              String
+  payloadVersion           Int
+  reviewVersion            String
+  payload                  Json
+  state                    PropertyChangeIntentState   @default(PENDING)
+  approvalChannel          String?
+  elicitationClientName    String?
+  elicitationClientVersion String?
+  createdAt                DateTime                    @default(now())
+  expiresAt                DateTime
+  purgeAt                  DateTime
+  resolvedAt               DateTime?
+  resolvedByUserId         String?
+
+  @@index([userId, createdAt])
+  @@index([purgeAt, id])
+  @@index([transactionId])
 }
 
 // After a snapshot is purged, keep only the owner-scoped idempotency key.
