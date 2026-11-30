@@ -12,7 +12,7 @@ import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { canUseFinance, FINANCE_WRITE } from './finance-access'
 import { toolOutputs, toolTitles } from './output-schemas'
-import { buildFinanceExport, previewFinanceExport } from './finance-report'
+import { buildFinanceExport, exportReadsEnabled, financeExportResult, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import {
@@ -366,12 +366,19 @@ export function registerFinanceTools(server: McpServer) {
   tool('preview_categorization_rule', 'Preview one proposed categorization condition over owned transactions in explicit accounts and dates. Optionally limit to genuinely uncategorized transactions, using the same category resolution as accountant export. Returns an exact match count and up to 20 examples, or fails when scope exceeds 2,000 candidates. Does not save or apply a rule.',
     rulePreviewSchema, false, previewCategorizationRule)
 
-  tool('preview_finance_export', 'Preview an accountant export for explicit owned accounts and an inclusive UTC date range. Returns scope, per-currency gross and categorized-transfer-excluded totals, account coverage and a relative authenticated download path; it returns no ledger rows or descriptions. Use the configured Backoffice app origin for the path, do not fetch the file yourself or forward it to third parties. The workbook is recomputed on download and may differ if the books change.',
-    z.strictObject({
-      dateFrom: z.iso.date(), dateTo: z.iso.date(),
-      accountIds: z.array(id).min(1).max(50).describe('1-50 distinct owned account IDs. There is no implicit all-accounts export.'),
-      projectId: id.nullable().optional().describe('Filter to one owned project by ID. Pass null for physically unassigned transactions or omit to include both.'),
-    }), false, (userId, input) => buildFinanceExport(userId, input).then(previewFinanceExport))
+  const accountantExportScope = z.strictObject({
+    dateFrom: z.iso.date(), dateTo: z.iso.date(),
+    accountIds: z.array(id).min(1).max(50).describe('1-50 distinct owned account IDs. There is no implicit all-accounts export.'),
+    projectId: id.nullable().optional().describe('Filter to one owned project by ID. Pass null for physically unassigned transactions or omit to include both.'),
+  })
+
+  tool('preview_finance_export', 'Preview an accountant export for explicit owned accounts and an inclusive UTC date range. Returns scope, per-currency gross and categorized-transfer-excluded totals, account coverage and a relative authenticated download path; it returns no ledger rows or descriptions. The XLSX workbook holds the raw Transactions tab plus computed pivot tabs (Category by Month, Project by Category, Project by Month, one currency block each) and a Summary, Coverage and Exceptions tab. Use the configured Backoffice app origin for the path, do not fetch the file yourself or forward it to third parties. The workbook is recomputed on download and may differ if the books change.',
+    accountantExportScope, false, (userId, input) => buildFinanceExport(userId, input).then(previewFinanceExport))
+
+  if (exportReadsEnabled()) {
+    tool('get_finance_export', 'Read the computed accountant-workbook tables for explicit owned accounts and an inclusive UTC date range: per-currency gross and categorized-transfer-excluded totals, category totals, the Category by Month, Project by Category and Project by Month pivot tables, account coverage, warnings and exceptions. Excludes raw ledger rows (use list_transactions) and the XLSX bytes (the file stays behind the authenticated download path returned by preview_finance_export). Read-only; nothing is written or sent.',
+      accountantExportScope, false, async (userId, input) => financeExportResult(await buildFinanceExport(userId, input)))
+  }
 
   if (obligationsReadsEnabled()) {
     tool('list_invoices', 'List owned invoice summaries: status, issue and due dates, currency, line-item total, non-voided payments, outstanding balance and an overdue flag. Returns no line items, notes or contact details, and does not reconcile invoices to bank activity.',

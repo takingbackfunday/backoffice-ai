@@ -1,7 +1,7 @@
 import * as XLSX from 'xlsx'
 import { z } from 'zod/v4'
 import type { Prisma } from '@/generated/prisma/client'
-import { money } from '@/lib/money'
+import { money, toDisplay, type Money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import {
   FinanceInputError, financeTransactionWhere, id, resolveLedgerCategory, transactionListSelect,
@@ -98,6 +98,20 @@ export type CategoryTotal = {
   count: number
 }
 
+export type PivotTable = {
+  sheetName: string
+  rowLabel: string
+  columnLabel: string
+  currency: string
+  rowKeys: string[]
+  columnKeys: string[]
+  /** Signed net per [rowIndex][columnIndex], two-decimal strings. */
+  cells: string[][]
+  rowTotals: string[]
+  columnTotals: string[]
+  total: string
+}
+
 type Totals = { inflow: ReturnType<typeof money>; outflow: ReturnType<typeof money>; count: number }
 
 export type FinanceExportDataset = {
@@ -107,13 +121,27 @@ export type FinanceExportDataset = {
   rows: ExportRow[]
   currencies: CurrencyRollup[]
   categoryTotals: CategoryTotal[]
+  pivots: PivotTable[]
   coverage: CoverageRow[]
   warnings: string[]
   exceptions: { transactionId: string; code: ExportExceptionCode }[]
   downloadPath: string
 }
 
-export type FinanceExportPreview = Omit<FinanceExportDataset, 'rows' | 'categoryTotals' | 'exceptions'>
+export type FinanceExportPreview = Omit<FinanceExportDataset, 'rows' | 'categoryTotals' | 'pivots' | 'exceptions'>
+
+export type FinanceExportResult = ReturnType<typeof financeExportResult>
+
+export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+
+/**
+ * Opt-in agent access to the computed accountant-workbook tables over MCP.
+ * Default off, matching the other expanded MCP surfaces. Enabling it changes
+ * nothing about the authenticated XLSX download, which stays app-session only.
+ */
+export function exportReadsEnabled() {
+  return process.env.MCP_FINANCE_EXPORT_READS_ENABLED === '1'
+}
 
 function fail(message: string, status = 400): never {
   throw new FinanceExportInputError(message, status)
@@ -309,6 +337,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
     rows: exportRows,
     currencies,
     categoryTotals,
+    pivots: computePivots(exportRows),
     coverage,
     warnings: [...EXPORT_WARNINGS],
     exceptions: exportRows.flatMap(row => row.exceptions.map(code => ({ transactionId: row.id, code }))),
@@ -325,6 +354,25 @@ export function previewFinanceExport(dataset: FinanceExportDataset): FinanceExpo
     coverage: dataset.coverage,
     warnings: dataset.warnings,
     downloadPath: dataset.downloadPath,
+  }
+}
+
+/**
+ * Read-tool payload for the computed accountant-workbook tables. Deliberately
+ * excludes raw rows and the XLSX bytes: row detail stays behind the paginated
+ * ledger reads and the workbook file stays behind the authenticated download
+ * path, so a model response never carries the full ledger or a binary blob.
+ */
+export function financeExportResult(dataset: FinanceExportDataset): FinanceExportPreview & {
+  categoryTotals: CategoryTotal[]
+  pivots: PivotTable[]
+  exceptions: FinanceExportDataset['exceptions']
+} {
+  return {
+    ...previewFinanceExport(dataset),
+    categoryTotals: dataset.categoryTotals,
+    pivots: dataset.pivots,
+    exceptions: dataset.exceptions,
   }
 }
 
@@ -403,6 +451,104 @@ function exceptionsSheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
   ])
 }
 
+type PivotDefinition = {
+  sheetName: string
+  rowLabel: string
+  columnLabel: string
+  rowKey: (row: ExportRow) => string
+  columnKey: (row: ExportRow) => string
+}
+
+/**
+ * Computed cross-tab definitions shared by the workbook and the read tool so both render the same
+ * tables. Each currency renders as its own labelled block because amounts are never converted
+ * across currencies. Cell values are signed net amounts (inflow minus outflow).
+ */
+const PIVOT_DEFINITIONS: PivotDefinition[] = [
+  {
+    sheetName: 'Category by Month', rowLabel: 'Category', columnLabel: 'Month',
+    rowKey: row => row.category.label, columnKey: row => row.date.slice(0, 7),
+  },
+  {
+    sheetName: 'Project by Category', rowLabel: 'Project', columnLabel: 'Category',
+    rowKey: row => row.projectName ?? '(Unassigned)', columnKey: row => row.category.label,
+  },
+  {
+    sheetName: 'Project by Month', rowLabel: 'Project', columnLabel: 'Month',
+    rowKey: row => row.projectName ?? '(Unassigned)', columnKey: row => row.date.slice(0, 7),
+  },
+]
+
+export function computePivots(rows: ExportRow[]): PivotTable[] {
+  const currencies = [...new Set(rows.map(row => row.currency))].sort((a, b) => a.localeCompare(b))
+  const tables: PivotTable[] = []
+  for (const definition of PIVOT_DEFINITIONS) {
+    for (const currency of currencies) {
+      const scoped = rows.filter(row => row.currency === currency)
+      const columnKeys = [...new Set(scoped.map(definition.columnKey))].sort((a, b) => a.localeCompare(b))
+      const rowKeys = [...new Set(scoped.map(definition.rowKey))].sort((a, b) => a.localeCompare(b))
+      const cells = new Map<string, Money>()
+      const rowTotals = new Map<string, Money>()
+      const columnTotals = new Map<string, Money>()
+      let total = money(0)
+
+      for (const row of scoped) {
+        const rowKey = definition.rowKey(row)
+        const columnKey = definition.columnKey(row)
+        const cellKey = `${rowKey}\u0000${columnKey}`
+        const amount = money(row.amount)
+        cells.set(cellKey, (cells.get(cellKey) ?? money(0)).plus(amount))
+        rowTotals.set(rowKey, (rowTotals.get(rowKey) ?? money(0)).plus(amount))
+        columnTotals.set(columnKey, (columnTotals.get(columnKey) ?? money(0)).plus(amount))
+        total = total.plus(amount)
+      }
+
+      tables.push({
+        sheetName: definition.sheetName,
+        rowLabel: definition.rowLabel,
+        columnLabel: definition.columnLabel,
+        currency,
+        rowKeys,
+        columnKeys,
+        cells: rowKeys.map(rowKey => columnKeys.map(columnKey =>
+          (cells.get(`${rowKey}\u0000${columnKey}`) ?? money(0)).toFixed(2))),
+        rowTotals: rowKeys.map(rowKey => (rowTotals.get(rowKey) ?? money(0)).toFixed(2)),
+        columnTotals: columnKeys.map(columnKey => (columnTotals.get(columnKey) ?? money(0)).toFixed(2)),
+        total: total.toFixed(2),
+      })
+    }
+  }
+  return tables
+}
+
+const numberCell = (value: string): Cell => ({ t: 'n', v: toDisplay(money(value)) })
+
+function pivotSheet(sheetName: string, tables: PivotTable[]): XLSX.WorkSheet {
+  if (tables.length === 0) {
+    return XLSX.utils.aoa_to_sheet([[text(sheetName), text('No transactions in scope')]])
+  }
+
+  const rows: Cell[][] = []
+  for (const table of tables) {
+    if (rows.length > 0) rows.push([])
+    rows.push([text(`${table.sheetName} — ${table.currency} — net (inflow minus outflow)`)])
+    rows.push([text(table.rowLabel), ...table.columnKeys.map(key => text(key)), text('Total')])
+    table.rowKeys.forEach((rowKey, index) => {
+      rows.push([
+        text(rowKey),
+        ...table.cells[index].map(numberCell),
+        numberCell(table.rowTotals[index]),
+      ])
+    })
+    rows.push([
+      text('Total'),
+      ...table.columnTotals.map(numberCell),
+      numberCell(table.total),
+    ])
+  }
+  return XLSX.utils.aoa_to_sheet(rows)
+}
+
 export function excelFilename(scope: FinanceExportScope): string {
   return `backoffice-accountant-${scope.dateFrom}-to-${scope.dateTo}.xlsx`
 }
@@ -411,6 +557,10 @@ export function buildAccountantWorkbook(dataset: FinanceExportDataset): Buffer {
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, transactionSheet(dataset), 'Transactions')
   XLSX.utils.book_append_sheet(workbook, summarySheet(dataset), 'Summary')
+  for (const definition of PIVOT_DEFINITIONS) {
+    const tables = dataset.pivots.filter(pivot => pivot.sheetName === definition.sheetName)
+    XLSX.utils.book_append_sheet(workbook, pivotSheet(definition.sheetName, tables), definition.sheetName)
+  }
   XLSX.utils.book_append_sheet(workbook, coverageSheet(dataset), 'Coverage')
   XLSX.utils.book_append_sheet(workbook, exceptionsSheet(dataset), 'Exceptions')
   return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer

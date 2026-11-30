@@ -1103,6 +1103,35 @@ describe('finance MCP', () => {
     expect(result.result.content[0].text).not.toContain('Private description')
   })
 
+  it('reads the accountant workbook tables when the export read tool is enabled', async () => {
+    vi.stubEnv('MCP_FINANCE_EXPORT_READS_ENABLED', '1')
+    mocks.listAccounts.mockResolvedValue([{ id: 'usd', name: 'USD Main', currency: 'USD', lastImportAt: null }])
+    mocks.listTransactions.mockResolvedValue([{
+      ...listed({ id: 'deposit', description: 'Private description', date: new Date('2025-01-02T00:00:00Z') }),
+      accountId: 'usd', account: { id: 'usd', name: 'USD Main', currency: 'USD', userId },
+      categoryId: null, category: null, categoryRef: null, _count: { receipts: 0 },
+    }])
+    const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; title?: string; outputSchema?: unknown }[]
+    const listedTool = tools.find(candidate => candidate.name === 'get_finance_export')
+    expect(listedTool?.title).toBe('Get accountant export')
+    expect(listedTool?.outputSchema).toBeDefined()
+
+    const result = await rpcBody(await rpc('tools/call', { name: 'get_finance_export', arguments: {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'],
+    } }))
+    expect(result.result.isError).not.toBe(true)
+    const body = JSON.parse(result.result.content[0].text)
+    expect(body).toMatchObject({
+      scope: { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'] },
+      rowCount: 1,
+    })
+    expect(body.pivots).toContainEqual(expect.objectContaining({
+      sheetName: 'Category by Month', currency: 'USD', rowKeys: ['Uncategorized'], total: '-2.10',
+    }))
+    expect(body).not.toHaveProperty('rows')
+    expect(result.result.content[0].text).not.toContain('Private description')
+  })
+
   describe('obligations and evidence reads', () => {
     beforeEach(() => vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1'))
 

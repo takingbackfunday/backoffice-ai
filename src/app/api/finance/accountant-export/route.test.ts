@@ -74,11 +74,15 @@ describe('accountant export route', () => {
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
 
     const workbook = XLSX.read(new Uint8Array(await response.arrayBuffer()), { type: 'array' })
-    expect(workbook.SheetNames).toEqual(['Transactions', 'Summary', 'Coverage', 'Exceptions'])
+    expect(workbook.SheetNames).toEqual([
+      'Transactions', 'Summary', 'Category by Month', 'Project by Category', 'Project by Month', 'Coverage', 'Exceptions',
+    ])
     const summary = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Summary, { defval: '' })
     expect(summary).toContainEqual(expect.objectContaining({
       'Rollup type': 'all', Currency: 'USD', Inflow: '125.25', Outflow: '0.00', Net: '125.25', Count: 1,
     }))
+    const categoryByMonth = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['Category by Month'], { header: 1 })
+    expect(categoryByMonth).toContainEqual(['Sales', 125.25, 125.25])
 
     const call = mocks.listTransactions.mock.calls[0][0]
     expect(call.take).toBe(10_001)

@@ -109,16 +109,21 @@ The feature requires `MCP_FINANCE_PROPERTY_CHANGE_ENABLED=1`; the tools are abse
 
 The download route is `/api/finance/accountant-export`. It uses the app's Clerk **session** authentication, not MCP OAuth tokens, caller-supplied user IDs, or share links. It returns `401` without a session, `403` for tenant users, and the same `404` not-found response for foreign or missing selected accounts or projects. Ownership is verified again on every download. Supported query parameters are `dateFrom`, `dateTo`, repeated `accountId`, and either one `projectId` or `unassigned=true`; duplicate scalar parameters, unknown parameters, and mixed `projectId`/`unassigned` requests are rejected.
 
-The `.xlsx` file is named `backoffice-accountant-YYYY-MM-DD-to-YYYY-MM-DD.xlsx` and contains four tabs in order:
+The `.xlsx` file is named `backoffice-accountant-YYYY-MM-DD-to-YYYY-MM-DD.xlsx` and contains seven tabs in order:
 
 | Sheet | Contents |
 | --- | --- |
 | `Transactions` | One owned ledger row per line, with account, signed amount, description, owned project, resolved category/group/tax metadata, linkage flags and owned receipt count |
 | `Summary` | Gross and categorized-transfer-excluded rollups per currency, plus gross totals by category within currency |
+| `Category by Month` | Pivot: one row per category, one column per `YYYY-MM` month, signed net per cell plus row and column totals; one labelled block per currency |
+| `Project by Category` | Pivot: one row per project (or `(Unassigned)`), one column per category, signed net per cell plus totals; one labelled block per currency |
+| `Project by Month` | Pivot: one row per project (or `(Unassigned)`), one column per `YYYY-MM` month, signed net per cell plus totals; one labelled block per currency |
 | `Coverage` | Requested scope, generation time, warnings and per-account row/date/import coverage; status remains `not_verified` |
 | `Exceptions` | One row per transaction and code: `UNCATEGORIZED`, `CATEGORIZED_TRANSFER`, or `PENDING_INVOICE_MATCH`; header remains when empty |
 
-The workbook is bank activity, not a profit report, tax return, or statement reconciliation. It does not add invoice, bill, or receipt amounts to bank amounts, does not include unlinked invoices or bills, does not convert currencies, and does not infer transfers, missing receipts, or matches. Amounts are explicit text cells and strings are written as text, never formulas or links. Exports are bounded to 10,000 transactions; larger requests fail rather than truncate. No export record is saved, no job is queued, and nothing is emailed.
+The pivot tabs are computed from the same in-scope rows as `Transactions`, so they tie back to `Summary` exactly. Pivot cells are signed net amounts (inflow minus outflow) written as numbers, so a preparer can slice or cross-foot them further. Each currency renders as its own labelled block because amounts are never converted across currencies. Pivots inherit the row set as-is: categorized transfers, personal-tagged rows, and uncategorized rows are included, so read them alongside `Summary` and `Exceptions`.
+
+The workbook is bank activity, not a profit report, tax return, or statement reconciliation. It does not add invoice, bill, or receipt amounts to bank amounts, does not include unlinked invoices or bills, does not convert currencies, and does not infer transfers, missing receipts, or matches. Transaction amounts are explicit text cells and strings are written as text, never formulas or links; pivot cells are numeric. Exports are bounded to 10,000 transactions; larger requests fail rather than truncate. No export record is saved, no job is queued, and nothing is emailed.
 
 Example: preview 2025 for two owned accounts and one project:
 
@@ -132,6 +137,20 @@ preview_finance_export({
 ```
 
 Then open the returned relative path on the Backoffice app origin to download the workbook.
+
+## Accountant export read tool (opt-in)
+
+`get_finance_export` is the read-only MCP view of the same computed workbook tables and is **off by default**; it requires `MCP_FINANCE_EXPORT_READS_ENABLED=1` and `finance:read`, and the tool is absent when off. It takes exactly the `preview_finance_export` scope and returns `{ scope, generatedAt, rowCount, currencies, categoryTotals, pivots, coverage, warnings, exceptions, downloadPath }` — the workbook's Summary, pivot, Coverage and Exceptions content, with pivot cells as fixed-two-decimal signed-net strings. `pivots` carries one table per sheet per currency with `rowKeys`, `columnKeys`, `cells`, row/column totals and the grand total.
+
+It deliberately returns no raw ledger rows and no XLSX bytes: row detail stays behind the paginated `list_transactions` reads and the workbook file stays behind the session-authenticated download path, so a tool response never carries the full ledger or a binary blob. Enabling the tool does not change download authentication or make the file fetchable by an agent. Example:
+
+```text
+get_finance_export({
+  dateFrom: "2025-01-01",
+  dateTo: "2025-12-31",
+  accountIds: ["account_id_1", "account_id_2"]
+})
+```
 
 ## Rental tax close (opt-in)
 
@@ -177,7 +196,7 @@ list_receipts({ status: ["NEEDS_REVIEW", "READY"], hasOcr: true })
 
 Invoice filters are `status`, `issueFrom`/`issueTo`, `dueFrom`/`dueTo`, `currency`, and `projectId`. Bills add `workOrderId`, `vendorId`, `paid`, and `overdueOnly`. Work orders use `status`, `projectId`, `vendorId`, and schedule/completion ranges. Receipts use `status`, `createdFrom`/`createdTo`, `hasOcr`, `transactionLinked`, and `invoiceLinked`. All use the standard `page`/`limit`; date ranges are inclusive UTC days and at most 366 days. A missing or foreign filter ID returns `Record not found.` rather than an empty list. See the [read-only obligations SDD](sdd-mcp-obligations-reads.md) for the full contract, PII allowlist, and tests.
 
-This release does **not** cover every Finance screen. Receipt file access, upload/attach and OCR-review workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, dashboard/pivot parity, deletes, project creation, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
+This release does **not** cover every Finance screen. Receipt file access, upload/attach and OCR-review workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, the interactive dashboard and drag-and-drop pivot builder (the accountant export ships fixed pivot tabs, not a live pivot UI), deletes, project creation, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
 
 ## Client delivery reads (opt-in, read-only)
 

@@ -2,7 +2,7 @@ import { auth, clerkClient } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
 import { canUseFinance, FINANCE_READ } from '@/lib/mcp/finance-access'
 import {
-  buildAccountantWorkbook, buildFinanceExport, excelFilename, FinanceExportInputError,
+  buildAccountantWorkbook, buildFinanceExport, excelFilename, FinanceExportInputError, XLSX_CONTENT_TYPE,
 } from '@/lib/mcp/finance-report'
 
 export const runtime = 'nodejs'
@@ -62,7 +62,7 @@ export async function GET(request: Request) {
 
     return new Response(body, {
       headers: {
-        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Type': XLSX_CONTENT_TYPE,
         'Content-Disposition': `attachment; filename="${excelFilename(dataset.scope)}"`,
         'Content-Length': String(body.byteLength),
         'Cache-Control': 'private, no-store',

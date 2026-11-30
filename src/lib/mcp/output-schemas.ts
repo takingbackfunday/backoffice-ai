@@ -57,6 +57,23 @@ const ruleExample = z.object({
 const exportScope = z.object({
   dateFrom: day, dateTo: day, accountIds: z.array(text), projectId: text.nullable().optional(),
 })
+const exportCurrencies = z.array(z.object({
+  currency: text,
+  all: currencyTotal.omit({ currency: true }),
+  excludingCategorizedTransfers: currencyTotal.omit({ currency: true }),
+}))
+const exportCategoryTotal = z.object({
+  currency: text, key: text, id: text.nullable(), label: text,
+  inflow: money, outflow: money, net: money, count: z.number().int(),
+})
+const exportPivotTable = z.object({
+  sheetName: text, rowLabel: text, columnLabel: text, currency: text,
+  rowKeys: z.array(text), columnKeys: z.array(text),
+  cells: z.array(z.array(money)), rowTotals: z.array(money), columnTotals: z.array(money), total: money,
+})
+const exportException = z.object({
+  transactionId: text, code: z.enum(['UNCATEGORIZED', 'CATEGORIZED_TRANSFER', 'PENDING_INVOICE_MATCH']),
+})
 const coverage = z.object({
   accountId: text, accountName: text, currency: text, lastImportAt: timestamp.nullable(),
   rowCount: z.number().int(), firstObservedDate: day.nullable(), lastObservedDate: day.nullable(),
@@ -219,6 +236,7 @@ export const toolTitles: Record<string, string> = {
   summarize_transactions: 'Summarize transactions',
   preview_categorization_rule: 'Preview categorization rule',
   preview_finance_export: 'Preview accountant export',
+  get_finance_export: 'Get accountant export',
   propose_transaction_change_set: 'Propose transaction change set',
   get_transaction_change_set: 'Get transaction change set',
   preview_transaction_property_change: 'Preview transaction property change',
@@ -266,8 +284,14 @@ export const toolOutputs: Record<string, z.ZodType> = {
   }),
   preview_finance_export: z.object({
     scope: exportScope, generatedAt: timestamp, rowCount: z.number().int(),
-    currencies: z.array(z.object({ currency: text, all: currencyTotal.omit({ currency: true }), excludingCategorizedTransfers: currencyTotal.omit({ currency: true }) })),
+    currencies: exportCurrencies,
     coverage: z.array(coverage), warnings: z.array(text), downloadPath: text,
+  }),
+  get_finance_export: z.object({
+    scope: exportScope, generatedAt: timestamp, rowCount: z.number().int(),
+    currencies: exportCurrencies, categoryTotals: z.array(exportCategoryTotal),
+    pivots: z.array(exportPivotTable), coverage: z.array(coverage),
+    warnings: z.array(text), exceptions: z.array(exportException), downloadPath: text,
   }),
   list_invoices: page(invoice).extend(warnings),
   list_bills: page(bill).extend(warnings),

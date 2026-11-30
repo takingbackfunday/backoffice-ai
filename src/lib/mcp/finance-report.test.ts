@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx'
 import { money } from '@/lib/money'
 import {
   ACCOUNTANT_EXPORT_LIMIT, buildAccountantWorkbook, buildFinanceExport, excelFilename,
-  EXPORT_WARNINGS, FinanceExportInputError, previewFinanceExport,
+  EXPORT_WARNINGS, FinanceExportInputError, financeExportResult, previewFinanceExport,
 } from './finance-report'
 
 const mocks = vi.hoisted(() => ({
@@ -168,6 +168,7 @@ describe('finance report builder', () => {
     const preview = previewFinanceExport(dataset)
     expect(preview).not.toHaveProperty('rows')
     expect(preview).not.toHaveProperty('categoryTotals')
+    expect(preview).not.toHaveProperty('pivots')
     expect(preview).not.toHaveProperty('exceptions')
     expect(JSON.stringify(preview)).not.toContain('Uncategorized')
     expect(JSON.stringify(preview)).not.toContain('HYPERLINK')
@@ -191,7 +192,9 @@ describe('finance report builder', () => {
   it('round-trips the workbook with four tabs, text amounts and no formula cells', async () => {
     const dataset = await golden()
     const workbook = XLSX.read(buildAccountantWorkbook(dataset), { type: 'buffer' })
-    expect(workbook.SheetNames).toEqual(['Transactions', 'Summary', 'Coverage', 'Exceptions'])
+    expect(workbook.SheetNames).toEqual([
+      'Transactions', 'Summary', 'Category by Month', 'Project by Category', 'Project by Month', 'Coverage', 'Exceptions',
+    ])
 
     for (const name of workbook.SheetNames) {
       const sheet = workbook.Sheets[name]
@@ -237,7 +240,53 @@ describe('finance report builder', () => {
       { 'Transaction ID': 'pending', 'Exception code': 'UNCATEGORIZED' },
       { 'Transaction ID': 'pending', 'Exception code': 'PENDING_INVOICE_MATCH' },
     ])
+
+    const categoryByMonth = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['Category by Month'], { header: 1 })
+    expect(categoryByMonth).toContainEqual(['Category by Month — USD — net (inflow minus outflow)'])
+    expect(categoryByMonth).toContainEqual(['Category', '2025-01', 'Total'])
+    expect(categoryByMonth).toContainEqual(['Sales', 125.25, 125.25])
+    expect(categoryByMonth).toContainEqual(['Account transfer', 0, 0])
+    expect(categoryByMonth).toContainEqual(['Total', 100, 100])
+    expect(categoryByMonth).toContainEqual(['Category by Month — EUR — net (inflow minus outflow)'])
+    expect(categoryByMonth).toContainEqual(['Materials', -10, -10])
+
+    const projectByCategory = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['Project by Category'], { header: 1 })
+    expect(projectByCategory).toContainEqual(['Project', 'Account transfer', 'Materials', 'Sales', 'Uncategorized', 'Total'])
+    expect(projectByCategory).toContainEqual(['(Unassigned)', 0, -20.1, 125.25, -5.15, 100])
+
+    const projectByMonth = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['Project by Month'], { header: 1 })
+    expect(projectByMonth).toContainEqual(['(Unassigned)', 100, 100])
+
     expect(excelFilename(dataset.scope)).toBe('backoffice-accountant-2025-01-01-to-2025-01-31.xlsx')
+  })
+
+  it('exposes the same pivot tables to the workbook and the read tool without rows or file bytes', async () => {
+    const dataset = await golden()
+    const result = financeExportResult(dataset)
+
+    expect(result.pivots).toEqual(dataset.pivots)
+    expect(result).not.toHaveProperty('rows')
+    expect(JSON.stringify(result)).not.toContain('HYPERLINK')
+
+    const usdCategory = dataset.pivots.find(pivot => pivot.sheetName === 'Category by Month' && pivot.currency === 'USD')!
+    expect(usdCategory.rowLabel).toBe('Category')
+    expect(usdCategory.columnLabel).toBe('Month')
+    expect(usdCategory.rowKeys).toEqual(['Account transfer', 'Materials', 'Sales', 'Uncategorized'])
+    expect(usdCategory.columnKeys).toEqual(['2025-01'])
+    expect(usdCategory.cells).toEqual([['0.00'], ['-20.10'], ['125.25'], ['-5.15']])
+    expect(usdCategory.rowTotals).toEqual(['0.00', '-20.10', '125.25', '-5.15'])
+    expect(usdCategory.columnTotals).toEqual(['100.00'])
+    expect(usdCategory.total).toBe('100.00')
+
+    const eurCategory = dataset.pivots.find(pivot => pivot.sheetName === 'Category by Month' && pivot.currency === 'EUR')!
+    expect(eurCategory.rowKeys).toEqual(['Materials'])
+    expect(eurCategory.total).toBe('-10.00')
+
+    const usdProject = dataset.pivots.find(pivot => pivot.sheetName === 'Project by Month' && pivot.currency === 'USD')!
+    expect(usdProject.rowKeys).toEqual(['(Unassigned)'])
+    expect(usdProject.cells).toEqual([['100.00']])
+
+    expect(dataset.pivots).toHaveLength(6)
   })
 
   it('keeps the Exceptions header when there are no exceptions', async () => {
