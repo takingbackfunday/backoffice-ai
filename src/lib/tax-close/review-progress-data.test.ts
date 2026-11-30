@@ -1,0 +1,37 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getReviewProgress, saveReviewProgress } from './review-progress-data'
+
+const { findFirst, createMany, updateMany } = vi.hoisted(() => ({ findFirst: vi.fn(), createMany: vi.fn(), updateMany: vi.fn() }))
+vi.mock('@/lib/prisma', () => ({ prisma: { taxClose: { findFirst }, taxCloseReviewProgress: { createMany, updateMany } } }))
+
+const state = { items: [], completedStages: ['scope'] as ['scope'] }
+
+describe('review progress storage', () => {
+  beforeEach(() => vi.resetAllMocks())
+
+  it('does not initialize storage on read, and rejects unowned writes', async () => {
+    findFirst.mockResolvedValueOnce({ reviewProgress: null }).mockResolvedValueOnce(null)
+    await expect(getReviewProgress('owner', 'close')).resolves.toEqual({ revision: 0, state: { items: [], completedStages: [] } })
+    await expect(saveReviewProgress('other', 'close', { revision: 0, state })).rejects.toMatchObject({ status: 404 })
+    expect(findFirst).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: 'close', userId: 'other' } }))
+    expect(createMany).not.toHaveBeenCalled()
+    expect(updateMany).not.toHaveBeenCalled()
+  })
+
+  it('initializes once and detects a competing first write', async () => {
+    findFirst.mockResolvedValue({ reviewProgress: null })
+    createMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 })
+    await expect(saveReviewProgress('owner', 'close', { revision: 0, state })).resolves.toEqual({ revision: 1, state })
+    await expect(saveReviewProgress('owner', 'close', { revision: 0, state })).rejects.toMatchObject({ status: 409 })
+    expect(createMany).toHaveBeenCalledWith({ data: [{ closeId: 'close', revision: 1, state }], skipDuplicates: true })
+  })
+
+  it('updates only the expected revision for the owner', async () => {
+    findFirst.mockResolvedValue({ reviewProgress: { revision: 1, state } })
+    updateMany.mockResolvedValue({ count: 0 })
+    await expect(saveReviewProgress('owner', 'close', { revision: 0, state })).rejects.toMatchObject({ status: 409 })
+    expect(updateMany).not.toHaveBeenCalled()
+    await expect(saveReviewProgress('owner', 'close', { revision: 1, state })).rejects.toMatchObject({ status: 409 })
+    expect(updateMany).toHaveBeenCalledWith({ where: { closeId: 'close', revision: 1, close: { userId: 'owner' } }, data: { revision: 2, state } })
+  })
+})

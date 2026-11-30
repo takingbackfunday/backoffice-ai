@@ -1431,11 +1431,20 @@ model TaxClose {
   allocationSets  AllocationSet[]
   movementMatches MovementMatch[]
   snapshots       CloseSnapshot[]
+  reviewProgress  TaxCloseReviewProgress?
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
 
   @@index([userId, taxYear])
   @@index([workspaceId])
+}
+
+// Workflow notes only; never inputs to tax calculations or ledger writes.
+model TaxCloseReviewProgress {
+  closeId  String   @id
+  close    TaxClose @relation(fields: [closeId], references: [id], onDelete: Cascade)
+  revision Int
+  state    Json
 }
 
 enum StatementPeriodStatus {

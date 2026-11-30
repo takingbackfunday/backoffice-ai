@@ -7,6 +7,8 @@ import {
   buildTaxCloseReport, freezeTaxClose, getTaxCloseSnapshot, TaxCloseReport, taxCloseExportPath,
 } from '@/lib/tax-close/report'
 import { id } from './finance-data'
+import { summarizeReviewProgress } from '@/lib/tax-close/review-progress'
+import { getReviewProgress } from '@/lib/tax-close/review-progress-data'
 
 /**
  * Opt-in rental tax-year-close tools. Default off; the MCP endpoint already
@@ -77,6 +79,11 @@ export const createTaxCloseTool = (userId: string, input: z.infer<typeof createT
 
 export const getCloseStatusTool = (userId: string, input: z.infer<typeof getCloseStatusSchema>) =>
   getCloseStatus(userId, input.closeId)
+
+export async function getCloseReviewProgressTool(userId: string, input: z.infer<typeof getCloseStatusSchema>) {
+  const { state } = await getReviewProgress(userId, input.closeId)
+  return { closeId: input.closeId, ...summarizeReviewProgress(state) }
+}
 
 export const listCloseTransactionsTool = async (userId: string, input: z.infer<typeof listCloseTransactionsSchema>) => {
   const limit = input.limit ?? 500

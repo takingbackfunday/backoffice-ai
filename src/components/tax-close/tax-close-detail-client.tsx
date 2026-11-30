@@ -5,6 +5,7 @@ import { ApiError, CloseStatus, taxApi } from './fmt'
 import { ReconciliationSection } from './reconciliation-section'
 import { SplitSection } from './split-section'
 import { ReportSection } from './report-section'
+import { ReviewProgressSection } from './review-progress-section'
 
 export function TaxCloseDetailClient({
   initialStatus, accounts, workspaces,
@@ -28,20 +29,13 @@ export function TaxCloseDetailClient({
     <div className="space-y-10 max-w-5xl">
       <div className="flex items-baseline justify-between gap-3 flex-wrap">
         <p className="text-xs text-muted-foreground">
-          Status: <span className="font-medium">{status.status}</span> · {status.taxYear} ·{' '}
-          {status.periods.length} periods · {status.counts.reconciled ?? 0} reconciled ·{' '}
-          {status.counts.unverified ?? 0} unverified
+          Close status: <span className="font-medium">{status.status}</span> · {status.taxYear}
         </p>
         <button type="button" onClick={refresh} className="text-xs underline">Refresh</button>
       </div>
       {refreshError && <p className="text-xs text-red-600" role="alert">{refreshError}</p>}
 
-      <ReconciliationSection
-        closeId={status.closeId}
-        status={status}
-        accounts={accounts}
-        onChanged={refresh}
-      />
+      <ReviewProgressSection key={status.closeId} closeId={status.closeId} reconciled={status.counts.reconciled ?? 0} periods={status.periods.length} />
 
       <div className="border-t my-2" />
 
@@ -50,6 +44,11 @@ export function TaxCloseDetailClient({
       <div className="border-t my-2" />
 
       <ReportSection closeId={status.closeId} onChanged={refresh} />
+
+      <details className="space-y-3">
+        <summary className="cursor-pointer text-sm font-semibold">Bank statement verification</summary>
+        <ReconciliationSection closeId={status.closeId} status={status} accounts={accounts} onChanged={refresh} />
+      </details>
     </div>
   )
 }

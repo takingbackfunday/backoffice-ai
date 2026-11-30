@@ -226,6 +226,7 @@ export const toolTitles: Record<string, string> = {
   list_quotes: 'List quotes',
   get_quote: 'Get quote',
   get_close_status: 'Get close status',
+  get_close_review_progress: 'Get close review progress',
   preview_allocation: 'Preview allocation',
   preview_tax_close: 'Preview tax close',
   export_tax_close: 'Export tax close',
@@ -280,6 +281,10 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_close_snapshots: page(snapshotSummary),
   get_statement_period_detail: periodDetail,
   get_close_status: closeStatus,
+  get_close_review_progress: z.object({
+    closeId: text, nextStage: text.nullable(),
+    stages: z.array(z.object({ id: text, label: text, reviewed: z.boolean(), pending: z.number().int(), forPreparer: z.number().int() })),
+  }),
   preview_allocation: z.object({
     transactionId: text, currency: text, sourceAmountCents: z.number().int(), revision: z.number().int(),
     validation: z.object({ ok: z.boolean(), differenceCents: z.number().int(), errors: z.array(text) }),

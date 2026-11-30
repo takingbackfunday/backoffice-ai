@@ -385,6 +385,7 @@ describe('finance MCP', () => {
       expect(tools.map(tool => tool.name)).toContain(name)
     }
     expect(tools.find(tool => tool.name === 'list_tax_closes')).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false }, title: 'List tax closes' })
+    expect(tools.find(tool => tool.name === 'get_close_review_progress')).toMatchObject({ annotations: { readOnlyHint: true }, title: 'Get close review progress' })
     expect(tools.find(tool => tool.name === 'create_tax_close')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Create tax close' })
     expect(tools.find(tool => tool.name === 'apply_movement_match')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Apply movement match' })
     expect(tools.find(tool => tool.name === 'list_tax_closes')?.outputSchema).toBeDefined()
@@ -406,6 +407,19 @@ describe('finance MCP', () => {
     const listed = await rpcBodyForTool('list_tax_closes', {})
     expect(mocks.taxCloseFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId } }))
     expect(JSON.parse(listed.result.content[0].text)).toMatchObject({ items: [{ id: 'close-1', taxYear: 2025 }], nextPage: null })
+  })
+
+  it('shares owned checklist progress over MCP without returning review notes', async () => {
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    grant(FINANCE_READ)
+    mocks.taxCloseFindFirst.mockResolvedValue({ reviewProgress: { revision: 1, state: {
+      completedStages: ['scope'], items: [{ id: 'b674333f-b8e7-4a6e-a860-d4799ad42844', stage: 'rent',
+        property: 'Rental', title: 'Review rent', current: '', proposed: '', note: 'private note', status: 'open' }],
+    } } })
+    const result = await rpcBodyForTool('get_close_review_progress', { closeId: 'close-1' })
+    expect(mocks.taxCloseFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'close-1', userId } }))
+    expect(JSON.parse(result.result.content[0].text)).toMatchObject({ closeId: 'close-1', nextStage: 'rent' })
+    expect(result.result.content[0].text).not.toContain('private note')
   })
 
   it('returns owner-scoped close transactions, movements, snapshots, and period detail', async () => {

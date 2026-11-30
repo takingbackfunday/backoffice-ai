@@ -16,7 +16,7 @@ import {
   applyAllocationSchema, applyAllocationTool, applyMovementMatchSchema, applyMovementMatchTool,
   createTaxCloseSchema, createTaxCloseTool,
   exportTaxCloseSchema, exportTaxCloseTool,
-  freezeTaxCloseSchema, freezeTaxCloseTool, getCloseStatusSchema, getCloseStatusTool,
+  freezeTaxCloseSchema, freezeTaxCloseTool, getCloseReviewProgressTool, getCloseStatusSchema, getCloseStatusTool,
   getStatementPeriodDetailSchema, getStatementPeriodDetailTool,
   listCloseSnapshotsSchema, listCloseSnapshotsTool, listCloseTransactionsSchema, listCloseTransactionsTool,
   listTaxClosesSchema, listTaxClosesTool,
@@ -300,6 +300,8 @@ export function registerFinanceTools(server: McpServer) {
       createTaxCloseSchema, true, createTaxCloseTool)
     tool('get_close_status', 'Report the reconciliation status of every account period in one owned rental tax close. Returns explicit per-period statuses (unverified, reconciled, needs_review, mismatched) and counts; a missing statement stays unverified even in a zero-activity month.',
       getCloseStatusSchema, false, getCloseStatusTool)
+    tool('get_close_review_progress', 'Read the saved draft checklist for one owned rental close: the next stage and counts of pending and preparer-deferred items. Does not return notes or imply bank reconciliation or final approval.',
+      getCloseStatusSchema, false, getCloseReviewProgressTool)
     tool('preview_allocation', 'Preview a proposed split of one owned transaction into rent, refundable deposits, expenses or an explicit unresolved remainder. Returns the current revision, whether the parts sum to the source row to the cent, and the change to property totals and deposit balances. Does not write.',
       previewAllocationSchema, false, previewAllocationTool)
     tool('preview_tax_close', 'Summarize one owned rental tax close: reconciliation statuses, the disjoint bridge, property totals, deposit balances, candidate tax lines and unresolved items. Unresolved items stay visible and are excluded from candidate tax lines.',

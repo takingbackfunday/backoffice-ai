@@ -19,6 +19,10 @@ type Effects = {
   rentIncomeCents: number; expenseCents: number; refundableDepositCents: number
   excludedCents: number; unresolvedCents: number
 }
+const effectRows = [
+  ['Rent income', 'rentIncomeCents'], ['Refundable deposit', 'refundableDepositCents'],
+  ['Expense', 'expenseCents'], ['Excluded', 'excludedCents'], ['Unresolved', 'unresolvedCents'],
+] as const satisfies ReadonlyArray<readonly [string, keyof Effects]>
 type Preview = {
   revision: number
   validation: { ok: boolean; differenceCents: number; errors: string[] }
@@ -261,13 +265,20 @@ export function SplitSection({
               <p>
                 Revision {preview.revision} · {preview.validation.ok ? 'Valid — sums to the source row.' : preview.validation.errors.join('; ')}
               </p>
-              <p className="tabular-nums">
-                Rent {formatCents(preview.proposed.rentIncomeCents)} · Deposit {formatCents(preview.proposed.refundableDepositCents)} · Expense{' '}
-                {formatCents(preview.proposed.expenseCents)} · Unresolved {formatCents(preview.proposed.unresolvedCents)}
-              </p>
-              <p className="tabular-nums text-muted-foreground">
-                Delta vs current: rent {formatCents(preview.delta.rentIncomeCents)} · deposit {formatCents(preview.delta.refundableDepositCents)}
-              </p>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left tabular-nums">
+                  <caption className="text-left text-muted-foreground">Close-only allocation ({selected.currency}). Source transaction is unchanged.</caption>
+                  <thead><tr className="border-b"><th scope="col" className="p-1">Treatment</th><th scope="col" className="p-1">Current</th><th scope="col" className="p-1">Proposed</th><th scope="col" className="p-1">Change</th></tr></thead>
+                  <tbody>{effectRows.map(([label, key]) => (
+                    <tr className="border-b last:border-0" key={key}>
+                      <th scope="row" className="p-1 font-medium">{label}</th>
+                      <td className="p-1">{formatCents(preview.proposed[key] - preview.delta[key])}</td>
+                      <td className="p-1">{formatCents(preview.proposed[key])}</td>
+                      <td className="p-1">{formatCents(preview.delta[key])}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
             </div>
           )}
           {error && <p className="text-xs text-red-600" role="alert">{error}</p>}
