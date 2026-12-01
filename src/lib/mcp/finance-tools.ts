@@ -414,7 +414,7 @@ export function registerFinanceTools(server: McpServer) {
       getCloseStatusSchema, false, getCloseStatusTool)
     tool('get_close_review_progress', 'Read the saved draft checklist for one owned rental close: the next stage and counts of pending and preparer-deferred items. Does not return notes or imply bank reconciliation or final approval. Use get_tax_close_workflow to merge saved progress with live blockers.',
       getCloseStatusSchema, false, getCloseReviewProgressTool)
-    tool('set_close_review_stage', 'Mark one saved checklist stage reviewed or reopened. Refuses to mark a stage reviewed while it still has pending items and rejects a stale revision. The saved checklist records human review; live blockers are reported by get_tax_close_workflow.',
+    tool('set_close_review_stage', 'Mark one saved checklist stage reviewed or reopened. Refuses to mark a stage reviewed while the live books still report a blocker for that stage or the saved checklist still has pending items, and rejects a stale revision. The saved checklist records human review; live blockers are reported by get_tax_close_workflow.',
       setCloseReviewStageSchema, true, setCloseReviewStageTool)
     tool('preview_allocation', 'Preview a proposed split of one owned transaction into rent, refundable deposits, expenses or an explicit unresolved remainder. Returns the current revision, whether the parts sum to the source row to the cent, and the change to property totals and deposit balances. Does not write.',
       previewAllocationSchema, false, previewAllocationTool)

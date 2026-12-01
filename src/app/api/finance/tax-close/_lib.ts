@@ -27,7 +27,10 @@ export function taxCloseRoute(handler: Handler, options: { attended?: boolean } 
       return await handler({ userId, request, params })
     } catch (error) {
       if (error instanceof TaxCloseServiceError) {
-        return Response.json({ data: null, error: error.message }, { status: error.status })
+        return Response.json(
+          { data: null, error: error.message, ...(error.code ? { meta: { code: error.code } } : {}) },
+          { status: error.status },
+        )
       }
       console.error('[tax-close] route failed')
       return serverError()

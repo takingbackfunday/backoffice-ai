@@ -10,6 +10,7 @@ import { id } from './finance-data'
 import { summarizeReviewProgress } from '@/lib/tax-close/review-progress'
 import { getReviewProgress, setReviewStage } from '@/lib/tax-close/review-progress-data'
 import { deriveLiveReview } from '@/lib/tax-close/review-live'
+import { assertStageHasNoLiveBlockers, liveReviewInput, loadLiveReview } from '@/lib/tax-close/review-live-data'
 
 /**
  * Opt-in rental tax-year-close tools. Default off; the MCP endpoint already
@@ -97,10 +98,21 @@ export async function getCloseReviewProgressTool(userId: string, input: z.infer<
   return { closeId: input.closeId, ...summarizeReviewProgress(state) }
 }
 
-export const setCloseReviewStageTool = (userId: string, input: z.infer<typeof setCloseReviewStageSchema>) =>
-  setReviewStage(userId, input.closeId, {
+/**
+ * Mark one saved checklist stage reviewed or reopened. The saved checklist
+ * records human review; the live books can still block a sign-off. Marking a
+ * stage reviewed is refused while the assessment still reports a live blocker
+ * for it, and `setReviewStage` independently refuses saved pending items and a
+ * stale revision.
+ */
+export async function setCloseReviewStageTool(userId: string, input: z.infer<typeof setCloseReviewStageSchema>) {
+  if (input.reviewed) {
+    assertStageHasNoLiveBlockers(await loadLiveReview(userId, input.closeId), input.stage)
+  }
+  return setReviewStage(userId, input.closeId, {
     stage: input.stage, reviewed: input.reviewed, revision: input.revision,
   })
+}
 
 export const deleteTaxCloseTool = (userId: string, input: z.infer<typeof deleteTaxCloseSchema>) =>
   deleteTaxClose(userId, input.closeId, { force: input.force })
@@ -166,14 +178,7 @@ export async function getTaxCloseWorkflowTool(userId: string, input: z.infer<typ
   ])
   const { report, nextActions, priorityStatementAccount, movementReview } = assessment
   const saved = summarizeReviewProgress(progress.state)
-  const live = deriveLiveReview({
-    nextActions,
-    unresolvedItems: report.unresolvedItems,
-    periods: report.reconciliation.periods,
-    proposedMovementCount: movementReview.proposedCount,
-    depositCount: report.depositBalances.length,
-    snapshotCount: snapshots.length,
-  })
+  const live = deriveLiveReview(liveReviewInput(assessment, snapshots.length))
   const unreconciledPeriods = report.reconciliation.periods.filter(period => period.status !== 'reconciled').length
   return {
     closeId: input.closeId,

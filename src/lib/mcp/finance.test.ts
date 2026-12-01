@@ -535,13 +535,25 @@ describe('finance MCP', () => {
     expect(result.result.content[0].text).not.toContain('private note')
   })
 
-  it('advances a saved review stage and deletes a close without snapshots', async () => {
+  it('marks a clean review stage reviewed and deletes a close without snapshots', async () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ, FINANCE_WRITE)
-    mocks.taxCloseFindFirst.mockResolvedValue({ reviewProgress: { revision: 1, state: { items: [], completedStages: [] } } })
+    mocks.taxCloseFindFirst.mockResolvedValue({
+      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: 'Sam Owner', status: 'DRAFT',
+      accountIds: ['acc'], createdAt: new Date(), updatedAt: new Date(),
+      reviewProgress: { revision: 1, state: { items: [], completedStages: [] } },
+    })
+    mocks.listAccounts.mockResolvedValue([{ id: 'acc', name: 'Checking' }])
+    mocks.statementPeriodFindMany.mockResolvedValue([])
+    mocks.allocationSetFindMany.mockResolvedValue([])
+    mocks.movementMatchFindMany.mockResolvedValue([])
+    mocks.listTransactions.mockResolvedValue([])
+    mocks.closeSnapshotFindMany.mockResolvedValue([])
     mocks.reviewUpdateMany.mockResolvedValue({ count: 1 })
     const staged = await rpcBodyForTool('set_close_review_stage', { closeId: 'close-1', stage: 'scope', reviewed: true, revision: 1 })
+    expect(staged.result.isError).not.toBe(true)
     expect(JSON.parse(staged.result.content[0].text)).toMatchObject({ revision: 2, nextStage: 'rent' })
+    expect(mocks.reviewUpdateMany).toHaveBeenCalledTimes(1)
 
     mocks.taxCloseFindFirst.mockResolvedValue({
       id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null, accountIds: ['acc'], status: 'DRAFT',
@@ -550,6 +562,34 @@ describe('finance MCP', () => {
     mocks.taxCloseDeleteMany.mockResolvedValue({ count: 1 })
     const deleted = await rpcBodyForTool('delete_tax_close', { closeId: 'close-1' })
     expect(JSON.parse(deleted.result.content[0].text)).toEqual({ id: 'close-1', deleted: true })
+  })
+
+  it('refuses to mark a stage reviewed while a live blocker still stands', async () => {
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    grant(FINANCE_READ, FINANCE_WRITE)
+    mocks.taxCloseFindFirst.mockResolvedValue({
+      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null, status: 'DRAFT',
+      accountIds: ['acc'], createdAt: new Date(), updatedAt: new Date(),
+      reviewProgress: { revision: 1, state: { items: [], completedStages: [] } },
+    })
+    mocks.listAccounts.mockResolvedValue([{ id: 'acc', name: 'BOA Business X9114' }])
+    mocks.statementPeriodFindMany.mockResolvedValue([])
+    mocks.allocationSetFindMany.mockResolvedValue([])
+    mocks.movementMatchFindMany.mockResolvedValue([])
+    mocks.listTransactions.mockResolvedValue([{
+      id: 'tx-1', accountId: 'acc', date: new Date('2025-01-15'), amount: money('1200.00'), category: 'Rents received',
+      categoryId: null, categoryRef: null, account: { currency: 'USD', type: 'CHECKING' },
+    }])
+    mocks.closeSnapshotFindMany.mockResolvedValue([])
+    mocks.reviewUpdateMany.mockResolvedValue({ count: 1 })
+
+    const blocked = await rpcBodyForTool('set_close_review_stage', { closeId: 'close-1', stage: 'scope', reviewed: true, revision: 1 })
+    expect(blocked.result).toMatchObject({
+      isError: true,
+      content: [{ text: expect.stringContaining('live blocker') }],
+    })
+    expect(blocked.result.content[0].text).toContain('confirm ownership')
+    expect(mocks.reviewUpdateMany).not.toHaveBeenCalled()
   })
 
   it('prioritizes statement evidence and ownership and surfaces refund-labeled payment proposals in a read-only 2025 assessment', async () => {

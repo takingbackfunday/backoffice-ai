@@ -21,7 +21,7 @@ import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { centsFromDecimal, Cents } from './types'
 
 export class TaxCloseServiceError extends Error {
-  constructor(message: string, readonly status = 400) {
+  constructor(message: string, readonly status = 400, readonly code?: string) {
     super(message)
   }
 }

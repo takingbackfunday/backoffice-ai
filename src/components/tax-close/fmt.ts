@@ -4,12 +4,12 @@
  */
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly code?: string) {
     super(message)
   }
 }
 
-type Envelope<T> = { data: T | null; error: string | null }
+type Envelope<T> = { data: T | null; error: string | null; meta?: { code?: string } }
 
 export async function taxApi<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const res = await fetch(path, {
@@ -19,7 +19,7 @@ export async function taxApi<T>(path: string, init: { method?: string; body?: un
   })
   const envelope = (await res.json().catch(() => null)) as Envelope<T> | null
   if (!res.ok || !envelope || envelope.error) {
-    throw new ApiError(envelope?.error ?? 'Request failed. Please try again.', res.status)
+    throw new ApiError(envelope?.error ?? 'Request failed. Please try again.', res.status, envelope?.meta?.code)
   }
   return envelope.data as T
 }

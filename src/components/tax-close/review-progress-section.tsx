@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { isPending, nextReviewStage, reviewItemStatus, reviewStages, type ReviewItem, type ReviewProgress } from '@/lib/tax-close/review-progress'
+import type { LiveReview } from '@/lib/tax-close/review-live'
 import { ApiError, taxApi } from './fmt'
 
 const button = 'rounded border px-3 py-1.5 text-xs font-medium disabled:opacity-50'
@@ -13,6 +14,7 @@ export function ReviewProgressSection({ closeId, reconciled, periods }: {
 }) {
   const path = `/api/finance/tax-close/${closeId}/review`
   const [progress, setProgress] = useState<ReviewProgress | null>(null)
+  const [live, setLive] = useState<LiveReview | null>(null)
   const [editing, setEditing] = useState<ReviewItem | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -22,8 +24,13 @@ export function ReviewProgressSection({ closeId, reconciled, periods }: {
 
   useEffect(() => {
     let active = true
-    taxApi<ReviewProgress>(path).then(result => {
-      if (active) { setProgress(result); setConflict(false); setError(null) }
+    taxApi<ReviewProgress & { live: LiveReview }>(path).then(result => {
+      if (!active) return
+      const { live: liveReview, ...saved } = result
+      setProgress(saved)
+      setLive(liveReview)
+      setConflict(false)
+      setError(null)
     }).catch(() => {
       if (active) setError('Could not load saved review progress.')
     })
@@ -38,9 +45,13 @@ export function ReviewProgressSection({ closeId, reconciled, periods }: {
     try {
       setProgress(await taxApi<ReviewProgress>(path, { method: 'PUT', body: { revision: progress.revision, state } }))
       setEditing(null)
+      setConflict(false)
       setNotice('Review progress saved. No transactions changed.')
     } catch (err) {
-      setConflict(err instanceof ApiError && err.status === 409)
+      // A stale-revision conflict offers a reload; a live-blocker refusal lists
+      // the open items and must not be mistaken for one.
+      const liveBlocker = err instanceof ApiError && err.code === 'live_blockers'
+      setConflict(err instanceof ApiError && err.status === 409 && !liveBlocker)
       setError(err instanceof ApiError ? err.message : 'Could not save review progress.')
     } finally {
       setBusy(false)
@@ -54,6 +65,7 @@ export function ReviewProgressSection({ closeId, reconciled, periods }: {
   const rows = [...(state?.items ?? [])].sort((a, b) => a.property.localeCompare(b.property))
   const firstPending = rows.find(row => row.stage === next?.id && isPending(row))
   const verification = periods === 0 || reconciled === 0 ? 'Not verified' : `${reconciled} of ${periods} periods reconciled`
+  const liveStage = (id: typeof reviewStages[number]['id']) => live?.stages.find(stage => stage.stage === id)
 
   return (
     <section className="space-y-4 rounded-lg border p-4" aria-labelledby="review-progress-heading">
@@ -74,10 +86,15 @@ export function ReviewProgressSection({ closeId, reconciled, periods }: {
             {reviewStages.map(stage => {
               const done = state.completedStages.includes(stage.id)
               const count = rows.filter(row => row.stage === stage.id && isPending(row)).length
+              const blocked = liveStage(stage.id)?.pending ?? 0
               return (
                 <li key={stage.id} aria-current={next?.id === stage.id ? 'step' : undefined} className="flex flex-wrap items-center justify-between gap-2 border-b py-1 text-xs">
                   <a className="underline" href={`#review-${stage.id}`}>{stage.label}</a>
-                  <span>{done ? 'Reviewed' : next?.id === stage.id ? 'Up next' : 'Not reviewed'}{count > 0 ? ` · ${count} pending` : ''}</span>
+                  <span>
+                    {done ? 'Reviewed' : next?.id === stage.id ? 'Up next' : 'Not reviewed'}
+                    {count > 0 ? ` · ${count} pending` : ''}
+                    {!done && blocked > 0 ? ` · ${blocked} live blocker${blocked === 1 ? '' : 's'}` : ''}
+                  </span>
                 </li>
               )
             })}
@@ -121,6 +138,7 @@ export function ReviewProgressSection({ closeId, reconciled, periods }: {
           {reviewStages.map(stage => {
             const items = rows.filter(row => row.stage === stage.id)
             const done = state.completedStages.includes(stage.id)
+            const stageBlockers = liveStage(stage.id)?.blockers ?? []
             return (
               <section key={stage.id} id={`review-${stage.id}`} className="space-y-2 border-t pt-3" aria-labelledby={`review-heading-${stage.id}`}>
                 <h3 id={`review-heading-${stage.id}`} className="text-xs font-semibold">{stage.label}</h3>
@@ -145,12 +163,20 @@ export function ReviewProgressSection({ closeId, reconciled, periods }: {
                     setEditing({ id: crypto.randomUUID(), stage: stage.id, property: '', title: '', current: '', proposed: '', note: '', status: 'open' })
                     document.getElementById('review-item-editor')?.focus()
                   }}>Add review item</button>
-                  <button type="button" className={button} disabled={busy || conflict || !!editing || (!done && items.some(isPending))} onClick={() => void save({
+                  <button type="button" className={button} disabled={busy || conflict || !!editing || (!done && (items.some(isPending) || stageBlockers.length > 0))} onClick={() => void save({
                     items: state.items,
                     completedStages: done ? state.completedStages.filter(id => id !== stage.id) : [...state.completedStages, stage.id],
                   })}>{done ? 'Reopen stage' : 'Mark stage reviewed'}</button>
                 </div>
                 {!done && items.some(isPending) && <p className="text-xs text-muted-foreground">Answer pending items or leave them for the preparer before marking this stage reviewed.</p>}
+                {!done && stageBlockers.length > 0 && (
+                  <div className="text-xs text-muted-foreground">
+                    <p>Live books still block this stage:</p>
+                    <ul className="list-disc pl-4">
+                      {stageBlockers.map(blocker => <li key={blocker}>{blocker}</li>)}
+                    </ul>
+                  </div>
+                )}
                 {stage.id === 'handoff' && <a href="#report-heading" className="text-xs underline">Go to the report and snapshots</a>}
               </section>
             )
