@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
   listJobs: vi.fn(), findJob: vi.fn(), listTimeEntries: vi.fn(), listQuotes: vi.fn(), findQuote: vi.fn(),
   taxCloseFindMany: vi.fn(), taxCloseFindFirst: vi.fn(), taxCloseDeleteMany: vi.fn(),
+  intakeFindUnique: vi.fn(), intakeFindFirst: vi.fn(), intakeCreate: vi.fn(), intakeUpdate: vi.fn(), intakeDelete: vi.fn(),
   reviewCreateMany: vi.fn(), reviewUpdateMany: vi.fn(),
   statementPeriodFindFirst: vi.fn(), statementPeriodFindMany: vi.fn(),
   allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
@@ -55,6 +56,10 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   timeEntry: { findMany: mocks.listTimeEntries },
   quote: { findMany: mocks.listQuotes, findFirst: mocks.findQuote },
   taxClose: { findMany: mocks.taxCloseFindMany, findFirst: mocks.taxCloseFindFirst, deleteMany: mocks.taxCloseDeleteMany },
+  taxIntakeProfile: {
+    findUnique: mocks.intakeFindUnique, findFirst: mocks.intakeFindFirst, create: mocks.intakeCreate,
+    update: mocks.intakeUpdate, deleteMany: mocks.intakeDelete,
+  },
   taxCloseReviewProgress: { createMany: mocks.reviewCreateMany, updateMany: mocks.reviewUpdateMany },
   statementPeriod: { findFirst: mocks.statementPeriodFindFirst, findMany: mocks.statementPeriodFindMany },
   allocationSet: { findMany: mocks.allocationSetFindMany },
@@ -143,6 +148,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', undefined)
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
+    vi.stubEnv('MCP_TAX_INTAKE_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ, FINANCE_WRITE)
@@ -244,6 +250,8 @@ describe('finance MCP', () => {
     const init = await rpcBody(await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } }))
     expect(init.result.serverInfo.name).toBe('backoffice-finance')
     expect(init.result.instructions).toContain('run the read-only assessment by default')
+    expect(init.result.instructions).toContain('start with get_tax_intake when available')
+    expect(init.result.instructions).toContain('wait for explicit consent before calling save_tax_intake')
     expect(init.result.instructions).toContain('Ask before creating a close')
     expect(init.result.instructions).toContain('do not present candidate totals as filing figures')
     const listedTools = await rpcBody(await rpc('tools/list'))
@@ -300,6 +308,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', '1')
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1')
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', '1')
+    vi.stubEnv('MCP_TAX_INTAKE_ENABLED', '1')
     const pages = readdirSync(new URL('../../app/', import.meta.url), { encoding: 'utf8', recursive: true })
       .map(path => path.split(sep))
       .filter(segments => segments.at(-1) === 'page.tsx')
@@ -307,6 +316,95 @@ describe('finance MCP', () => {
     const listedTools = await rpcBody(await rpc('tools/list'))
     const tools = listedTools.result.tools.map((tool: { name: string }) => tool.name)
     expect(coverageInventory()).toEqual({ pages: pages.sort(), tools: tools.sort() })
+  })
+
+  it('scans owned bookkeeping clues and asks current-year questions without saving prior suggestions', async () => {
+    vi.stubEnv('MCP_TAX_INTAKE_ENABLED', '1')
+    grant(FINANCE_READ)
+    const otherUser = 'user_tax_intake_other'
+    const token = signedToken({ sub: otherUser })
+    const revision = 'e786b4c1-79e2-4375-94dd-4d08f97f57ba'
+    const updatedAt = new Date('2025-08-20T00:00:00Z')
+    const answer = (summary: string) => ({ status: 'confirmed', summary })
+    mocks.intakeFindUnique.mockResolvedValue({ taxYear: 2025, revision, updatedAt, answers: {
+      filing_scope: answer('2025 accountant handoff'), people_and_payments: { status: 'unknown' },
+    } })
+    mocks.intakeFindFirst.mockResolvedValue({ taxYear: 2024, revision, updatedAt, answers: {
+      activities: answer('Design consultancy'), taxes_and_registrations: answer('Old registrations'),
+    } })
+    mocks.listAccounts.mockResolvedValue(Array.from({ length: 26 }, (_, i) => ({
+      id: `account-${i}`, name: 'Checking', type: 'BUSINESS_CHECKING', currency: 'USD', _count: { transactions: 3 },
+    })))
+    mocks.listProjects.mockResolvedValue([{
+      id: 'property', name: 'Rental', type: 'PROPERTY', isActive: false, _count: { transactions: 8 },
+      propertyProfile: { city: 'Boston', state: 'MA', country: 'US' },
+    }])
+    const reply = await rpcBody(await rpc('tools/call', { name: 'get_tax_intake', arguments: { taxYear: 2025 } }, { token }))
+    expect(reply.result.isError).toBeUndefined()
+    const intake = reply.result.structuredContent
+    expect(intake.profile).toMatchObject({ revision, answers: { filing_scope: answer('2025 accountant handoff') } })
+    expect(intake.profile.answers.activities).toBeUndefined()
+    expect(intake.nextQuestions.map((q: { dimension: string }) => q.dimension)).toEqual(['activities', 'entities', 'locations'])
+    expect(intake.questions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ dimension: 'activities', status: 'unanswered', priorSuggestion: { taxYear: 2024, summary: 'Design consultancy' } }),
+      expect.objectContaining({ dimension: 'taxes_and_registrations', priorSuggestion: null }),
+      expect.objectContaining({ dimension: 'people_and_payments', status: 'unknown' }),
+    ]))
+    expect(intake.observations).toMatchObject({
+      dateFrom: '2025-01-01', dateTo: '2025-12-31', accountsTruncated: true, projectsTruncated: false,
+      projects: [expect.objectContaining({ ledgerRows: 8, propertyLocation: { city: 'Boston', state: 'MA', country: 'US' } })],
+    })
+    expect(intake.observations.accounts).toHaveLength(25)
+    const date = { gte: new Date('2025-01-01'), lt: new Date('2026-01-01') }
+    expect(mocks.listAccounts).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: otherUser } }))
+    expect(mocks.listProjects).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: otherUser }, select: expect.objectContaining({
+      _count: { select: { transactions: { where: { date, account: { userId: otherUser } } } } },
+      propertyProfile: { select: { city: true, state: true, country: true } },
+    }) }))
+    expect(mocks.intakeFindUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { userId_taxYear: { userId: otherUser, taxYear: 2025 } } }))
+    expect(mocks.intakeFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: otherUser, taxYear: { lt: 2025 } } }))
+    expect(mocks.intakeCreate).not.toHaveBeenCalled()
+    expect(mocks.intakeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('requires write scope for tax intake memory and guards create, replace and erase by revision and owner', async () => {
+    vi.stubEnv('MCP_TAX_INTAKE_ENABLED', '1')
+    const args = { taxYear: 2025, expectedRevision: null, answers: { activities: { status: 'confirmed', summary: 'Design consultancy' } } }
+    grant(FINANCE_READ)
+    const denied = await rpc('tools/call', { name: 'save_tax_intake', arguments: args })
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+    expect(mocks.intakeCreate).not.toHaveBeenCalled()
+    grant(FINANCE_READ, FINANCE_WRITE)
+    for (const invalid of [
+      { ...args, userId: 'other' },
+      { ...args, answers: { activities: { status: 'not_applicable' } } },
+      { ...args, answers: { activities: { status: 'confirmed', summary: '  ' } } },
+    ]) {
+      const reply = await rpcBodyForTool('save_tax_intake', invalid)
+      expect(reply.error ?? reply.result.isError).toBeTruthy()
+    }
+    expect(mocks.intakeCreate).not.toHaveBeenCalled()
+    const row = ({ data }: { data: Record<string, unknown> }) => ({ taxYear: 2025, ...data, updatedAt: new Date('2026-01-01') })
+    mocks.intakeCreate.mockImplementation(({ data }) => row({ data: { revision: data.revision, answers: data.answers } }))
+    mocks.intakeUpdate.mockImplementation(row)
+    const created = (await rpcBodyForTool('save_tax_intake', args)).result.structuredContent.profile
+    expect(mocks.intakeCreate).toHaveBeenCalledWith(expect.objectContaining({ data: { userId, taxYear: 2025, answers: args.answers, revision: created.revision } }))
+    mocks.intakeCreate.mockRejectedValueOnce({ code: 'P2002' })
+    expect((await rpcBodyForTool('save_tax_intake', args)).result.content[0].text).toContain('Tax intake changed')
+    const replacement = { ...args, expectedRevision: created.revision, answers: { annual_changes: { status: 'not_applicable' } } }
+    const updated = (await rpcBodyForTool('save_tax_intake', replacement)).result.structuredContent.profile
+    expect(mocks.intakeUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      where: { userId_taxYear: { userId, taxYear: 2025 }, revision: created.revision }, data: { revision: updated.revision, answers: replacement.answers },
+    }))
+    expect(updated.revision).not.toBe(created.revision)
+    mocks.intakeUpdate.mockRejectedValueOnce({ code: 'P2025' })
+    expect((await rpcBodyForTool('save_tax_intake', replacement)).result.content[0].text).toContain('Tax intake changed')
+    const erase = { ...args, expectedRevision: updated.revision, answers: {} }
+    mocks.intakeDelete.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 })
+    expect((await rpcBodyForTool('save_tax_intake', erase)).result.content[0].text).toContain('Tax intake changed')
+    expect((await rpcBodyForTool('save_tax_intake', erase)).result.structuredContent).toEqual({ taxYear: 2025, profile: null })
+    expect(mocks.intakeDelete).toHaveBeenCalledWith({ where: { userId, taxYear: 2025, revision: updated.revision } })
   })
 
   it('gates proposals by read/write consent and exposes only owner-scoped metadata, never an apply tool', async () => {

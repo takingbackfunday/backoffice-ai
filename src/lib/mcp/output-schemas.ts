@@ -1,4 +1,5 @@
 import { z } from 'zod/v4'
+import { getTaxIntakeOutput, saveTaxIntakeOutput } from './tax-intake-policy'
 
 const text = z.string()
 const money = z.string()
@@ -278,9 +279,11 @@ export const toolTitles: Record<string, string> = {
   delete_tax_close: 'Delete tax close',
   set_close_review_stage: 'Set close review stage',
   get_tax_close_workflow: 'Get tax close workflow',
+  get_tax_intake: 'Get tax intake',
+  save_tax_intake: 'Save tax intake',
 }
 
-/** Read-only tools with a declared output shape. */
+/** Tools with a declared output shape. */
 export const toolOutputs: Record<string, z.ZodType> = {
   list_institutions: page(institution),
   list_accounts: page(account),
@@ -316,6 +319,8 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_time_entries: page(timeEntry),
   list_quotes: page(quote),
   get_quote: quoteDetail,
+  get_tax_intake: getTaxIntakeOutput,
+  save_tax_intake: saveTaxIntakeOutput,
   list_tax_closes: page(closeSummary),
   list_close_transactions: z.object({
     items: z.array(closeTransactionRow), count: z.number().int(), limit: z.number().int(), truncated: z.boolean(),

@@ -15,6 +15,8 @@ import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, exportReadsEnabled, financeExportResult, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
+import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
+import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
 import {
   applyAllocationSchema, applyAllocationTool, applyMovementMatchSchema, applyMovementMatchTool,
   createTaxCloseSchema, createTaxCloseTool, deleteTaxCloseSchema, deleteTaxCloseTool,
@@ -405,8 +407,15 @@ export function registerFinanceTools(server: McpServer) {
       z.strictObject({ id }), false, getQuote)
   }
 
+  if (taxIntakeEnabled()) {
+    tool('get_tax_intake', 'Start here for tax prep, readiness and accountant handoff. For the requested year, scan owned accounts and projects for bookkeeping clues, read the saved intake and surface prioritized questions. Prior-year suggestions and ledger signals are not confirmed facts or filing determinations. Read-only.',
+      getTaxIntakeSchema, false, getTaxIntake)
+    tool('save_tax_intake', 'Replace or erase one year of non-executing tax intake memory. First show the exact answers to retain or remove and obtain explicit user consent to save them in Backoffice. Do not store inferences, taxpayer identifiers, street addresses, account numbers, documents or credentials. Rejects stale revisions. Does not alter the ledger or any tax close.',
+      saveTaxIntakeSchema, true, saveTaxIntake)
+  }
+
   if (taxCloseEnabled()) {
-    tool('list_tax_closes', 'Start here for year-end tax-prep, tax-readiness or accountant-handoff requests. List owned rental closes, newest first. Match the requested year and scope, then run preview_tax_close without waiting for a separate request; the rental close is not a full return.',
+    tool('list_tax_closes', 'List owned rental closes, newest first. For tax prep, start with get_tax_intake if available. Match the requested year and scope, then get the live tax close workflow without waiting for a separate request; the rental close is not a full return.',
       listTaxClosesSchema, false, listTaxClosesTool)
     tool('create_tax_close', 'Create one owned rental tax close and seed one unverified statement period per month per selected account. Omit or pass null for workspaceId for an owner-level close. Does not mutate the ledger.',
       createTaxCloseSchema, true, createTaxCloseTool)

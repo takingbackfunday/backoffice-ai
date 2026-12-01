@@ -19,6 +19,7 @@ primary_region = 'fra'
 
 [env]
   MCP_RESOURCE_URL = 'https://backoffice.cv/mcp'
+  MCP_TAX_INTAKE_ENABLED = '1'
 
 [http_service]
   internal_port = 8080

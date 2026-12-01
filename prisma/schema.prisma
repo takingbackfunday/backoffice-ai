@@ -1472,6 +1472,17 @@ model TaxClose {
 }
 
 // Workflow notes only; never inputs to tax calculations or ledger writes.
+// User-confirmed intake memory; independent of properties, the ledger and rental closes.
+model TaxIntakeProfile {
+  userId    String
+  taxYear   Int
+  revision  String
+  answers   Json
+  updatedAt DateTime @updatedAt
+
+  @@id([userId, taxYear])
+}
+
 model TaxCloseReviewProgress {
   closeId  String   @id
   close    TaxClose @relation(fields: [closeId], references: [id], onDelete: Cascade)
