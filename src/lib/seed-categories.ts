@@ -1,6 +1,40 @@
 import type { PrismaClient } from '@/generated/prisma/client'
+import type { StatementRole } from '@/lib/financial-statements/types'
 
 export type BusinessType = 'freelance' | 'property' | 'both' | 'personal'
+
+/**
+ * Statement roles seeded on the "Transfers & non-deductible" and personal
+ * "Savings / Debt / Transfers" categories (SDD §2). Keyed by category name;
+ * the personal taxonomy reuses several of the same names with the same
+ * meaning. Existing users pick these up through the assisted suggestions
+ * (§3.3), which are never auto-applied.
+ */
+const CATEGORY_STATEMENT_ROLES: Record<string, StatementRole> = {
+  // Transfers & non-deductible
+  'Account transfer': 'TRANSFER',
+  'Credit card payment': 'CARD_PAYMENT',
+  "Owner's draw / distribution": 'OWNER_DRAW',
+  'Personal expenses (non-deductible)': 'OWNER_DRAW',
+  'Loan principal repayment': 'LOAN_PRINCIPAL',
+  'Security deposit held': 'DEPOSIT_HELD',
+  'Security deposit returned': 'DEPOSIT_RETURNED',
+  'Owner contribution': 'OWNER_CONTRIBUTION',
+  'Loan proceeds': 'LOAN_PROCEEDS',
+  'Capital improvement / asset purchase': 'CAPITAL_PURCHASE',
+  // Personal savings
+  'Emergency fund': 'TRANSFER',
+  '401(k) / IRA contribution': 'TRANSFER',
+  'Brokerage / stocks': 'TRANSFER',
+  'Crypto': 'TRANSFER',
+  'Other savings': 'TRANSFER',
+  // Personal debt payments
+  'Student loan payment': 'LOAN_PRINCIPAL',
+  'Car loan payment': 'LOAN_PRINCIPAL',
+  'Personal loan payment': 'LOAN_PRINCIPAL',
+  // Personal transfers
+  'Cash withdrawal': 'OWNER_DRAW',
+}
 
 interface GroupDef {
   group: string
@@ -404,6 +438,9 @@ const ALL_CATEGORIES: GroupDef[] = [
       'Owner\'s draw / distribution',
       'Personal expenses (non-deductible)',
       'Loan principal repayment',
+      'Loan proceeds',
+      'Owner contribution',
+      'Capital improvement / asset purchase',
       'Security deposit held',
       'Security deposit returned',
     ],
@@ -644,6 +681,7 @@ export async function seedDefaultCategories(
       name: catName,
       groupId,
       sortOrder: ci,
+      statementRole: CATEGORY_STATEMENT_ROLES[catName] ?? null,
     }))
   })
 

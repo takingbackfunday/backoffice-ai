@@ -1658,3 +1658,160 @@ model CloseSnapshot {
   @@index([userId])
   @@index([contentHash])
 }
+
+// ── Interim financial statements (lender package) ───────────────────────────
+// Additive per docs/sdd-interim-financial-statements.md §2. Balances are dated
+// anchors, not a running account field; loans are a Debt schedule rather than a
+// new AccountType; the pure core in src/lib/financial-statements works in
+// integer cents and is the single source of the classification, balance,
+// statement and readiness rules.
+
+enum StatementRole {
+  TRANSFER
+  CARD_PAYMENT
+  OWNER_DRAW
+  OWNER_CONTRIBUTION
+  LOAN_PROCEEDS
+  LOAN_PRINCIPAL
+  DEPOSIT_HELD
+  DEPOSIT_RETURNED
+  CAPITAL_PURCHASE
+}
+
+model AccountBalanceAnchor {
+  id              String        @id @default(cuid())
+  userId          String
+  accountId       String
+  date            DateTime      @db.Date
+  balance         Decimal       @db.Decimal(14, 2)
+  source          BalanceSource
+  evidence        String?
+  createdByUserId String
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@unique([accountId, date])
+  @@index([userId])
+}
+
+enum BalanceSource {
+  STATEMENT
+  ONLINE_BALANCE
+  OWNER_DECLARED
+}
+
+enum DebtKind {
+  MORTGAGE
+  HELOC
+  TERM_LOAN
+  LINE_OF_CREDIT
+  VEHICLE
+  EQUIPMENT
+  OWNER_LOAN
+  OTHER
+}
+
+enum DebtStatus {
+  CURRENT
+  PAST_DUE
+  PAID_OFF
+}
+
+model Debt {
+  id              String        @id @default(cuid())
+  userId          String
+  workspaceId     String?       @map("projectId")
+  creditor        String
+  kind            DebtKind
+  currency        String        @default("USD")
+  originalAmount  Decimal?      @db.Decimal(14, 2)
+  originationDate DateTime?     @db.Date
+  interestRatePct Decimal?      @db.Decimal(6, 3)
+  monthlyPayment  Decimal?      @db.Decimal(14, 2)
+  maturityDate    DateTime?     @db.Date
+  collateral      String?
+  status          DebtStatus    @default(CURRENT)
+  toBeRefinanced  Boolean       @default(false)
+  balances        DebtBalance[]
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([userId])
+}
+
+model DebtBalance {
+  id       String   @id @default(cuid())
+  debtId   String
+  debt     Debt     @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  date     DateTime @db.Date
+  balance  Decimal  @db.Decimal(14, 2)
+  evidence String?
+
+  @@unique([debtId, date])
+}
+
+enum BalanceItemKind {
+  FIXED_ASSET_COST
+  IMPROVEMENTS
+  ACCUMULATED_DEPRECIATION
+  OTHER_ASSET
+  OTHER_LIABILITY
+}
+
+model BalanceItem {
+  id          String          @id @default(cuid())
+  userId      String
+  workspaceId String?         @map("projectId")
+  kind        BalanceItemKind
+  label       String
+  date        DateTime        @db.Date
+  amount      Decimal         @db.Decimal(14, 2)
+  currency    String          @default("USD")
+  evidence    String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  @@index([userId, kind])
+}
+
+enum StatementSetStatus {
+  DRAFT
+  ISSUED
+}
+
+model FinancialStatementSet {
+  id                   String                      @id @default(cuid())
+  userId               String
+  entityName           String
+  basis                String                      @default("CASH")
+  fiscalYear           Int
+  asOfDate             DateTime                    @db.Date
+  currency             String
+  accountIds           String[]
+  personalWorkspaceIds String[]
+  comparatives         String[]
+  includeDepreciation  Boolean                     @default(false)
+  waivers              Json                        @default("[]")
+  status               StatementSetStatus          @default(DRAFT)
+  snapshots            FinancialStatementSnapshot[]
+  createdAt            DateTime                    @default(now())
+  updatedAt            DateTime                    @updatedAt
+
+  @@index([userId, fiscalYear])
+}
+
+model FinancialStatementSnapshot {
+  id              String                @id @default(cuid())
+  setId           String
+  set             FinancialStatementSet @relation(fields: [setId], references: [id], onDelete: Restrict)
+  userId          String
+  revision        Int
+  contentHash     String
+  payload         Json
+  isDraft         Boolean               @default(true)
+  attestation     Json?
+  createdByUserId String
+  createdAt       DateTime              @default(now())
+
+  @@unique([setId, revision])
+}
