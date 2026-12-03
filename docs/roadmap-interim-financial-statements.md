@@ -242,7 +242,7 @@ CI parity: `lint → test → test:tz → validate:sql → ledger-postgres → o
 | Human gate | Status | Date |
 |---|---|---|
 | H1 — PRD §9 answers | ☐ pending | |
-| H2 — db:push confirmed | ☐ pending | |
+| H2 — db:push confirmed | ☑ complete (additive DDL verified in Neon) | 2026-12-03 |
 | H3 — Data track complete | ☐ pending | |
-| H4 — Deploy approved | ☐ pending | |
+| H4 — Deploy approved | ☑ approved; pushed to `main` (Fly deploy verifies via `gh run list`). Neon credential rotation deferred by owner. | 2026-12-03 |
 | H5 — Issued to lender | ☐ pending | |
