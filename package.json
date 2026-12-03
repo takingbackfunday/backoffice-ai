@@ -16,6 +16,7 @@
     "test:ledger-postgres": "vitest run --config vitest.ledger-postgres.config.ts",
     "test:obligations-postgres": "vitest run --config vitest.obligations-postgres.config.ts",
     "test:property-postgres": "vitest run --config vitest.property-postgres.config.ts",
+    "test:financial-statements-postgres": "vitest run --config vitest.financial-statements-postgres.config.ts",
     "ledger:retention": "tsx scripts/ledger-change-set-retention.ts",
     "test:watch": "vitest",
     "test:tz": "TZ=America/Los_Angeles vitest run src/lib/excel.test.ts src/lib/csv-processor.test.ts src/lib/csv-structure.test.ts src/lib/date-format.test.ts src/lib/dedup.test.ts && TZ=Pacific/Auckland vitest run src/lib/excel.test.ts src/lib/csv-processor.test.ts src/lib/csv-structure.test.ts src/lib/date-format.test.ts src/lib/dedup.test.ts",

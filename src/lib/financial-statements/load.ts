@@ -1,0 +1,348 @@
+/**
+ * Owner-scoped Prisma loader for the statement engine (SDD §3.1, §4).
+ *
+ * Everything the pure core needs comes from here, and nothing else does: the
+ * service, app routes and MCP tools all build previews through
+ * `loadStatementInputs` so they can never disagree. All queries are scoped by
+ * `userId`: a foreign or missing row simply never appears.
+ *
+ * Windows:
+ *   - `rows` (classification + P&L) = `[fiscalYear-01-01, asOfDate]`.
+ *   - `balanceRows` (anchor rolling + roll-forward) = the wider window
+ *     `[min(anchorDate, O), max(anchorDate, D)]`.
+ * The 20,000-row cap on the period is a hard error, never a truncation.
+ */
+
+import type { Prisma } from '@/generated/prisma/client'
+import { resolveLedgerCategory } from '@/lib/mcp/finance-data'
+import { anchorsFromStatementPeriods } from './balances'
+import { FinancialStatementsError } from './errors'
+import {
+  AccountAnchorInput, AccountInfo, AllocationPortionInput, BalanceItemInput, CategoryGroupInfo,
+  CategoryInfo, ComparativeId, COMPARATIVE_IDS, DebtInput, DebtKind, DebtStatus, LeaseInput,
+  PropertyInput, StatementRole, StatementPeriodInput, StatementRowInput, WaiverInput,
+} from './types'
+import { centsFromDecimal } from './types'
+import type { StatementsEngineInput } from './preview'
+
+export const ROW_CAP = 20_000
+const FETCH_CAP = 40_000
+const CHUNK = 4_000
+
+export type LoadedStatements = {
+  engine: StatementsEngineInput
+  /** Owned categories, for assisted role suggestions (never auto-applied). */
+  categories: CategoryInfo[]
+  /** Stale or inconsistent data the loader refused to use. */
+  notes: string[]
+}
+
+const iso = (date: Date): string => date.toISOString().slice(0, 10)
+const utc = (date: string): Date => new Date(`${date}T00:00:00Z`)
+const safeDay = (date: Date | null | undefined): string | null => (date ? iso(date) : null)
+
+type SetRecord = {
+  id: string
+  entityName: string
+  basis: string
+  fiscalYear: number
+  asOfDate: Date
+  currency: string
+  accountIds: string[]
+  personalWorkspaceIds: string[]
+  comparatives: string[]
+  includeDepreciation: boolean
+  waivers: Prisma.JsonValue
+}
+
+export function parseWaivers(value: Prisma.JsonValue): WaiverInput[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+    const record = entry as Record<string, unknown>
+    if (typeof record.code !== 'string' || typeof record.subjectKey !== 'string' || typeof record.explanation !== 'string') return []
+    return [{
+      code: record.code as WaiverInput['code'],
+      subjectKey: record.subjectKey,
+      explanation: record.explanation,
+      byUserId: typeof record.byUserId === 'string' ? record.byUserId : '',
+      at: typeof record.at === 'string' ? record.at : '',
+    }]
+  })
+}
+
+async function findInChunks<T>(ids: string[], load: (chunk: string[]) => Promise<T[]>): Promise<T[]> {
+  const results: T[] = []
+  for (let index = 0; index < ids.length; index += CHUNK) {
+    results.push(...await load(ids.slice(index, index + CHUNK)))
+  }
+  return results
+}
+
+const TAX_TYPES = new Set(['income', 'expense', 'non_deductible'])
+const toTaxType = (value: string | null): 'income' | 'expense' | 'non_deductible' | null =>
+  value && TAX_TYPES.has(value) ? value as 'income' | 'expense' | 'non_deductible' : null
+
+const DEBT_KINDS = new Set(['MORTGAGE', 'HELOC', 'TERM_LOAN', 'LINE_OF_CREDIT', 'VEHICLE', 'EQUIPMENT', 'OWNER_LOAN', 'OTHER'])
+const DEBT_STATUSES = new Set(['CURRENT', 'PAST_DUE', 'PAID_OFF'])
+
+export async function loadStatementInputs(db: Prisma.TransactionClient, userId: string, set: SetRecord): Promise<LoadedStatements> {
+  const accountIds = [...new Set(set.accountIds)]
+  const asOf = iso(set.asOfDate)
+  const opening = `${set.fiscalYear - 1}-12-31`
+  const periodFrom = `${set.fiscalYear}-01-01`
+  const notes: string[] = []
+
+  const [accountsRaw, groupsRaw, categoriesRaw] = await Promise.all([
+    db.account.findMany({ where: { userId, id: { in: accountIds } }, select: { id: true, name: true, type: true, currency: true }, orderBy: { id: 'asc' } }),
+    db.categoryGroup.findMany({ where: { userId }, select: { id: true, name: true, sortOrder: true, taxType: true, scheduleRef: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] }),
+    db.category.findMany({ where: { userId }, select: { id: true, name: true, groupId: true, statementRole: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] }),
+  ])
+  if (accountsRaw.length !== accountIds.length) {
+    throw new FinancialStatementsError('One or more in-scope accounts no longer exist. Update the set scope.', 409)
+  }
+  const accounts: AccountInfo[] = accountsRaw.map(account => ({
+    id: account.id, name: account.name,
+    kind: account.type === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'CASH',
+    currency: account.currency,
+  }))
+  const groups: CategoryGroupInfo[] = groupsRaw.map(group => ({
+    id: group.id, name: group.name, sortOrder: group.sortOrder, taxType: toTaxType(group.taxType), scheduleRef: group.scheduleRef,
+  }))
+  const categories: CategoryInfo[] = categoriesRaw.map(category => ({
+    id: category.id, name: category.name, groupId: category.groupId, statementRole: (category.statementRole ?? null) as StatementRole | null,
+  }))
+
+  // Anchors: stored rows ∪ entered StatementPeriods, read through with no copying.
+  const [storedAnchors, periodsRaw, debtsRaw, itemsRaw, propertiesRaw] = await Promise.all([
+    db.accountBalanceAnchor.findMany({
+      where: { userId, accountId: { in: accountIds } },
+      select: { id: true, accountId: true, date: true, balance: true, source: true, evidence: true },
+      orderBy: [{ accountId: 'asc' }, { date: 'asc' }, { id: 'asc' }],
+    }),
+    db.statementPeriod.findMany({
+      where: { userId, accountId: { in: accountIds } },
+      select: {
+        accountId: true, period: true, openingBalance: true, closingBalance: true, statementActivity: true,
+        status: true, sourceEvidence: true, _count: { select: { lines: true } },
+      },
+      orderBy: [{ accountId: 'asc' }, { period: 'asc' }],
+    }),
+    db.debt.findMany({
+      where: { userId },
+      select: {
+        id: true, creditor: true, kind: true, workspaceId: true, currency: true, originalAmount: true,
+        originationDate: true, interestRatePct: true, monthlyPayment: true, maturityDate: true, collateral: true,
+        status: true, toBeRefinanced: true,
+        balances: { select: { id: true, date: true, balance: true, evidence: true } },
+      },
+      orderBy: { id: 'asc' },
+    }),
+    db.balanceItem.findMany({
+      where: { userId },
+      select: { id: true, workspaceId: true, kind: true, label: true, date: true, amount: true, evidence: true },
+      orderBy: [{ date: 'asc' }, { id: 'asc' }],
+    }),
+    db.workspace.findMany({
+      where: { userId, type: 'PROPERTY' },
+      select: { id: true, name: true, propertyProfile: { select: { purchasePrice: true, purchaseDate: true } } },
+      orderBy: { id: 'asc' },
+    }),
+  ])
+
+  const periods: StatementPeriodInput[] = periodsRaw.map(period => ({
+    accountId: period.accountId,
+    period: period.period,
+    openingBalanceCents: centsFromDecimal(period.openingBalance),
+    closingBalanceCents: centsFromDecimal(period.closingBalance),
+    statementActivityCents: centsFromDecimal(period.statementActivity),
+    status: period.status.toLowerCase() as StatementPeriodInput['status'],
+    sourceEvidence: period.sourceEvidence,
+    lineCount: period._count.lines,
+  }))
+  const anchors: AccountAnchorInput[] = [
+    ...storedAnchors.map(anchor => ({
+      id: anchor.id, accountId: anchor.accountId, date: iso(anchor.date), balanceCents: centsFromDecimal(anchor.balance),
+      source: anchor.source, evidence: anchor.evidence,
+    })),
+    ...anchorsFromStatementPeriods(periods),
+  ]
+
+  const debts: DebtInput[] = debtsRaw.map(debt => ({
+    id: debt.id,
+    creditor: debt.creditor,
+    kind: (DEBT_KINDS.has(debt.kind) ? debt.kind : 'OTHER') as DebtKind,
+    workspaceId: debt.workspaceId,
+    currency: debt.currency,
+    originalAmountCents: debt.originalAmount === null ? null : centsFromDecimal(debt.originalAmount),
+    originationDate: safeDay(debt.originationDate),
+    interestRatePct: debt.interestRatePct === null ? null : Number(debt.interestRatePct),
+    monthlyPaymentCents: debt.monthlyPayment === null ? null : centsFromDecimal(debt.monthlyPayment),
+    maturityDate: safeDay(debt.maturityDate),
+    collateral: debt.collateral,
+    status: (DEBT_STATUSES.has(debt.status) ? debt.status : 'CURRENT') as DebtStatus,
+    toBeRefinanced: debt.toBeRefinanced,
+    balances: debt.balances.map(balance => ({
+      id: balance.id, date: iso(balance.date), balanceCents: centsFromDecimal(balance.balance), evidence: balance.evidence,
+    })),
+  }))
+
+  const balanceItems: BalanceItemInput[] = itemsRaw.map(item => ({
+    id: item.id, workspaceId: item.workspaceId, kind: item.kind, label: item.label,
+    date: iso(item.date), amountCents: centsFromDecimal(item.amount), evidence: item.evidence,
+  }))
+
+  const properties: PropertyInput[] = propertiesRaw.map(property => ({
+    workspaceId: property.id,
+    name: property.name,
+    purchasePriceCents: property.propertyProfile?.purchasePrice != null ? centsFromDecimal(property.propertyProfile.purchasePrice) : null,
+    purchaseDate: property.propertyProfile?.purchaseDate ? iso(property.propertyProfile.purchaseDate) : null,
+  }))
+
+  const leasesRaw = await db.lease.findMany({
+    where: { unit: { propertyProfile: { workspace: { userId } } } },
+    select: {
+      id: true, status: true, startDate: true, endDate: true, securityDeposit: true,
+      unit: { select: { propertyProfile: { select: { workspaceId: true } } } },
+    },
+    orderBy: { id: 'asc' },
+  })
+  const leases: LeaseInput[] = leasesRaw.map(lease => ({
+    id: lease.id,
+    workspaceId: lease.unit.propertyProfile.workspaceId,
+    startDate: iso(lease.startDate),
+    endDate: safeDay(lease.endDate),
+    status: lease.status,
+    securityDepositCents: lease.securityDeposit === null ? 0 : centsFromDecimal(lease.securityDeposit),
+  }))
+
+  // ── Ledger rows over the union window, split into period vs balance rows ──
+  const anchorDates = anchors.map(anchor => anchor.date)
+  const windowFrom = [opening, ...anchorDates].reduce((min, date) => (date < min ? date : min), opening)
+  const windowTo = [asOf, ...anchorDates].reduce((max, date) => (date > max ? date : max), asOf)
+  const rowsRaw = await db.transaction.findMany({
+    where: { account: { userId }, accountId: { in: accountIds }, date: { gte: utc(windowFrom), lte: utc(windowTo) } },
+    select: {
+      id: true, accountId: true, workspaceId: true, date: true, amount: true, description: true,
+      category: true, categoryId: true,
+      categoryRef: { select: { id: true, name: true, groupId: true, statementRole: true, userId: true, group: { select: { name: true, taxType: true } } } },
+      account: { select: { currency: true } },
+    },
+    orderBy: { id: 'asc' },
+    take: FETCH_CAP + 1,
+  })
+  if (rowsRaw.length > FETCH_CAP) {
+    throw new FinancialStatementsError(`Too many ledger rows to preview (over ${FETCH_CAP}). Narrow the account scope or use a shorter period.`, 400, 'ROW_LIMIT')
+  }
+
+  const txById = new Map(rowsRaw.map(row => [row.id, row]))
+  const toRowInput = (row: typeof rowsRaw[number]): StatementRowInput => {
+    const resolved = resolveLedgerCategory(userId, row)
+    return {
+      transactionId: row.id,
+      accountId: row.accountId,
+      workspaceId: row.workspaceId,
+      date: iso(row.date),
+      amountCents: centsFromDecimal(row.amount),
+      description: row.description,
+      category: resolved.state === 'current' && row.categoryRef
+        ? {
+            id: row.categoryRef.id,
+            name: row.categoryRef.name,
+            statementRole: (row.categoryRef.statementRole ?? null) as StatementRole | null,
+            groupId: row.categoryRef.groupId,
+            groupName: row.categoryRef.group.name,
+            groupTaxType: toTaxType(row.categoryRef.group.taxType),
+          }
+        : null,
+      legacyLabel: resolved.state === 'legacy' ? resolved.label : null,
+    }
+  }
+
+  const periodRows = rowsRaw.filter(row => iso(row.date) >= periodFrom && iso(row.date) <= asOf)
+  if (periodRows.length > ROW_CAP) {
+    throw new FinancialStatementsError(`Too many ledger rows in the period (over ${ROW_CAP}). Narrow the account scope or use a shorter period.`, 400, 'ROW_LIMIT')
+  }
+  const rows = periodRows.map(toRowInput)
+  const balanceRows = rowsRaw.map(row => ({ transactionId: row.id, accountId: row.accountId, date: iso(row.date), amountCents: centsFromDecimal(row.amount) }))
+
+  // ── Active allocations (rule 1) ──────────────────────────────────────────
+  const ids = rowsRaw.map(row => row.id)
+  const allocationSets = await findInChunks(ids, chunk => db.allocationSet.findMany({
+    where: { userId, isActive: true, transactionId: { in: chunk } },
+    include: { lines: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+    orderBy: { id: 'asc' },
+  }))
+  const allocationsByTransactionId = new Map<string, AllocationPortionInput[]>()
+  for (const allocation of allocationSets) {
+    if (allocationsByTransactionId.has(allocation.transactionId)) continue
+    const tx = txById.get(allocation.transactionId)
+    if (!tx) continue
+    const sourceCents = centsFromDecimal(tx.amount)
+    const lines = allocation.lines.map(line => ({ amountCents: centsFromDecimal(line.amount), treatment: line.treatment.toLowerCase() as AllocationPortionInput['treatment'] }))
+    const total = lines.reduce((sum, line) => sum + line.amountCents, 0)
+    if (total !== sourceCents || allocation.currency !== tx.account.currency) {
+      notes.push(`Allocation set ${allocation.id} no longer sums to its source row or matches its currency and was ignored.`)
+      continue
+    }
+    allocationsByTransactionId.set(allocation.transactionId, lines)
+  }
+
+  // ── Movement matches (rule 2), filtered to provably valid matches ────────
+  const matches = await findInChunks(ids, chunk => db.movementMatch.findMany({
+    where: { userId, OR: [{ fromTransactionId: { in: chunk } }, { toTransactionId: { in: chunk } }] },
+    orderBy: { id: 'asc' },
+  }))
+  const legCounts = new Map<string, number>()
+  for (const match of matches) {
+    legCounts.set(match.fromTransactionId, (legCounts.get(match.fromTransactionId) ?? 0) + 1)
+    legCounts.set(match.toTransactionId, (legCounts.get(match.toTransactionId) ?? 0) + 1)
+  }
+  const movementMatchesByTransactionId = new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>()
+  for (const match of matches) {
+    const from = txById.get(match.fromTransactionId)
+    const to = txById.get(match.toTransactionId)
+    if (!from || !to || from.accountId === to.accountId || from.account.currency !== to.account.currency) continue
+    const fromCents = centsFromDecimal(from.amount)
+    const toCents = centsFromDecimal(to.amount)
+    const matchedCents = centsFromDecimal(match.matchedAmount)
+    if (fromCents * toCents >= 0 || matchedCents <= 0 || matchedCents > Math.min(Math.abs(fromCents), Math.abs(toCents))) continue
+    if (legCounts.get(from.id) !== 1 || legCounts.get(to.id) !== 1) continue
+    if (movementMatchesByTransactionId.has(from.id) || movementMatchesByTransactionId.has(to.id)) continue
+    movementMatchesByTransactionId.set(from.id, match.kind)
+    movementMatchesByTransactionId.set(to.id, match.kind)
+  }
+
+  const comparatives = set.comparatives.filter((value): value is ComparativeId => (COMPARATIVE_IDS as string[]).includes(value))
+  const currencies = [...new Set(accounts.map(account => account.currency))]
+  const currency = currencies.length === 1 && currencies[0] === set.currency ? set.currency : null
+
+  const engine: StatementsEngineInput = {
+    scope: {
+      entityName: set.entityName,
+      basis: set.basis,
+      fiscalYear: set.fiscalYear,
+      asOfDate: asOf,
+      currency,
+      accountIds: accounts.map(account => account.id),
+      personalWorkspaceIds: set.personalWorkspaceIds,
+      comparatives,
+      includeDepreciation: set.includeDepreciation,
+    },
+    today: iso(new Date()),
+    accounts,
+    groups,
+    rows,
+    balanceRows,
+    anchors,
+    allocationsByTransactionId,
+    movementMatchesByTransactionId,
+    debts,
+    balanceItems,
+    properties,
+    leases,
+    waivers: parseWaivers(set.waivers),
+  }
+
+  return { engine, categories, notes }
+}

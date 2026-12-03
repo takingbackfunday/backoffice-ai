@@ -82,6 +82,14 @@ jobs:
           pnpm prisma db push
           pnpm test:obligations-postgres
 
+      - name: Verify financial statements service on disposable PostgreSQL
+        env:
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_statements_test
+          FINANCIAL_STATEMENTS_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_statements_test
+        run: |
+          pnpm prisma db push
+          pnpm test:financial-statements-postgres
+
       - name: Build
         env:
           DATABASE_URL: postgresql://x:x@localhost/x

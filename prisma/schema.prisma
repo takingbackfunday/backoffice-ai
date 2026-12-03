@@ -65,6 +65,7 @@ model Category {
   groupId         String
   group           CategoryGroup        @relation(fields: [groupId], references: [id], onDelete: Cascade)
   sortOrder       Int                  @default(0)
+  statementRole   StatementRole?
   payees          Payee[]
   transactions    Transaction[]
   rules           CategorizationRule[]

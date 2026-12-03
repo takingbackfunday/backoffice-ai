@@ -54,9 +54,14 @@ function sortValue(value: unknown): unknown {
   return value
 }
 
+/** SHA-256 of any canonical JSON value; the one hashing primitive for snapshots. */
+export function hashCanonical(value: unknown): string {
+  return createHash('sha256').update(canonicalJson(value)).digest('hex')
+}
+
 /** SHA-256 of the canonical payload. Same content ⇒ same hash, always. */
 export function computeSnapshotHash(payload: SnapshotPayload): string {
-  return createHash('sha256').update(canonicalJson(payload)).digest('hex')
+  return hashCanonical(payload)
 }
 
 export function freezeSnapshot(payload: SnapshotPayload, meta: SnapshotMeta): FrozenSnapshot {

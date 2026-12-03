@@ -8,6 +8,10 @@ const UpdateCategorySchema = z.object({
   name: z.string().min(1).optional(),
   groupId: z.string().optional(),
   sortOrder: z.number().int().optional(),
+  statementRole: z.enum([
+    'TRANSFER', 'CARD_PAYMENT', 'OWNER_DRAW', 'OWNER_CONTRIBUTION', 'LOAN_PROCEEDS',
+    'LOAN_PRINCIPAL', 'DEPOSIT_HELD', 'DEPOSIT_RETURNED', 'CAPITAL_PURCHASE',
+  ]).nullable().optional(),
 })
 
 export async function PATCH(

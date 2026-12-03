@@ -1,0 +1,290 @@
+/**
+ * Financial statements service — Postgres-backed suite.
+ *
+ * Only included by `vitest.financial-statements-postgres.config.ts`, which
+ * validates an explicit loopback URL with a `_test` database. Never point this
+ * at a shared branch: the suite creates and deletes real rows.
+ *
+ * Covers service gates 11 (hash/freeze), 12 (issue refusals), 13 (isolation)
+ * and 14 (currency) plus loader read-through of entered statement periods.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { PrismaPg } from '@prisma/adapter-pg'
+import { afterAll, beforeEach, expect, it } from 'vitest'
+import { PrismaClient } from '@/generated/prisma/client'
+import { FinancialStatementsError, createFinancialStatementsService } from './service'
+
+const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.FINANCIAL_STATEMENTS_TEST_DATABASE_URL! }) })
+const service = createFinancialStatementsService(db)
+
+const day = (value: string) => new Date(`${value}T00:00:00.000Z`)
+
+async function seed() {
+  const token = randomUUID()
+  const userId = `owner-${token}`
+  const foreign = `other-${token}`
+  const institution = await db.institutionSchema.create({ data: { name: `Test bank ${token}`, country: 'US', csvMapping: {} } })
+  const account = (owner: string, name: string) => db.account.create({
+    data: { userId: owner, institutionSchemaId: institution.id, name, type: 'CHECKING', currency: 'USD' },
+  })
+  const [checking, savings, foreignAccount] = await Promise.all([
+    account(userId, 'Business Checking'), account(userId, 'Savings'), account(foreign, 'Foreign Checking'),
+  ])
+  const settings = await db.account.create({
+    data: { userId, institutionSchemaId: institution.id, name: 'EUR account', type: 'CHECKING', currency: 'EUR' },
+  })
+  const property = await db.workspace.create({ data: { userId, name: 'Duplex', slug: `duplex-${token}`, type: 'PROPERTY' } })
+  const incomeGroup = await db.categoryGroup.create({ data: { userId, name: 'Rental income', sortOrder: 0, taxType: 'income', scheduleRef: 'E' } })
+  const rentCategory = await db.category.create({ data: { userId, groupId: incomeGroup.id, name: 'Rents received', sortOrder: 0 } })
+  const transferGroup = await db.categoryGroup.create({ data: { userId, name: 'Transfers & non-deductible', sortOrder: 1, taxType: 'non_deductible', scheduleRef: 'none' } })
+  const transferCategory = await db.category.create({ data: { userId, groupId: transferGroup.id, name: 'Account transfer', sortOrder: 0, statementRole: 'TRANSFER' } })
+  const transaction = (id: string, accountId: string, date: string, amount: string, categoryId: string | null, workspaceId: string | null) => ({
+    id: `${token}-${id}`, accountId, workspaceId, date: day(date), amount, description: `Row ${id}`, categoryId, duplicateHash: `dup-${token}-${id}`, rawData: {},
+  })
+  await db.transaction.createMany({ data: [
+    transaction('rent', checking.id, '2026-01-15', '1000.00', rentCategory.id, property.id),
+  ] })
+  const rentId = `${token}-rent`
+  await db.accountBalanceAnchor.createMany({ data: [
+    { userId, accountId: checking.id, date: day('2025-12-31'), balance: '0.00', source: 'STATEMENT', evidence: 'Dec 2025 statement', createdByUserId: userId },
+    { userId, accountId: checking.id, date: day('2026-01-31'), balance: '1000.00', source: 'STATEMENT', evidence: 'Jan 2026 statement', createdByUserId: userId },
+  ] })
+  await db.balanceItem.create({
+    data: { userId, workspaceId: property.id, kind: 'FIXED_ASSET_COST', label: 'Purchase price', date: day('2024-06-01'), amount: '5000.00', evidence: 'Closing statement' },
+  })
+  const set = await service.createSet(userId, {
+    entityName: 'GMAS Properties', fiscalYear: 2026, asOfDate: '2026-01-31',
+    accountIds: [checking.id], personalWorkspaceIds: [], comparatives: [], includeDepreciation: false,
+  })
+  return {
+    token, userId, foreign, checking, savings, foreignAccount, settings, property,
+    rentCategory, transferCategory, transferGroup, set, rentId,
+    addTransfer: async () => db.transaction.create({
+      data: transaction('transfer', checking.id, '2026-01-20', '-300.00', transferCategory.id, null),
+    }),
+  }
+}
+
+let f: Awaited<ReturnType<typeof seed>>
+beforeEach(async () => { f = await seed() })
+afterAll(() => db.$disconnect())
+
+// ── Set scope and validation ─────────────────────────────────────────────────
+
+it('creates and lists sets with scope, currency and latest revision', async () => {
+  const sets = await service.listSets(f.userId)
+  expect(sets).toHaveLength(1)
+  expect(sets[0]).toMatchObject({
+    entityName: 'GMAS Properties', fiscalYear: 2026, asOfDate: '2026-01-31', currency: 'USD',
+    accountIds: [f.checking.id], status: 'DRAFT', latestRevision: null,
+  })
+})
+
+it('rejects foreign accounts with 404, mixed currency and bad as-of dates with 400', async () => {
+  await expect(service.createSet(f.userId, {
+    entityName: 'X', fiscalYear: 2026, asOfDate: '2026-01-31', accountIds: [f.foreignAccount.id],
+  })).rejects.toMatchObject({ status: 404 })
+  await expect(service.createSet(f.userId, {
+    entityName: 'X', fiscalYear: 2026, asOfDate: '2026-01-31', accountIds: [f.checking.id, f.settings.id],
+  })).rejects.toMatchObject({ status: 400, code: 'MULTI_CURRENCY' })
+  await expect(service.createSet(f.userId, {
+    entityName: 'X', fiscalYear: 2026, asOfDate: '2026-01-15', accountIds: [f.checking.id],
+  })).rejects.toMatchObject({ status: 400 })
+  await expect(service.createSet(f.userId, {
+    entityName: '', fiscalYear: 2026, asOfDate: '2026-01-31', accountIds: [f.checking.id],
+  })).rejects.toThrow(FinancialStatementsError)
+})
+
+// ── Preview and the equity tie ───────────────────────────────────────────────
+
+it('previews a ready set with Δ = 0 and an exact roll-forward', async () => {
+  const result = await service.previewStatements(f.userId, f.set.id)
+  expect(result.preview.readiness.ready).toBe(true)
+  expect(result.preview.balanceSheet.unreconciledDifferenceCents).toBe(0)
+  expect(result.preview.incomeStatement.netIncomeCents).toBe(100_000)
+  expect(result.preview.balanceSheet.cashCents).toBe(100_000)
+  expect(result.preview.balanceSheet.fixedAssetsNetCents).toBe(500_000)
+  expect(result.preview.classified[0]).toMatchObject({ bucket: 'REVENUE', rule: 5, categoryId: f.rentCategory.id })
+})
+
+it('reads entered statement periods through as anchors with no copying', async () => {
+  const close = await db.taxClose.create({ data: { userId: f.userId, taxYear: 2026, accountIds: [f.savings.id], status: 'DRAFT' } })
+  await db.statementPeriod.create({
+    data: {
+      userId: f.userId, closeId: close.id, accountId: f.savings.id, period: '2026-01', currency: 'USD',
+      openingBalance: '50.00', closingBalance: '150.00', statementActivity: '100.00', status: 'RECONCILED',
+      sourceEvidence: 'Jan 2026 statement, p.1',
+    },
+  })
+  await db.transaction.create({ data: {
+    id: `savings-row-${f.token}`, accountId: f.savings.id, date: day('2026-01-15'), amount: '100.00',
+    description: 'Rent into savings', categoryId: f.rentCategory.id, duplicateHash: `dup-${f.token}-savings`, rawData: {},
+  } })
+  const set = await service.createSet(f.userId, {
+    entityName: 'GMAS Properties', fiscalYear: 2026, asOfDate: '2026-01-31',
+    accountIds: [f.savings.id], personalWorkspaceIds: [], comparatives: [], includeDepreciation: false,
+  })
+  const result = await service.previewStatements(f.userId, set.id)
+  expect(result.preview.readiness.ready).toBe(true)
+  expect(result.preview.balanceSheet.cashCents).toBe(15_000)
+  expect(result.preview.balanceSheet.unreconciledDifferenceCents).toBe(0)
+  expect(result.preview.balanceSheet.accounts[0].provenance.anchorDate).toBe('2026-01-31')
+})
+
+it('blocks a broken roll-forward with the exact difference', async () => {
+  await db.accountBalanceAnchor.update({
+    where: { accountId_date: { accountId: f.checking.id, date: day('2026-01-31') } },
+    data: { balance: '900.00' },
+  })
+  const result = await service.previewStatements(f.userId, f.set.id)
+  const blocker = result.preview.readiness.steps.books.blockers.find(entry => entry.code === 'ROLLFORWARD_BREAK')
+  expect(blocker?.amountCents).toBe(10_000)
+  expect(result.preview.readiness.ready).toBe(false)
+  expect(result.preview.balanceSheet.unreconciledDifferenceCents).toBe(-10_000)
+})
+
+// ── Freeze (gate 11 groundwork) ──────────────────────────────────────────────
+
+it('freezes reproducible drafts: same inputs, same hash, new revision', async () => {
+  const first = await service.freezeStatements(f.userId, f.set.id, { createdByUserId: f.userId })
+  expect(first).toMatchObject({ revision: 1, isDraft: true })
+  expect(first.downloadPath).toContain(first.id)
+  const second = await service.freezeStatements(f.userId, f.set.id, { createdByUserId: f.userId })
+  expect(second.revision).toBe(2)
+  expect(second.contentHash).toBe(first.contentHash)
+  const snapshots = await service.listSnapshots(f.userId, f.set.id)
+  expect(snapshots.map(snapshot => snapshot.revision)).toEqual([2, 1])
+  await expect(service.freezeStatements(f.userId, f.set.id, { isDraft: false })).rejects.toMatchObject({ status: 409 })
+})
+
+it('changes the hash when the ledger changes', async () => {
+  const first = await service.freezeStatements(f.userId, f.set.id)
+  await db.transaction.update({ where: { id: f.rentId }, data: { amount: '1100.00', description: 'Corrected rent' } })
+  const second = await service.freezeStatements(f.userId, f.set.id)
+  expect(second.contentHash).not.toBe(first.contentHash)
+})
+
+// ── Issue (gate 12 groundwork) ───────────────────────────────────────────────
+
+it('issues app-side when the preview hash matches, idempotently', async () => {
+  const review = await service.issuePreview(f.userId, f.set.id)
+  expect(review.ready).toBe(true)
+  expect(review.previewHash).toMatch(/^[0-9a-f]{64}$/)
+  await expect(service.issueStatements(f.userId, f.set.id, 'a'.repeat(64), { name: 'Samuel', title: 'Owner' }))
+    .rejects.toMatchObject({ status: 409 })
+  const issued = await service.issueStatements(f.userId, f.set.id, review.previewHash!, { name: 'Samuel', title: 'Owner' })
+  expect(issued).toMatchObject({ isDraft: false, revision: 1 })
+  expect(issued.attestation).toMatchObject({ name: 'Samuel', title: 'Owner' })
+  const again = await service.issueStatements(f.userId, f.set.id, review.previewHash!, { name: 'Samuel', title: 'Owner' })
+  expect(again.id).toBe(issued.id)
+  expect((await service.getSet(f.userId, f.set.id)).status).toBe('ISSUED')
+  expect(await service.listSnapshots(f.userId, f.set.id)).toHaveLength(1)
+})
+
+it('refuses to issue while a blocker is open and clears with waivers', async () => {
+  await f.addTransfer()
+  await db.accountBalanceAnchor.update({
+    where: { accountId_date: { accountId: f.checking.id, date: day('2026-01-31') } },
+    data: { balance: '700.00' },
+  })
+  const blocked = await service.issuePreview(f.userId, f.set.id)
+  expect(blocked.ready).toBe(false)
+  expect(blocked.previewHash).toBeNull()
+  expect(blocked.blockers.some(blocker => blocker.code === 'TRANSFER_RESIDUAL')).toBe(true)
+  await expect(service.issueStatements(f.userId, f.set.id, 'a'.repeat(64), { name: 'Samuel', title: 'Owner' }))
+    .rejects.toMatchObject({ status: 409 })
+  await service.setWaivers(f.userId, f.set.id, [
+    {
+      code: 'TRANSFER_RESIDUAL', subjectKey: 'transfers', explanation: 'Money moved to a personal account; documented in note 4.',
+      byUserId: f.userId, at: new Date().toISOString(),
+    },
+    {
+      code: 'EQUITY_DIFFERENCE', subjectKey: 'equity', explanation: 'Fully explained by the out-of-scope transfer above.',
+      byUserId: f.userId, at: new Date().toISOString(),
+    },
+  ])
+  const review = await service.issuePreview(f.userId, f.set.id)
+  expect(review.ready).toBe(true)
+  const issued = await service.issueStatements(f.userId, f.set.id, review.previewHash!, { name: 'Samuel', title: 'Owner' })
+  expect(issued.isDraft).toBe(false)
+})
+
+it('an edit after issue returns the set to draft while the issued snapshot stays', async () => {
+  const review = await service.issuePreview(f.userId, f.set.id)
+  await service.issueStatements(f.userId, f.set.id, review.previewHash!, { name: 'Samuel', title: 'Owner' })
+  await service.updateSet(f.userId, f.set.id, { includeDepreciation: true })
+  expect((await service.getSet(f.userId, f.set.id)).status).toBe('DRAFT')
+  expect((await service.listSnapshots(f.userId, f.set.id))[0].isDraft).toBe(false)
+})
+
+// ── Isolation (gate 13 groundwork) ───────────────────────────────────────────
+
+it('never leaks another owner’s set, anchors, debts or items', async () => {
+  await expect(service.previewStatements(f.foreign, f.set.id)).rejects.toMatchObject({ status: 404 })
+  await expect(service.updateSet(f.foreign, f.set.id, { entityName: 'Stolen' })).rejects.toMatchObject({ status: 404 })
+  await expect(service.deleteSet(f.foreign, f.set.id)).rejects.toMatchObject({ status: 404 })
+  const anchor = await service.createAnchor(f.userId, {
+    accountId: f.checking.id, date: '2026-02-28', balanceCents: 100_000, source: 'OWNER_DECLARED', evidence: null,
+  })
+  await expect(service.updateAnchor(f.foreign, anchor.id, { balanceCents: 1 })).rejects.toMatchObject({ status: 404 })
+  await expect(service.deleteAnchor(f.foreign, anchor.id)).rejects.toMatchObject({ status: 404 })
+  const debt = await service.createDebt(f.userId, { creditor: 'Bank', kind: 'TERM_LOAN' })
+  await expect(service.updateDebt(f.foreign, debt.id, { creditor: 'X' })).rejects.toMatchObject({ status: 404 })
+  const item = await service.createItem(f.userId, {
+    kind: 'OTHER_ASSET', label: 'Prepaid', date: '2026-01-01', amountCents: 1_000, workspaceId: null,
+  })
+  await expect(service.updateItem(f.foreign, item.id, { label: 'X' })).rejects.toMatchObject({ status: 404 })
+  expect(await service.listDebts(f.foreign)).toEqual([])
+  expect(await service.listItems(f.foreign)).toEqual([])
+  expect(await service.listAnchors(f.foreign)).toEqual([])
+})
+
+// ── Anchors, debts and items ─────────────────────────────────────────────────
+
+it('creates, updates and deletes an anchor with owner scoping', async () => {
+  const anchor = await service.createAnchor(f.userId, {
+    accountId: f.checking.id, date: '2026-02-28', balanceCents: 100_000, source: 'STATEMENT', evidence: 'Feb 28 statement',
+  })
+  await expect(service.createAnchor(f.userId, {
+    accountId: f.checking.id, date: '2026-02-28', balanceCents: 1, source: 'STATEMENT',
+  })).rejects.toMatchObject({ status: 409 })
+  await expect(service.createAnchor(f.userId, {
+    accountId: f.checking.id, date: '2026-03-31', balanceCents: 1, source: 'STATEMENT', evidence: '123456789',
+  })).rejects.toMatchObject({ status: 400 })
+  await expect(service.createAnchor(f.userId, {
+    accountId: f.foreignAccount.id, date: '2026-03-31', balanceCents: 1, source: 'STATEMENT',
+  })).rejects.toMatchObject({ status: 404 })
+  const updated = await service.updateAnchor(f.userId, anchor.id, { balanceCents: 150_000, evidence: 'Corrected per page 2' })
+  expect(updated).toMatchObject({ balanceCents: 150_000, evidence: 'Corrected per page 2' })
+  const anchors = await service.listAnchors(f.userId, [f.checking.id])
+  expect(anchors.some(entry => entry.id === anchor.id)).toBe(true)
+  await service.deleteAnchor(f.userId, anchor.id)
+  expect((await service.listAnchors(f.userId, [f.checking.id])).some(entry => entry.id === anchor.id)).toBe(false)
+})
+
+it('debts take dated balances; kind OTHER is card metadata and takes none', async () => {
+  const debt = await service.createDebt(f.userId, {
+    creditor: 'Wells Fargo', kind: 'MORTGAGE', workspaceId: f.property.id, originalAmountCents: 5_000_000,
+    originationDate: '2024-05-01', interestRatePct: 6.5, monthlyPaymentCents: 120_000, maturityDate: '2054-05-01',
+    collateral: 'Duplex', status: 'CURRENT', toBeRefinanced: false,
+  })
+  const balance = await service.createDebtBalance(f.userId, debt.id, { date: '2026-01-31', balanceCents: 4_900_000, evidence: 'Jan statement' })
+  await expect(service.createDebtBalance(f.userId, debt.id, { date: '2026-01-31', balanceCents: 4_800_000 }))
+    .rejects.toMatchObject({ status: 409 })
+  const card = await service.createDebt(f.userId, { creditor: 'Chase card', kind: 'OTHER' })
+  await expect(service.createDebtBalance(f.userId, card.id, { date: '2026-01-31', balanceCents: 1 }))
+    .rejects.toMatchObject({ status: 400 })
+  await service.deleteDebtBalance(f.userId, debt.id, balance.id)
+  await db.debtBalance.create({ data: { debtId: debt.id, date: day('2026-01-31'), balance: '49000.00' } })
+  await service.deleteDebt(f.userId, debt.id)
+  expect(await db.debtBalance.count({ where: { debtId: debt.id } })).toBe(0)
+})
+
+it('deletes a set with snapshots only with force', async () => {
+  await service.freezeStatements(f.userId, f.set.id)
+  await expect(service.deleteSet(f.userId, f.set.id)).rejects.toMatchObject({ status: 409 })
+  await service.deleteSet(f.userId, f.set.id, { force: true })
+  await expect(service.getSet(f.userId, f.set.id)).rejects.toMatchObject({ status: 404 })
+  expect(await db.financialStatementSnapshot.count({ where: { setId: f.set.id } })).toBe(0)
+})
