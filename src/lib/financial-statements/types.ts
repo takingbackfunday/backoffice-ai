@@ -364,6 +364,14 @@ export type RollForwardCheck = {
   signSuspicion: boolean
 }
 
+export type CoverageGap = {
+  accountId: string
+  subjectKey: string
+  month: string | null
+  kind: 'no_rows' | 'interior_month' | 'silent_tail'
+  message: string
+}
+
 export type PnlCategoryLine = {
   categoryId: string | null
   categoryName: string | null
@@ -536,4 +544,8 @@ export type StatementsPreview = {
   bucketTotals: Record<StatementBucketId, Cents>
   /** Current-period gross signed activity the buckets must sum to. */
   grossActivityCents: Cents
+  /** Coverage gaps per account-month (books step + XLSX exceptions). */
+  coverage: CoverageGap[]
+  /** Anchor-pair roll-forward checks touching the close window. */
+  rollForward: RollForwardCheck[]
 }

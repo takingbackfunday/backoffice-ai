@@ -101,12 +101,28 @@ export function Sidebar() {
   const [importOpen, setImportOpen] = useState(true)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [businessType, setBusinessType] = useState<string | null>(null)
+  const [statementsEnabled, setStatementsEnabled] = useState(false)
 
   useEffect(() => {
     const stored = localStorage.getItem('sidebar-collapsed')
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (stored === 'true') setCollapsed(true)
   }, [])
+
+  // Server-authoritative feature flag: the entry appears only when the
+  // financial-statements feature is enabled for this user.
+  useEffect(() => {
+    fetch('/api/finance/statements/enabled')
+      .then(r => r.json())
+      .then(json => {
+        if (json?.data?.enabled === true) setStatementsEnabled(true)
+      })
+      .catch(() => {})
+  }, [])
+
+  const financeItems = useMemo(() => statementsEnabled
+    ? [...FINANCE_ITEMS, { href: '/financial-statements', label: 'Financial statements', icon: '📑' }]
+    : FINANCE_ITEMS, [statementsEnabled])
 
   useEffect(() => {
     const stored = localStorage.getItem('businessType')
@@ -157,14 +173,14 @@ export function Sidebar() {
   // Auto-open parent accordion when child route is active
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (FINANCE_ITEMS.some(i => pathname.startsWith(i.href)) || MORE_ITEMS.some(i => i.href === pathname)) setFinanceOpen(true)
+    if (financeItems.some(i => pathname.startsWith(i.href)) || MORE_ITEMS.some(i => i.href === pathname)) setFinanceOpen(true)
      
     if (MORE_ITEMS.some(i => i.href === pathname)) setMoreOpen(true)
      
     if (IMPORT_ITEMS.some(i => i.href === pathname)) setImportOpen(true)
      
     if (projectsItems.some(i => pathname.startsWith(i.href))) setProjectsOpen(true)
-  }, [pathname, projectsItems])
+  }, [pathname, projectsItems, financeItems])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -178,7 +194,7 @@ export function Sidebar() {
     })
   }
 
-  const financeChildActive = FINANCE_ITEMS.some(i => pathname.startsWith(i.href))
+  const financeChildActive = financeItems.some(i => pathname.startsWith(i.href))
   const moreChildActive = MORE_ITEMS.some(i => i.href === pathname)
   const importChildActive = IMPORT_ITEMS.some(i => i.href === pathname)
   const projectsChildActive = projectsItems.some(i => pathname.startsWith(i.href)) || pathname === '/settings'
@@ -217,7 +233,7 @@ export function Sidebar() {
         />
         {(financeOpen || collapsed) && (
           <>
-            {FINANCE_ITEMS.map(item => (
+            {financeItems.map(item => (
               <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
             ))}
             {/* More Options nested accordion */}

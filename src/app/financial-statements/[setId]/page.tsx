@@ -1,0 +1,55 @@
+import { auth } from '@clerk/nextjs/server'
+import { notFound, redirect } from 'next/navigation'
+import { Header } from '@/components/layout/header'
+import { Sidebar } from '@/components/layout/sidebar'
+import { StatementsRail } from '@/components/financial-statements/statements-rail'
+import { prisma } from '@/lib/prisma'
+import { financialStatementsEnabled } from '@/lib/financial-statements/config'
+import { FinancialStatementsError, financialStatements } from '@/lib/financial-statements/service'
+
+export default async function FinancialStatementsSetPage({ params }: { params: Promise<{ setId: string }> }) {
+  const { setId } = await params
+  const { userId } = await auth()
+  if (!userId) redirect('/sign-in')
+  if (!financialStatementsEnabled(userId)) notFound()
+
+  let initial
+  try {
+    initial = await financialStatements.previewStatements(userId, setId)
+  } catch (error) {
+    if (error instanceof FinancialStatementsError && error.status === 404) notFound()
+    throw error
+  }
+
+  const [accounts, workspaces] = await Promise.all([
+    prisma.account.findMany({
+      where: { userId },
+      select: { id: true, name: true, currency: true, type: true },
+      orderBy: { name: 'asc' },
+    }),
+    prisma.workspace.findMany({
+      where: { userId },
+      select: { id: true, name: true, slug: true, type: true },
+      orderBy: { name: 'asc' },
+    }),
+  ])
+
+  return (
+    <div className="flex min-h-screen">
+      <Sidebar />
+      <div className="flex flex-1 flex-col min-w-0">
+        <Header title="Financial statements" />
+        <main className="flex-1 p-6" role="main">
+          <StatementsRail
+            initial={initial}
+            accounts={accounts.map(account => ({
+              id: account.id, name: account.name, currency: account.currency,
+              kind: account.type === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'CASH',
+            }))}
+            workspaces={workspaces}
+          />
+        </main>
+      </div>
+    </div>
+  )
+}

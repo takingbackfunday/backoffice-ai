@@ -1,0 +1,24 @@
+import type { PageCapability } from '@/lib/agent/site-capabilities-types'
+
+export const capability: PageCapability = {
+  route: '/financial-statements/[setId]',
+  title: 'Statement set detail',
+  purpose: 'Work one interim statement set: scope and dates, balance anchors and roll-forward ties, classification roles, the debt schedule and fixed assets, then review, freeze and issue the lender package.',
+  jobsToBeDone: [
+    'Enter dated balance anchors with evidence and clear roll-forward breaks',
+    'Classify unclassified activity with statement roles',
+    'Enter the debt schedule, fixed assets and other balance items',
+    'Review the income statement, balance sheet and equity tie',
+    'Freeze a draft snapshot and issue the package owner-side',
+  ],
+  deepLinks: {},
+  reads: [
+    'FinancialStatementSet', 'FinancialStatementSnapshot', 'AccountBalanceAnchor', 'Debt', 'DebtBalance',
+    'BalanceItem', 'Transaction', 'Account', 'Category', 'CategoryGroup', 'Lease', 'Project', 'StatementPeriod',
+  ],
+  writes: [
+    'FinancialStatementSet', 'FinancialStatementSnapshot', 'AccountBalanceAnchor', 'Debt', 'DebtBalance',
+    'BalanceItem', 'Category',
+  ],
+  relatedRoutes: ['/transactions', '/upload', '/portfolio', '/tax-close'],
+}

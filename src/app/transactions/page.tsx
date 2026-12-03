@@ -8,9 +8,20 @@ import { parsePreferences } from '@/types/preferences'
 
 const PAGE_SIZE = 200
 
-export default async function TransactionsPage() {
+export default async function TransactionsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ accountId?: string; categoryId?: string; projectId?: string; dateFrom?: string; dateTo?: string }>
+}) {
   const { userId } = await auth()
   if (!userId) redirect('/sign-in')
+
+  const params = await searchParams
+  const initialFilters = {
+    ...(params.accountId ? { accountId: params.accountId } : {}),
+    ...(params.categoryId ? { categoryId: params.categoryId } : {}),
+    ...(params.projectId ? { projectId: params.projectId } : {}),
+  }
 
   const where = { account: { userId } }
 
@@ -68,6 +79,9 @@ export default async function TransactionsPage() {
             initialPayees={payees}
             initialAccounts={accounts}
             aiSuggestionsEnabled={aiSuggestionsEnabled}
+            initialFilters={Object.keys(initialFilters).length > 0 ? initialFilters : undefined}
+            initialDateFrom={params.dateFrom}
+            initialDateTo={params.dateTo}
           />
         </main>
       </div>

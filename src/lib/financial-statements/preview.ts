@@ -29,7 +29,7 @@ import { classifyRows } from './classify'
 import { accumulatedDepreciationAt, buildBalanceSheet } from './balance-sheet'
 import { addDays, balanceAt, detectAnchorConflicts, rollForwardChecks } from './balances'
 import { buildIncomeStatement } from './income-statement'
-import { buildReadiness } from './readiness'
+import { buildReadiness, coverageGaps } from './readiness'
 
 export const ROLLFORWARD_WINDOW_DAYS = 45
 
@@ -85,6 +85,7 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     addDays(opening, -ROLLFORWARD_WINDOW_DAYS),
     addDays(asOf, ROLLFORWARD_WINDOW_DAYS),
   )
+  const coverage = coverageGaps(accounts, input.rows, scope.fiscalYear, asOf)
 
   // Depreciation = ΔAccumulated depreciation between O and D (single source).
   const depreciationDelta = accumulatedDepreciationAt(input.balanceItems, asOf) - accumulatedDepreciationAt(input.balanceItems, opening)
@@ -146,5 +147,7 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     classified: classified.lines,
     bucketTotals: classified.bucketTotals,
     grossActivityCents: classified.grossActivityCents,
+    coverage,
+    rollForward,
   }
 }

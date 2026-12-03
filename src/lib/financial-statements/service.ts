@@ -107,12 +107,20 @@ export type BalanceItemDto = {
   evidence?: string | null
 }
 
+export type AnchorDto = Awaited<ReturnType<ReturnType<typeof createFinancialStatementsService>['listAnchors']>>[number]
+export type DebtDto = Awaited<ReturnType<ReturnType<typeof createFinancialStatementsService>['listDebts']>>[number]
+export type ItemDto = Awaited<ReturnType<ReturnType<typeof createFinancialStatementsService>['listItems']>>[number]
+
 export type PreviewResult = {
   set: StatementSetSummary
   preview: StatementsPreview
   roleSuggestions: RoleSuggestion[]
   improvementSuggestions: ImprovementSuggestion[]
   notes: string[]
+  /** Editable records, refreshed with the preview so the rail never goes stale. */
+  anchors: AnchorDto[]
+  debts: DebtDto[]
+  items: ItemDto[]
 }
 
 const EVIDENCE_MAX = 500
@@ -277,20 +285,21 @@ export function createFinancialStatementsService(db: Db) {
 
   // ── Preview, freeze, issue ────────────────────────────────────────────────
 
-  async function buildPreviewFromLoaded(set: Awaited<ReturnType<typeof requireSet>>, loaded: LoadedStatements) {
+  async function previewStatements(userId: string, setId: string): Promise<PreviewResult> {
+    const set = await requireSet(userId, setId)
+    const loaded = await loadStatementInputs(db, userId, set)
     const preview = buildStatementsPreview(loaded.engine)
     const roleSuggestions = suggestStatementRoles(
       loaded.categories,
       loaded.engine.rows.map(row => ({ categoryId: row.category?.id ?? null, amountCents: row.amountCents })),
     )
     const improvementSuggestions = suggestImprovements(preview.classified)
-    return { set: summarizeSet(set), preview, roleSuggestions, improvementSuggestions, notes: loaded.notes }
-  }
-
-  async function previewStatements(userId: string, setId: string): Promise<PreviewResult> {
-    const set = await requireSet(userId, setId)
-    const loaded = await loadStatementInputs(db, userId, set)
-    return buildPreviewFromLoaded(set, loaded)
+    const [anchors, debts, items] = await Promise.all([
+      listAnchors(userId, set.accountIds),
+      listDebts(userId),
+      listItems(userId),
+    ])
+    return { set: summarizeSet(set), preview, roleSuggestions, improvementSuggestions, notes: loaded.notes, anchors, debts, items }
   }
 
   function buildSnapshotPayload(set: StatementSetSummary, loaded: LoadedStatements, preview: StatementsPreview) {
@@ -320,6 +329,8 @@ export function createFinancialStatementsService(db: Db) {
       bucketTotals: preview.bucketTotals,
       grossActivityCents: preview.grossActivityCents,
       readiness: preview.readiness,
+      coverage: preview.coverage,
+      rollForward: preview.rollForward,
       waivers: loaded.engine.waivers,
       notes: {
         disclaimer: 'Prepared by management. Unaudited; not reviewed or compiled by a CPA.',

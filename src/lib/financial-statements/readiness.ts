@@ -34,6 +34,7 @@ import {
 import type { ClassifyWarning } from './classify'
 import { daysBetween, monthKey, periodMonthEnd } from './balances'
 import { latestItemValue, nearestDebtBalance } from './balance-sheet'
+import type { CoverageGap } from './types'
 
 const WARNING_STEP: Record<StatementWarningCode, StatementStep> = {
   STALE_AS_OF: 'scope',
@@ -54,14 +55,6 @@ export const STALE_DAYS = 90
 export const STALE_DAYS_SBA = 120
 const FAR_DAYS = 31
 const MISSING_DAYS = 120
-
-export type CoverageGap = {
-  accountId: string
-  subjectKey: string
-  month: string | null
-  kind: 'no_rows' | 'interior_month' | 'silent_tail'
-  message: string
-}
 
 /**
  * R1 — coverage per account through the as-of date. An account is silent when

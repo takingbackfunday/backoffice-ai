@@ -25,10 +25,13 @@ interface Props {
   initialPayees?: Payee[]
   initialAccounts?: { id: string; name: string }[]
   aiSuggestionsEnabled?: boolean
+  initialFilters?: import('./hooks/use-transaction-data').ColumnFilters
+  initialDateFrom?: string
+  initialDateTo?: string
 }
 
-export function TransactionTable({ initialRows, initialTotal, initialWorkspaces, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false }: Props) {
-  const data = useTransactionData({ initialRows, initialTotal })
+export function TransactionTable({ initialRows, initialTotal, initialWorkspaces, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, initialFilters, initialDateFrom, initialDateTo }: Props) {
+  const data = useTransactionData({ initialRows, initialTotal, initialFilters, initialDateFrom, initialDateTo })
 
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(initialAccounts ?? [])
   const [projects, setWorkspaces] = useState<Workspace[]>(initialWorkspaces ?? [])

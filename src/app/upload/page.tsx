@@ -9,12 +9,12 @@ export const metadata = { title: 'Import transactions — Backoffice AI' }
 export default async function UploadPage({
   searchParams,
 }: {
-  searchParams: Promise<{ onboarding?: string; bankImport?: string }>
+  searchParams: Promise<{ onboarding?: string; bankImport?: string; accountId?: string }>
 }) {
   const { userId } = await auth()
   if (!userId) redirect('/sign-in')
 
-  const { onboarding, bankImport } = await searchParams
+  const { onboarding, bankImport, accountId } = await searchParams
 
   const accounts = await prisma.account.findMany({
     where: { userId },
@@ -33,6 +33,7 @@ export default async function UploadPage({
       onboarding={onboarding === '1'}
       bankImportId={bankImport}
       bankImportEnabled={bankImportEnabledForUser(userId)}
+      initialAccountId={accountId}
     />
   )
 }

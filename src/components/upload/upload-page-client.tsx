@@ -62,16 +62,19 @@ function toDisplayStep(step: string): DisplayStep {
   return step as DisplayStep
 }
 
-export function UploadPageClient({ initialAccounts, onboarding, bankImportId, bankImportEnabled }: {
+export function UploadPageClient({ initialAccounts, onboarding, bankImportId, bankImportEnabled, initialAccountId }: {
   initialAccounts?: Account[]
   onboarding?: boolean
   bankImportId?: string
   bankImportEnabled?: boolean
+  /** Deep-link from a statement blocker: preselect this account for the import. */
+  initialAccountId?: string
 }) {
   const router = useRouter()
   const step = useUploadStore((s) => s.step)
   const lastImport = useUploadStore((s) => s.lastImport)
   const reset = useUploadStore((s) => s.reset)
+  const setAccountId = useUploadStore((s) => s.setAccountId)
   const [accounts, setAccounts] = useState<Account[]>(initialAccounts ?? [])
   const [loadingAccounts, setLoadingAccounts] = useState(!initialAccounts)
   const [recentJobs, setRecentJobs] = useState<BackgroundJob[]>([])
@@ -80,6 +83,10 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   const [viewingOriginal, setViewingOriginal] = useState<NonNullable<UploadFile['original']> | null>(null)
   const bankImportHandoff = useBankImportHandoff(bankImportEnabled ? bankImportId ?? null : null)
   const jobIds = lastImport?.jobIds ?? NO_JOB_IDS
+
+  useEffect(() => {
+    if (initialAccountId) setAccountId(initialAccountId)
+  }, [initialAccountId, setAccountId])
 
   useEffect(() => {
     if (initialAccounts) return

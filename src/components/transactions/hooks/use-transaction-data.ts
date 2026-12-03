@@ -9,6 +9,7 @@ type SortDir = 'asc' | 'desc'
 export interface ColumnFilters {
   description?: string
   accountName?: string
+  accountId?: string
   amountMin?: string
   amountMax?: string
   payeeName?: string
@@ -26,8 +27,12 @@ export function useTransactionData(initialProps: {
   initialRows?: TransactionWithRelations[]
   initialTotal?: number
   initialSearch?: string
+  /** Prefilter deep-link support (e.g. from a statement blocker). */
+  initialFilters?: ColumnFilters
+  initialDateFrom?: string
+  initialDateTo?: string
 }) {
-  const { initialRows, initialTotal, initialSearch } = initialProps
+  const { initialRows, initialTotal, initialSearch, initialFilters, initialDateFrom, initialDateTo } = initialProps
 
   const [localRows, setLocalRows] = useState<TransactionWithRelations[]>(initialRows ?? [])
   const [total, setTotal] = useState(initialTotal ?? 0)
@@ -38,17 +43,17 @@ export function useTransactionData(initialProps: {
 
   const [search, setSearch] = useState(initialSearch ?? '')
   const [debouncedSearch, setDebouncedSearch] = useState(initialSearch ?? '')
-  const [filters, setFilters] = useState<ColumnFilters>({})
-  const [debouncedFilters, setDebouncedFilters] = useState<ColumnFilters>({})
+  const [filters, setFilters] = useState<ColumnFilters>(initialFilters ?? {})
+  const [debouncedFilters, setDebouncedFilters] = useState<ColumnFilters>(initialFilters ?? {})
   const [openFilterCol, setOpenFilterCol] = useState<string | null>(null)
 
   const [sortBy, setSortBy] = useState<SortField>('date')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
 
-  const [dateFrom, setDateFrom] = useState('')
-  const [dateTo, setDateTo] = useState('')
-  const [customFrom, setCustomFrom] = useState('')
-  const [customTo, setCustomTo] = useState('')
+  const [dateFrom, setDateFrom] = useState(initialDateFrom ?? '')
+  const [dateTo, setDateTo] = useState(initialDateTo ?? '')
+  const [customFrom, setCustomFrom] = useState(initialDateFrom ?? '')
+  const [customTo, setCustomTo] = useState(initialDateTo ?? '')
 
   const pageSize = 200
   const isFirstRender = useRef(true)
@@ -120,6 +125,7 @@ export function useTransactionData(initialProps: {
       ...(debouncedSearch ? { search: debouncedSearch } : {}),
       ...(debouncedFilters.description ? { description: debouncedFilters.description } : {}),
       ...(debouncedFilters.accountName ? { accountName: debouncedFilters.accountName } : {}),
+      ...(debouncedFilters.accountId ? { accountId: debouncedFilters.accountId } : {}),
       ...(debouncedFilters.payeeName ? { payeeName: debouncedFilters.payeeName } : {}),
       ...(debouncedFilters.notes ? { notes: debouncedFilters.notes } : {}),
       ...(debouncedFilters.categoryId ? { categoryId: debouncedFilters.categoryId } : {}),
