@@ -42,6 +42,7 @@ import {
   FixedAssetRow,
   IncomeStatement,
   LeaseInput,
+  OpeningBalanceSheet,
   OtherItemRow,
   PropertyInput,
   StatementBucketId,
@@ -228,10 +229,12 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   const basisAtOpening = sumCents(assetBasisAt(balanceItems, opening).flatMap(basis => [basis.costCents, basis.improvementsCents]))
   const otherAssets = otherItemsAt(balanceItems, 'OTHER_ASSET', asOf)
   const otherAssetsCents = sumCents(otherAssets.map(row => row.amountCents))
-  const otherAssetsAtOpeningCents = sumCents(otherItemsAt(balanceItems, 'OTHER_ASSET', opening).map(row => row.amountCents))
+  const otherAssetsAtOpening = otherItemsAt(balanceItems, 'OTHER_ASSET', opening)
+  const otherAssetsAtOpeningCents = sumCents(otherAssetsAtOpening.map(row => row.amountCents))
   const otherLiabilities = otherItemsAt(balanceItems, 'OTHER_LIABILITY', asOf)
   const otherLiabilitiesCents = sumCents(otherLiabilities.map(row => row.amountCents))
-  const otherLiabilitiesAtOpeningCents = sumCents(otherItemsAt(balanceItems, 'OTHER_LIABILITY', opening).map(row => row.amountCents))
+  const otherLiabilitiesAtOpening = otherItemsAt(balanceItems, 'OTHER_LIABILITY', opening)
+  const otherLiabilitiesAtOpeningCents = sumCents(otherLiabilitiesAtOpening.map(row => row.amountCents))
 
   // ── Debt schedule: each Debt plus each in-scope card ─────────────────────
   const debtRows: DebtScheduleRow[] = debts.map(debt => {
@@ -290,9 +293,34 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   const netAssetsCents = totalAssetsCents - totalLiabilitiesCents
 
   const fixedAssetsNetAtOpeningCents = sumCents(fixedAssetsAtOpening.map(row => row.netCents))
-  const openingEquityCents = cashCentsAtOpening(input) + fixedAssetsNetAtOpeningCents + otherAssetsAtOpeningCents -
-    cardLiabilitiesAtOpening(input) - sumCents(debts.map(debt => debtBalanceAt(debt, opening))) -
+  const cashAtOpeningCents = cashCentsAtOpening(input)
+  const cardLiabilitiesAtOpeningCents = cardLiabilitiesAtOpening(input)
+  const openingEquityCents = cashAtOpeningCents + fixedAssetsNetAtOpeningCents + otherAssetsAtOpeningCents -
+    cardLiabilitiesAtOpeningCents - sumCents(debts.map(debt => debtBalanceAt(debt, opening))) -
     depositsHeldAtOpeningCents - otherLiabilitiesAtOpeningCents
+
+  const openingSheet: OpeningBalanceSheet = {
+    date: opening,
+    accounts: input.accounts.map(account => ({
+      accountId: account.id, accountName: account.name, kind: account.kind,
+      balanceCents: balanceAt(account.id, opening, anchors, balanceRows).balanceCents,
+    })).sort((a, b) => a.accountName.localeCompare(b.accountName) || a.accountId.localeCompare(b.accountId)),
+    cashCents: cashAtOpeningCents,
+    cardLiabilitiesCents: cardLiabilitiesAtOpeningCents,
+    fixedAssets: fixedAssetsAtOpening,
+    fixedAssetsNetCents: fixedAssetsNetAtOpeningCents,
+    otherAssets: otherAssetsAtOpening,
+    otherAssetsCents: otherAssetsAtOpeningCents,
+    debts: debtRows.map(row => ({ debtId: row.debtId, creditor: row.creditor, isCard: false, balanceCents: debtBalanceAt(debts.find(debt => debt.id === row.debtId)!, opening) })),
+    debtTotalCents: sumCents(debts.map(debt => debtBalanceAt(debt, opening))),
+    depositsHeldCents: depositsHeldAtOpeningCents,
+    otherLiabilities: otherLiabilitiesAtOpening,
+    otherLiabilitiesCents: otherLiabilitiesAtOpeningCents,
+    totalAssetsCents: cashAtOpeningCents + fixedAssetsNetAtOpeningCents + otherAssetsAtOpeningCents,
+    totalLiabilitiesCents: cardLiabilitiesAtOpeningCents + sumCents(debts.map(debt => debtBalanceAt(debt, opening))) +
+      depositsHeldAtOpeningCents + otherLiabilitiesAtOpeningCents,
+    netAssetsCents: openingEquityCents,
+  }
 
   const { bucketTotals: buckets } = input
   const contributionsCents = buckets.OWNER_CONTRIBUTION
@@ -345,6 +373,7 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   return {
     asOfDate: asOf,
     openingDate: opening,
+    opening: openingSheet,
     accounts: accountRows,
     cashCents,
     cardLiabilitiesCents,

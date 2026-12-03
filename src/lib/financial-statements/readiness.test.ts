@@ -32,7 +32,14 @@ function monthlyRows(): StatementRowInput[] {
 
 function emptySheet(over: Partial<BalanceSheet> = {}): BalanceSheet {
   return {
-    asOfDate: '2026-06-30', openingDate: '2025-12-31', accounts: [], cashCents: 0, cardLiabilitiesCents: 0,
+    asOfDate: '2026-06-30', openingDate: '2025-12-31',
+    opening: {
+      date: '2025-12-31', accounts: [], cashCents: 0, cardLiabilitiesCents: 0, fixedAssets: [],
+      fixedAssetsNetCents: 0, otherAssets: [], otherAssetsCents: 0, debts: [], debtTotalCents: 0,
+      depositsHeldCents: 0, otherLiabilities: [], otherLiabilitiesCents: 0,
+      totalAssetsCents: 0, totalLiabilitiesCents: 0, netAssetsCents: 0,
+    },
+    accounts: [], cashCents: 0, cardLiabilitiesCents: 0,
     fixedAssets: [], fixedAssetsNetCents: 0, otherAssets: [], otherAssetsCents: 0,
     debts: [], debtTotalCents: 0, scheduleTotalCents: 0, depositsHeldCents: 0,
     otherLiabilities: [], otherLiabilitiesCents: 0, totalAssetsCents: 0, totalLiabilitiesCents: 0,

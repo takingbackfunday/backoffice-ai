@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'vitest'
+import * as XLSX from 'xlsx'
+import { buildStatementsPreview } from './preview'
+import { buildStatementsWorkbook, StatementsSnapshotRow } from './render-xlsx'
+import { generateStatementsPdf } from './render-pdf'
+import { AccountInfo, CategoryGroupInfo, StatementsPreview, StatementRowInput } from './types'
+import type { StatementsEngineInput } from './preview'
+
+// ── A small complete fixture payload, mirroring what freeze persists ────────
+
+const groups: CategoryGroupInfo[] = [
+  { id: 'g-rent', name: 'Rental income', sortOrder: 0, taxType: 'income', scheduleRef: 'E' },
+  { id: 'g-ins', name: 'Insurance', sortOrder: 1, taxType: 'expense', scheduleRef: 'C,E' },
+  { id: 'g-nd', name: 'Transfers & non-deductible', sortOrder: 20, taxType: 'non_deductible', scheduleRef: 'none' },
+]
+const cats = {
+  rent: { id: 'c-rent', name: 'Rents received', statementRole: null, groupId: 'g-rent', groupName: 'Rental income', groupTaxType: 'income' as const },
+  insurance: { id: 'c-ins', name: 'Property insurance', statementRole: null, groupId: 'g-ins', groupName: 'Insurance', groupTaxType: 'expense' as const },
+  draw: { id: 'c-draw', name: "Owner's draw / distribution", statementRole: 'OWNER_DRAW' as const, groupId: 'g-nd', groupName: 'Transfers & non-deductible', groupTaxType: 'non_deductible' as const },
+}
+const accounts: AccountInfo[] = [{ id: 'checking', name: 'Business Checking', kind: 'CASH', currency: 'USD' }]
+
+function row(transactionId: string, date: string, amountCents: number, category: StatementRowInput['category'], workspaceId: string | null = null): StatementRowInput {
+  return { transactionId, accountId: 'checking', date, amountCents, category, workspaceId, description: transactionId, legacyLabel: null }
+}
+
+const engineInput: StatementsEngineInput = {
+  scope: {
+    entityName: 'GMAS Properties', basis: 'CASH', fiscalYear: 2026, asOfDate: '2026-03-31', currency: 'USD',
+    accountIds: ['checking'], personalWorkspaceIds: [], comparatives: [], includeDepreciation: true,
+  },
+  today: '2026-04-10',
+  accounts, groups,
+  rows: [
+    row('rent-jan', '2026-01-05', 250_000, cats.rent, 'prop-a'),
+    row('insurance-feb', '2026-02-10', -50_000, cats.insurance, 'prop-a'),
+    row('draw-mar', '2026-03-05', -20_000, cats.draw),
+  ],
+  balanceRows: [],
+  anchors: [
+    { id: 'ck-o', accountId: 'checking', date: '2025-12-31', balanceCents: 100_000, source: 'STATEMENT', evidence: 'Dec 2025 statement' },
+    { id: 'ck-d', accountId: 'checking', date: '2026-03-31', balanceCents: 280_000, source: 'STATEMENT', evidence: 'Mar 2026 statement' },
+  ],
+  debts: [],
+  balanceItems: [
+    { id: 'cost', workspaceId: 'prop-a', kind: 'FIXED_ASSET_COST', label: 'Purchase price', date: '2024-06-01', amountCents: 1_000_000, evidence: 'Closing statement' },
+    { id: 'acc-o', workspaceId: 'prop-a', kind: 'ACCUMULATED_DEPRECIATION', label: 'Accumulated', date: '2025-12-31', amountCents: 50_000, evidence: null },
+    { id: 'acc-d', workspaceId: 'prop-a', kind: 'ACCUMULATED_DEPRECIATION', label: 'Accumulated', date: '2026-03-31', amountCents: 60_000, evidence: null },
+  ],
+  properties: [{ workspaceId: 'prop-a', name: 'Duplex', purchasePriceCents: 1_000_000, purchaseDate: '2024-06-01' }],
+  leases: [],
+  waivers: [],
+}
+engineInput.balanceRows = engineInput.rows.map(entry => ({
+  transactionId: entry.transactionId, accountId: entry.accountId, date: entry.date, amountCents: entry.amountCents,
+}))
+
+const preview: StatementsPreview = buildStatementsPreview(engineInput)
+
+function payloadFor(previewData: StatementsPreview) {
+  return {
+    kind: 'financial-statements',
+    version: '2026.1',
+    scope: { setId: 'set-1', ...previewData.scope },
+    incomeStatement: previewData.incomeStatement,
+    balanceSheet: previewData.balanceSheet,
+    debtSchedule: previewData.balanceSheet.debts,
+    classified: previewData.classified,
+    bucketTotals: previewData.bucketTotals,
+    grossActivityCents: previewData.grossActivityCents,
+    readiness: previewData.readiness,
+    coverage: previewData.coverage,
+    rollForward: previewData.rollForward,
+    waivers: [],
+    notes: {
+      disclaimer: 'Prepared by management. Unaudited; not reviewed or compiled by a CPA.',
+      basis: 'Book, cash basis. Not tax return figures.', asOfDate: previewData.scope.asOfDate,
+      cutoff: `Ledger data through ${previewData.scope.asOfDate}.`,
+      anchorEvidence: [['checking', '2025-12-31', 'Dec 2025 statement']],
+    },
+    inputsDigest: {},
+  }
+}
+
+const snapshot = (over: Partial<StatementsSnapshotRow> = {}): StatementsSnapshotRow => ({
+  id: 'snap-1',
+  revision: 1,
+  contentHash: 'a'.repeat(64),
+  isDraft: true,
+  createdAt: new Date('2026-12-03T00:00:00.000Z'),
+  attestation: null,
+  payload: payloadFor(preview),
+  ...over,
+})
+
+const DRAFT_TABS = ['Income Statement', 'Balance Sheet', 'Debt Schedule', 'Notes', 'Roll-forward', 'Bridge', 'Difference Attribution', 'Exceptions', 'Transactions']
+
+describe('buildStatementsWorkbook — gate 11', () => {
+  it('renders exactly the nine SDD tabs', () => {
+    const workbook = XLSX.read(buildStatementsWorkbook(snapshot()), { type: 'buffer' })
+    expect(workbook.SheetNames).toEqual(DRAFT_TABS)
+  })
+
+  it('is byte-identical for the same stored snapshot, forever', () => {
+    const first = buildStatementsWorkbook(snapshot())
+    const second = buildStatementsWorkbook(snapshot())
+    expect(first.equals(second)).toBe(true)
+    // "ledger edits" cannot touch a stored payload; a re-render is unchanged
+    const third = buildStatementsWorkbook(snapshot({ revision: 1 }))
+    expect(first.equals(third)).toBe(true)
+  })
+
+  it('changes with the payload and shows the equity tie in the workbook', () => {
+    const changed = snapshot({ payload: payloadFor({ ...preview, grossActivityCents: preview.grossActivityCents + 100 }) })
+    expect(buildStatementsWorkbook(snapshot()).equals(buildStatementsWorkbook(changed))).toBe(false)
+    const workbook = XLSX.read(buildStatementsWorkbook(snapshot()), { type: 'buffer' })
+    const balanceRows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['Balance Sheet'], { header: 1 })
+    const findRow = (label: string) => balanceRows.find(entry => entry[0] === label)
+    expect(findRow('Net assets')).toBeDefined()
+    expect(findRow('Unreconciled difference')).toBeDefined()
+  })
+})
+
+describe('generateStatementsPdf — gate 11', () => {
+  it('is byte-identical for the same stored snapshot', async () => {
+    const first = await generateStatementsPdf(snapshot())
+    const second = await generateStatementsPdf(snapshot())
+    expect(first.equals(second)).toBe(true)
+    expect(first.subarray(0, 5).toString()).toBe('%PDF-')
+  }, 30_000)
+
+  it('marks drafts differently from issued snapshots', async () => {
+    const draft = await generateStatementsPdf(snapshot())
+    const issued = await generateStatementsPdf(snapshot({
+      isDraft: false,
+      attestation: { name: 'Samuel', title: 'Owner', signedAt: '2026-12-04T00:00:00.000Z', statement: 'I certify that these statements are true and complete to the best of my knowledge.' },
+    }))
+    expect(draft.equals(issued)).toBe(false)
+  }, 30_000)
+})

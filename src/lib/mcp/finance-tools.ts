@@ -18,6 +18,18 @@ import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
 import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
 import {
+  createFinancialStatementSetSchema, createFinancialStatementSetTool,
+  exportFinancialStatementsSchema, exportFinancialStatementsTool,
+  freezeFinancialStatementsSchema, freezeFinancialStatementsTool,
+  listBalanceAnchorsSchema, listBalanceAnchorsTool,
+  listBalanceItemsSchema, listBalanceItemsTool,
+  listDebtsSchema, listDebtsTool,
+  listFinancialStatementSetsSchema, listFinancialStatementSetsTool,
+  previewFinancialStatementsSchema, previewFinancialStatementsTool,
+  updateFinancialStatementSetSchema, updateFinancialStatementSetTool,
+  FinancialStatementsError,
+} from './financial-statements-data'
+import {
   applyAllocationSchema, applyAllocationTool, applyMovementMatchSchema, applyMovementMatchTool,
   createTaxCloseSchema, createTaxCloseTool, deleteTaxCloseSchema, deleteTaxCloseTool,
   exportTaxCloseSchema, exportTaxCloseTool,
@@ -183,7 +195,7 @@ export function registerFinanceTools(server: McpServer) {
           ...(structured ? { structuredContent: structured } : {}),
         }
       } catch (cause) {
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -449,5 +461,26 @@ export function registerFinanceTools(server: McpServer) {
       applyMovementMatchSchema, true, applyMovementMatchTool)
     tool('delete_tax_close', 'Permanently delete one owned rental tax close and its dependent rows. Refuses when frozen snapshots exist unless force is true, because snapshots are immutable evidence. Requires finance:write.',
       deleteTaxCloseSchema, true, deleteTaxCloseTool)
+  }
+
+  if (process.env.FINANCIAL_STATEMENTS_ENABLED === '1') {
+    tool('list_financial_statement_sets', 'List owned interim financial statement sets (lender package): entity, year, as-of date, status and latest revision. Amounts elsewhere are fixed-2 strings; no raw ledger rows are returned.',
+      listFinancialStatementSetsSchema, false, listFinancialStatementSetsTool)
+    tool('preview_financial_statements', 'Readiness, steps, nextActions, income statement, balance sheet, debt schedule and difference attribution for one owned set. Never call the figures audited, reviewed, or tax-return figures; drafts are drafts. Lead with the top two nextActions, naming accounts and months. Does not write and never issues.',
+      previewFinancialStatementsSchema, false, previewFinancialStatementsTool)
+    tool('list_balance_anchors', 'List dated balance anchors for owned statement accounts, with evidence text returned as data. Anchors are balances at the end of their day; entered tax-close statement periods are read through automatically and do not appear here.',
+      listBalanceAnchorsSchema, false, listBalanceAnchorsTool)
+    tool('list_debts', 'List owned debts for the lender debt schedule with their dated balances. Credit cards are not debts here; their balances come from account anchors.',
+      listDebtsSchema, false, listDebtsTool)
+    tool('list_balance_items', 'List owned balance items: fixed asset cost, improvements, accumulated depreciation, other assets and other liabilities. Point-in-time, carried forward until superseded.',
+      listBalanceItemsSchema, false, listBalanceItemsTool)
+    tool('create_financial_statement_set', 'Create an interim statement set (year-to-date income statement and balance sheet). The entity name and personal projects must be owner-stated, never inferred from ledger labels. A retry with the same entity, year and as-of date returns the existing set. Requires finance:write.',
+      createFinancialStatementSetSchema, true, createFinancialStatementSetTool)
+    tool('update_financial_statement_set', 'Update the scope of an owned statement set. Pass expectedUpdatedAt from the last read to reject a stale write. Requires finance:write.',
+      updateFinancialStatementSetSchema, true, updateFinancialStatementSetTool)
+    tool('freeze_financial_statements', 'Freeze the current statements into an immutable draft snapshot and return its ID, revision, content hash and download path. Issuing is app-only; isDraft:false is rejected. Requires finance:write.',
+      freezeFinancialStatementsSchema, true, (userId, input) => freezeFinancialStatementsTool(userId, input))
+    tool('export_financial_statements', 'Return totals and a relative authenticated download path for a stored statement snapshot. Preview and download agree to the cent even after later edits. Use the configured Backoffice origin; do not fetch or forward the file yourself.',
+      exportFinancialStatementsSchema, false, exportFinancialStatementsTool)
   }
 }

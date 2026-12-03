@@ -429,6 +429,26 @@ export type OtherItemRow = {
   amountCents: Cents
 }
 
+/** Prior year-end balances, line by line, for the balance-sheet comparative. */
+export type OpeningBalanceSheet = {
+  date: string
+  accounts: { accountId: string; accountName: string; kind: AccountKind; balanceCents: Cents }[]
+  cashCents: Cents
+  cardLiabilitiesCents: Cents
+  fixedAssets: FixedAssetRow[]
+  fixedAssetsNetCents: Cents
+  otherAssets: OtherItemRow[]
+  otherAssetsCents: Cents
+  debts: { debtId: string; creditor: string; isCard: boolean; balanceCents: Cents }[]
+  debtTotalCents: Cents
+  depositsHeldCents: Cents
+  otherLiabilities: OtherItemRow[]
+  otherLiabilitiesCents: Cents
+  totalAssetsCents: Cents
+  totalLiabilitiesCents: Cents
+  netAssetsCents: Cents
+}
+
 export type DebtScheduleRow = {
   debtId: string
   creditor: string
@@ -468,6 +488,8 @@ export type DifferenceAttribution = {
 export type BalanceSheet = {
   asOfDate: string
   openingDate: string
+  /** Prior year-end lines for the comparative column (R8). */
+  opening: OpeningBalanceSheet
   accounts: BalanceSheetAccountRow[]
   cashCents: Cents
   cardLiabilitiesCents: Cents

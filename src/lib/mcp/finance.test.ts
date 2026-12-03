@@ -149,6 +149,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
     vi.stubEnv('MCP_TAX_INTAKE_ENABLED', undefined)
+    vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ, FINANCE_WRITE)
@@ -279,6 +280,20 @@ describe('finance MCP', () => {
     }
     grant(FINANCE_READ, FINANCE_WRITE)
     expect(await names()).toHaveLength(22)
+
+    // The financial-statements catalog stays out until the feature flag is on;
+    // turning it on adds exactly the statements tools (gate 13).
+    vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
+    const statements = await names()
+    expect(statements).toHaveLength(31)
+    for (const name of [
+      'list_financial_statement_sets', 'preview_financial_statements', 'list_balance_anchors', 'list_debts',
+      'list_balance_items', 'create_financial_statement_set', 'update_financial_statement_set',
+      'freeze_financial_statements', 'export_financial_statements',
+    ]) {
+      expect(statements).toContain(name)
+    }
+    vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', undefined)
   })
 
   it('advertises titles and typed output schemas for read tools', async () => {

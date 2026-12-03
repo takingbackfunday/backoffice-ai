@@ -225,6 +225,60 @@ const closeImpactEntry = z.object({
   allocationProjects: z.array(z.object({ projectId: text, projectName: text.nullable() })),
 })
 
+// ── Interim financial statements ────────────────────────────────────────────
+const statementSetSummary = z.object({
+  id: text, entityName: text, basis: text, fiscalYear: z.number().int(), asOfDate: day,
+  currency: text, accountIds: z.array(text), personalWorkspaceIds: z.array(text),
+  comparatives: z.array(text), includeDepreciation: z.boolean(),
+  status: z.enum(['DRAFT', 'ISSUED']), latestRevision: z.number().int().nullable(), updatedAt: timestamp,
+})
+const statementAnchor = z.object({
+  id: text, accountId: text, date: day, balance: money,
+  source: z.enum(['STATEMENT', 'ONLINE_BALANCE', 'OWNER_DECLARED']),
+  evidence: text.nullable(), createdAt: timestamp,
+})
+const statementDebt = z.object({
+  id: text, creditor: text,
+  kind: z.enum(['MORTGAGE', 'HELOC', 'TERM_LOAN', 'LINE_OF_CREDIT', 'VEHICLE', 'EQUIPMENT', 'OWNER_LOAN', 'OTHER']),
+  workspaceId: text.nullable(), currency: text, originalAmount: money.nullable(), originationDate: day.nullable(),
+  interestRatePct: text.nullable(), monthlyPayment: money.nullable(), maturityDate: day.nullable(),
+  collateral: text.nullable(), status: z.enum(['CURRENT', 'PAST_DUE', 'PAID_OFF']), toBeRefinanced: z.boolean(),
+  balances: z.array(z.object({ id: text, date: day, balance: money, evidence: text.nullable() })),
+})
+const statementItem = z.object({
+  id: text, workspaceId: text.nullable(),
+  kind: z.enum(['FIXED_ASSET_COST', 'IMPROVEMENTS', 'ACCUMULATED_DEPRECIATION', 'OTHER_ASSET', 'OTHER_LIABILITY']),
+  label: text, date: day, amount: money, currency: text, evidence: text.nullable(),
+})
+const statementBlocker = z.object({
+  code: text, step: text, subjectKey: text, message: text, amountCents: money.nullable(),
+  waivable: z.boolean(), waived: z.boolean(), waiverExplanation: text.nullable(),
+})
+const statementWarning = z.object({ code: text, step: text, subjectKey: text, message: text, amountCents: money.nullable() })
+const statementNextAction = z.object({
+  code: text, step: text, action: text, reason: text, evidence: z.array(text),
+  resolution: z.enum(['user_or_app', 'mcp_review']), amountCents: money.nullable(),
+})
+const statementsPreview = z.object({
+  setId: text, entityName: text, basis: text, fiscalYear: z.number().int(), asOfDate: day, currency: text,
+  status: z.enum(['DRAFT', 'ISSUED']), latestRevision: z.number().int().nullable(), ready: z.boolean(),
+  steps: z.array(z.object({
+    step: text, blockers: z.array(statementBlocker), warnings: z.array(statementWarning), nextActionCount: z.number().int(),
+  })),
+  nextActions: z.array(statementNextAction),
+  incomeStatement: z.unknown(), balanceSheet: z.unknown(), debtSchedule: z.array(z.unknown()),
+  differenceAttribution: z.unknown(), scope: z.unknown(),
+  bucketTotals: z.record(text, money), grossActivityCents: money,
+})
+const statementExport = z.object({
+  snapshotId: text, revision: z.number().int(), contentHash: text, isDraft: z.boolean(),
+  createdAt: timestamp, downloadPath: text,
+  totals: z.object({
+    revenue: money, operatingExpenses: money, netIncome: money, totalAssets: money,
+    totalLiabilities: money, netAssets: money, debtScheduleTotal: money, unreconciledDifference: money,
+  }),
+})
+
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
   list_accounts: 'List accounts',
@@ -281,6 +335,15 @@ export const toolTitles: Record<string, string> = {
   get_tax_close_workflow: 'Get tax close workflow',
   get_tax_intake: 'Get tax intake',
   save_tax_intake: 'Save tax intake',
+  list_financial_statement_sets: 'List financial statement sets',
+  preview_financial_statements: 'Preview financial statements',
+  list_balance_anchors: 'List balance anchors',
+  list_debts: 'List debts',
+  list_balance_items: 'List balance items',
+  create_financial_statement_set: 'Create financial statement set',
+  update_financial_statement_set: 'Update financial statement set',
+  freeze_financial_statements: 'Freeze financial statements',
+  export_financial_statements: 'Export financial statements',
 }
 
 /** Tools with a declared output shape. */
@@ -382,4 +445,10 @@ export const toolOutputs: Record<string, z.ZodType> = {
     transactionId: text, accountLabel: text, date: day, amount: money, currency: text,
     sideEffects: text, closeImpact: z.array(closeImpactEntry), reviewPath: text,
   }),
+  list_financial_statement_sets: page(statementSetSummary),
+  preview_financial_statements: statementsPreview,
+  list_balance_anchors: page(statementAnchor),
+  list_debts: page(statementDebt),
+  list_balance_items: page(statementItem),
+  export_financial_statements: statementExport,
 }

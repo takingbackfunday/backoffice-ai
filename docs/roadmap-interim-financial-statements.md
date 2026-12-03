@@ -236,7 +236,7 @@ CI parity: `lint → test → test:tz → validate:sql → ledger-postgres → o
 | A — Schema + pure core | ☑ complete | `docs/checkpoint-a-interim-financial-statements-report.md`; 79 new tests green (gates 1–10, 15), lint clean, schema additive not pushed | 2026-12-03 |
 | B — Loader + service + API | ☑ complete (postgres suite runs in CI; no local PG) | `docs/checkpoint-b-interim-financial-statements-report.md`; unit + build green, new disposable-PG job | 2026-12-03 |
 | C — App surface | ☑ complete (manual click-through pending) | `docs/checkpoint-c-interim-financial-statements-report.md`; capabilities check green, build green | 2026-12-03 |
-| D — Exports + MCP | ☐ pending | | |
+| D — Exports + MCP | ☑ complete | `docs/checkpoint-d-interim-financial-statements-report.md`; 16/16 gates covered, byte-identity green | 2026-12-03 |
 | E — Hardening + enablement | ☐ pending | | |
 
 | Human gate | Status | Date |

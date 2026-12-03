@@ -14,6 +14,8 @@ import { PrismaPg } from '@prisma/adapter-pg'
 import { afterAll, beforeEach, expect, it } from 'vitest'
 import { PrismaClient } from '@/generated/prisma/client'
 import { FinancialStatementsError, createFinancialStatementsService } from './service'
+import { buildStatementsWorkbook } from './render-xlsx'
+import { generateStatementsPdf } from './render-pdf'
 
 const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.FINANCIAL_STATEMENTS_TEST_DATABASE_URL! }) })
 const service = createFinancialStatementsService(db)
@@ -163,6 +165,20 @@ it('changes the hash when the ledger changes', async () => {
   await db.transaction.update({ where: { id: f.rentId }, data: { amount: '1100.00', description: 'Corrected rent' } })
   const second = await service.freezeStatements(f.userId, f.set.id)
   expect(second.contentHash).not.toBe(first.contentHash)
+})
+
+it('re-downloading a stored snapshot after ledger edits is byte-identical (gate 11)', async () => {
+  const frozen = await service.freezeStatements(f.userId, f.set.id)
+  const stored = await db.financialStatementSnapshot.findUniqueOrThrow({ where: { id: frozen.id } })
+  const row = {
+    id: stored.id, revision: stored.revision, contentHash: stored.contentHash, isDraft: stored.isDraft,
+    createdAt: stored.createdAt, attestation: stored.attestation, payload: stored.payload,
+  }
+  const before = buildStatementsWorkbook(row)
+  await db.transaction.update({ where: { id: f.rentId }, data: { amount: '1200.00', description: 'Later edit' } })
+  const after = buildStatementsWorkbook(await db.financialStatementSnapshot.findUniqueOrThrow({ where: { id: frozen.id } }))
+  expect(before.equals(after)).toBe(true)
+  expect((await generateStatementsPdf(row)).subarray(0, 5).toString()).toBe('%PDF-')
 })
 
 // ── Issue (gate 12 groundwork) ───────────────────────────────────────────────
