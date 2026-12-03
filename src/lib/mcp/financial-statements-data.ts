@@ -108,6 +108,9 @@ export async function listFinancialStatementSetsTool(userId: string) {
 
 export function summarizeStatementsPreview(result: PreviewResult) {
   const preview: StatementsPreview = result.preview
+  const bucketTotals = Object.fromEntries(
+    Object.entries(preview.bucketTotals).map(([bucket, cents]) => [bucket, centsToString(cents)]),
+  )
   return centsToFixedStrings({
     setId: result.set.id,
     entityName: result.set.entityName,
@@ -130,7 +133,7 @@ export function summarizeStatementsPreview(result: PreviewResult) {
     debtSchedule: preview.balanceSheet.debts,
     differenceAttribution: preview.balanceSheet.attribution,
     scope: preview.scope,
-    bucketTotals: preview.bucketTotals,
+    bucketTotals,
     grossActivityCents: preview.grossActivityCents,
   }) as Record<string, unknown>
 }
@@ -145,7 +148,10 @@ export async function listBalanceAnchorsTool(userId: string, input: z.infer<type
   assertEnabled(userId)
   const anchors = await financialStatements.listAnchors(userId, input.accountIds)
   return {
-    items: anchors.map(anchor => ({ ...anchor, balance: centsToString(anchor.balanceCents) })),
+    items: anchors.map(anchor => {
+      const { balanceCents, ...rest } = anchor
+      return { ...rest, balance: centsToString(balanceCents) }
+    }),
     nextPage: null,
   }
 }

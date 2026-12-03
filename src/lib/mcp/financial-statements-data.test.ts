@@ -121,6 +121,9 @@ describe('financial statements MCP data', () => {
     const sheet = result.balanceSheet as Record<string, unknown>
     expect((sheet.attribution as Record<string, unknown>).totalCents).toBe('0.00')
     expect((sheet.netAssetsCents)).toBe('2500.00')
+    const buckets = result.bucketTotals as Record<string, unknown>
+    expect(buckets.REVENUE).toBe('2500.00')
+    expect(Object.values(buckets).every(value => typeof value === 'string')).toBe(true)
     expect(result).not.toHaveProperty('classified')
     expect(JSON.stringify(result)).not.toContain('"amountCents":250000')
   })
@@ -129,6 +132,7 @@ describe('financial statements MCP data', () => {
     mocks.listAnchors.mockResolvedValue([{ id: 'a1', accountId: 'checking', date: '2026-03-31', balanceCents: 250_000, source: 'STATEMENT', evidence: 'Mar statement', createdAt: 'x' }])
     const anchors = await listBalanceAnchorsTool('owner', {})
     expect(anchors.items[0]).toMatchObject({ balance: '2500.00', evidence: 'Mar statement' })
+    expect(anchors.items[0]).not.toHaveProperty('balanceCents')
 
     mocks.listDebts.mockResolvedValue([{ id: 'd1', creditor: 'Bank', kind: 'MORTGAGE', originalAmountCents: 500_000_000, monthlyPaymentCents: 120_000 }])
     const debts = await listDebtsTool('owner')

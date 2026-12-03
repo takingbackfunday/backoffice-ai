@@ -118,6 +118,19 @@ describe('buildBalanceSheet — the equity tie (SDD §6)', () => {
     expect(sheet.attribution.totalCents).toBe(sheet.unreconciledDifferenceCents)
     expect(preview.readiness.steps.classify.blockers.some(b => b.code === 'TRANSFER_RESIDUAL')).toBe(true)
   })
+
+  it('keeps the identity when a card carries a credit (positive) balance', () => {
+    // The card was overpaid: its signed balance is positive, so the card
+    // liability is negative. Every equation still holds.
+    const preview = build({
+      anchors: baseAnchors.map(anchor => anchor.id === 'card-d' ? { ...anchor, balanceCents: 50_000 } : anchor),
+    })
+    const sheet = preview.balanceSheet
+    expect(sheet.cardLiabilitiesCents).toBe(-50_000)
+    expect(sheet.attribution.totalCents).toBe(sheet.unreconciledDifferenceCents)
+    expect(sheet.totalAssetsCents - sheet.totalLiabilitiesCents).toBe(sheet.netAssetsCents)
+    expect(sheet.scheduleTotalCents).toBe(sheet.debtTotalCents + sheet.cardLiabilitiesCents)
+  })
 })
 
 // ── Gate 5: mortgage booked fully as interest ───────────────────────────────
