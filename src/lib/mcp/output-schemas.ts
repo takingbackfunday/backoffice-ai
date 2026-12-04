@@ -241,7 +241,7 @@ const statementDebt = z.object({
   id: text, creditor: text,
   kind: z.enum(['MORTGAGE', 'HELOC', 'TERM_LOAN', 'LINE_OF_CREDIT', 'VEHICLE', 'EQUIPMENT', 'OWNER_LOAN', 'OTHER']),
   workspaceId: text.nullable(), currency: text, originalAmount: money.nullable(), originationDate: day.nullable(),
-  interestRatePct: text.nullable(), monthlyPayment: money.nullable(), maturityDate: day.nullable(),
+  interestRatePct: z.number().nullable(), monthlyPayment: money.nullable(), maturityDate: day.nullable(),
   collateral: text.nullable(), status: z.enum(['CURRENT', 'PAST_DUE', 'PAID_OFF']), toBeRefinanced: z.boolean(),
   balances: z.array(z.object({ id: text, date: day, balance: money, evidence: text.nullable() })),
 })
@@ -250,6 +250,17 @@ const statementItem = z.object({
   kind: z.enum(['FIXED_ASSET_COST', 'IMPROVEMENTS', 'ACCUMULATED_DEPRECIATION', 'OTHER_ASSET', 'OTHER_LIABILITY']),
   label: text, date: day, amount: money, currency: text, evidence: text.nullable(),
 })
+const anchorWrite = z.object({
+  id: text, accountId: text, date: day, balance: money,
+  source: z.enum(['STATEMENT', 'ONLINE_BALANCE', 'OWNER_DECLARED']), evidence: text.nullable(),
+})
+const debtBalanceWrite = z.object({ id: text, debtId: text, date: day, balance: money, evidence: text.nullable() })
+const itemWrite = z.object({
+  id: text, workspaceId: text.nullable(),
+  kind: z.enum(['FIXED_ASSET_COST', 'IMPROVEMENTS', 'ACCUMULATED_DEPRECIATION', 'OTHER_ASSET', 'OTHER_LIABILITY']),
+  label: text, date: day, amount: money, evidence: text.nullable(),
+})
+const deletedRecord = z.object({ id: text, deleted: z.boolean() })
 const statementBlocker = z.object({
   code: text, step: text, subjectKey: text, message: text, amountCents: money.nullable(),
   waivable: z.boolean(), waived: z.boolean(), waiverExplanation: text.nullable(),
@@ -344,6 +355,17 @@ export const toolTitles: Record<string, string> = {
   update_financial_statement_set: 'Update financial statement set',
   freeze_financial_statements: 'Freeze financial statements',
   export_financial_statements: 'Export financial statements',
+  create_balance_anchor: 'Create balance anchor',
+  update_balance_anchor: 'Update balance anchor',
+  delete_balance_anchor: 'Delete balance anchor',
+  create_debt: 'Create debt',
+  update_debt: 'Update debt',
+  delete_debt: 'Delete debt',
+  create_debt_balance: 'Create debt balance',
+  delete_debt_balance: 'Delete debt balance',
+  create_balance_item: 'Create balance item',
+  update_balance_item: 'Update balance item',
+  delete_balance_item: 'Delete balance item',
 }
 
 /** Tools with a declared output shape. */
@@ -451,4 +473,15 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_debts: page(statementDebt),
   list_balance_items: page(statementItem),
   export_financial_statements: statementExport,
+  create_balance_anchor: anchorWrite,
+  update_balance_anchor: anchorWrite,
+  delete_balance_anchor: deletedRecord,
+  create_debt: statementDebt,
+  update_debt: statementDebt,
+  delete_debt: deletedRecord,
+  create_debt_balance: debtBalanceWrite,
+  delete_debt_balance: deletedRecord,
+  create_balance_item: itemWrite,
+  update_balance_item: itemWrite,
+  delete_balance_item: deletedRecord,
 }

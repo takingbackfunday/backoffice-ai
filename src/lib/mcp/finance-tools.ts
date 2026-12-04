@@ -18,7 +18,15 @@ import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
 import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
 import {
+  createBalanceAnchorSchema, createBalanceAnchorTool,
+  createBalanceItemSchema, createBalanceItemTool,
+  createDebtBalanceSchema, createDebtBalanceTool,
+  createDebtSchema, createDebtTool,
   createFinancialStatementSetSchema, createFinancialStatementSetTool,
+  deleteBalanceAnchorSchema, deleteBalanceAnchorTool,
+  deleteBalanceItemSchema, deleteBalanceItemTool,
+  deleteDebtBalanceSchema, deleteDebtBalanceTool,
+  deleteDebtSchema, deleteDebtTool,
   exportFinancialStatementsSchema, exportFinancialStatementsTool,
   freezeFinancialStatementsSchema, freezeFinancialStatementsTool,
   listBalanceAnchorsSchema, listBalanceAnchorsTool,
@@ -26,6 +34,9 @@ import {
   listDebtsSchema, listDebtsTool,
   listFinancialStatementSetsSchema, listFinancialStatementSetsTool,
   previewFinancialStatementsSchema, previewFinancialStatementsTool,
+  updateBalanceAnchorSchema, updateBalanceAnchorTool,
+  updateBalanceItemSchema, updateBalanceItemTool,
+  updateDebtSchema, updateDebtTool,
   updateFinancialStatementSetSchema, updateFinancialStatementSetTool,
   FinancialStatementsError,
 } from './financial-statements-data'
@@ -487,5 +498,27 @@ export function registerFinanceTools(server: McpServer) {
       freezeFinancialStatementsSchema, true, (userId, input) => freezeFinancialStatementsTool(userId, input))
     tool('export_financial_statements', 'Return totals and a relative authenticated download path for a stored statement snapshot. Preview and download agree to the cent even after later edits. Use the configured Backoffice origin; do not fetch or forward the file yourself.',
       exportFinancialStatementsSchema, false, exportFinancialStatementsTool)
+    tool('create_balance_anchor', 'Record one dated account balance (an anchor) for the lender statements. Balances written through the agent are recorded with owner-declared provenance; statement-entered evidence belongs in the app.',
+      createBalanceAnchorSchema, true, createBalanceAnchorTool)
+    tool('update_balance_anchor', 'Update one owned anchor. Changing the balance or date through the agent re-records it as owner-declared.',
+      updateBalanceAnchorSchema, true, updateBalanceAnchorTool)
+    tool('delete_balance_anchor', 'Delete one owned anchor.',
+      deleteBalanceAnchorSchema, true, deleteBalanceAnchorTool)
+    tool('create_debt', 'Record one debt for the lender debt schedule (creditor, kind, terms, collateral).',
+      createDebtSchema, true, createDebtTool)
+    tool('update_debt', 'Update one owned debt\'s terms or status. Pass null to clear nullable fields.',
+      updateDebtSchema, true, updateDebtTool)
+    tool('delete_debt', 'Delete one owned debt and its dated balances.',
+      deleteDebtSchema, true, deleteDebtTool)
+    tool('create_debt_balance', 'Record one dated balance for an owned debt.',
+      createDebtBalanceSchema, true, createDebtBalanceTool)
+    tool('delete_debt_balance', 'Delete one dated balance from an owned debt.',
+      deleteDebtBalanceSchema, true, deleteDebtBalanceTool)
+    tool('create_balance_item', 'Record one balance item (fixed asset cost, improvements, accumulated depreciation, other asset or liability) for the balance sheet.',
+      createBalanceItemSchema, true, createBalanceItemTool)
+    tool('update_balance_item', 'Update one owned balance item. Pass null to clear nullable fields.',
+      updateBalanceItemSchema, true, updateBalanceItemTool)
+    tool('delete_balance_item', 'Delete one owned balance item.',
+      deleteBalanceItemSchema, true, deleteBalanceItemTool)
   }
 }

@@ -25,6 +25,17 @@ const mocks = vi.hoisted(() => {
     updateSet: vi.fn(),
     freezeStatements: vi.fn(),
     getSnapshot: vi.fn(),
+    createAnchor: vi.fn(),
+    updateAnchor: vi.fn(),
+    deleteAnchor: vi.fn(),
+    createDebt: vi.fn(),
+    updateDebt: vi.fn(),
+    deleteDebt: vi.fn(),
+    createDebtBalance: vi.fn(),
+    deleteDebtBalance: vi.fn(),
+    createItem: vi.fn(),
+    updateItem: vi.fn(),
+    deleteItem: vi.fn(),
   }
 })
 
@@ -42,13 +53,25 @@ vi.mock('@/lib/financial-statements/service', () => ({
     updateSet: mocks.updateSet,
     freezeStatements: mocks.freezeStatements,
     getSnapshot: mocks.getSnapshot,
+    createAnchor: mocks.createAnchor,
+    updateAnchor: mocks.updateAnchor,
+    deleteAnchor: mocks.deleteAnchor,
+    createDebt: mocks.createDebt,
+    updateDebt: mocks.updateDebt,
+    deleteDebt: mocks.deleteDebt,
+    createDebtBalance: mocks.createDebtBalance,
+    deleteDebtBalance: mocks.deleteDebtBalance,
+    createItem: mocks.createItem,
+    updateItem: mocks.updateItem,
+    deleteItem: mocks.deleteItem,
   },
 }))
 
 import {
-  createFinancialStatementSetTool, exportFinancialStatementsTool, freezeFinancialStatementsTool,
+  createBalanceAnchorTool, createBalanceItemTool, createDebtBalanceTool, createDebtTool,
+  createFinancialStatementSetTool, deleteBalanceItemTool, exportFinancialStatementsTool, freezeFinancialStatementsTool,
   listBalanceAnchorsTool, listDebtsTool, listFinancialStatementSetsTool, previewFinancialStatementsTool,
-  updateFinancialStatementSetTool,
+  updateBalanceAnchorTool, updateFinancialStatementSetTool,
 } from './financial-statements-data'
 
 const setSummary = (over: Partial<StatementSetSummary> = {}): StatementSetSummary => ({
@@ -134,9 +157,61 @@ describe('financial statements MCP data', () => {
     expect(anchors.items[0]).toMatchObject({ balance: '2500.00', evidence: 'Mar statement' })
     expect(anchors.items[0]).not.toHaveProperty('balanceCents')
 
-    mocks.listDebts.mockResolvedValue([{ id: 'd1', creditor: 'Bank', kind: 'MORTGAGE', originalAmountCents: 500_000_000, monthlyPaymentCents: 120_000 }])
+    mocks.listDebts.mockResolvedValue([{ id: 'd1', creditor: 'Bank', kind: 'MORTGAGE', originalAmountCents: 500_000_000, monthlyPaymentCents: 120_000, balances: [] }])
     const debts = await listDebtsTool('owner')
-    expect((debts.items[0] as Record<string, unknown>).originalAmountCents).toBe('5000000.00')
+    expect((debts.items[0] as Record<string, unknown>).originalAmount).toBe('5000000.00')
+    expect((debts.items[0] as Record<string, unknown>)).not.toHaveProperty('originalAmountCents')
+  })
+
+  it('writes anchors as owner-declared with fixed-2 balances', async () => {
+    mocks.createAnchor.mockResolvedValue({ id: 'a1', accountId: 'checking', date: '2026-11-30', balanceCents: 123_456, source: 'OWNER_DECLARED', evidence: null })
+    const created = await createBalanceAnchorTool('owner', { accountId: 'checking', date: '2026-11-30', balance: '1234.56' })
+    expect(created).toMatchObject({ id: 'a1', balance: '1234.56', source: 'OWNER_DECLARED' })
+    expect(created).not.toHaveProperty('balanceCents')
+    expect(mocks.createAnchor).toHaveBeenCalledWith('owner', {
+      accountId: 'checking', date: '2026-11-30', balanceCents: 123_456, source: 'OWNER_DECLARED', evidence: undefined,
+    })
+  })
+
+  it('re-records anchor balance edits as owner-declared and rejects empty updates', async () => {
+    mocks.updateAnchor.mockResolvedValue({ id: 'a1', accountId: 'checking', date: '2026-11-30', balanceCents: 200_000, source: 'OWNER_DECLARED', evidence: null })
+    await updateBalanceAnchorTool('owner', { id: 'a1', balance: '2000.00' })
+    expect(mocks.updateAnchor).toHaveBeenCalledWith('owner', 'a1', { balanceCents: 200_000, source: 'OWNER_DECLARED' })
+
+    await updateBalanceAnchorTool('owner', { id: 'a1', evidence: 'rechecked' })
+    expect(mocks.updateAnchor).toHaveBeenLastCalledWith('owner', 'a1', { evidence: 'rechecked' })
+
+    await expect(updateBalanceAnchorTool('owner', { id: 'a1' })).rejects.toMatchObject({ message: 'Provide at least one change.' })
+  })
+
+  it('creates debts and debt balances with decimal-string money', async () => {
+    mocks.createDebt.mockResolvedValue({
+      id: 'd1', creditor: 'Bank', kind: 'MORTGAGE', workspaceId: null, currency: 'USD',
+      originalAmountCents: 50_000_000, originationDate: null, interestRatePct: 6.25,
+      monthlyPaymentCents: 120_000, maturityDate: null, collateral: null,
+      status: 'CURRENT', toBeRefinanced: false, balances: [],
+    })
+    const debt = await createDebtTool('owner', { creditor: 'Bank', kind: 'MORTGAGE', originalAmount: '500000.00', monthlyPayment: '1200.00' })
+    expect(debt).toMatchObject({ originalAmount: '500000.00', monthlyPayment: '1200.00' })
+    expect(debt).not.toHaveProperty('originalAmountCents')
+    expect(mocks.createDebt).toHaveBeenCalledWith('owner', expect.objectContaining({ originalAmountCents: 50_000_000, monthlyPaymentCents: 120_000 }))
+
+    mocks.createDebtBalance.mockResolvedValue({ id: 'b1', debtId: 'd1', date: '2026-11-30', balanceCents: 18_500_000, evidence: null })
+    const balance = await createDebtBalanceTool('owner', { debtId: 'd1', date: '2026-11-30', balance: '185000.00' })
+    expect(balance).toMatchObject({ debtId: 'd1', balance: '185000.00' })
+    expect(mocks.createDebtBalance).toHaveBeenCalledWith('owner', 'd1', { date: '2026-11-30', balanceCents: 18_500_000, evidence: undefined })
+  })
+
+  it('creates and deletes balance items with fixed-2 amounts', async () => {
+    mocks.createItem.mockResolvedValue({ id: 'i1', workspaceId: 'w1', kind: 'FIXED_ASSET_COST', label: 'Purchase price', date: '2025-01-15', amountCents: 25_000_000, evidence: null })
+    const created = await createBalanceItemTool('owner', { kind: 'FIXED_ASSET_COST', label: 'Purchase price', date: '2025-01-15', amount: '250000.00', workspaceId: 'w1' })
+    expect(created).toMatchObject({ amount: '250000.00' })
+    expect(created).not.toHaveProperty('amountCents')
+
+    mocks.deleteItem.mockResolvedValue({ id: 'i1', deleted: true })
+    const deleted = await deleteBalanceItemTool('owner', { id: 'i1' })
+    expect(deleted).toEqual({ id: 'i1', deleted: true })
+    expect(mocks.deleteItem).toHaveBeenCalledWith('owner', 'i1')
   })
 
   it('creates idempotently by natural key and rejects stale updates', async () => {

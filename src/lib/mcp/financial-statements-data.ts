@@ -9,14 +9,15 @@
  */
 
 import { z } from 'zod/v4'
+import { money, toCents } from '@/lib/money'
 import { financialStatementsEnabled } from '@/lib/financial-statements/config'
 import { centsToString, STATEMENT_STEPS } from '@/lib/financial-statements/types'
 import type { StatementsPreview } from '@/lib/financial-statements/types'
 import {
   financialStatements, FinancialStatementsError, STATEMENTS_EXPORT_PATH,
-  type PreviewResult, type StatementSetSummary,
+  type AnchorInput, type BalanceItemDto, type DebtDto, type DebtInputDto, type PreviewResult, type StatementSetSummary,
 } from '@/lib/financial-statements/service'
-import { id } from './finance-data'
+import { id, signedAmount } from './finance-data'
 
 function assertEnabled(userId: string) {
   if (!financialStatementsEnabled(userId)) throw new FinancialStatementsError('Record not found.', 404)
@@ -37,6 +38,29 @@ function centsToFixedStrings(value: unknown): unknown {
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+
+/** Anchors and debt balances: `balanceCents` → fixed-2 `balance`. */
+function balanceToWire<T extends { balanceCents: number }>(record: T) {
+  const { balanceCents, ...rest } = record
+  return { ...rest, balance: centsToString(balanceCents) }
+}
+
+/** Debts: cents numbers → fixed-2 strings under the contract's key names. */
+function debtToWire(debt: DebtDto) {
+  const { originalAmountCents, monthlyPaymentCents, balances, ...rest } = debt
+  return {
+    ...rest,
+    originalAmount: originalAmountCents === null ? null : centsToString(originalAmountCents),
+    monthlyPayment: monthlyPaymentCents === null ? null : centsToString(monthlyPaymentCents),
+    balances: balances.map(balance => balanceToWire(balance)),
+  }
+}
+
+/** Balance items: `amountCents` → fixed-2 `amount`. */
+function itemToWire<T extends { amountCents: number }>(record: T) {
+  const { amountCents, ...rest } = record
+  return { ...rest, amount: centsToString(amountCents) }
+}
 
 function summarizeSet(set: StatementSetSummary) {
   return {
@@ -100,6 +124,90 @@ export const exportFinancialStatementsSchema = z.strictObject({
   snapshotId: id.describe('Snapshot ID from freeze_financial_statements or list_financial_statement_sets.'),
 })
 
+// ── Phase 2 writes: anchors, debts and balance items ───────────────────────
+// Mirrors the app's /api/finance routes; amounts are decimal strings. Balances
+// entered through the agent are recorded with owner-declared provenance —
+// statement-entered evidence stays in the app.
+
+const dayString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+const unsignedAmount = z.string().regex(/^\d{1,10}(?:\.\d{1,2})?$/)
+const debtKind = z.enum(['MORTGAGE', 'HELOC', 'TERM_LOAN', 'LINE_OF_CREDIT', 'VEHICLE', 'EQUIPMENT', 'OWNER_LOAN', 'OTHER'])
+const debtStatus = z.enum(['CURRENT', 'PAST_DUE', 'PAID_OFF'])
+const itemKind = z.enum(['FIXED_ASSET_COST', 'IMPROVEMENTS', 'ACCUMULATED_DEPRECIATION', 'OTHER_ASSET', 'OTHER_LIABILITY'])
+const evidenceField = z.string().max(500).nullable().optional()
+  .describe('Optional source note, e.g. "Nov 2026 statement". No long digit runs.')
+
+export const createBalanceAnchorSchema = z.strictObject({
+  accountId: id.describe('Owned account ID from list_accounts.'),
+  date: dayString.describe('Balance date: the account balance at the END of this UTC day.'),
+  balance: signedAmount.describe('Signed decimal string, e.g. "1234.56"; a card with an amount owed is negative.'),
+  evidence: evidenceField,
+})
+export const updateBalanceAnchorSchema = z.strictObject({
+  id,
+  date: dayString.optional(),
+  balance: signedAmount.optional(),
+  evidence: evidenceField,
+})
+export const deleteBalanceAnchorSchema = z.strictObject({ id })
+
+export const createDebtSchema = z.strictObject({
+  creditor: z.string().trim().min(1).max(200),
+  kind: debtKind,
+  workspaceId: id.nullable().optional().describe('Owned property/project ID when the debt is tied to one.'),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+  originalAmount: unsignedAmount.nullable().optional().describe('Decimal string, e.g. "250000.00".'),
+  originationDate: dayString.nullable().optional(),
+  interestRatePct: z.number().min(0).max(100).nullable().optional(),
+  monthlyPayment: unsignedAmount.nullable().optional().describe('Decimal string, e.g. "1200.00".'),
+  maturityDate: dayString.nullable().optional(),
+  collateral: z.string().trim().max(200).nullable().optional(),
+  status: debtStatus.optional(),
+  toBeRefinanced: z.boolean().optional(),
+})
+export const updateDebtSchema = z.strictObject({
+  id,
+  creditor: z.string().trim().min(1).max(200).optional(),
+  kind: debtKind.optional(),
+  workspaceId: id.nullable().optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+  originalAmount: unsignedAmount.nullable().optional(),
+  originationDate: dayString.nullable().optional(),
+  interestRatePct: z.number().min(0).max(100).nullable().optional(),
+  monthlyPayment: unsignedAmount.nullable().optional(),
+  maturityDate: dayString.nullable().optional(),
+  collateral: z.string().trim().max(200).nullable().optional(),
+  status: debtStatus.optional(),
+  toBeRefinanced: z.boolean().optional(),
+})
+export const deleteDebtSchema = z.strictObject({ id })
+export const createDebtBalanceSchema = z.strictObject({
+  debtId: id,
+  date: dayString,
+  balance: unsignedAmount.describe('Non-negative decimal string, e.g. "185000.00".'),
+  evidence: evidenceField,
+})
+export const deleteDebtBalanceSchema = z.strictObject({ debtId: id, balanceId: id })
+
+export const createBalanceItemSchema = z.strictObject({
+  kind: itemKind,
+  label: z.string().trim().min(1).max(200).describe('e.g. "Rockbluff purchase price" or "2025 Form 4562 depreciation".'),
+  date: dayString,
+  amount: unsignedAmount.describe('Non-negative decimal string, e.g. "250000.00".'),
+  workspaceId: id.nullable().optional().describe('Owned property ID when the item belongs to one property.'),
+  evidence: evidenceField,
+})
+export const updateBalanceItemSchema = z.strictObject({
+  id,
+  kind: itemKind.optional(),
+  label: z.string().trim().min(1).max(200).optional(),
+  date: dayString.optional(),
+  amount: unsignedAmount.optional(),
+  workspaceId: id.nullable().optional(),
+  evidence: evidenceField,
+})
+export const deleteBalanceItemSchema = z.strictObject({ id })
+
 export async function listFinancialStatementSetsTool(userId: string) {
   assertEnabled(userId)
   const sets = await financialStatements.listSets(userId)
@@ -160,7 +268,7 @@ export async function listDebtsTool(userId: string) {
   assertEnabled(userId)
   const debts = await financialStatements.listDebts(userId)
   return {
-    items: debts.map(debt => centsToFixedStrings(debt)),
+    items: debts.map(debt => debtToWire(debt)),
     nextPage: null,
   }
 }
@@ -244,6 +352,108 @@ export async function exportFinancialStatementsTool(userId: string, input: z.inf
       unreconciledDifference: centsToString(Number(sheet.unreconciledDifferenceCents ?? 0)),
     },
   }
+}
+
+// ── Phase 2 write tools ───────────────────────────────────────────────────
+
+const amountToCents = (value: string): number => toCents(money(value))
+
+export async function createBalanceAnchorTool(userId: string, input: z.infer<typeof createBalanceAnchorSchema>) {
+  assertEnabled(userId)
+  return balanceToWire(await financialStatements.createAnchor(userId, {
+    accountId: input.accountId, date: input.date, balanceCents: amountToCents(input.balance),
+    source: 'OWNER_DECLARED', evidence: input.evidence,
+  }))
+}
+
+export async function updateBalanceAnchorTool(userId: string, input: z.infer<typeof updateBalanceAnchorSchema>) {
+  assertEnabled(userId)
+  const changes: Partial<AnchorInput> = {}
+  if (input.date !== undefined) changes.date = input.date
+  if (input.balance !== undefined) changes.balanceCents = amountToCents(input.balance)
+  if (input.evidence !== undefined) changes.evidence = input.evidence
+  // A changed balance or date is no longer statement evidence.
+  if (input.balance !== undefined || input.date !== undefined) changes.source = 'OWNER_DECLARED'
+  if (Object.keys(changes).length === 0) throw new FinancialStatementsError('Provide at least one change.', 400)
+  return balanceToWire(await financialStatements.updateAnchor(userId, input.id, changes))
+}
+
+export async function deleteBalanceAnchorTool(userId: string, input: z.infer<typeof deleteBalanceAnchorSchema>) {
+  assertEnabled(userId)
+  return financialStatements.deleteAnchor(userId, input.id)
+}
+
+export async function createDebtTool(userId: string, input: z.infer<typeof createDebtSchema>) {
+  assertEnabled(userId)
+  return debtToWire(await financialStatements.createDebt(userId, {
+    creditor: input.creditor, kind: input.kind, workspaceId: input.workspaceId, currency: input.currency,
+    originalAmountCents: input.originalAmount === undefined || input.originalAmount === null ? input.originalAmount : amountToCents(input.originalAmount),
+    originationDate: input.originationDate, interestRatePct: input.interestRatePct,
+    monthlyPaymentCents: input.monthlyPayment === undefined || input.monthlyPayment === null ? input.monthlyPayment : amountToCents(input.monthlyPayment),
+    maturityDate: input.maturityDate, collateral: input.collateral, status: input.status, toBeRefinanced: input.toBeRefinanced,
+  }))
+}
+
+export async function updateDebtTool(userId: string, input: z.infer<typeof updateDebtSchema>) {
+  assertEnabled(userId)
+  const changes: Partial<DebtInputDto> = {}
+  if (input.creditor !== undefined) changes.creditor = input.creditor
+  if (input.kind !== undefined) changes.kind = input.kind
+  if (input.workspaceId !== undefined) changes.workspaceId = input.workspaceId
+  if (input.currency !== undefined) changes.currency = input.currency
+  if (input.originalAmount !== undefined) changes.originalAmountCents = input.originalAmount === null ? null : amountToCents(input.originalAmount)
+  if (input.originationDate !== undefined) changes.originationDate = input.originationDate
+  if (input.interestRatePct !== undefined) changes.interestRatePct = input.interestRatePct
+  if (input.monthlyPayment !== undefined) changes.monthlyPaymentCents = input.monthlyPayment === null ? null : amountToCents(input.monthlyPayment)
+  if (input.maturityDate !== undefined) changes.maturityDate = input.maturityDate
+  if (input.collateral !== undefined) changes.collateral = input.collateral
+  if (input.status !== undefined) changes.status = input.status
+  if (input.toBeRefinanced !== undefined) changes.toBeRefinanced = input.toBeRefinanced
+  if (Object.keys(changes).length === 0) throw new FinancialStatementsError('Provide at least one change.', 400)
+  return debtToWire(await financialStatements.updateDebt(userId, input.id, changes))
+}
+
+export async function deleteDebtTool(userId: string, input: z.infer<typeof deleteDebtSchema>) {
+  assertEnabled(userId)
+  return financialStatements.deleteDebt(userId, input.id)
+}
+
+export async function createDebtBalanceTool(userId: string, input: z.infer<typeof createDebtBalanceSchema>) {
+  assertEnabled(userId)
+  return balanceToWire(await financialStatements.createDebtBalance(userId, input.debtId, {
+    date: input.date, balanceCents: amountToCents(input.balance), evidence: input.evidence,
+  }))
+}
+
+export async function deleteDebtBalanceTool(userId: string, input: z.infer<typeof deleteDebtBalanceSchema>) {
+  assertEnabled(userId)
+  return financialStatements.deleteDebtBalance(userId, input.debtId, input.balanceId)
+}
+
+export async function createBalanceItemTool(userId: string, input: z.infer<typeof createBalanceItemSchema>) {
+  assertEnabled(userId)
+  return itemToWire(await financialStatements.createItem(userId, {
+    workspaceId: input.workspaceId, kind: input.kind, label: input.label, date: input.date,
+    amountCents: amountToCents(input.amount), evidence: input.evidence,
+  }))
+}
+
+export async function updateBalanceItemTool(userId: string, input: z.infer<typeof updateBalanceItemSchema>) {
+  assertEnabled(userId)
+  const changes: Partial<BalanceItemDto> = {}
+  if (input.kind !== undefined) changes.kind = input.kind
+  if (input.label !== undefined) changes.label = input.label
+  if (input.date !== undefined) changes.date = input.date
+  if (input.amount !== undefined) changes.amountCents = amountToCents(input.amount)
+  if (input.workspaceId !== undefined) changes.workspaceId = input.workspaceId
+  if (input.evidence !== undefined) changes.evidence = input.evidence
+  if (Object.keys(changes).length === 0) throw new FinancialStatementsError('Provide at least one change.', 400)
+  return itemToWire(await financialStatements.updateItem(userId, input.id, changes))
+}
+
+export async function deleteBalanceItemTool(userId: string, input: z.infer<typeof deleteBalanceItemSchema>) {
+  assertEnabled(userId)
+  return financialStatements.deleteItem(userId, input.id)
 }
 
 export { FinancialStatementsError }

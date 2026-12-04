@@ -285,11 +285,14 @@ describe('finance MCP', () => {
     // turning it on adds exactly the statements tools (gate 13).
     vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
     const statements = await names()
-    expect(statements).toHaveLength(31)
+    expect(statements).toHaveLength(42)
     for (const name of [
       'list_financial_statement_sets', 'preview_financial_statements', 'list_balance_anchors', 'list_debts',
       'list_balance_items', 'create_financial_statement_set', 'update_financial_statement_set',
       'freeze_financial_statements', 'export_financial_statements',
+      'create_balance_anchor', 'update_balance_anchor', 'delete_balance_anchor',
+      'create_debt', 'update_debt', 'delete_debt', 'create_debt_balance', 'delete_debt_balance',
+      'create_balance_item', 'update_balance_item', 'delete_balance_item',
     ]) {
       expect(statements).toContain(name)
     }
