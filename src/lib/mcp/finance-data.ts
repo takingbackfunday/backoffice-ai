@@ -26,7 +26,7 @@ export async function paged<T>({ page, limit }: Page, query: (window: { skip: nu
 export const accountSelect = {
   id: true, name: true, type: true, currency: true, institutionSchemaId: true, lastImportAt: true,
 } satisfies Prisma.AccountSelect
-export const categorySelect = { id: true, name: true, groupId: true, sortOrder: true } satisfies Prisma.CategorySelect
+export const categorySelect = { id: true, name: true, groupId: true, sortOrder: true, statementRole: true } satisfies Prisma.CategorySelect
 export const groupSelect = { id: true, name: true, sortOrder: true, scheduleRef: true, taxType: true } satisfies Prisma.CategoryGroupSelect
 export const payeeSelect = { id: true, name: true, defaultCategoryId: true } satisfies Prisma.PayeeSelect
 export const projectSelect = { id: true, name: true, slug: true, type: true, isActive: true } satisfies Prisma.WorkspaceSelect

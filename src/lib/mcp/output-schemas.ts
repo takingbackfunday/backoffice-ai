@@ -30,7 +30,7 @@ const project = z.object({
 const categoryGroup = z.object({
   id: text, name: text, sortOrder: z.number().int(), scheduleRef: text.nullable(), taxType: text.nullable(),
 })
-const category = z.object({ id: text, name: text, groupId: text, sortOrder: z.number().int() })
+const category = z.object({ id: text, name: text, groupId: text, sortOrder: z.number().int(), statementRole: text.nullable() })
 const payee = z.object({ id: text, name: text, defaultCategoryId: text.nullable() })
 const transaction = z.object({
   id: text, date: day, amount: money, description: text,

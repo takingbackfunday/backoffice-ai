@@ -16,7 +16,7 @@ import { RULE_PREVIEW_ROW_LIMIT } from './finance-rule-preview'
 
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
-  findAccount: vi.fn(), findCategory: vi.fn(), findPayee: vi.fn(), findGroup: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
+  findAccount: vi.fn(), findCategory: vi.fn(), updateCategory: vi.fn(), findPayee: vi.fn(), findGroup: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
   listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), listImportBatches: vi.fn(),
   proposeChangeSet: vi.fn(), getChangeSet: vi.fn(),
   previewPropertyChange: vi.fn(), reviewPropertyChange: vi.fn(), applyPropertyChange: vi.fn(),
@@ -39,7 +39,7 @@ vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount },
   payee: { findFirst: mocks.findPayee },
-  category: { findFirst: mocks.findCategory },
+  category: { findFirst: mocks.findCategory, update: mocks.updateCategory },
   categoryGroup: { findFirst: mocks.findGroup }, transaction: {
     create: mocks.createTransaction, update: mocks.updateTransaction,
     findMany: mocks.listTransactions, groupBy: mocks.groupTransactions,
@@ -294,6 +294,32 @@ describe('finance MCP', () => {
       expect(statements).toContain(name)
     }
     vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', undefined)
+  })
+
+  it('sets a category statement role through update_category for the statements flow', async () => {
+    grant(FINANCE_READ, FINANCE_WRITE)
+    mocks.updateCategory.mockResolvedValue({
+      id: 'cat-1', name: 'Rents received', groupId: 'group-1', sortOrder: 0, statementRole: 'OWNER_DRAW',
+    })
+    const reply = await rpcBodyForTool('update_category', { id: 'cat-1', changes: { statementRole: 'OWNER_DRAW' } })
+    expect(reply.result.isError).not.toBe(true)
+    expect(mocks.updateCategory).toHaveBeenCalledWith({
+      where: { id: 'cat-1', userId },
+      data: { statementRole: 'OWNER_DRAW' },
+      select: expect.objectContaining({ statementRole: true }),
+    })
+    expect(JSON.parse(reply.result.content[0].text)).toMatchObject({ statementRole: 'OWNER_DRAW' })
+
+    mocks.updateCategory.mockResolvedValue({
+      id: 'cat-1', name: 'Rents received', groupId: 'group-1', sortOrder: 0, statementRole: null,
+    })
+    const cleared = await rpcBodyForTool('update_category', { id: 'cat-1', changes: { statementRole: null } })
+    expect(JSON.parse(cleared.result.content[0].text)).toMatchObject({ statementRole: null })
+
+    mocks.updateCategory.mockClear()
+    const invalid = await rpcBodyForTool('update_category', { id: 'cat-1', changes: { statementRole: 'RENT' } })
+    expect(invalid.result.isError).toBe(true)
+    expect(mocks.updateCategory).not.toHaveBeenCalled()
   })
 
   it('advertises titles and typed output schemas for read tools', async () => {

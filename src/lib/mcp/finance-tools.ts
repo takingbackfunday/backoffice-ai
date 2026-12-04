@@ -65,7 +65,12 @@ const groupFields = {
   taxType: z.enum(['income', 'expense', 'non_deductible']).nullable().optional(),
   scheduleRef: z.string().trim().max(100).nullable().optional(),
 }
+const statementRole = z.enum([
+  'TRANSFER', 'CARD_PAYMENT', 'OWNER_DRAW', 'OWNER_CONTRIBUTION', 'LOAN_PROCEEDS',
+  'LOAN_PRINCIPAL', 'DEPOSIT_HELD', 'DEPOSIT_RETURNED', 'CAPITAL_PURCHASE',
+]).nullable().optional()
 const categoryFields = { name, groupId: id, sortOrder: groupFields.sortOrder }
+const categoryUpdateFields = { ...categoryFields, statementRole }
 const payeeFields = { name, defaultCategoryId: id.nullable().optional() }
 const institutionSelect = { id: true, name: true, country: true, isGlobal: true } as const
 const filterFields = {
@@ -271,7 +276,7 @@ export function registerFinanceTools(server: McpServer) {
     await requireGroup(userId, input.groupId)
     return prisma.category.create({ data: { ...input, userId }, select: categorySelect })
   })
-  edit('update_category', 'Rename, reorder or move a finance category.', categoryFields, async (userId, { id, changes }) => {
+  edit('update_category', 'Rename, reorder or move a finance category, or set its statement role for the financial statements flow. Pass null to clear it.', categoryUpdateFields, async (userId, { id, changes }) => {
     await requireGroup(userId, changes.groupId)
     return prisma.category.update({ where: { id, userId }, data: changes, select: categorySelect })
   })
