@@ -1,3 +1,5 @@
+import { groupBy } from '@/lib/group-by'
+
 export const DEPOSIT_KINDS = ['OPENING_BALANCE', 'HELD', 'RETURNED', 'RETAINED_AS_INCOME', 'APPLIED_TO_RENT', 'TRANSFERRED_IN', 'TRANSFERRED_OUT'] as const
 export type DepositKind = typeof DEPOSIT_KINDS[number]
 export type DepositEvent = {
@@ -53,8 +55,8 @@ export function invalidDepositTransfers(events: readonly DepositEvent[]) {
 
 /** Compare the cash portions to matched events without letting one row net against another. */
 export function depositCashConflicts(events: readonly DepositEvent[], lines: readonly DepositCashLine[], requireLeaseRef: boolean) {
-  const expected = Map.groupBy(events.filter(event => event.transactionId && (event.kind === 'HELD' || event.kind === 'RETURNED')), event => event.transactionId!)
-  const actual = Map.groupBy(lines, line => line.transactionId)
+  const expected = groupBy(events.filter(event => event.transactionId && (event.kind === 'HELD' || event.kind === 'RETURNED')), event => event.transactionId!)
+  const actual = groupBy(lines, line => line.transactionId)
   const conflicts = new Set<string>()
   for (const id of new Set([...expected.keys(), ...actual.keys()])) {
     const matches = expected.get(id) ?? []

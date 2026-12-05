@@ -19,6 +19,7 @@ import { scheduleUnitWhere } from '@/lib/workspaces/accounting-role'
 import { isStaleDerivedAllocation, STALE_ALLOCATION_REASON } from '@/lib/tax-close/allocation-staleness'
 import { loadDepositEvents } from '@/lib/deposits/service'
 import { invalidDepositTransfers, rollDepositForward } from '@/lib/deposits/rollforward'
+import { groupBy } from '@/lib/group-by'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { anchorsFromStatementPeriods } from './balances'
 import { FinancialStatementsError } from './errors'
@@ -228,7 +229,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   const usedLeases = new Set(depositEvents.map(event => event.leaseId))
   const invalidDepositEvidence = scopedDeposits.some(event => event.date <= asOf && (!event.cashValid || !event.propertyValid || event.currency !== set.currency)) ||
     invalidDepositTransfers(depositRecords).some(event => event.date <= asOf && usedLeases.has(event.leaseId)) ||
-    [...Map.groupBy(depositEvents, event => event.leaseId).values()].some(events => rollDepositForward(events, periodFrom, asOf).negativeDays.length > 0)
+    [...groupBy(depositEvents, event => event.leaseId).values()].some(events => rollDepositForward(events, periodFrom, asOf).negativeDays.length > 0)
   const leases: LeaseInput[] = scopedLeases.filter(lease =>
     lease.currency === set.currency && (!trackedLeases.has(lease.id) || usedLeases.has(lease.id)),
   ).map(lease => ({

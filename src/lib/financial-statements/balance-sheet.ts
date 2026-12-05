@@ -28,6 +28,7 @@
  */
 
 import { rollDepositForward, type DepositEvent } from '@/lib/deposits/rollforward'
+import { groupBy } from '@/lib/group-by'
 import {
   AccountAnchorInput,
   AccountInfo,
@@ -165,7 +166,7 @@ export function otherItemsAt(items: BalanceItemInput[], kind: 'OTHER_ASSET' | 'O
  * (`startDate <= t`, `endDate` null or `>= t`, status not DRAFT).
  */
 export function depositsHeldAt(leases: LeaseInput[], date: string, events: readonly DepositEvent[] = []): Cents {
-  const grouped = Map.groupBy(events, event => event.leaseId)
+  const grouped = groupBy(events, event => event.leaseId)
   return sumCents(leases.map(lease => {
     const history = grouped.get(lease.id)
     if (history) return rollDepositForward(history, '0001-01-01', date).closingCents

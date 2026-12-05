@@ -15,6 +15,7 @@ import * as XLSX from 'xlsx'
 import type { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { isScheduleUnit, isSharedOverhead } from '@/lib/workspaces/accounting-role'
+import { groupBy } from '@/lib/group-by'
 import { allocationEffects, AllocationEffects, AllocationTreatment } from './allocate'
 import { buildBridge, BridgeLineInput, BridgeResult } from './bridge'
 import { canonicalJson, computeSnapshotHash, freezeSnapshot, FrozenSnapshot, SnapshotPayload } from './snapshot'
@@ -248,7 +249,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
   for (const event of cashEvents) if (!event.cashValid || !event.propertyValid) cashConflicts.add(event.transactionId!)
   const scopedEventIds = new Set(scopedEvents.map(event => event.id))
   const invalidLeases = new Set(invalidDepositTransfers(allDepositEvents).filter(event => scopedEventIds.has(event.id)).map(event => event.leaseId))
-  for (const [leaseId, events] of Map.groupBy(scopedEvents, event => event.leaseId)) {
+  for (const [leaseId, events] of groupBy(scopedEvents, event => event.leaseId)) {
     if (events.some(event => !event.propertyValid) || rollDepositForward(events, from, through).negativeDays.length) invalidLeases.add(leaseId)
   }
   const depositUnsubstantiatedCount = cashConflicts.size + invalidLeases.size

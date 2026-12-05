@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import type { AttributionPreview } from '@/lib/attribution/contracts'
+import { groupBy } from '@/lib/group-by'
 
 const exceptionLabels = {
   LINKED_RECORD: 'Linked to a bill, invoice payment or invoice suggestion',
@@ -50,7 +51,7 @@ export function AttributionPreviewPanel({ projects, canPropose }: { projects: { 
     }
   }
 
-  const grouped = Map.groupBy(result?.suggestions ?? [], suggestion => suggestion.targetWorkspaceId)
+  const grouped = groupBy(result?.suggestions ?? [], suggestion => suggestion.targetWorkspaceId)
 
   function select(transactionId: string, checked: boolean) {
     setSelected(ids => checked ? [...ids, transactionId] : ids.filter(id => id !== transactionId))

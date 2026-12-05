@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { LedgerChangeSet, Prisma, PrismaClient } from '@/generated/prisma/client'
 import { editableTransactionWhere } from '@/lib/mcp/finance-scope'
 import { AttributionPreviewError, loadAttributionBatchEvidence } from '@/lib/attribution/service'
+import { groupBy } from '@/lib/group-by'
 import { isScheduleUnit, needsAttribution, scheduleUnitWhere } from '@/lib/workspaces/accounting-role'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import {
@@ -285,7 +286,7 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
       if (payload.version === ATTRIBUTION_VERSION) {
         // One statement per destination keeps the 200-row limit practical over
         // a remote connection. Distinct IDs make the count a CAS for the whole group.
-        const byProject = Map.groupBy(rows, ({ reviewed }) => reviewed.after.workspaceId!)
+        const byProject = groupBy(rows, ({ reviewed }) => reviewed.after.workspaceId!)
         for (const workspaceId of [...byProject.keys()].sort()) {
           const group = byProject.get(workspaceId)!
           const write = await tx.transaction.updateMany({

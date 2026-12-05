@@ -1,5 +1,6 @@
 import type { Prisma } from '@/generated/prisma/client'
 import { suggestedRoleFor } from '@/lib/financial-statements/role-suggestions'
+import { groupBy } from '@/lib/group-by'
 import { centsFromDecimal } from '@/lib/tax-close/types'
 import { isPersonal, isScheduleUnit } from '@/lib/workspaces/accounting-role'
 import { evaluateWarnings, isDepositHeldCategory, isRentCategory } from './registry'
@@ -71,7 +72,7 @@ export async function loadWarningRows(db: Prisma.TransactionClient, userId: stri
       unit: { select: { propertyProfile: { select: { workspaceId: true } } } } }, take: ROW_CAP + 1,
   }) : []
   if (leases.length > ROW_CAP) throw new WarningScanError('This period has too many leases to check deposit amounts without truncation.')
-  const byPropertyCurrency = Map.groupBy(leases, lease => JSON.stringify([lease.unit.propertyProfile.workspaceId, lease.currency]))
+  const byPropertyCurrency = groupBy(leases, lease => JSON.stringify([lease.unit.propertyProfile.workspaceId, lease.currency]))
   return inputs.map(row => {
     if (row.amountCents <= 0 || !isDepositHeldCategory(row.category)) return row
     const key = rentalKey(row)
