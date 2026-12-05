@@ -1,5 +1,7 @@
 # Gate 7: verify the existing MCP connection
 
+> **Superseded (2026-12-05):** the isolated Gate 7 pilot ceremony was skipped by owner decision; Phase 1 shipped behind feature flags after a rehearsed production migration and green CI. This note is kept for historical context and should not be executed.
+
 The v305 GMAS role-review pilot is authorized but has not run. This note proposes a way to unblock preflight; it is not approval to deploy a diagnostic, change the OAuth connection, or enable either pilot tool.
 
 ## Use an existing operator check if available

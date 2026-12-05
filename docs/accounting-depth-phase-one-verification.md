@@ -2,7 +2,9 @@
 
 Companion to the [PRD](./prd-accounting-depth-and-close-velocity.md) and [SDD](./sdd-accounting-depth-and-close-velocity.md). This is a local verification record, not production approval.
 
-**The disposable walkthrough has been torn down.** The app, dedicated browser profile, and Neon project are not available for reuse. The walkthrough observations below are historical. GMAS 2025 ledger clues have been checked read-only, but the Phase 1 rules were not exercised on the pilot. Sign-off remains open.
+> **Status update (2026-12-05): Phase 1 is live in production.** The owner approved shipping behind the existing flags and skipping the remaining isolated Gate 7 pilot ceremony. The schema was applied via `docs/sql/workspace-accounting-role-expand.sql` → `docs/sql/phase-one-prod-expand.sql` → `docs/sql/period-lock-guard.sql`, rehearsed on a temporary Neon branch first; `CLOSE_VELOCITY_ENABLED`, `DEPOSIT_LIFECYCLE_ENABLED` and `PERIOD_LOCKS_ENABLED` were enabled on Fly after green CI. The replay prototype and its approval wiring were removed from the tree, so the sections below that describe them are historical records. The GMAS 2025 replay acceptance and attended browser review were not exercised before enablement and remain open review items.
+
+**The disposable walkthrough has been torn down.** The app, dedicated browser profile, and Neon project are not available for reuse. The walkthrough observations below are historical. GMAS 2025 ledger clues have been checked read-only, but the Phase 1 rules were not exercised on the pilot. Pilot sign-off remains open.
 
 ## Disposable Postgres checks
 
@@ -20,6 +22,8 @@ The opt-in suites require an explicit loopback URL with a port and a database na
 The role backfill was tested with a default `STANDARD` project, a non-default `STANDARD` property, and a default project with an explicit role. Only the first changed to `SHARED_OVERHEAD`. The lock script was installed twice on a fresh fixture to verify it can be reapplied. Legacy 2026.1 statement PDF/XLSX and a legacy tax-close XLSX fixture were compared byte-for-byte with the old renderers; regression hashes are in the render tests.
 
 ## Before enabling flags
+
+*Superseded 2026-12-05 — kept as the pre-enablement checklist; see the status update above.*
 
 - Obtain explicit owner approval before applying schema changes, installing guards on a non-test database, or running the one-time role backfill. The backfill must precede owner role edits. Reapply the database guard after schema operations that recreate guarded tables.
 - Keep `CLOSE_VELOCITY_ENABLED`, `DEPOSIT_LIFECYCLE_ENABLED`, and `PERIOD_LOCKS_ENABLED` off until attended browser workflows and the read-only GMAS 2025 replay are reviewed. The local fixture run does not sign off the pilot counts or authorize enabling flags. A vehicle-specific mixed-mileage finding needs explicit vehicle evidence; do not infer vehicles from transaction labels.
@@ -118,7 +122,7 @@ Mark checks that lack evidence or require unavailable features or role assignmen
 
 The recheck in the current session found the `backoffice` catalog, but no `list_tax_warnings`, `suggest_property_attribution`, `preview_bulk_allocation`, or replay tool. Catalog discovery did not exercise the connection's identity or read any finance records. **No GMAS engine counts were obtained.** The table above still contains only the previous ledger clues. No workflow/close preview, alternative connection, or flag change was used.
 
-The internal [`replayPhaseOneWarnings`](../src/lib/tax-warnings/phase-one-replay.ts) prototype calls the existing warning registry with a narrower evidence set. It was first tested without an app, CLI, or MCP entry point. In a read-only, repeatable-read transaction, it requires the authenticated owner, exact draft ID, approved year, exact set of owned saved accounts, and no saved project filter. Ledger predicates enforce the selected accounts and the half-open UTC calendar year before reading. Supporting reads are limited to owned category/group, project role and payee metadata linked to in-scope rows and exact-draft movements with **both** legs in scope. It does not read leases, deposit events, addresses, statements, allocations, or earlier transactions.
+The internal `replayPhaseOneWarnings` prototype (removed from the tree when Phase 1 shipped) calls the existing warning registry with a narrower evidence set. It was first tested without an app, CLI, or MCP entry point. In a read-only, repeatable-read transaction, it requires the authenticated owner, exact draft ID, approved year, exact set of owned saved accounts, and no saved project filter. Ledger predicates enforce the selected accounts and the half-open UTC calendar year before reading. Supporting reads are limited to owned category/group, project role and payee metadata linked to in-scope rows and exact-draft movements with **both** legs in scope. It does not read leases, deposit events, addresses, statements, allocations, or earlier transactions.
 
 | Evidence | Synthetic result / pilot limit |
 | --- | --- |
