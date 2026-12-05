@@ -352,7 +352,7 @@ describe('finance MCP', () => {
       expect(tool.title, tool.name).toBeTruthy()
     }
 
-    const projectRow = { id: 'project-1', name: 'Main Street', slug: 'main-street', type: 'CLIENT', isActive: true }
+    const projectRow = { id: 'project-1', name: 'Main Street', slug: 'main-street', type: 'CLIENT', isActive: true, accountingRole: 'STANDARD' }
     mocks.listProjects.mockResolvedValue([projectRow])
     const reply = await rpcBody(await rpc('tools/call', { name: 'list_projects', arguments: {} }))
     expect(reply.result.structuredContent).toEqual({ items: [projectRow], nextPage: null })
@@ -1347,7 +1347,7 @@ describe('finance MCP', () => {
 
   it('lists owned projects independently of transactions with stable ordering, paging and active filter', async () => {
     const rows = Array.from({ length: 26 }, (_, index) => ({
-      id: `project-${index}`, name: `Project ${index}`, slug: `project-${index}`, type: 'PROPERTY', isActive: index % 2 === 0,
+      id: `project-${index}`, name: `Project ${index}`, slug: `project-${index}`, type: 'PROPERTY', isActive: index % 2 === 0, accountingRole: 'STANDARD',
     }))
     mocks.listProjects.mockResolvedValue(rows)
     const all = await rpcBody(await rpc('tools/call', { name: 'list_projects', arguments: {} }))
@@ -1356,7 +1356,7 @@ describe('finance MCP', () => {
     expect(body.items).toHaveLength(25)
     expect(body.items[0]).toEqual(rows[0])
     expect(mocks.listProjects).toHaveBeenCalledWith({
-      where: { userId }, select: { id: true, name: true, slug: true, type: true, isActive: true },
+      where: { userId }, select: { id: true, name: true, slug: true, type: true, isActive: true, accountingRole: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }], skip: 0, take: 26,
     })
     expect(mocks.listTransactions).not.toHaveBeenCalled()
@@ -1370,12 +1370,12 @@ describe('finance MCP', () => {
   })
 
   it('gets owned projects and returns the same not-found text for foreign or missing IDs', async () => {
-    const row = { id: project.id, name: project.name, slug: 'main-street', type: 'PROPERTY', isActive: true }
+    const row = { id: project.id, name: project.name, slug: 'main-street', type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' }
     mocks.findProject.mockResolvedValueOnce(row)
     const owned = await rpcBody(await rpc('tools/call', { name: 'get_project', arguments: { id: project.id } }))
     expect(JSON.parse(owned.result.content[0].text)).toEqual(row)
     expect(mocks.findProject).toHaveBeenCalledWith({
-      where: { id: project.id, userId }, select: { id: true, name: true, slug: true, type: true, isActive: true },
+      where: { id: project.id, userId }, select: { id: true, name: true, slug: true, type: true, isActive: true, accountingRole: true },
     })
 
     for (const id of ['missing-project', 'foreign-project']) {

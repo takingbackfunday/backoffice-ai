@@ -29,7 +29,7 @@ export const accountSelect = {
 export const categorySelect = { id: true, name: true, groupId: true, sortOrder: true, statementRole: true } satisfies Prisma.CategorySelect
 export const groupSelect = { id: true, name: true, sortOrder: true, scheduleRef: true, taxType: true } satisfies Prisma.CategoryGroupSelect
 export const payeeSelect = { id: true, name: true, defaultCategoryId: true } satisfies Prisma.PayeeSelect
-export const projectSelect = { id: true, name: true, slug: true, type: true, isActive: true } satisfies Prisma.WorkspaceSelect
+export const projectSelect = { id: true, name: true, slug: true, type: true, isActive: true, accountingRole: true } satisfies Prisma.WorkspaceSelect
 
 /** Resolve category state identically for ledger review and the accountant export. */
 export function resolveLedgerCategory<T extends { userId: string }>(

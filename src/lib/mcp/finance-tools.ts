@@ -276,13 +276,13 @@ export function registerFinanceTools(server: McpServer) {
       return { ...result, items: result.items.map(row => ({ ...row, createdAt: row.createdAt.toISOString() })) }
     })
 
-  tool('list_projects', 'List your projects (workspaces) with their ID, name, slug, type and active status. Read-only discovery; no contacts, addresses or tenant data.',
+  tool('list_projects', 'List your projects (workspaces) with their ID, name, slug, type, active status and accounting role. Read-only discovery; no contacts, addresses or tenant data.',
     z.strictObject({ ...pagination, isActive: z.boolean().optional().describe('Omit to include both active and inactive projects.') }), false, (userId, input) =>
     paged(input, window => prisma.workspace.findMany({
       where: { userId, ...(input.isActive === undefined ? {} : { isActive: input.isActive }) },
       select: projectSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window,
     })))
-  tool('get_project', 'Get one of your projects (workspaces) by ID. Returns ID, name, slug, type and active status only.',
+  tool('get_project', 'Get one of your projects (workspaces) by ID. Returns ID, name, slug, type, active status and accounting role only.',
     z.strictObject({ id }), false, async (userId, input) => {
       const project = await prisma.workspace.findFirst({ where: { id: input.id, userId }, select: projectSelect })
       if (!project) throw new FinanceInputError('Record not found.')

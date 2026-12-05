@@ -33,6 +33,7 @@ const importBatch = z.object({
 })
 const project = z.object({
   id: text, name: text, slug: text, type: z.enum(['CLIENT', 'PROPERTY', 'OTHER']), isActive: z.boolean(),
+  accountingRole: z.enum(['STANDARD', 'SHARED_OVERHEAD', 'PERSONAL', 'UNATTRIBUTED']),
 })
 const categoryGroup = z.object({
   id: text, name: text, sortOrder: z.number().int(), scheduleRef: text.nullable(), taxType: text.nullable(),
