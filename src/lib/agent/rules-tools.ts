@@ -30,6 +30,7 @@ export interface RulesContext {
   coveredByExisting: Set<string>
   coveredThisRun: Set<string>
   sourceEditIds?: Set<string>         // tx IDs that triggered this run — exempt from reclassification guard
+  firstUnlockedDay?: string
 }
 
 export type RuleImpact = 'low' | 'medium' | 'high'
@@ -483,7 +484,7 @@ export async function emit_rule_suggestion(
 
 // ── Pre-loader (called once at route start) ───────────────────────────────────
 
-export async function loadRulesContext(userId: string): Promise<{
+export async function loadRulesContext(userId: string, firstUnlockedDay?: string): Promise<{
   transactions: TxSnapshot[]
   categoryMap: Map<string, string>
   payeeMap: Map<string, string>
@@ -494,10 +495,11 @@ export async function loadRulesContext(userId: string): Promise<{
   // patterns and this keeps memory usage bounded as data grows.
   const txCutoff = new Date()
   txCutoff.setMonth(txCutoff.getMonth() - 24)
+  const unlockedCutoff = firstUnlockedDay ? new Date(firstUnlockedDay) : txCutoff
 
   const [transactions, categories, payees, workspaces, existingRules] = await Promise.all([
     prisma.transaction.findMany({
-      where: { account: { userId }, date: { gte: txCutoff } },
+      where: { account: { userId }, date: { gte: unlockedCutoff > txCutoff ? unlockedCutoff : txCutoff } },
       select: {
         id: true,
         amount: true,
@@ -635,7 +637,7 @@ export async function get_ruleless_patterns(
 export async function get_transfer_candidates(
   userId: string,
   args: { topN?: number; tolerancePct?: number },
-  _ctx: RulesContext
+  ctx: RulesContext
 ): Promise<string> {
   const topN = args.topN ?? 20
   // Allow up to tolerancePct% difference (default 2%) to catch cross-currency transfers with small fees
@@ -643,7 +645,7 @@ export async function get_transfer_candidates(
 
   // Load all transactions with account info, grouped by date
   const txs = await prisma.transaction.findMany({
-    where: { account: { userId }, categoryId: null },
+    where: { account: { userId }, categoryId: null, ...(ctx.firstUnlockedDay && { date: { gte: new Date(ctx.firstUnlockedDay) } }) },
     select: {
       id: true,
       date: true,
@@ -820,6 +822,10 @@ export async function dispatchRulesTool(
     case 'finish_analysis':
       return 'FINISH_ANALYSIS'
     default:
+      if (ctx.firstUnlockedDay && (name === 'query_transactions' || name === 'search_transactions')) {
+        const dateFrom = typeof a?.dateFrom === 'string' && a.dateFrom > ctx.firstUnlockedDay ? a.dateFrom : ctx.firstUnlockedDay
+        return dispatchTool(userId, name, { ...a, dateFrom })
+      }
       return dispatchTool(userId, name, args)
   }
 }

@@ -20,6 +20,7 @@ import {
   StatementWarningCode,
   isInterestGroupName,
 } from './types'
+import type { NonCashItem } from './non-cash'
 
 export type IncomeStatementInput = {
   from: string
@@ -33,6 +34,7 @@ export type IncomeStatementInput = {
   includeDepreciation: boolean
   /** Null when at least one active debt has no monthly payment. */
   annualDebtServiceCents: Cents | null
+  nonCashItems?: NonCashItem[]
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const
@@ -97,6 +99,9 @@ export function buildIncomeStatement(input: IncomeStatementInput): IncomeStateme
   const revenue = groupIdsIn(revenueLines)
     .map(groupId => aggregateGroup(revenueLines, groupId, namedGroup(groupId, revenueLines)))
     .sort((a, b) => groupOrder(a.groupId) - groupOrder(b.groupId) || a.groupId.localeCompare(b.groupId))
+  const depositItems = input.nonCashItems?.filter(item => item.kind === 'DEPOSIT_INCOME' && item.date >= input.from && item.date <= input.to) ?? []
+  if (depositItems.length) revenue.push({ groupId: 'non-cash:deposit-income', groupName: depositItems[0].label,
+    amountCents: depositItems.reduce((sum, item) => sum + item.amountCents, 0), categories: [] })
 
   const interestGroupIds = new Set(groupIdsIn(expenseLines).filter(groupId => isInterestGroupName(namedGroup(groupId, expenseLines))))
   const operatingExpenses = groupIdsIn(expenseLines)

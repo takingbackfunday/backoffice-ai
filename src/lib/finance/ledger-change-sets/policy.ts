@@ -3,7 +3,9 @@ import { z } from 'zod/v4'
 import { id } from '@/lib/mcp/finance-scope'
 
 export const VERSION = 1
+export const ATTRIBUTION_VERSION = 2
 export const MAX_ROWS = 25
+export const MAX_ATTRIBUTION_ROWS = 200
 export const MAX_PAYLOAD_BYTES = 256 * 1024
 export const LIFETIME_MS = 30 * 60_000
 export const QUOTA_WINDOW_MS = 24 * 60 * 60_000
@@ -23,6 +25,15 @@ export const proposalInput = z.strictObject({
 })
 export type ProposalInput = z.output<typeof proposalInput>
 
+export const attributionProposalInput = z.strictObject({
+  requestId: proposalId.describe('Caller-generated UUID. Reuse for retries of this exact request.'),
+  year: z.number().int().min(2000).max(2100),
+  assignments: z.array(z.strictObject({ transactionId: id, targetWorkspaceId: id }))
+    .min(1).max(MAX_ATTRIBUTION_ROWS)
+    .refine(items => new Set(items.map(item => item.transactionId)).size === items.length, 'Provide distinct transaction IDs.'),
+})
+export type AttributionProposalInput = z.output<typeof attributionProposalInput>
+
 export class LedgerChangeSetError extends Error {
   constructor(readonly status: 400 | 404 | 409 | 410 | 503, message: string) { super(message) }
 }
@@ -40,6 +51,11 @@ export function normalizeRequest({ requestId, transactionIds, changes }: Proposa
     requestId, sortedIds, changes,
     requestHash: sha([VERSION, sortedIds, field(changes.categoryId), field(changes.projectId)]),
   }
+}
+
+export function normalizeAttributionRequest({ requestId, year, assignments }: AttributionProposalInput) {
+  const sorted = [...assignments].sort((a, b) => a.transactionId < b.transactionId ? -1 : 1)
+  return { requestId, year, sorted, requestHash: sha([ATTRIBUTION_VERSION, year, sorted.map(item => [item.transactionId, item.targetWorkspaceId])]) }
 }
 
 // Stored IDs are DB values, not caller input. Never trim or rewrite them.
@@ -66,7 +82,22 @@ const payloadSchema = z.strictObject({
   version: z.literal(VERSION), selectedCount: z.number().int().min(1).max(MAX_ROWS),
   targets, rows: z.array(row).min(1).max(MAX_ROWS),
 })
-export type Payload = z.output<typeof payloadSchema>
+const attributionPayloadSchema = z.strictObject({
+  version: z.literal(ATTRIBUTION_VERSION), selectedCount: z.number().int().min(1).max(MAX_ATTRIBUTION_ROWS),
+  groups: z.array(z.strictObject({
+    project: z.strictObject({ id: storedId, name: z.string() }),
+    rows: z.array(row.extend({ confidence: z.enum(['HIGH', 'MEDIUM']), evidence: z.array(z.string()).min(1) })).min(1).max(MAX_ATTRIBUTION_ROWS),
+  })).min(1).max(MAX_ATTRIBUTION_ROWS),
+})
+export type Payload = z.output<typeof payloadSchema> | z.output<typeof attributionPayloadSchema>
+export type AttributionGroup = z.output<typeof attributionPayloadSchema>['groups'][number]
+
+export function payloadEntries(payload: Payload) {
+  return payload.version === VERSION
+    ? payload.rows.map(row => ({ row, targets: payload.targets }))
+    : payload.groups.flatMap(group => group.rows.map(row => ({ row, targets: { project: group.project } as Targets })))
+      .sort((a, b) => a.row.id < b.row.id ? -1 : 1)
+}
 
 function tuple(value: Values) {
   return [value.categoryId, value.legacyCategory, value.workspaceId, value.categoryName, value.projectName]
@@ -84,17 +115,21 @@ export function afterValues(before: Values, { category, project }: Targets): Val
 
 export const sameValues = (left: Values, right: Values) => JSON.stringify(tuple(left)) === JSON.stringify(tuple(right))
 
-export function fingerprint(row: Omit<SnapshotRow, 'after' | 'fingerprint'>, updatedAt: Date, description: string) {
-  return sha([VERSION, row.id, row.accountId, updatedAt.toISOString(), row.date, row.amount, description,
-    tuple(row.before), row.accountName, row.currency])
+export function fingerprint(row: Omit<SnapshotRow, 'after' | 'fingerprint'>, updatedAt: Date, description: string,
+  sourceRole?: readonly [string, string] | null) {
+  return sha([sourceRole === undefined ? VERSION : ATTRIBUTION_VERSION, row.id, row.accountId, updatedAt.toISOString(), row.date, row.amount, description,
+    tuple(row.before), row.accountName, row.currency, ...(sourceRole === undefined ? [] : [sourceRole])])
 }
 
 export function sealPayload(proposal: string, payload: Payload) {
+  const rowFields = (row: SnapshotRow) => [row.id, row.accountId, row.accountName, row.currency, row.date, row.amount,
+    tuple(row.before), tuple(row.after), row.fingerprint]
+  if (payload.version === ATTRIBUTION_VERSION) return sha([proposal, payload.version, payload.selectedCount,
+    payload.groups.map(({ project, rows }) => [project.id, project.name, rows.map(row => [...rowFields(row), row.confidence, row.evidence])])])
   const field = (value: Targets['category']) => value === undefined ? [] : value === null ? [null] : [value.id, value.name]
   // PostgreSQL JSONB may reorder keys. Only the explicit v1 projection is hashed.
   return sha([proposal, payload.version, payload.selectedCount, field(payload.targets.category), field(payload.targets.project),
-    payload.rows.map(row => [row.id, row.accountId, row.accountName, row.currency, row.date, row.amount,
-      tuple(row.before), tuple(row.after), row.fingerprint])])
+    payload.rows.map(rowFields)])
 }
 
 export function payloadFits(payload: unknown) {
@@ -105,14 +140,19 @@ export function payloadFits(payload: unknown) {
 export function readPayload(record: {
   id: string; payload: unknown; payloadVersion: number; reviewVersion: string; selectedCount: number; changedCount: number
 }) {
-  if (record.payloadVersion !== VERSION || !payloadFits(record.payload)) throw invalidSnapshot()
-  const parsed = payloadSchema.safeParse(record.payload)
+  if (!payloadFits(record.payload)) throw invalidSnapshot()
+  const parsed = (record.payloadVersion === VERSION ? payloadSchema : attributionPayloadSchema).safeParse(record.payload)
   if (!parsed.success) throw invalidSnapshot()
   const payload = parsed.data
-  if (payload.selectedCount !== record.selectedCount || payload.rows.length !== record.changedCount
-    || payload.rows.length > payload.selectedCount || payload.rows.some((row, index) =>
-      (index > 0 && payload.rows[index - 1].id >= row.id) || sameValues(row.before, row.after)
-      || !sameValues(afterValues(row.before, payload.targets), row.after))
+  const entries = payloadEntries(payload)
+  if (payload.version !== record.payloadVersion || payload.selectedCount !== record.selectedCount || entries.length !== record.changedCount
+    || entries.length > payload.selectedCount || (payload.version === ATTRIBUTION_VERSION && (
+      entries.length !== payload.selectedCount || payload.groups.some((group, i) =>
+        (i > 0 && payload.groups[i - 1].project.id >= group.project.id) || group.rows.some((row, j) =>
+          row.before.workspaceId === group.project.id || (j > 0 && group.rows[j - 1].id >= row.id)))))
+    || entries.some(({ row, targets }, index) =>
+      (index > 0 && entries[index - 1].row.id >= row.id) || sameValues(row.before, row.after)
+      || !sameValues(afterValues(row.before, targets), row.after))
     || sealPayload(record.id, payload) !== record.reviewVersion) throw invalidSnapshot()
   return payload
 }

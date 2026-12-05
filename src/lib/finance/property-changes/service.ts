@@ -82,7 +82,7 @@ function snapshot(row: ReviewTransaction, target: ProjectSide) {
     row.updatedAt, row.description) }
 }
 
-async function verifiedRow(db: Prisma.TransactionClient, userId: string, payload: Payload) {
+async function verifiedRow(db: Prisma.TransactionClient, userId: string, payload: Payload, reviewedFingerprint: string) {
   try {
     const target = await resolveTarget(db, userId, payload.after.projectId)
     if (target.projectName !== payload.after.projectName) throw stale()
@@ -95,10 +95,7 @@ async function verifiedRow(db: Prisma.TransactionClient, userId: string, payload
       || current.base.amount !== payload.amount
       || !sameProject(current.base.before, payload.before)
       || !sameProject(current.base.after, payload.after)
-      || current.fingerprint !== fingerprint(
-        { id: row.id, accountId: row.accountId, accountName: row.account.name, currency: row.account.currency,
-          date: row.date.toISOString(), amount: row.amount.toFixed(2), before: current.base.before },
-        row.updatedAt, row.description)) throw stale()
+      || current.fingerprint !== reviewedFingerprint) throw stale()
     return row
   } catch (error) {
     if (error instanceof PropertyChangeError && error.status === 404) throw stale()
@@ -230,7 +227,7 @@ export function propertyChanges(db: Database, clock: () => Date = () => new Date
       let isStale = false
       if (result.status === 'pending') {
         try {
-          await verifiedRow(tx, userId, payload)
+          await verifiedRow(tx, userId, payload, record.fingerprint)
         } catch (error) {
           if (!(error instanceof PropertyChangeError) || error.status !== 409) throw error
           isStale = true
@@ -251,7 +248,7 @@ export function propertyChanges(db: Database, clock: () => Date = () => new Date
       if (record.state === 'DISCARDED') throw new PropertyChangeError(409, 'This property change has already been resolved.')
       if (now >= record.expiresAt) throw new PropertyChangeError(410, 'This property change expired. Nothing was applied.')
 
-      const row = await verifiedRow(tx, userId, payload)
+      const row = await verifiedRow(tx, userId, payload, record.fingerprint)
       const resolvedAt = clock()
       if (resolvedAt >= record.expiresAt) throw new PropertyChangeError(410, 'This property change expired. Nothing was applied.')
       const claim = await tx.propertyChangeIntent.updateMany({

@@ -9,16 +9,17 @@ export const capability: PageCapability = {
     'Classify unclassified activity with statement roles',
     'Enter the debt schedule, fixed assets and other balance items',
     'Review the income statement, balance sheet and equity tie',
+    'Compare prior YTD and full-year profit and loss and record variance notes',
     'Freeze a draft snapshot and issue the package owner-side',
   ],
   deepLinks: {},
   reads: [
     'FinancialStatementSet', 'FinancialStatementSnapshot', 'AccountBalanceAnchor', 'Debt', 'DebtBalance',
-    'BalanceItem', 'Transaction', 'Account', 'Category', 'CategoryGroup', 'Lease', 'Project', 'StatementPeriod',
+    'BalanceItem', 'Transaction', 'Account', 'Category', 'CategoryGroup', 'Lease', 'Project', 'StatementPeriod', 'SecurityDepositEvent', 'PeriodLock',
   ],
   writes: [
     'FinancialStatementSet', 'FinancialStatementSnapshot', 'AccountBalanceAnchor', 'Debt', 'DebtBalance',
-    'BalanceItem', 'Category',
+    'BalanceItem', 'Category', 'PeriodLock',
   ],
   relatedRoutes: ['/transactions', '/upload', '/portfolio', '/tax-close'],
 }

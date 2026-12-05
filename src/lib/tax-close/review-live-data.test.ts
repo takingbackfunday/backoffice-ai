@@ -27,7 +27,7 @@ describe('liveReviewInput', () => {
       unresolvedItems: assessment.report.unresolvedItems,
       periods: assessment.report.reconciliation.periods,
       proposedMovementCount: 3,
-      depositCount: 1,
+      depositCount: 0,
       snapshotCount: 2,
     })
   })

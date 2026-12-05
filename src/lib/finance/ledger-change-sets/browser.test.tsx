@@ -3,12 +3,13 @@ import { NextRequest, type NextFetchEvent } from 'next/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { POST as apply } from '@/app/api/finance/change-sets/[id]/apply/route'
 import { POST as discard } from '@/app/api/finance/change-sets/[id]/discard/route'
+import { POST as proposeAttribution } from '@/app/api/finance/attribution/proposals/route'
 import Page from '@/app/transactions/change-sets/[id]/page'
 import middleware from '@/middleware'
 import { LedgerChangeSetError, type SnapshotRow } from './policy'
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(), getUser: vi.fn(), review: vi.fn(), resolve: vi.fn(), protect: vi.fn(), middlewareAuth: vi.fn(),
+  auth: vi.fn(), getUser: vi.fn(), review: vi.fn(), resolve: vi.fn(), propose: vi.fn(), protect: vi.fn(), middlewareAuth: vi.fn(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({
   auth: mocks.auth,
@@ -18,7 +19,7 @@ vi.mock('@clerk/nextjs/server', () => ({
     (request: NextRequest) => handler(Object.assign(mocks.middlewareAuth, { protect: mocks.protect }), request)
   ),
 }))
-vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { review: mocks.review, resolve: mocks.resolve } }))
+vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { review: mocks.review, resolve: mocks.resolve, proposeAttribution: mocks.propose } }))
 
 const id = '12345678-abcd-4333-8444-1234567890ab'
 const origin = 'https://review.example'
@@ -60,6 +61,23 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs())
 
 describe('owner action routes', () => {
+  it('only stages a strict attribution request, from the configured same-origin cookie session', async () => {
+    const args = { requestId: id, year: 2026, assignments: [{ transactionId: row.id, targetWorkspaceId: 'property' }] }
+    const stage = (headers: Record<string, string> = {}, input: unknown = args) => proposeAttribution(new Request(`${origin}/api/finance/attribution/proposals`, {
+      method: 'POST', headers: { origin, cookie: '__session=fixture', 'content-type': 'application/json', ...headers }, body: JSON.stringify(input),
+    }), undefined)
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', undefined)
+    expect((await stage()).status).toBe(404)
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    expect((await stage({ authorization: 'Bearer fixture' })).status).toBe(401)
+    expect((await stage({ origin: 'https://elsewhere.example' })).status).toBe(403)
+    expect((await stage({}, { ...args, confirmed: true })).status).toBe(400)
+    expect(mocks.propose).not.toHaveBeenCalled()
+    mocks.propose.mockResolvedValue(summary)
+    expect((await stage()).status).toBe(200)
+    expect(mocks.propose).toHaveBeenCalledWith(userId, args)
+    expect(mocks.resolve).not.toHaveBeenCalled()
+  })
   it.each(['apply', 'discard'] as const)('accepts only the reviewed digest and server-derived actor for %s', async action => {
     const data = { ...summary, status: action === 'apply' ? 'applied' : 'discarded', resolvedAt: summary.createdAt }
     mocks.resolve.mockResolvedValue(data)
@@ -141,6 +159,17 @@ describe('owner action routes', () => {
 })
 
 describe('review page', () => {
+  it('groups v2 review rows by target and makes the project-only scope explicit', async () => {
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    mocks.review.mockResolvedValue({ summary, reviewVersion, rows, isStale: false,
+      groups: [{ project: { id: 'p1', name: 'Maple' }, rows: [{ ...rows[0], confidence: 'HIGH', evidence: ['Memo match.'] }] },
+        { project: { id: 'p2', name: 'Oakview' }, rows: [{ ...rows[1], confidence: 'MEDIUM', evidence: ['Payee history.'] }] }],
+    })
+    const markup = renderToStaticMarkup(await Page({ params }))
+    for (const text of ['To Maple', 'To Oakview', 'Memo match.', 'Payee history.', 'invoice matching does not run']) expect(markup).toContain(text)
+    expect(markup).not.toContain('Category after')
+    expect(mocks.resolve).not.toHaveBeenCalled()
+  })
   it('renders every changed row as text, discloses the whole decision and does not apply on GET', async () => {
     const markup = renderToStaticMarkup(await Page({ params }))
     for (const part of ['txn-a', 'txn-b', '-10.15 EUR', '45.00 USD', '3 selected', '2 changed', '1 unchanged', 'Legacy:',

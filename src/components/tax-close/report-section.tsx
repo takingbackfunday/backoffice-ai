@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { ScopedTaxWarnings } from '@/components/transactions/scoped-tax-warnings'
 import {
   ApiError, MovementProposal, SnapshotSummary, TaxCloseReportDto, formatCents, taxApi,
 } from './fmt'
@@ -17,12 +18,14 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmed, setConfirmed] = useState(false)
+  const [lockThrough, setLockThrough] = useState(false)
 
   async function loadReport() {
     setBusy(true)
     setError(null)
     setNotice(null)
     setConfirmed(false)
+    setLockThrough(false)
     setReport(null)
     try {
       setReport(await taxApi<TaxCloseReportDto>(`/api/finance/tax-close/${closeId}/report`))
@@ -57,7 +60,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
     try {
       const frozen = await taxApi<{ revision: number; isDraft: boolean; downloadPath: string }>(
         `/api/finance/tax-close/${closeId}/${final ? 'approve' : 'freeze'}`,
-        { method: 'POST', body: final ? { previewHash, confirmed: true } : {} },
+        { method: 'POST', body: final ? { previewHash, confirmed: true, ...(lockThrough && { lockThrough: true }) } : {} },
       )
       setNotice(`${frozen.isDraft ? 'Draft' : 'Final handoff'} saved as revision ${frozen.revision}.`)
       setConfirmed(false)
@@ -143,18 +146,22 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
               })}
             </tbody>
           </table>
-          {report.propertyTotals.length > 0 && (
-            <table className="w-full">
+          {([
+            ['Property allocations', report.propertyTotals],
+            ['Shared overhead — preparer allocates', report.sharedOverheadTotals ?? []],
+          ] as const).filter(([, rows]) => rows.length).map(([label, rows]) => (
+            <table key={label} className="w-full">
+              <caption className="text-left font-medium">{label}</caption>
               <thead>
                 <tr className="text-left text-muted-foreground border-b">
-                  <th className="py-1 pr-3 font-medium">Property</th>
+                  <th className="py-1 pr-3 font-medium">Project</th>
                   <th className="py-1 pr-3 font-medium">Rent income</th>
                   <th className="py-1 pr-3 font-medium">Expense</th>
                   <th className="py-1 font-medium">Refundable deposit</th>
                 </tr>
               </thead>
               <tbody>
-                {report.propertyTotals.map(row => (
+                {rows.map(row => (
                   <tr key={row.workspaceId} className="border-b last:border-0">
                     <td className="py-1 pr-3">{row.workspaceId}</td>
                     <td className="py-1 pr-3 tabular-nums">{formatCents(row.rentIncomeCents)}</td>
@@ -164,12 +171,16 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
                 ))}
               </tbody>
             </table>
-          )}
+          ))}
           {report.depositBalances.length > 0 && (
             <p className="tabular-nums">
               Deposits: {report.depositBalances.map(d => `${d.depositRef} ${formatCents(d.deltaCents)}`).join(' · ')}
             </p>
           )}
+          {report.nonCashAdjustments?.length ? <details><summary className="cursor-pointer font-medium">Non-cash adjustments (not bank activity)</summary>
+            <ul>{report.nonCashAdjustments.map(item => <li key={item.id}>{item.date} · {item.workspaceId} · {item.label} · {item.currency} {formatCents(item.amountCents)}</li>)}</ul>
+          </details> : null}
+          {report.taxWarnings && <ScopedTaxWarnings result={report.taxWarnings} />}
           {report.unresolvedItems.length > 0 && (
             <details>
               <summary className="cursor-pointer font-medium">Unresolved items ({report.unresolvedCount})</summary>
@@ -197,6 +208,10 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
                   <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
                   I reviewed this preview and approve it as the final handoff to my preparer.
                 </label>
+                {report.periodLockAvailable && <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={lockThrough} disabled={busy} onChange={event => setLockThrough(event.target.checked)} />
+                  Also lock all bookkeeping through {report.taxYear}-12-31.
+                </label>}
                 <button type="button" disabled={busy || !confirmed} onClick={() => freeze(true)} className="font-medium border rounded px-3 py-1.5 disabled:opacity-50">
                   Approve and freeze final handoff
                 </button>

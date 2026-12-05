@@ -1,4 +1,11 @@
 import { z } from 'zod/v4'
+import { attributionPreviewOutput } from '@/lib/attribution/contracts'
+import { scopedTaxWarningsOutput, taxWarningsOutput } from '@/lib/tax-warnings/contracts'
+import { bulkAllocationPreviewOutput } from '@/lib/tax-close/bulk-allocation-preview'
+import { allocationBatchReceipt } from '@/lib/tax-close/allocation-batches'
+import { roleBatchPreviewOutput } from '@/lib/financial-statements/role-batch'
+import { depositRollforwardOutput } from '@/lib/deposits/service'
+import { periodLockStatusOutput } from '@/lib/period-locks/status'
 import { getTaxIntakeOutput, saveTaxIntakeOutput } from './tax-intake-policy'
 
 const text = z.string()
@@ -201,7 +208,7 @@ const reviewStageSummary = z.object({
   id: text, label: text, reviewed: z.boolean(), pending: z.number().int(), forPreparer: z.number().int(),
 })
 const nextAction = z.object({
-  kind: z.enum(['statement_coverage', 'filing_ownership', 'bridge_review', 'movement_review', 'allocation_review']),
+  kind: z.enum(['statement_coverage', 'filing_ownership', 'bridge_review', 'movement_review', 'allocation_review', 'deposit_substantiation']),
   action: text, reason: text, evidence: z.array(text),
   resolution: z.enum(['user_or_app', 'mcp_review']),
 })
@@ -279,7 +286,14 @@ const statementsPreview = z.object({
   nextActions: z.array(statementNextAction),
   incomeStatement: z.unknown(), balanceSheet: z.unknown(), debtSchedule: z.array(z.unknown()),
   differenceAttribution: z.unknown(), scope: z.unknown(),
+  scopeDisclosure: z.object({ accounts: text, deposits: text, otherItems: text }),
   bucketTotals: z.record(text, money), grossActivityCents: money,
+  taxWarnings: scopedTaxWarningsOutput.optional(),
+  comparatives: z.object({ columns: z.array(z.object({ id: z.enum(['CURRENT', 'PRIOR_YTD', 'PRIOR_FY']),
+    incomeStatement: z.unknown(), coverageStatus: z.enum(['complete', 'partial', 'empty']), unclassifiedCents: money, coverageGaps: z.array(z.unknown()) })),
+  lines: z.array(z.object({ key: text, label: text, kind: z.enum(['group', 'category', 'total']), section: text, currentCents: money,
+    priorYtdCents: money.nullable(), priorFyCents: money.nullable(), varianceCents: money.nullable(), variancePctBps: z.number().int().nullable() })),
+  issuedPrior: z.object({ revision: z.number().int(), netIncomeCents: money, differenceCents: money, scopeDiffers: z.boolean() }).optional() }).optional(),
 })
 const statementExport = z.object({
   snapshotId: text, revision: z.number().int(), contentHash: text, isDraft: z.boolean(),
@@ -297,6 +311,9 @@ export const toolTitles: Record<string, string> = {
   update_account: 'Update account',
   list_import_batches: 'List import batches',
   list_projects: 'List projects',
+  suggest_property_attribution: 'Suggest property attribution',
+  list_tax_warnings: 'List tax warnings',
+  propose_property_attribution: 'Propose property attribution',
   get_project: 'Get project',
   list_category_groups: 'List category groups',
   create_category_group: 'Create category group',
@@ -330,6 +347,11 @@ export const toolTitles: Record<string, string> = {
   get_close_status: 'Get close status',
   get_close_review_progress: 'Get close review progress',
   preview_allocation: 'Preview allocation',
+  preview_bulk_allocation: 'Preview bulk allocation',
+  propose_bulk_allocation: 'Propose bulk allocation',
+  preview_statement_roles: 'Preview statement roles',
+  get_deposit_rollforward: 'Get deposit roll-forward',
+  get_period_lock: 'Get period lock',
   preview_tax_close: 'Preview tax close',
   export_tax_close: 'Export tax close',
   apply_allocation: 'Apply allocation',
@@ -374,6 +396,16 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_accounts: page(account),
   list_import_batches: page(importBatch),
   list_projects: page(project),
+  suggest_property_attribution: attributionPreviewOutput,
+  list_tax_warnings: taxWarningsOutput,
+  preview_bulk_allocation: bulkAllocationPreviewOutput,
+  propose_bulk_allocation: allocationBatchReceipt,
+  preview_statement_roles: roleBatchPreviewOutput,
+  get_deposit_rollforward: depositRollforwardOutput,
+  get_period_lock: periodLockStatusOutput,
+  propose_property_attribution: z.object({ id: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
+    selectedCount: z.number().int(), changedCount: z.number().int(), createdAt: timestamp, expiresAt: timestamp,
+    resolvedAt: timestamp.nullable(), reviewPath: text }),
   get_project: project,
   list_category_groups: page(categoryGroup),
   list_categories: page(category),
@@ -437,6 +469,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
     nextActions: z.array(nextAction),
     priorityStatementAccount,
     movementReview: z.object({ proposedCount: z.number().int(), refundLabelConflictCount: z.number().int() }),
+    taxWarnings: scopedTaxWarningsOutput.optional(),
   }),
   delete_tax_close: z.object({ id: text, deleted: z.literal(true) }),
   preview_allocation: z.object({
@@ -448,12 +481,14 @@ export const toolOutputs: Record<string, z.ZodType> = {
     closeId: text, taxYear: z.number().int(), workspaceId: text.nullable(), generatedAt: timestamp,
     reconciliation: closeStatus, bridge,
     propertyTotals: z.array(propertyTotal), depositBalances: z.array(depositBalance),
+    sharedOverheadTotals: z.array(propertyTotal).optional(),
+    depositUnsubstantiatedCount: z.number().int().optional(),
+    nonCashAdjustments: z.array(z.object({ kind: z.literal('DEPOSIT_INCOME'), id: text, date: day, workspaceId: text,
+      amountCents: z.number().int(), currency: text, label: text })).optional(),
+    taxWarnings: scopedTaxWarningsOutput.optional(),
     candidateTaxLines: z.object({ rentIncomeCents: z.number().int(), expenseCents: z.number().int() }),
     unresolvedItems: z.array(unresolvedItem), unresolvedCount: z.number().int(),
-    nextActions: z.array(z.object({
-      kind: z.enum(['statement_coverage', 'filing_ownership', 'bridge_review', 'movement_review', 'allocation_review']),
-      action: text, reason: text, evidence: z.array(text), resolution: z.enum(['user_or_app', 'mcp_review']),
-    })),
+    nextActions: z.array(nextAction),
     priorityStatementAccount: z.object({
       accountId: text, accountName: text, months: z.array(text), ledgerRowsInThoseMonths: z.number().int(),
     }).nullable(),

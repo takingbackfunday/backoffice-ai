@@ -1,10 +1,38 @@
 import { describe, expect, it } from 'vitest'
-import { afterValues, normalizeRequest, payloadFits, proposalInput, readPayload, sealPayload, VERSION, type Payload, type Values } from './policy'
+import { afterValues, attributionProposalInput, normalizeAttributionRequest, normalizeRequest, payloadFits, proposalInput, readPayload, sealPayload, VERSION, type Payload, type Values } from './policy'
 
 const requestId = '12345678-ABCD-4333-8444-1234567890AB'
 const input = { requestId, transactionIds: [' b ', ' a '], changes: { projectId: ' project ' } }
 
 describe('proposal and snapshot policy', () => {
+  it('bounds and normalizes attribution assignments independently of v1 requests', () => {
+    const assignment = (n: number) => ({ transactionId: String(n), targetWorkspaceId: 'p' })
+    const args = { requestId, year: 2025, assignments: Array.from({ length: 200 }, (_, n) => assignment(n)) }
+    const hash = (data: unknown) => normalizeAttributionRequest(attributionProposalInput.parse(data)).requestHash
+    expect(hash(args)).toBe(hash({ ...args, assignments: [...args.assignments].reverse() }))
+    expect(hash(args)).not.toBe(hash({ ...args, year: 2026 }))
+    for (const assignments of [[...args.assignments, assignment(200)], [assignment(1), { ...assignment(1), targetWorkspaceId: 'q' }],
+      [{ ...assignment(1), categoryId: 'cat' }]]) expect(attributionProposalInput.safeParse({ ...args, assignments }).success).toBe(false)
+  })
+
+  it('enforces v2 grouping, the before/after project-only invariant and byte limits independently of the seal', () => {
+    const before: Values = { categoryId: null, legacyCategory: 'Old', workspaceId: null, categoryName: null, projectName: null }
+    const project = { id: 'p', name: 'Maple' }
+    const row = { id: 'a', accountId: 'account', accountName: 'Bank', currency: 'GBP', date: '2026-11-28T19:00:00.001Z',
+      amount: '-12.34', before, after: afterValues(before, { project }), fingerprint: 'f'.repeat(64), confidence: 'HIGH' as const, evidence: ['Memo match.'] }
+    const payload = { version: 2, selectedCount: 2, groups: [{ project, rows: [row] },
+      { project: { id: 'q', name: 'Oakview' }, rows: [{ ...row, id: 'b', after: { ...row.after, workspaceId: 'q', projectName: 'Oakview' } }] }] } as const
+    const testPayload: Extract<Payload, { version: 2 }> = { ...payload, groups: payload.groups.map(group => ({ ...group, rows: [...group.rows] })) }
+    const record = (payload: typeof testPayload) => ({ id: requestId, payload, payloadVersion: 2,
+      reviewVersion: sealPayload(requestId, payload), selectedCount: 2, changedCount: 2 })
+    expect(readPayload(record(testPayload))).toEqual(testPayload)
+    for (const bad of [
+      { ...testPayload, groups: [...testPayload.groups].reverse() },
+      { ...testPayload, groups: [{ project, rows: [row, row] }] },
+      { ...testPayload, groups: [{ project, rows: [{ ...row, after: { ...row.after, legacyCategory: null } }, { ...row, id: 'b' }] }] },
+      { ...testPayload, groups: [{ project, rows: [{ ...row, evidence: ['£'.repeat(128 * 1024)] }, { ...row, id: 'b' }] }] },
+    ]) expect(() => readPayload(record(bad))).toThrow('cannot be verified')
+  })
   it('normalizes UUID and IDs with an explicit, order-independent request hash', () => {
     const first = normalizeRequest(proposalInput.parse(input))
     expect(first).toMatchObject({ requestId: requestId.toLowerCase(), sortedIds: ['a', 'b'], changes: { projectId: 'project' } })
@@ -33,6 +61,7 @@ describe('proposal and snapshot policy', () => {
     const payload: Payload = { version: VERSION, selectedCount: 2, targets, rows: [row, { ...row, id: 'b' }] }
     const id = requestId.toLowerCase()
     const record = { id, payload, payloadVersion: VERSION, reviewVersion: sealPayload(id, payload), selectedCount: 2, changedCount: 2 }
+    expect(record.reviewVersion).toBe('7c17873312e1242a07f8c42b0141e47c217c267de995ca69ba6fef91d34cdb50')
     const reordered = Object.fromEntries(Object.entries(payload).reverse())
     expect(readPayload({ ...record, payload: reordered })).toEqual(payload)
     for (const invalid of [

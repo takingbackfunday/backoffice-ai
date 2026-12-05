@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { buildStatementsPreview, StatementsEngineInput } from './preview'
 import { AccountInfo, CategoryGroupInfo, StatementRowInput } from './types'
+import { priorPeriodRanges, varianceBasisPoints } from './comparative-pnl'
 
 // ── A complete, ready-to-issue month-end fixture ────────────────────────────
 // checking only; January rent, February insurance, a March owner draw, one
@@ -57,6 +58,46 @@ const input: StatementsEngineInput = {
   leases: [{ id: 'lease-1', workspaceId: 'prop-a', startDate: '2025-06-01', endDate: '2026-12-31', status: 'ACTIVE', securityDepositCents: 30_000 }],
   waivers: [],
 }
+
+describe('comparative columns and deposit adjustments', () => {
+  it('keeps prior rows out of current readiness and shows expense increases as positive variances', () => {
+    const priorBad = row('prior-uncat', '2025-01-04', -50, null)
+    const priorExpense = row('prior-insurance', '2025-02-05', -10_000, cats.insurance, 'prop-a')
+    const priorRevenue = row('prior-rent-annual-only', '2025-10-05', 75_000, cats.rent, 'prop-a')
+    const baseline = buildStatementsPreview(input)
+    const view = buildStatementsPreview({ ...input, comparativeRows: [priorBad, priorExpense, priorRevenue] })
+    expect(view.readiness).toEqual(baseline.readiness)
+    expect(view.balanceSheet).toEqual(baseline.balanceSheet)
+    expect(view.comparatives?.columns.map(col => [col.id, col.coverageStatus, col.unclassifiedCents])).toEqual([
+      ['CURRENT', 'complete', 0], ['PRIOR_YTD', 'partial', -50], ['PRIOR_FY', 'partial', -50],
+    ])
+    expect(view.comparatives?.lines.find(line => line.kind === 'category' && line.label === 'Property insurance')).toMatchObject({
+      currentCents: 50_000, priorYtdCents: 10_000, varianceCents: 40_000, variancePctBps: 40_000, priorFyCents: 10_000,
+    })
+    expect(view.comparatives?.lines.find(line => line.key === 'total:revenue')).toMatchObject({ priorYtdCents: 0, priorFyCents: 75_000, variancePctBps: null })
+  })
+
+  it('uses the prior-year month end for leap dates and rounds basis points without floating-point arithmetic', () => {
+    expect(priorPeriodRanges(2024, '2024-02-29', ['PRIOR_YTD'])).toEqual([{ id: 'PRIOR_YTD', from: '2023-01-01', through: '2023-02-28' }])
+    expect(varianceBasisPoints(-1, 20_000)).toBe(-1)
+    expect(varianceBasisPoints(1, 20_000)).toBe(1)
+    expect(varianceBasisPoints(3, 0)).toBeNull()
+  })
+
+  it('uses one deposit balance source per lease and keeps the equity attribution tied after non-cash income', () => {
+    const deposit = { leaseId: 'lease-1', workspaceId: 'prop-a', currency: 'USD', transactionId: null, pairedEventId: null }
+    const result = buildStatementsPreview({ ...input, depositEvents: [
+      { ...deposit, id: 'opening', kind: 'OPENING_BALANCE', date: '2025-12-31', amountCents: 40_000 },
+      { ...deposit, id: 'retained', kind: 'RETAINED_AS_INCOME', date: '2026-02-01', amountCents: 5_000 },
+      { ...deposit, id: 'applied', kind: 'APPLIED_TO_RENT', date: '2026-03-20', amountCents: 15_000 },
+    ] })
+    expect(result.incomeStatement.revenue).toContainEqual(expect.objectContaining({ groupId: 'non-cash:deposit-income', amountCents: 20_000 }))
+    expect(result.balanceSheet.depositsHeldCents).toBe(20_000)
+    expect(result.balanceSheet.opening.depositsHeldCents).toBe(40_000)
+    expect(result.balanceSheet.attribution.depositsCents).toBe(0)
+    expect(result.balanceSheet.attribution.totalCents).toBe(result.balanceSheet.unreconciledDifferenceCents)
+  })
+})
 
 describe('buildStatementsPreview — end to end', () => {
   const preview = buildStatementsPreview(input)

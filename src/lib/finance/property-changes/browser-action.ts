@@ -1,4 +1,5 @@
 import { auth, clerkClient } from '@clerk/nextjs/server'
+import { periodLockResponse } from '@/lib/api-response'
 import { canUseFinance, FINANCE_READ } from '@/lib/mcp/finance-access'
 import { propertyChangeOrigin } from './config'
 import { actionBody, intentIdSchema, PropertyChangeError } from './policy'
@@ -44,6 +45,8 @@ export function propertyChangeAction(action: 'apply' | 'discard') {
       const data = await propertyChanges.resolveBrowser(userId, parsedId.data, body.data.reviewVersion, action)
       return Response.json({ data, error: null }, { headers: { 'Cache-Control': 'private, no-store' } })
     } catch (error) {
+      const locked = periodLockResponse(error)
+      if (locked) return locked
       if (error instanceof PropertyChangeError) return failure(error.message, error.status)
       console.error('[property-changes] action failed', action)
       return failure('Backoffice could not complete the operation.', 500)

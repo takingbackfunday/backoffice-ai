@@ -219,7 +219,7 @@ export function summarizeStatementsPreview(result: PreviewResult) {
   const bucketTotals = Object.fromEntries(
     Object.entries(preview.bucketTotals).map(([bucket, cents]) => [bucket, centsToString(cents)]),
   )
-  return centsToFixedStrings({
+  const summary = centsToFixedStrings({
     setId: result.set.id,
     entityName: result.set.entityName,
     basis: result.set.basis,
@@ -241,9 +241,12 @@ export function summarizeStatementsPreview(result: PreviewResult) {
     debtSchedule: preview.balanceSheet.debts,
     differenceAttribution: preview.balanceSheet.attribution,
     scope: preview.scope,
+    scopeDisclosure: preview.scopeDisclosure,
     bucketTotals,
     grossActivityCents: preview.grossActivityCents,
+    ...(preview.comparatives ? { comparatives: preview.comparatives } : {}),
   }) as Record<string, unknown>
+  return { ...summary, ...(result.taxWarnings ? { taxWarnings: result.taxWarnings } : {}) }
 }
 
 export async function previewFinancialStatementsTool(userId: string, input: z.infer<typeof previewFinancialStatementsSchema>) {

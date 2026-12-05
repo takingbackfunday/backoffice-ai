@@ -1,0 +1,111 @@
+import { z } from 'zod/v4'
+import type { Prisma } from '@/generated/prisma/client'
+import { prisma } from '@/lib/prisma'
+import { loadWarningRows, WarningScanError } from '@/lib/tax-warnings/service'
+import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
+import { id } from '@/lib/mcp/finance-scope'
+import { deriveAllocationBatch } from './bulk-allocate'
+import { TaxCloseServiceError } from './service'
+import { centsToString } from './types'
+import { isStaleDerivedAllocation } from './allocation-staleness'
+import { hashCanonical } from './snapshot'
+import { loadDepositEvents } from '@/lib/deposits/service'
+
+export const allocationOwnerMap = z.record(id, z.string().trim().min(1).max(200))
+  .refine(map => Object.keys(map).length <= 200, 'Too many project owners.')
+
+export const bulkAllocationPreviewInput = z.strictObject({
+  closeId: id,
+  limit: z.number().int().min(1).max(100).default(50),
+  offset: z.number().int().min(0).max(20_000).default(0),
+  ownerMap: allocationOwnerMap.optional(),
+})
+
+export const bulkAllocationPreviewOutput = z.strictObject({
+  closeId: z.string(), year: z.number().int(), selectedCount: z.number().int(), exceptionCount: z.number().int(),
+  groupCount: z.number().int(), nextOffset: z.number().int().nullable(),
+  candidates: z.array(z.strictObject({ transactionId: z.string(), workspaceId: z.string().nullable(), date: z.string(),
+    currency: z.string(), amount: z.string(), treatment: z.string(), offset: z.boolean(), previewVersion: z.string() })),
+  groups: z.array(z.strictObject({ treatment: z.string(), workspaceId: z.string().nullable(), categoryId: z.string(),
+    currency: z.string(), offset: z.boolean(), count: z.number().int(), signedAmount: z.string(), exampleIds: z.array(z.string()) })),
+  exceptions: z.array(z.strictObject({ transactionId: z.string(), reason: z.string(), currency: z.string(),
+    amount: z.string(), warningCodes: z.array(z.string()).optional() })),
+})
+
+/** Advisory only: this does not store an intent or establish filing ownership. */
+export async function previewBulkAllocation(userId: string, { closeId, limit, offset, ownerMap }: z.output<typeof bulkAllocationPreviewInput>) {
+  if (!closeVelocityEnabled()) throw new TaxCloseServiceError('Record not found.', 404)
+  return prisma.$transaction(async tx => {
+    const derived = await loadBulkAllocation(tx, userId, closeId, ownerMap)
+    const { close, selected, groups, exceptions } = derived
+    return {
+      closeId, year: close.taxYear, selectedCount: selected.length, exceptionCount: exceptions.length, groupCount: groups.length,
+      nextOffset: offset + limit < Math.max(selected.length, groups.length, exceptions.length) ? offset + limit : null,
+      candidates: selected.slice(offset, offset + limit).map(row => {
+        const reviewed = reviewedAllocationRow(derived, row)
+        const { sourceFingerprint: [transactionId, , date], line, offset, currency } = reviewed
+        return { transactionId, date, currency, amount: centsToString(line.amountCents), workspaceId: line.workspaceId,
+          treatment: line.treatment, offset, previewVersion: allocationPreviewVersion(reviewed) }
+      }),
+      groups: groups.slice(offset, offset + limit).map(({ signedCents, ...group }) => ({ ...group, signedAmount: centsToString(signedCents) })),
+      exceptions: exceptions.slice(offset, offset + limit).map(({ amountCents, ...item }) => ({ ...item, amount: centsToString(amountCents) })),
+    }
+  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
+}
+
+export function reviewedAllocationRow(derived: Awaited<ReturnType<typeof loadBulkAllocation>>, row: ReturnType<typeof deriveAllocationBatch>['selected'][number]) {
+  const [transactionId] = row.sourceFingerprint
+  return { ...row, currency: derived.currencyById.get(transactionId)!, predecessorId: derived.activeById.get(transactionId)?.[0].id ?? null }
+}
+
+/** The public preview token does not commit to a privately stored filing-owner name. */
+export function allocationPreviewVersion(row: ReturnType<typeof reviewedAllocationRow>) {
+  return hashCanonical({ ...row, line: { ...row.line, filingOwner: undefined } })
+}
+
+export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: string, closeId: string,
+  ownerMap?: Record<string, string>, selection?: ReadonlySet<string>) {
+  const close = await tx.taxClose.findFirst({ where: { userId, id: closeId }, select: {
+    workspaceId: true, taxYear: true, accountIds: true, filingOwner: true,
+  } })
+  if (!close) throw new TaxCloseServiceError('Record not found.', 404)
+  const ownerIds = Object.keys(ownerMap ?? {})
+  if (ownerIds.length && await tx.workspace.count({ where: { userId, id: { in: ownerIds } } }) !== ownerIds.length) {
+    throw new TaxCloseServiceError('Record not found.', 404)
+  }
+  const rows = await loadWarningRows(tx, userId, close.taxYear, close.accountIds).catch(error => {
+    if (error instanceof WarningScanError) throw new TaxCloseServiceError(error.message, 400)
+    throw error
+  })
+  // Scan the whole close for cross-row warnings even when only a subset is requested.
+  const requested = selection ? rows.filter(row => selection.has(row.transactionId)) : rows
+  if (selection && requested.length !== selection.size) throw new TaxCloseServiceError('Record not found.', 404)
+  const activeById = new Map<string, { id: string; closeId: string; version: number; derivedCategoryId: string | null; derivedWorkspaceId: string | null }[]>()
+  const depositEvents = requested.some(row => ['DEPOSIT_HELD', 'DEPOSIT_RETURNED'].includes(row.category?.statementRole ?? ''))
+    ? await loadDepositEvents(tx, userId, { workspaceId: close.workspaceId }) : []
+  const deposits = new Map(depositEvents.flatMap(event => event.transactionId && event.cashValid && event.propertyValid &&
+    (event.kind === 'HELD' || event.kind === 'RETURNED') ? [[event.transactionId, { leaseId: event.leaseId,
+      workspaceId: event.workspaceId, kind: event.kind, amountCents: event.amountCents }] as const] : []))
+  for (let from = 0; from < requested.length; from += 4_000) {
+    const sets = await tx.allocationSet.findMany({
+      where: { userId, close: { userId }, isActive: true, transactionId: { in: requested.slice(from, from + 4_000).map(row => row.transactionId) } },
+      select: { id: true, closeId: true, transactionId: true, version: true, derivedCategoryId: true, derivedWorkspaceId: true },
+      orderBy: [{ transactionId: 'asc' }, { version: 'desc' }],
+    })
+    for (const set of sets) {
+      const active = activeById.get(set.transactionId) ?? []
+      active.push(set)
+      activeById.set(set.transactionId, active)
+    }
+  }
+  const result = deriveAllocationBatch({
+    rows: rows.map(row => {
+      const active = activeById.get(row.transactionId) ?? []
+      return { ...row, deposit: deposits.get(row.transactionId), activeVersion: active[0]?.version ?? null, canRederive: active.length === 1 && active[0].closeId === closeId &&
+        isStaleDerivedAllocation(active[0], { categoryId: row.category?.id ?? null, workspaceId: row.workspaceId }) }
+    }),
+    selection, closeWorkspaceId: close.workspaceId, filingOwner: close.filingOwner,
+    filingOwnersByProject: new Map(Object.entries(ownerMap ?? {})),
+  })
+  return { ...result, close, activeById, currencyById: new Map(requested.map(row => [row.transactionId, row.currency])) }
+}

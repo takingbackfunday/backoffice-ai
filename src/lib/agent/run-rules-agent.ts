@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma'
+import { lockedThrough } from '@/lib/period-locks/guard'
 import { DEEPSEEK_MODEL, openrouterWithTools, type ChatMessage } from '@/lib/llm/openrouter'
 import {
   RULES_TOOLS,
@@ -110,23 +111,29 @@ export async function runRulesAgent(
 
   const recentCutoff = new Date()
   recentCutoff.setMonth(recentCutoff.getMonth() - 18)
+  const through = await lockedThrough(prisma, userId)
+  const earliest = through ? new Date(Date.parse(through) + 86_400_000) : null
+  const firstUnlockedDay = earliest?.toISOString().slice(0, 10)
+  const transactionScope = { account: { userId }, ...(earliest && { date: { gte: earliest } }) }
+  const lockedCount = earliest ? await prisma.transaction.count({ where: { account: { userId }, date: { lt: earliest } } }) : 0
+  if (lockedCount) send({ type: 'status', message: `Skipping ${lockedCount} transaction(s) in locked periods.` })
 
   const [txCount, uncatCount, noPayeeCount, activeRuleCount, recentUncatCount] = await Promise.all([
-    prisma.transaction.count({ where: { account: { userId } } }),
-    prisma.transaction.count({ where: { account: { userId }, categoryId: null } }),
-    prisma.transaction.count({ where: { account: { userId }, categoryId: { not: null }, payeeId: null } }),
+    prisma.transaction.count({ where: transactionScope }),
+    prisma.transaction.count({ where: { ...transactionScope, categoryId: null } }),
+    prisma.transaction.count({ where: { ...transactionScope, categoryId: { not: null }, payeeId: null } }),
     prisma.categorizationRule.count({ where: { userId, isActive: true } }),
-    prisma.transaction.count({ where: { account: { userId }, categoryId: null, date: { gte: recentCutoff } } }),
+    prisma.transaction.count({ where: { ...transactionScope, categoryId: null, date: { gte: earliest && earliest > recentCutoff ? earliest : recentCutoff } } }),
   ])
 
   const dateRange = await prisma.transaction.aggregate({
-    where: { account: { userId } },
+    where: transactionScope,
     _min: { date: true },
     _max: { date: true },
   })
 
   const snapshot = `Financial database snapshot:
-- Total transactions: ${txCount} (date range: ${dateRange._min.date?.toISOString().slice(0, 10) ?? 'n/a'} → ${dateRange._max.date?.toISOString().slice(0, 10) ?? 'n/a'})
+- Unlocked transactions: ${txCount} (date range: ${dateRange._min.date?.toISOString().slice(0, 10) ?? 'n/a'} → ${dateRange._max.date?.toISOString().slice(0, 10) ?? 'n/a'}). Locked rows skipped: ${lockedCount}.
 - Uncategorised transactions: ${uncatCount} total, ${recentUncatCount} in the last 18 months
 - Transactions with category but no payee: ${noPayeeCount}
 - Active categorisation rules: ${activeRuleCount}
@@ -135,13 +142,14 @@ Focus first on patterns from the last 18 months (since ${recentCutoff.toISOStrin
 
   // ── Context + pre-fetch ─────────────────────────────────────────────────────
   send({ type: 'status', message: 'Loading rules context…' })
-  const preloaded = await loadRulesContext(userId)
+  const preloaded = await loadRulesContext(userId, firstUnlockedDay)
 
   const ctx: RulesContext = {
     send,
     ...preloaded,
     coveredThisRun: new Set<string>(),
     sourceEditIds: options.sourceEditIds,
+    firstUnlockedDay,
   }
 
   send({ type: 'status', message: 'Fetching data…' })

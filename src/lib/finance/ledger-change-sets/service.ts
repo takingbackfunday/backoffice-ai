@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { LedgerChangeSet, Prisma, PrismaClient } from '@/generated/prisma/client'
 import { editableTransactionWhere } from '@/lib/mcp/finance-scope'
+import { AttributionPreviewError, loadAttributionBatchEvidence } from '@/lib/attribution/service'
+import { isScheduleUnit, needsAttribution, scheduleUnitWhere } from '@/lib/workspaces/accounting-role'
+import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import {
-  afterValues, fingerprint, LedgerChangeSetError, LIFETIME_MS, normalizeRequest, notFound, payloadFits,
+  afterValues, attributionProposalInput, ATTRIBUTION_VERSION, fingerprint, LedgerChangeSetError, LIFETIME_MS,
+  normalizeAttributionRequest, normalizeRequest, notFound, payloadEntries, payloadFits,
   proposalInput, QUOTA, QUOTA_WINDOW_MS, readPayload, sameValues, sealPayload, stale, VERSION,
-  type Payload, type ProposalInput, type SnapshotRow, type Targets, type Values,
+  type AttributionGroup, type AttributionProposalInput, type Payload, type ProposalInput, type SnapshotRow, type Targets, type Values,
 } from './policy'
 import { purgeDeadline } from './retention-policy'
 
@@ -13,7 +17,7 @@ const reviewSelect = {
   categoryId: true, category: true, workspaceId: true,
   account: { select: { userId: true, name: true, currency: true } },
   categoryRef: { select: { userId: true, name: true } },
-  workspace: { select: { userId: true, name: true } },
+  workspace: { select: { userId: true, name: true, type: true, accountingRole: true } },
 } satisfies Prisma.TransactionSelect
 type ReviewTransaction = Prisma.TransactionGetPayload<{ select: typeof reviewSelect }>
 type Action = 'apply' | 'discard'
@@ -67,7 +71,7 @@ async function resolveRows(db: Prisma.TransactionClient, userId: string, ids: st
   })
 }
 
-function snapshot(row: ReviewTransaction, targets: Targets): SnapshotRow {
+function snapshot(row: ReviewTransaction, targets: Targets, attribution = false): SnapshotRow {
   const before: Values = {
     categoryId: row.categoryId, legacyCategory: row.category, workspaceId: row.workspaceId,
     categoryName: row.categoryRef?.name ?? null, projectName: row.workspace?.name ?? null,
@@ -76,22 +80,37 @@ function snapshot(row: ReviewTransaction, targets: Targets): SnapshotRow {
     id: row.id, accountId: row.accountId, accountName: row.account.name, currency: row.account.currency,
     date: row.date.toISOString(), amount: row.amount.toFixed(2), before,
   }
-  return { ...base, after: afterValues(before, targets), fingerprint: fingerprint(base, row.updatedAt, row.description) }
+  const source = attribution ? row.workspace ? [row.workspace.type, row.workspace.accountingRole] as const : null : undefined
+  return { ...base, after: afterValues(before, targets), fingerprint: fingerprint(base, row.updatedAt, row.description, source) }
+}
+
+function rowCas(row: ReviewTransaction): Prisma.TransactionWhereInput {
+  return { id: row.id, accountId: row.accountId, updatedAt: row.updatedAt, date: row.date, amount: row.amount,
+    description: row.description, categoryId: row.categoryId, category: row.category, workspaceId: row.workspaceId }
 }
 
 async function verifiedRows(db: Prisma.TransactionClient, userId: string, payload: Payload) {
   try {
-    const targets = await resolveTargets(db, userId, {
+    const targets = payload.version === VERSION ? await resolveTargets(db, userId, {
       categoryId: payload.targets.category === null ? null : payload.targets.category?.id,
       projectId: payload.targets.project === null ? null : payload.targets.project?.id,
-    })
-    const rows = await resolveRows(db, userId, payload.rows.map(row => row.id))
-    for (const [index, current] of rows.entries()) {
-      const reviewed = payload.rows[index]
-      const fresh = snapshot(current, targets)
-      if (reviewed.fingerprint !== fresh.fingerprint || !sameValues(reviewed.after, fresh.after)) throw stale()
+    }) : null
+    if (payload.version === ATTRIBUTION_VERSION) {
+      const projects = await db.workspace.findMany({
+        where: { userId, isActive: true, ...scheduleUnitWhere, id: { in: payload.groups.map(group => group.project.id) } },
+        select: { id: true, name: true },
+      })
+      const names = new Map(projects.map(project => [project.id, project.name]))
+      if (payload.groups.some(({ project }) => names.get(project.id) !== project.name)) throw stale()
     }
-    return rows
+    const entries = payloadEntries(payload)
+    const rows = await resolveRows(db, userId, entries.map(({ row }) => row.id))
+    return rows.map((current, index) => {
+      const { row: reviewed, targets: reviewedTargets } = entries[index]
+      const fresh = snapshot(current, targets ?? reviewedTargets, payload.version === ATTRIBUTION_VERSION)
+      if (reviewed.fingerprint !== fresh.fingerprint || !sameValues(reviewed.after, fresh.after)) throw stale()
+      return { current, reviewed, targets: reviewedTargets }
+    })
   } catch (error) {
     if (error instanceof LedgerChangeSetError && error.status === 404) throw stale()
     throw error
@@ -117,7 +136,55 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
   async function propose(userId: string, input: ProposalInput) {
     const parsed = proposalInput.safeParse(input)
     if (!parsed.success) throw new LedgerChangeSetError(400, 'Provide a valid request ID, distinct transaction IDs, and at least one change.')
-    const { requestId, sortedIds, changes, requestHash } = normalizeRequest(parsed.data)
+    const normalized = normalizeRequest(parsed.data)
+    return storeProposal(userId, normalized, async tx => {
+      const { sortedIds, changes } = normalized
+      const targets = await resolveTargets(tx, userId, changes)
+      const selected = await resolveRows(tx, userId, sortedIds)
+      const rows = selected.map(row => snapshot(row, targets)).filter(row => !sameValues(row.before, row.after))
+      if (!rows.length) throw new LedgerChangeSetError(400, 'None of the selected transactions would change.')
+      return { version: VERSION, selectedCount: selected.length, targets, rows }
+    })
+  }
+
+  async function proposeAttribution(userId: string, input: AttributionProposalInput) {
+    if (!closeVelocityEnabled()) throw notFound()
+    const parsed = attributionProposalInput.safeParse(input)
+    if (!parsed.success) throw new LedgerChangeSetError(400, 'Provide a valid request ID, year and 1–200 distinct suggested assignments.')
+    const normalized = normalizeAttributionRequest(parsed.data)
+    return storeProposal(userId, normalized, async tx => {
+      const { sorted, year } = normalized
+      const batch = await loadAttributionBatchEvidence(tx, userId, year).catch(error => {
+        if (error instanceof AttributionPreviewError) throw new LedgerChangeSetError(400, error.message)
+        throw error
+      })
+      const { targets, suggestions, exceptions } = batch
+      const byId = new Map(suggestions.map(item => [item.transactionId, item]))
+      const projectById = new Map(targets.map(project => [project.id, project]))
+      const linked = new Set(exceptions.filter(item => item.reason === 'LINKED_RECORD').map(item => item.transactionId))
+      if (sorted.some(item => linked.has(item.transactionId))) {
+        throw new LedgerChangeSetError(409, 'A selected transaction is linked to billing. Refresh the preview and resolve linked exceptions in the app.')
+      }
+      const rows = await resolveRows(tx, userId, sorted.map(item => item.transactionId))
+      const groups = new Map<string, AttributionGroup>()
+      for (const [index, current] of rows.entries()) {
+        const { targetWorkspaceId } = sorted[index]
+        const suggestion = byId.get(current.id)
+        const target = projectById.get(targetWorkspaceId)
+        if (!target) throw notFound()
+        if (suggestion?.targetWorkspaceId !== target.id || current.workspaceId === target.id ||
+          !(needsAttribution(current.workspace) || isScheduleUnit(current.workspace))) throw stale()
+        const group: AttributionGroup = groups.get(target.id) ?? { project: { id: target.id, name: target.name }, rows: [] }
+        group.rows.push({ ...snapshot(current, { project: group.project }, true), confidence: suggestion.confidence, evidence: suggestion.evidence })
+        groups.set(target.id, group)
+      }
+      return { version: ATTRIBUTION_VERSION, selectedCount: rows.length,
+        groups: [...groups.values()].sort((a, b) => a.project.id < b.project.id ? -1 : 1) }
+    })
+  }
+
+  async function storeProposal(userId: string, { requestId, requestHash }: { requestId: string; requestHash: string },
+    build: (tx: Prisma.TransactionClient) => Promise<Payload>) {
     const where = { userId_requestId: { userId, requestId } }
     const replay = (record: LedgerChangeSet) => {
       const now = clock()
@@ -140,17 +207,13 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
         const count = await tx.ledgerChangeSet.count({ where: { userId, createdAt: { gt: new Date(clock().getTime() - QUOTA_WINDOW_MS) } } })
         if (count >= QUOTA) throw new LedgerChangeSetError(409, 'Too many proposals in the last 24 hours. Try again later.')
 
-        const targets = await resolveTargets(tx, userId, changes)
-        const selected = await resolveRows(tx, userId, sortedIds)
-        const rows = selected.map(row => snapshot(row, targets)).filter(row => !sameValues(row.before, row.after))
-        if (!rows.length) throw new LedgerChangeSetError(400, 'None of the selected transactions would change.')
-        const payload: Payload = { version: VERSION, selectedCount: selected.length, targets, rows }
+        const payload = await build(tx)
         if (!payloadFits(payload)) throw new LedgerChangeSetError(400, 'The review is too large. Choose fewer transactions.')
         const id = randomUUID()
         const createdAt = clock()
         const expiresAt = new Date(createdAt.getTime() + LIFETIME_MS)
-        const data = { id, userId, requestId, requestHash, payloadVersion: VERSION, reviewVersion: sealPayload(id, payload),
-          payload, selectedCount: selected.length, changedCount: rows.length, createdAt, expiresAt,
+        const data = { id, userId, requestId, requestHash, payloadVersion: payload.version, reviewVersion: sealPayload(id, payload),
+          payload, selectedCount: payload.selectedCount, changedCount: payloadEntries(payload).length, createdAt, expiresAt,
           purgeAt: purgeDeadline('PENDING', expiresAt) }
         readPayload(data)
         return summary(await tx.ledgerChangeSet.create({ data }), createdAt)
@@ -192,7 +255,8 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
           isStale = true
         }
       }
-      return { summary: result, reviewVersion: record.reviewVersion, rows: payload.rows, isStale }
+      return { summary: result, reviewVersion: record.reviewVersion, rows: payloadEntries(payload).map(({ row }) => row), isStale,
+        ...(payload.version === ATTRIBUTION_VERSION ? { groups: payload.groups } : {}) }
     })
   }
 
@@ -205,6 +269,7 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
       const state = action === 'apply' ? 'APPLIED' : 'DISCARDED'
       if (record.state === state) return summary(record, now)
       if (record.state !== 'PENDING') throw new LedgerChangeSetError(409, 'This proposal has already been resolved.')
+      if (action === 'apply' && payload.version === ATTRIBUTION_VERSION && !closeVelocityEnabled()) throw notFound()
       const expired = () => new LedgerChangeSetError(410, 'This proposal expired. Nothing was applied.')
       if (now >= record.expiresAt) throw expired()
       const rows = action === 'apply' ? await verifiedRows(tx, userId, payload) : []
@@ -217,20 +282,29 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
       })
       if (claim.count !== 1) throw new LedgerChangeSetError(409, 'The proposal changed. Reload the review.')
 
-      for (const [index, row] of rows.entries()) {
-        const { after } = payload.rows[index]
-        const write = await tx.transaction.updateMany({
-          where: {
-            id: row.id, accountId: row.accountId, updatedAt: row.updatedAt, date: row.date, amount: row.amount,
-            description: row.description, categoryId: row.categoryId, category: row.category, workspaceId: row.workspaceId,
-            AND: [editableTransactionWhere(userId)],
-          },
-          data: {
-            ...(payload.targets.category !== undefined && { categoryId: after.categoryId, category: after.legacyCategory }),
-            ...(payload.targets.project !== undefined && { workspaceId: after.workspaceId }),
-          },
-        })
-        if (write.count !== 1) throw stale()
+      if (payload.version === ATTRIBUTION_VERSION) {
+        // One statement per destination keeps the 200-row limit practical over
+        // a remote connection. Distinct IDs make the count a CAS for the whole group.
+        const byProject = Map.groupBy(rows, ({ reviewed }) => reviewed.after.workspaceId!)
+        for (const workspaceId of [...byProject.keys()].sort()) {
+          const group = byProject.get(workspaceId)!
+          const write = await tx.transaction.updateMany({
+            where: { AND: [editableTransactionWhere(userId), { OR: group.map(({ current }) => rowCas(current)) }] },
+            data: { workspaceId },
+          })
+          if (write.count !== group.length) throw stale()
+        }
+      } else {
+        for (const { current: row, reviewed: { after }, targets } of rows) {
+          const write = await tx.transaction.updateMany({
+            where: { ...rowCas(row), AND: [editableTransactionWhere(userId)] },
+            data: {
+              ...(targets.category !== undefined && { categoryId: after.categoryId, category: after.legacyCategory }),
+              ...(targets.project !== undefined && { workspaceId: after.workspaceId }),
+            },
+          })
+          if (write.count !== 1) throw stale()
+        }
       }
       return summary({ ...record, ...result }, resolvedAt)
     })
@@ -268,5 +342,5 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
     })
   }
 
-  return { propose, status, review, resolve, retireDue, eraseOwner }
+  return { propose, proposeAttribution, status, review, resolve, retireDue, eraseOwner }
 }

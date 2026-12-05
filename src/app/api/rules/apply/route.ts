@@ -1,11 +1,12 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
-import { ok, unauthorized, serverError } from '@/lib/api-response'
+import { ok, unauthorized, serverError, periodLockResponse } from '@/lib/api-response'
 import { loadUserRules } from '@/lib/rules/user-rules'
 import { evaluateRules } from '@/lib/rules/engine'
 import type { TransactionFact } from '@/lib/rules/categorization'
 import { toDisplay } from '@/lib/money'
 import { logger } from '@/lib/log'
+import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/period-locks/guard'
 
 export async function POST() {
   try {
@@ -22,7 +23,7 @@ export async function POST() {
     })
 
     // Build list of patches to apply
-    const patches: { id: string; data: Record<string, unknown> }[] = []
+    const patches: { id: string; date: Date; data: Record<string, unknown> }[] = []
 
     for (const tx of transactions) {
       const fact: TransactionFact = {
@@ -59,15 +60,24 @@ export async function POST() {
       }
 
       if (Object.keys(patch).length === 0) continue
-      patches.push({ id: tx.id, data: patch })
+      patches.push({ id: tx.id, date: tx.date, data: patch })
     }
 
-    if (patches.length > 0) {
-      await Promise.all(patches.map(({ id, data }) => prisma.transaction.update({ where: { id }, data })))
-    }
-
-    return ok({ updated: patches.length, total: transactions.length })
+    const outcome = patches.length ? await prisma.$transaction(async tx => {
+      await acquirePeriodLockGate(tx, userId, false)
+      const { unlocked, lockedRows } = splitLockedRows(patches, await lockedThrough(tx, userId), patch => patch.date)
+      let updated = 0
+      // Recheck the source date: do not apply an old plan to a moved row.
+      for (const { id, date, data } of unlocked) {
+        const result = await tx.transaction.updateMany({ where: { id, date, account: { userId } }, data })
+        updated += result.count
+      }
+      return { updated, lockedRows }
+    }, { timeout: 60_000 }) : { updated: 0, lockedRows: { count: 0, firstDate: null, lastDate: null } }
+    return ok({ ...outcome, total: transactions.length })
   } catch (err) {
+    const locked = periodLockResponse(err)
+    if (locked) return locked
     logger.error('rules-apply', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to apply rules')
   }

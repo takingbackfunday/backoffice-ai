@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { CsvDropzone } from '@/components/upload/csv-dropzone'
@@ -288,6 +289,10 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
                 : 'Your transactions have been imported.'}
             </DialogDescription>
           </DialogHeader>
+          {lastImport?.lockedRows?.count ? <p className="rounded border border-amber-500 p-2 text-sm" role="status">
+            {lastImport.lockedRows.count} row(s) from {lastImport.lockedRows.firstDate} to {lastImport.lockedRows.lastDate} were not imported because the period is locked.
+            These rows may be missing from the closed books. <Link className="underline" href="/settings#period-lock">Review the period lock</Link>.
+          </p> : null}
 
           {jobIds.length > 0 && (
             <div className="mt-4 space-y-2">

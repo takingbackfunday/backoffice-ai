@@ -74,6 +74,7 @@ export function useImportSubmit({
         skipped: json.data?.skipped ?? 0,
         unreadable: unreadableCount,
         jobIds: json.data?.jobIds ?? [],
+        lockedRows: json.data?.lockedRows,
       })
       setStep('done')
     } catch {

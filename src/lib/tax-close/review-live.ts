@@ -58,9 +58,9 @@ export function deriveLiveReview(input: LiveReviewInput): LiveReview {
       pending: inflowItems + (input.depositCount > 0 ? 1 : 0),
       blockers: [
         ...(inflowItems > 0 ? [`${inflowItems} unresolved inflow item(s) still need rent/deposit treatment.`] : []),
-        ...(input.depositCount > 0 ? ['Deposit activity is present and needs substantiation.'] : []),
+        ...(input.depositCount > 0 ? [reasons('deposit_substantiation')[0] ?? 'Deposit activity is present and needs substantiation.'] : []),
       ],
-      evidence: evidence('allocation_review'),
+      evidence: [...new Set([...evidence('allocation_review'), ...evidence('deposit_substantiation')])],
     },
     expenses: {
       stage: 'expenses',

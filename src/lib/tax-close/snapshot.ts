@@ -47,7 +47,7 @@ function sortValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortValue)
   if (value && typeof value === 'object') {
     const record = value as Record<string, unknown>
-    const out: Record<string, unknown> = {}
+    const out: Record<string, unknown> = Object.create(null)
     for (const key of Object.keys(record).sort()) out[key] = sortValue(record[key])
     return out
   }

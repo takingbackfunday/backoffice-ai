@@ -88,7 +88,11 @@ export type TaxCloseReportDto = {
   reconciliation: CloseStatus
   bridge: { buckets: Record<string, { inflowCents: number; outflowCents: number; netCents: number; count: number }>; candidateIncomeCents: number; candidateExpenseCents: number; unresolvedCents: number; excludedCents: number }
   propertyTotals: { workspaceId: string; rentIncomeCents: number; expenseCents: number; refundableDepositCents: number }[]
+  sharedOverheadTotals?: TaxCloseReportDto['propertyTotals']
   depositBalances: { depositRef: string; deltaCents: number }[]
+  nonCashAdjustments?: { id: string; workspaceId: string; date: string; amountCents: number; currency: string; label: string }[]
+  taxWarnings?: Awaited<ReturnType<typeof import('@/lib/tax-warnings/service').loadScopedTaxWarnings>>
+  periodLockAvailable?: boolean
   candidateTaxLines: { rentIncomeCents: number; expenseCents: number }
   unresolvedItems: { transactionId: string; amountCents: number; reason: string }[]
   unresolvedCount: number

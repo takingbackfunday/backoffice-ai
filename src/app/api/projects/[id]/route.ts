@@ -1,12 +1,14 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse, depositEvidenceResponse } from '@/lib/api-response'
+import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 
 const UpdateProjectSchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),
   isActive: z.boolean().optional(),
+  accountingRole: z.enum(['STANDARD', 'SHARED_OVERHEAD', 'PERSONAL', 'UNATTRIBUTED']).optional(),
   client: z.object({
     contactName: z.string().nullish(),
     email: z.union([z.string().email(), z.literal(''), z.null()]).optional(),
@@ -89,14 +91,16 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       return badRequest(parsed.error.errors.map((e) => e.message).join(', '))
     }
 
-    const { name, description, isActive, client, property } = parsed.data
+    const { name, description, isActive, accountingRole, client, property } = parsed.data
+    if (accountingRole !== undefined && !closeVelocityEnabled()) return notFound()
 
     const project = await prisma.workspace.update({
-      where: { id },
+      where: { id, userId },
       data: {
         ...(name !== undefined ? { name } : {}),
         ...(description !== undefined ? { description } : {}),
         ...(isActive !== undefined ? { isActive } : {}),
+        ...(accountingRole !== undefined ? { accountingRole } : {}),
         ...(client && existing.type === 'CLIENT' ? {
           clientProfile: { update: client },
         } : {}),
@@ -133,7 +137,7 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
 
     await prisma.workspace.delete({ where: { id } })
     return ok({ deleted: true })
-  } catch {
-    return serverError('Failed to delete project')
+  } catch (error) {
+    return periodLockResponse(error) ?? depositEvidenceResponse(error) ?? serverError('Failed to delete project')
   }
 }

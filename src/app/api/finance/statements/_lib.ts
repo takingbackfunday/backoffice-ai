@@ -1,7 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
-import { notFound, unauthorized, serverError } from '@/lib/api-response'
+import { notFound, unauthorized, serverError, periodLockResponse } from '@/lib/api-response'
 import { financialStatementsEnabled } from '@/lib/financial-statements/config'
 import { FinancialStatementsError } from '@/lib/financial-statements/service'
+import { checkAttendedRequest, isBrowserSessionRequest } from '@/lib/attended-request'
 
 type Handler = (ctx: { userId: string; request: Request; params: Record<string, string> }) => Promise<Response>
 
@@ -14,20 +15,20 @@ type Handler = (ctx: { userId: string; request: Request; params: Record<string, 
 export function statementsRoute(handler: Handler, options: { attended?: boolean } = {}) {
   return async (request: Request, route?: { params: Promise<Record<string, string>> }) => {
     try {
-      if (options.attended && (request.headers.has('authorization') || !request.headers.has('cookie'))) return unauthorized()
+      if (options.attended && !isBrowserSessionRequest(request)) return unauthorized()
       const { userId, sessionId } = await auth({ acceptsToken: 'session_token' })
       if (!userId || (options.attended && !sessionId)) return unauthorized()
       if (!financialStatementsEnabled(userId)) return notFound('Record not found.')
       if (options.attended) {
-        const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? (process.env.NODE_ENV === 'development' ? request.url : 'https://backoffice.cv')
-        if (request.headers.get('origin') !== new URL(appUrl).origin) {
-          return Response.json({ data: null, error: 'Forbidden.' }, { status: 403 })
-        }
+        const refusal = checkAttendedRequest(request, sessionId)
+        if (refusal) return refusal
       }
       const params = route ? await route.params : {}
 
       return await handler({ userId, request, params })
     } catch (error) {
+      const locked = periodLockResponse(error)
+      if (locked) return locked
       if (error instanceof FinancialStatementsError) {
         return Response.json(
           { data: null, error: error.message, ...(error.code ? { meta: { code: error.code } } : {}) },

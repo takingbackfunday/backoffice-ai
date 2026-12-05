@@ -1,6 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
-import { unauthorized, serverError } from '@/lib/api-response'
+import { unauthorized, serverError, periodLockResponse } from '@/lib/api-response'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
+import { checkAttendedRequest, isBrowserSessionRequest } from '@/lib/attended-request'
 
 type Handler = (ctx: { userId: string; request: Request; params: Record<string, string> }) => Promise<Response>
 
@@ -13,19 +14,19 @@ type Handler = (ctx: { userId: string; request: Request; params: Record<string, 
 export function taxCloseRoute(handler: Handler, options: { attended?: boolean } = {}) {
   return async (request: Request, route?: { params: Promise<Record<string, string>> }) => {
     try {
-      if (options.attended && (request.headers.has('authorization') || !request.headers.has('cookie'))) return unauthorized()
+      if (options.attended && !isBrowserSessionRequest(request)) return unauthorized()
       const { userId, sessionId } = await auth({ acceptsToken: 'session_token' })
-      if (!userId || (options.attended && !sessionId)) return unauthorized()
+      if (!userId) return unauthorized()
       if (options.attended) {
-        const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? (process.env.NODE_ENV === 'development' ? request.url : 'https://backoffice.cv')
-        if (request.headers.get('origin') !== new URL(appUrl).origin) {
-          return Response.json({ data: null, error: 'Forbidden.' }, { status: 403 })
-        }
+        const refusal = checkAttendedRequest(request, sessionId)
+        if (refusal) return refusal
       }
       const params = route ? await route.params : {}
 
       return await handler({ userId, request, params })
     } catch (error) {
+      const locked = periodLockResponse(error)
+      if (locked) return locked
       if (error instanceof TaxCloseServiceError) {
         return Response.json(
           { data: null, error: error.message, ...(error.code ? { meta: { code: error.code } } : {}) },

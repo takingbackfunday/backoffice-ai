@@ -14,6 +14,7 @@
     "db:studio": "prisma studio",
     "test": "vitest run",
     "test:ledger-postgres": "vitest run --config vitest.ledger-postgres.config.ts",
+    "test:allocation-batches-postgres": "vitest run --config vitest.allocation-batches-postgres.config.ts",
     "test:obligations-postgres": "vitest run --config vitest.obligations-postgres.config.ts",
     "test:property-postgres": "vitest run --config vitest.property-postgres.config.ts",
     "test:financial-statements-postgres": "vitest run --config vitest.financial-statements-postgres.config.ts",

@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as XLSX from 'xlsx'
+import { createHash } from 'node:crypto'
 import { money } from '@/lib/money'
 
 const mocks = vi.hoisted(() => ({
   close: vi.fn(), allocations: vi.fn(), movements: vi.fn(), ledger: vi.fn(), periods: vi.fn(),
-  lastSnapshot: vi.fn(), createSnapshot: vi.fn(), accounts: vi.fn(), properties: vi.fn(), transaction: vi.fn(),
+  lastSnapshot: vi.fn(), createSnapshot: vi.fn(), accounts: vi.fn(), properties: vi.fn(), transaction: vi.fn(), deposits: vi.fn(),
 }))
+beforeEach(() => mocks.deposits.mockResolvedValue([]))
 vi.mock('@/lib/prisma', () => {
   const db = {
   taxClose: { findFirst: mocks.close }, allocationSet: { findMany: mocks.allocations },
@@ -13,6 +15,7 @@ vi.mock('@/lib/prisma', () => {
   statementPeriod: { findMany: mocks.periods },
   closeSnapshot: { findFirst: mocks.lastSnapshot, create: mocks.createSnapshot },
   account: { findMany: mocks.accounts }, workspace: { findMany: mocks.properties },
+  securityDepositEvent: { findMany: mocks.deposits },
   }
   mocks.transaction.mockImplementation(async run => run(db))
   return { prisma: { ...db, $transaction: mocks.transaction } }
@@ -30,13 +33,14 @@ describe('rental report safety', () => {
       { id: 'credit', accountId: 'card', account: { currency: 'USD' }, amount: money('100.00') },
       { id: 'purchase', accountId: 'card', account: { currency: 'USD' }, amount: money('-100.00') },
     ])
-    mocks.movements.mockResolvedValue([{ kind: 'CARD_SETTLEMENT', fromTransactionId: 'pay', toTransactionId: 'credit', matchedAmount: money('100.00') }])
+    mocks.movements.mockResolvedValue([{ kind: 'CARD_SETTLEMENT', fromTransactionId: 'pay', toTransactionId: 'credit', matchedAmount: money('100.00'), remainderAmount: money('10.00') }])
     mocks.allocations.mockResolvedValue([
       { transactionId: 'purchase', version: 1, lines: [{ treatment: 'EXPENSE', amount: money('-100.00') }] },
       { transactionId: 'out-of-scope', version: 1, lines: [{ treatment: 'RENT_INCOME', amount: money('999.00') }] },
     ])
     mocks.lastSnapshot.mockResolvedValue(null)
     mocks.createSnapshot.mockResolvedValue({ id: 'snapshot-1' })
+    mocks.accounts.mockResolvedValue([{ id: 'bank', currency: 'USD' }, { id: 'card', currency: 'USD' }])
   })
 
   it('excludes only the matched cents on both legs and keeps the purchase deductible', async () => {
@@ -53,6 +57,15 @@ describe('rental report safety', () => {
     const report = await buildTaxCloseReport('owner', 'close-1')
     expect(report.candidateTaxLines.expenseCents).toBe(0)
     expect(report.unresolvedItems).toContainEqual({ transactionId: 'pay', amountCents: -11_000, reason: 'allocation conflicts with matched movement' })
+  })
+
+  it('reports a stale derived allocation as unresolved with no flag', async () => {
+    mocks.allocations.mockResolvedValue([{ transactionId: 'purchase', version: 2, derivedCategoryId: 'prior-category',
+      derivedWorkspaceId: null, lines: [{ treatment: 'EXPENSE', amount: money('-100.00') }] }])
+    const report = await buildTaxCloseReport('owner', 'close-1')
+    expect(report.candidateTaxLines.expenseCents).toBe(0)
+    expect(report.unresolvedItems).toContainEqual({ transactionId: 'purchase', amountCents: -10_000, reason: 'allocation derived from a category/project that changed' })
+    expect(report.bridge.ties).toBe(true)
   })
 
   it('rejects an explicit final freeze before querying or writing', async () => {
@@ -91,7 +104,7 @@ describe('preview-bound final handoff', () => {
     mocks.movements.mockResolvedValue([])
     mocks.allocations.mockResolvedValue([allocation])
     mocks.accounts.mockResolvedValue([{ id: 'bank', currency: 'USD' }])
-    mocks.properties.mockResolvedValue([{ id: 'prop' }])
+    mocks.properties.mockResolvedValue([{ id: 'prop', type: 'PROPERTY', accountingRole: 'STANDARD' }])
     mocks.lastSnapshot.mockResolvedValue(null)
     mocks.createSnapshot.mockResolvedValue({ id: 'snapshot-final' })
   })
@@ -105,6 +118,22 @@ describe('preview-bound final handoff', () => {
     expect(mocks.transaction).toHaveBeenLastCalledWith(expect.any(Function), expect.objectContaining({ isolationLevel: 'Serializable' }))
     expect(mocks.createSnapshot).toHaveBeenCalledWith({ data: expect.objectContaining({ contentHash: finalReview.previewHash,
       isDraft: false, createdByUserId: 'owner', evidenceRefs: expect.arrayContaining(['statement-1', 'rent-roll']) }) })
+  })
+
+  it('verifies lease-linked refundable deposits and keeps retained income outside the cash bridge', async () => {
+    mocks.allocations.mockResolvedValue([{ ...allocation, lines: [{ ...allocation.lines[0], treatment: 'REFUNDABLE_DEPOSIT', depositRef: 'lease:one' }] }])
+    expect((await previewFinalTaxClose('owner', 'close-1')).finalReview.blockers.join()).toContain('DEPOSIT_UNSUBSTANTIATED')
+    const lease = { currency: 'USD', monthlyRent: money('150.00'), unit: { propertyProfile: { workspaceId: 'prop' } } }
+    const held = { id: 'held', leaseId: 'one', workspaceId: 'prop', kind: 'HELD', amount: money('100.00'), date: ledgerRow.date,
+      lease, transactionId: 'rent', pairedEventId: null, evidence: null,
+      transaction: { ...ledgerRow, workspaceId: 'prop', description: 'Refundable deposit', account: { userId: 'owner', currency: 'USD' } } }
+    mocks.deposits.mockResolvedValue([held, { ...held, id: 'retained', kind: 'RETAINED_AS_INCOME', date: new Date('2025-06-01'),
+      amount: money('20.00'), transactionId: null, transaction: null }])
+    const { report, finalReview } = await previewFinalTaxClose('owner', 'close-1')
+    expect(finalReview.blockers).toEqual([])
+    expect(report.bridge.ties).toBe(true)
+    expect(report.candidateTaxLines.rentIncomeCents).toBe(0)
+    expect(report.nonCashAdjustments).toMatchObject([{ workspaceId: 'prop', amountCents: 2000, currency: 'USD' }])
   })
 
   it('rejects stale approval even if the totals have not changed', async () => {
@@ -143,6 +172,31 @@ describe('preview-bound final handoff', () => {
     const { finalReview } = await previewFinalTaxClose('owner', 'close-1')
     expect(finalReview.previewHash).toBeNull()
     expect(finalReview.blockers).toContain('1 allocation item(s) remain unresolved.')
+  })
+
+  it.each(['UNATTRIBUTED', 'PERSONAL'] as const)('blocks final approval on a %s property without a feature flag', async accountingRole => {
+    mocks.properties.mockResolvedValue([{ id: 'prop', type: 'PROPERTY', accountingRole }])
+    const { finalReview } = await previewFinalTaxClose('owner', 'close-1')
+    expect(mocks.properties).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: 'owner', id: { in: ['prop'] } } }))
+    expect(finalReview.previewHash).toBeNull()
+    expect(finalReview.blockers).toEqual([expect.stringContaining('1 candidate line(s) lack valid attribution (100.00 inflows, 0.00 outflows)')])
+    await expect(approveFinalTaxClose('owner', 'close-1', '0'.repeat(64))).rejects.toMatchObject({ status: 409 })
+    expect(mocks.createSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('hands off shared overhead separately, without classifying it as a Schedule E property', async () => {
+    mocks.allocations.mockResolvedValue([{ ...allocation, lines: [
+      { ...allocation.lines[0], amount: money('75.00') },
+      { ...allocation.lines[0], id: 'shared', amount: money('25.00'), treatment: 'EXPENSE', workspaceId: 'overhead' },
+    ] }])
+    mocks.properties.mockResolvedValue([
+      { id: 'overhead', type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' },
+      { id: 'prop', type: 'PROPERTY', accountingRole: 'STANDARD' },
+    ])
+    const { report, finalReview } = await previewFinalTaxClose('owner', 'close-1')
+    expect(finalReview.blockers).toEqual([])
+    expect(report.propertyTotals.map(row => row.workspaceId)).toEqual(['prop'])
+    expect(report.sharedOverheadTotals).toEqual([{ workspaceId: 'overhead', rentIncomeCents: 0, expenseCents: 2500, refundableDepositCents: 0 }])
   })
 })
 
@@ -185,5 +239,15 @@ describe('buildTaxCloseWorkbook', () => {
 
   it('is reproducible — the same snapshot renders identical bytes', () => {
     expect(buildTaxCloseWorkbook(snapshot).equals(buildTaxCloseWorkbook(snapshot))).toBe(true)
+    expect(createHash('sha256').update(buildTaxCloseWorkbook(snapshot)).digest('hex')).toBe('d5da7d0a0f8530f8711179b215c5907d668368f15354db52e50fd325aa52b29e')
+  })
+
+  it('labels shared overhead in new snapshots without changing the legacy workbook layout', () => {
+    const workbook = XLSX.read(buildTaxCloseWorkbook({ ...snapshot, totals: { ...snapshot.totals,
+      sharedOverheadTotals: [{ workspaceId: 'shared', expenseCents: -5000 }],
+    } }), { type: 'buffer' })
+    const rows = XLSX.utils.sheet_to_json<(string | number)[]>(workbook.Sheets['Shared overhead'], { header: 1 })
+    expect(rows[0]).toEqual(['Shared overhead — preparer allocates'])
+    expect(rows[2]).toEqual(['shared', 0, -50, 0])
   })
 })

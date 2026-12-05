@@ -1,6 +1,7 @@
 import { ok } from '@/lib/api-response'
 import { previewFinalTaxClose } from '@/lib/tax-close/report'
 import { taxCloseRoute } from '../../_lib'
+import { periodLocksEnabled } from '@/lib/period-locks/guard'
 
 /** Bounded summary: unresolved items capped at 100, count always exact. */
 export const GET = taxCloseRoute(async ({ userId, params }) => {
@@ -14,7 +15,11 @@ export const GET = taxCloseRoute(async ({ userId, params }) => {
     reconciliation: report.reconciliation,
     bridge: report.bridge,
     propertyTotals: report.propertyTotals,
+    sharedOverheadTotals: report.sharedOverheadTotals,
     depositBalances: report.depositBalances,
+    nonCashAdjustments: report.nonCashAdjustments,
+    taxWarnings: report.taxWarnings,
+    periodLockAvailable: periodLocksEnabled(),
     candidateTaxLines: report.candidateTaxLines,
     unresolvedItems: report.unresolvedItems.slice(0, 100),
     unresolvedCount: report.unresolvedItems.length,

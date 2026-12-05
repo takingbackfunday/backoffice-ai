@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 import * as XLSX from 'xlsx'
 import { buildStatementsPreview } from './preview'
 import { buildStatementsWorkbook, StatementsSnapshotRow } from './render-xlsx'
@@ -108,6 +109,24 @@ describe('buildStatementsWorkbook — gate 11', () => {
     // "ledger edits" cannot touch a stored payload; a re-render is unchanged
     const third = buildStatementsWorkbook(snapshot({ revision: 1 }))
     expect(first.equals(third)).toBe(true)
+  })
+
+  it('preserves the pre-suite 2026.1 workbook and PDF bytes', async () => {
+    const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+    expect(hash(buildStatementsWorkbook(snapshot()))).toBe('57ba453379a15c21382bf620494931c3d101db819321d7d362031c45afd4367d')
+    expect(hash(await generateStatementsPdf(snapshot()))).toBe('7e4cd37c4a7c5427fc5812cf28df4998e641f3531dc30e92cfe48f9da9985fd1')
+  })
+
+  it('renders a stored comparative column and its variance note only on the new payload', async () => {
+    const withPrior = buildStatementsPreview({ ...engineInput, scope: { ...engineInput.scope, comparatives: ['PRIOR_YTD', 'PRIOR_FY'] },
+      comparativeRows: [row('prior-rent', '2025-01-05', 180_000, cats.rent, 'prop-a')] })
+    const record = snapshot({ payload: { ...payloadFor(withPrior), version: '2026.2', comparatives: withPrior.comparatives,
+      varianceNotes: [{ lineKey: 'total:net-income', column: 'VARIANCE', text: 'January rent timing' }] } })
+    const workbook = XLSX.read(buildStatementsWorkbook(record), { type: 'buffer' })
+    expect(workbook.SheetNames).toContain('Comparative P&L')
+    const rows = XLSX.utils.sheet_to_json<string[]>(workbook.Sheets.Notes, { header: 1 })
+    expect(rows).toContainEqual(['Variance note — Net income (VARIANCE)', 'January rent timing'])
+    expect((await generateStatementsPdf(record)).equals(await generateStatementsPdf(record))).toBe(true)
   })
 
   it('changes with the payload and shows the equity tie in the workbook', () => {

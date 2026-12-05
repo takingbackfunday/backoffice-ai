@@ -43,7 +43,7 @@ export function RulesManager({
   const [bulkDeleting, setBulkDeleting] = useState(false)
   const [bulkDeleteProgress, setBulkDeleteProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 })
   const [applying, setApplying] = useState(false)
-  const [applyResult, setApplyResult] = useState<{ updated: number; total: number } | null>(null)
+  const [applyResult, setApplyResult] = useState<{ updated: number; total: number; lockedRows?: { count: number } } | null>(null)
   const [showAgent, setShowAgent] = useState(autoAgent && aiEnabled)
   const [showStarter, setShowStarter] = useState(false)
   const [agentFinishedSummary, setAgentFinishedSummary] = useState<{ uncategorised: number; noPayee: number } | null>(null)
@@ -347,6 +347,7 @@ export function RulesManager({
             {applyResult && (
               <span className="text-xs text-muted-foreground">
                 {applyResult.updated} of {applyResult.total} updated
+                {applyResult.lockedRows?.count ? ` · ${applyResult.lockedRows.count} locked rows skipped` : ''}
               </span>
             )}
           </div>

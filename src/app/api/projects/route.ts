@@ -103,6 +103,7 @@ export async function POST(request: Request) {
         description,
         isActive,
         isDefault,
+        ...(isDefault ? { accountingRole: 'SHARED_OVERHEAD' } : {}),
         ...(type === 'CLIENT' ? {
           clientProfile: {
             create: {

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { PrismaPg } from '@prisma/adapter-pg'
-import { afterAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { PrismaClient, type Prisma } from '@/generated/prisma/client'
-import { LIFETIME_MS, QUOTA, QUOTA_WINDOW_MS, readPayload, type ProposalInput } from './policy'
+import { LIFETIME_MS, QUOTA, QUOTA_WINDOW_MS, readPayload as readVersionedPayload, type ProposalInput } from './policy'
 import { ledgerChangeSets } from './service'
 import { purgeDeadline } from './retention-policy'
 
@@ -44,6 +44,7 @@ async function seed() {
 
 let f: Awaited<ReturnType<typeof seed>>
 beforeEach(async () => { now = base; f = await seed() })
+afterEach(() => vi.unstubAllEnvs())
 afterAll(() => db.$disconnect())
 
 function input(changes: ProposalInput['changes'] = { categoryId: f.travel.id, projectId: f.target.id }, transactionIds = [f.b, f.a, f.c]) {
@@ -56,6 +57,110 @@ async function pending(args = input()) { return audit((await propose(args)).id) 
 function decision(record: { id: string; reviewVersion: string }, action: 'apply' | 'discard' = 'apply') {
   return sets.resolve(f.userId, record.id, record.reviewVersion, action)
 }
+
+function readPayload(record: Parameters<typeof readVersionedPayload>[0]) {
+  const payload = readVersionedPayload(record)
+  if (payload.version !== 1) throw new Error('Expected the existing v1 contract')
+  return payload
+}
+
+async function attributionFixture() {
+  vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+  const property = (name: string) => db.workspace.create({ data: { userId: f.userId, name, slug: name, type: 'PROPERTY' } })
+  const [maple, oak] = await Promise.all([property('Maple'), property('Oakview')])
+  await db.workspace.update({ where: { id: f.inactive.id }, data: { accountingRole: 'UNATTRIBUTED' } })
+  await db.transaction.update({ where: { id: f.a }, data: { description: 'Maple work' } })
+  await db.transaction.update({ where: { id: f.b }, data: { description: 'Oakview rent' } })
+  const args = { requestId: randomUUID(), year: 2026, assignments: [
+    { transactionId: f.b, targetWorkspaceId: oak.id }, { transactionId: f.a, targetWorkspaceId: maple.id },
+  ] }
+  return { args, maple, oak }
+}
+
+it('stores a grouped v2 attribution intent and retries approval without editing any other bookkeeping fields', async () => {
+  const { args, maple, oak } = await attributionFixture()
+  const before = await ledger()
+  const proposal = await sets.proposeAttribution(f.userId, args)
+  const stored = await audit(proposal.id)
+  expect(readVersionedPayload(stored)).toMatchObject({ version: 2, groups: expect.arrayContaining([
+    expect.objectContaining({ project: { id: maple.id, name: 'Maple' }, rows: [expect.objectContaining({ id: f.a, confidence: 'HIGH' })] }),
+    expect.objectContaining({ project: { id: oak.id, name: 'Oakview' }, rows: [expect.objectContaining({ id: f.b, confidence: 'HIGH' })] }),
+  ]) })
+  expect(JSON.stringify(stored.payload)).not.toContain('Maple work')
+  expect(await ledger()).toEqual(before)
+  expect(await sets.proposeAttribution(f.userId, { ...args, assignments: [...args.assignments].reverse() })).toEqual(proposal)
+  const receipt = await decision(stored)
+  expect(receipt.status).toBe('applied')
+  expect(await sets.proposeAttribution(f.userId, args)).toEqual(receipt)
+  expect(await decision(stored)).toEqual(receipt)
+  expect(await ledger()).toEqual([
+    { ...before[0], workspaceId: maple.id, updatedAt: expect.any(Date) },
+    { ...before[1], workspaceId: oak.id, updatedAt: expect.any(Date) }, before[2],
+  ])
+})
+
+it('rejects a stale v2 batch without writing any selected rows or claiming the audit', async () => {
+  const { args, oak } = await attributionFixture()
+  const stored = await audit((await sets.proposeAttribution(f.userId, args)).id)
+  await db.workspace.update({ where: { id: oak.id }, data: { accountingRole: 'PERSONAL' } })
+  const before = await ledger()
+  expect(await sets.review(f.userId, stored.id)).toMatchObject({ isStale: true })
+  await expect(decision(stored)).rejects.toMatchObject({ status: 409 })
+  expect(await ledger()).toEqual(before)
+  expect(await audit(stored.id)).toEqual(stored)
+})
+
+it('rejects bill-linked rows at v2 staging and rejects invoice links added before approval', async () => {
+  const { args } = await attributionFixture()
+  const vendor = await db.vendor.create({ data: { userId: f.userId, name: 'Vendor' } })
+  const workOrder = await db.workOrder.create({ data: { userId: f.userId, workspaceId: f.target.id, vendorId: vendor.id, title: 'Work order' } })
+  const bill = await db.bill.create({ data: { workOrderId: workOrder.id, vendorId: vendor.id, amount: '12.34', issueDate: date, transactionId: f.a } })
+  await expect(sets.proposeAttribution(f.userId, args)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('linked') })
+  expect(await db.ledgerChangeSet.count({ where: { userId: f.userId } })).toBe(0)
+  await db.bill.update({ where: { id: bill.id }, data: { transactionId: null } })
+  const stored = await audit((await sets.proposeAttribution(f.userId, args)).id)
+  const { id: invoiceId } = await invoice()
+  await db.invoicePayment.create({ data: { invoiceId, transactionId: f.b, amount: '4.20', paidDate: date } })
+  const before = await ledger()
+  await expect(decision(stored)).rejects.toMatchObject({ status: 409 })
+  expect(await ledger()).toEqual(before)
+  expect(await audit(stored.id)).toEqual(stored)
+})
+
+it('rolls back the real v2 project write and approval claim if a later destination fails CAS', async () => {
+  const { args } = await attributionFixture()
+  const stored = await audit((await sets.proposeAttribution(f.userId, args)).id)
+  const payload = readVersionedPayload(stored)
+  if (payload.version !== 2) throw new Error('Expected v2')
+  const nextRowId = payload.groups[1].rows[0].id
+  const before = await ledger()
+  let updatedGroups = 0
+  const instrumented = ledgerChangeSets({
+    ledgerChangeSet: db.ledgerChangeSet,
+    $transaction: (run, options) => db.$transaction(tx => run(new Proxy(tx, {
+      get(target, key, receiver) {
+        if (key !== 'transaction') return Reflect.get(target, key, receiver)
+        return new Proxy(tx.transaction, {
+          get(delegate, method, delegateReceiver) {
+            if (method !== 'updateMany') return Reflect.get(delegate, method, delegateReceiver)
+            return async (args: Prisma.TransactionUpdateManyArgs) => {
+              const result = await tx.transaction.updateMany(args)
+              if (++updatedGroups === 1) {
+                expect(result.count).toBe(1)
+                await tx.transaction.update({ where: { id: nextRowId }, data: { description: 'Injected stale row' } })
+              }
+              return result
+            }
+          },
+        })
+      },
+    })), options),
+  }, clock)
+  await expect(instrumented.resolve(f.userId, stored.id, stored.reviewVersion, 'apply')).rejects.toMatchObject({ status: 409 })
+  expect(updatedGroups).toBe(2)
+  expect(await ledger()).toEqual(before)
+  expect(await audit(stored.id)).toEqual(stored)
+})
 
 it('stages exact mixed before/after values, then atomically writes only approved fields and retains the immutable audit', async () => {
   const original = await ledger()

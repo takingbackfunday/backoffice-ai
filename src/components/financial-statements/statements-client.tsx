@@ -3,10 +3,11 @@
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import type { StatementSetSummary } from '@/lib/financial-statements/service'
+import { isPersonal, type AccountingRole } from '@/lib/workspaces/accounting-role'
 import { ApiError, statementsApi } from './fmt'
 
 type AccountOption = { id: string; name: string; currency: string }
-type WorkspaceOption = { id: string; name: string; type: string }
+type WorkspaceOption = { id: string; name: string; type: string; accountingRole: AccountingRole }
 
 /**
  * `/financial-statements` — list sets and create one. Defaults to the current
@@ -30,7 +31,7 @@ export function StatementsClient({ initialSets, accounts, workspaces }: {
   const [asOfDate, setAsOfDate] = useState(defaultAsOf)
   const [accountIds, setAccountIds] = useState<string[]>(accounts.map(account => account.id))
   const [personalWorkspaceIds, setPersonalWorkspaceIds] = useState<string[]>(
-    workspaces.filter(workspace => workspace.name.toLowerCase() === 'personal').map(workspace => workspace.id),
+    workspaces.filter(isPersonal).map(workspace => workspace.id),
   )
   const [comparatives, setComparatives] = useState<string[]>(['PRIOR_FY', 'PRIOR_YTD'])
   const [includeDepreciation, setIncludeDepreciation] = useState(false)

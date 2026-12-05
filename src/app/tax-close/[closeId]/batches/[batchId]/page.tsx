@@ -1,0 +1,60 @@
+import { auth } from '@clerk/nextjs/server'
+import Link from 'next/link'
+import { notFound, redirect } from 'next/navigation'
+import { allocationBatches } from '@/lib/tax-close/allocation-batch-server'
+import { TaxCloseServiceError } from '@/lib/tax-close/service'
+import { centsToString } from '@/lib/tax-close/types'
+import { BatchActions } from './batch-actions'
+
+export const dynamic = 'force-dynamic'
+
+const messages = {
+  pending: 'Review every row before approving. Changes apply together or not at all.',
+  expired: 'This proposal expired without changing any allocations.',
+  discarded: 'This proposal was discarded without changing any allocations.',
+  applied: 'These allocations were applied. Reverting restores the previous allocation (or marks it unresolved) only where this batch’s allocation is still active.',
+  reverted: 'This batch was reverted. Later allocation changes were not overwritten.',
+}
+const label = (value: string) => value.replaceAll('_', ' ').toLowerCase()
+
+export default async function AllocationBatchPage({ params }: { params: Promise<{ closeId: string; batchId: string }> }) {
+  const { userId, sessionId } = await auth({ acceptsToken: 'session_token' })
+  if (!userId || !sessionId) redirect('/sign-in')
+  const { closeId, batchId } = await params
+  const back = `/tax-close/${encodeURIComponent(closeId)}`
+  const review = await allocationBatches.review(userId, closeId, batchId).catch(error => {
+    if (error instanceof TaxCloseServiceError && error.status === 404) notFound()
+    if (error instanceof TaxCloseServiceError && error.status === 409) return null
+    throw error
+  })
+  return <main className="mx-auto max-w-screen-xl space-y-4 p-6">
+    <Link href={back} className="underline">Back to tax close</Link>
+    <h1 className="text-2xl font-semibold">Allocation batch review</h1>
+    {!review ? <p role="alert">This proposal could not be verified. No changes can be approved from this page.</p> : <>
+      <p role="status">{review.isStale ? 'Rows or their evidence changed. Discard this batch and preview again.' : messages[review.summary.status]}</p>
+      <p>{review.summary.selectedCount} allocation rows · {review.summary.exceptionCount} excluded from this proposal</p>
+      <p className="text-sm">{review.summary.resolvedAt ? `Resolved: ${review.summary.resolvedAt}` : `Expires: ${review.summary.expiresAt}`}{review.summary.revertedAt && ` · Reverted: ${review.summary.revertedAt}`}</p>
+      <ul className="list-disc space-y-1 pl-5" aria-label="Batch totals">
+        {review.groups.map(group => <li key={JSON.stringify([group.treatment, group.workspaceId, group.categoryId, group.currency, group.offset])}>
+          {label(group.treatment)}{group.offset ? ' (offset)' : ''} · {group.workspaceId ?? 'No project'} · Category {group.categoryId} · {group.count} rows · {group.currency} {centsToString(group.signedCents)}
+        </li>)}
+      </ul>
+      <div className="overflow-x-auto rounded border" tabIndex={0} role="region" aria-label="Reviewed allocation rows">
+        <table className="w-full text-left text-sm">
+          <thead><tr>{['Transaction', 'Account', 'Date (UTC)', 'Signed amount', 'Category', 'Source project', 'Treatment', 'Allocation project', 'Filing owner', 'Prior version'].map(heading =>
+            <th key={heading} scope="col" className="p-3">{heading}</th>)}</tr></thead>
+          <tbody>{review.rows.map(({ sourceFingerprint: [id, account, date, amount, , category, sourceProject, version], line, currency, offset }) =>
+            <tr className="border-t align-top [&>td]:p-3" key={id}>
+              <td>{id}</td><td>{account}</td><td>{date}</td><td className="whitespace-nowrap">{currency} {centsToString(amount)}</td>
+              <td>{category}</td><td>{sourceProject ?? '—'}</td><td>{label(line.treatment)}{offset ? ' (offset)' : ''}{line.depositRef && ` · ${line.depositRef}`}</td>
+              <td>{line.workspaceId ?? '—'}</td><td>{line.filingOwner ?? '—'}</td><td>{version ?? 'None'}</td>
+            </tr>)}</tbody>
+        </table>
+      </div>
+      {review.exceptions.length > 0 && <section><h2 className="font-semibold">Exceptions (not applied)</h2><ul>
+        {review.exceptions.map(item => <li key={item.transactionId}>{item.transactionId} · {item.currency} {centsToString(item.amountCents)} · {label(item.reason)}{item.warningCodes && ` — ${item.warningCodes.map(label).join(', ')}`}</li>)}
+      </ul></section>}
+      <BatchActions closeId={closeId} batchId={batchId} reviewVersion={review.reviewVersion} status={review.summary.status} isStale={review.isStale} />
+    </>}
+  </main>
+}

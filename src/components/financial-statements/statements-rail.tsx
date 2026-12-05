@@ -26,10 +26,11 @@ type StepKey = (typeof STEPS)[number]['key']
  * `/financial-statements/[setId]` — the five-step rail (PRD §3). Each step
  * shows its live blockers; the hook refetches the preview after every write.
  */
-export function StatementsRail({ initial, accounts, workspaces }: {
+export function StatementsRail({ initial, accounts, workspaces, enableRoleBatch = false }: {
   initial: StatementsPreviewData
   accounts: StatementAccountOption[]
   workspaces: StatementWorkspaceOption[]
+  enableRoleBatch?: boolean
 }) {
   const handle = useStatementSet(initial)
   const [step, setStep] = useState<StepKey>('scope')
@@ -77,7 +78,7 @@ export function StatementsRail({ initial, accounts, workspaces }: {
 
       {step === 'scope' && <ScopeStep handle={handle} accounts={accounts} workspaces={workspaces} />}
       {step === 'books' && <BooksStep handle={handle} accounts={accounts} />}
-      {step === 'classify' && <ClassifyStep handle={handle} />}
+      {step === 'classify' && <ClassifyStep handle={handle} workspaces={workspaces} enableRoleBatch={enableRoleBatch} />}
       {step === 'assets_debts' && <AssetsDebtsStep handle={handle} accounts={accounts} workspaces={workspaces} />}
       {step === 'review' && <ReviewStep handle={handle} />}
     </div>

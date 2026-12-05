@@ -4,6 +4,8 @@ import type { StatementSetHandle } from './hooks/use-statement-set'
 import type { StatementWorkspaceOption } from './statements-rail'
 import { BlockerList } from './blocker-list'
 import { ApiError, blockerLink, statementsApi } from './fmt'
+import { StatementRoleBatch } from './statement-role-batch'
+import { ScopedTaxWarnings } from '@/components/transactions/scoped-tax-warnings'
 
 const WARNING_LABEL: Record<string, string> = {
   INTEREST_AS_RENT: 'Interest booked as rent',
@@ -13,9 +15,10 @@ const WARNING_LABEL: Record<string, string> = {
 }
 
 /** Step 3 — Classified: unclassified rows, transfer residuals, role suggestions. */
-export function ClassifyStep({ handle, workspaces = [] }: {
+export function ClassifyStep({ handle, workspaces = [], enableRoleBatch = false }: {
   handle: StatementSetHandle
   workspaces?: StatementWorkspaceOption[]
+  enableRoleBatch?: boolean
 }) {
   const { set, preview } = handle
   const linkContext = { setId: set.id, fiscalYear: set.fiscalYear, asOfDate: set.asOfDate }
@@ -24,10 +27,15 @@ export function ClassifyStep({ handle, workspaces = [] }: {
 
   async function applyRole(categoryId: string, statementRole: string) {
     try {
-      await handle.run('apply', () => statementsApi(`/api/categories/${categoryId}`, {
-        method: 'PATCH',
-        body: { statementRole },
-      }))
+      await handle.run('apply', async () => {
+        const path = `/api/categories/${encodeURIComponent(categoryId)}`
+        try { await statementsApi(path, { method: 'PATCH', body: { statementRole } }) }
+        catch (err) {
+          if (!(err instanceof ApiError) || err.code !== 'CONFIRM_LOCKED_IMPACT' || err.lockedRowCount === undefined) throw err
+          if (!window.confirm(`${err.message}\n\nApply this role?`)) return
+          await statementsApi(path, { method: 'PATCH', body: { statementRole, expectedLockedRowCount: err.lockedRowCount } })
+        }
+      })
     } catch (err) {
       handle.setError(err instanceof ApiError ? err.message : 'Could not apply the role.')
     }
@@ -51,7 +59,7 @@ export function ClassifyStep({ handle, workspaces = [] }: {
         </p>
       )}
 
-      <div className="space-y-2">
+      {enableRoleBatch ? <StatementRoleBatch handle={handle} /> : <div className="space-y-2">
         <h3 className="text-sm font-semibold">Suggested statement roles</h3>
         <p className="text-xs text-muted-foreground">
           Matched by seed category name. Nothing is applied until you click Apply; the role is stored on the category and
@@ -90,7 +98,7 @@ export function ClassifyStep({ handle, workspaces = [] }: {
               </table>
             </div>
           )}
-      </div>
+      </div>}
 
       <div className="space-y-2">
         <h3 className="text-sm font-semibold">Warnings on classified rows</h3>
@@ -110,6 +118,7 @@ export function ClassifyStep({ handle, workspaces = [] }: {
           )}
       </div>
 
+      {handle.taxWarnings && <ScopedTaxWarnings result={handle.taxWarnings} />}
       {handle.notes.length > 0 && (
         <ul className="space-y-1 text-xs text-amber-800">
           {handle.notes.map(note => <li key={note}>{note}</li>)}

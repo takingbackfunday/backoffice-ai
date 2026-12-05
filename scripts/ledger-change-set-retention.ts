@@ -1,14 +1,16 @@
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@/generated/prisma/client'
 import { ledgerChangeSets } from '@/lib/finance/ledger-change-sets/service'
+import { allocationBatchService } from '@/lib/tax-close/allocation-batches'
 
 async function main() {
   const [command, userId, confirmation, accessRevoked, ...extra] = process.argv.slice(2)
   const retire = command === 'retire-due' && process.argv.length === 3
+  const retireAllocations = command === 'retire-allocations-due' && process.argv.length === 3
   const erase = command === 'erase-owner' && /^user_[a-zA-Z0-9]{1,120}$/.test(userId ?? '')
     && confirmation === `--confirm-owner=${userId}` && accessRevoked === '--access-revoked-and-drained' && !extra.length
-  if (!retire && !erase) {
-    throw new Error('Usage: retire-due | erase-owner <Clerk ID> --confirm-owner=<same ID> --access-revoked-and-drained')
+  if (!retire && !retireAllocations && !erase) {
+    throw new Error('Usage: retire-due | retire-allocations-due | erase-owner <Clerk ID> --confirm-owner=<same ID> --access-revoked-and-drained')
   }
 
   const connectionString = process.env.C2_RETENTION_DATABASE_URL
@@ -19,8 +21,8 @@ async function main() {
   let db: PrismaClient | undefined
   try {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
-    const sets = ledgerChangeSets(db)
-    const result = retire ? await sets.retireDue() : await sets.eraseOwner(userId)
+    const result = retireAllocations ? await allocationBatchService(db).retireDue()
+      : retire ? await ledgerChangeSets(db).retireDue() : await ledgerChangeSets(db).eraseOwner(userId)
     console.log(JSON.stringify(result))
   } catch {
     throw new Error('C2 maintenance failed. Check the target and schema before retrying.')

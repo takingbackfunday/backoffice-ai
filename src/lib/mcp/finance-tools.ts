@@ -2,8 +2,22 @@ import { clerkClient } from '@clerk/nextjs/server'
 import { isClerkAuthInfo, requireAdditionalScopes } from '@clerk/mcp-tools/next'
 import type { McpServer, StandardSchemaWithJSON } from '@modelcontextprotocol/server'
 import { z } from 'zod/v4'
+import { attributionPreviewInput } from '@/lib/attribution/contracts'
+import { AttributionPreviewError, previewPropertyAttribution } from '@/lib/attribution/service'
+import { taxWarningsInput } from '@/lib/tax-warnings/contracts'
+import { listTaxWarnings, WarningScanError } from '@/lib/tax-warnings/service'
+import { bulkAllocationPreviewInput, previewBulkAllocation } from '@/lib/tax-close/bulk-allocation-preview'
+import { allocationBatchProposal } from '@/lib/tax-close/allocation-batches'
+import { allocationBatches } from '@/lib/tax-close/allocation-batch-server'
+import { roleBatchPreviewInput } from '@/lib/financial-statements/role-batch'
+import { roleBatches } from '@/lib/financial-statements/role-batch-server'
+import { depositLifecycleEnabled, depositRollforwardInput } from '@/lib/deposits/service'
+import { deposits } from '@/lib/deposits/server'
+import { lockedDateFromError, PeriodLockError, periodLockedMessage, periodLocksEnabled, requireLockedImpactConfirmation } from '@/lib/period-locks/guard'
+import { periodLockStatus } from '@/lib/period-locks/status'
+import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import { changeSetOrigin } from '@/lib/finance/ledger-change-sets/config'
-import { LedgerChangeSetError, proposalId, proposalInput } from '@/lib/finance/ledger-change-sets/policy'
+import { attributionProposalInput, LedgerChangeSetError, proposalId, proposalInput } from '@/lib/finance/ledger-change-sets/policy'
 import { changeSets } from '@/lib/finance/ledger-change-sets/server'
 import { propertyChangeEnabled } from '@/lib/finance/property-changes/config'
 import { applyInput, previewInput, PropertyChangeError, stale as propertyStale } from '@/lib/finance/property-changes/policy'
@@ -211,7 +225,10 @@ export function registerFinanceTools(server: McpServer) {
           ...(structured ? { structuredContent: structured } : {}),
         }
       } catch (cause) {
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError) return error(cause.message)
+        const lockedDate = lockedDateFromError(cause)
+        if (lockedDate) return error(`PERIOD_LOCKED: ${periodLockedMessage(lockedDate)}`)
+        if (cause instanceof PeriodLockError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -272,12 +289,37 @@ export function registerFinanceTools(server: McpServer) {
       return project
     })
 
+  if (closeVelocityEnabled()) {
+    tool('suggest_property_attribution', 'Preview likely property assignments for a calendar year from memo and prior payee evidence. Returns bounded suggestions and exceptions with exact total counts. These are unverified; the tool writes nothing.',
+      attributionPreviewInput, false, previewPropertyAttribution)
+    tool('list_tax_warnings', 'Read paginated bookkeeping warnings for an owned calendar year. Findings are clues for owner or preparer review, not filing determinations. They do not block, reclassify, or change transactions.',
+      taxWarningsInput, false, listTaxWarnings)
+    if (taxCloseEnabled()) {
+      tool('preview_bulk_allocation', 'Preview candidate close allocations grouped by treatment, property and category, with signed offsets and exceptions kept separate. Read only: does not save or apply allocations and does not establish filing ownership.',
+        bulkAllocationPreviewInput, false, previewBulkAllocation)
+      tool('propose_bulk_allocation', 'Save an allocation intent for 1–200 explicit rows from an owned close. This writes only a proposal. Confirm the selection and any filing-owner overrides with the owner, then present the relative review path for browser approval. Do not apply or revert the batch.',
+        allocationBatchProposal, true, (userId, input) => allocationBatches.propose(userId, input))
+    }
+  }
+  if (depositLifecycleEnabled()) {
+    tool('get_deposit_rollforward', 'Read one owned lease’s calendar-year deposit roll-forward, showing its evidence source, currency, activity, and any mismatch. Does not record events or return evidence documents, tenant data, or cash-row memos.',
+      depositRollforwardInput, false, (userId, input) => deposits.rollforward(userId, input))
+  }
+  if (periodLocksEnabled()) {
+    tool('get_period_lock', 'Read the owner’s bookkeeping lock date and which live input groups changed since a frozen snapshot. May flag earlier snapshots that lack a comparable fingerprint. Never locks or unlocks.',
+      z.strictObject({}), false, userId => periodLockStatus(userId))
+  }
+
   tool('list_category_groups', 'List your finance category groups, ordered by sort order then ID. Groups are the top level of the category tree; use list_categories with a groupId to read one group\'s categories.', pageSchema, false, (userId, input) =>
     paged(input, window => prisma.categoryGroup.findMany({ where: { userId }, select: groupSelect, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], ...window })))
   tool('create_category_group', 'Create a finance category group.', z.strictObject(groupFields), true, (userId, input) =>
     prisma.categoryGroup.create({ data: { ...input, userId }, select: groupSelect }))
-  edit('update_category_group', 'Update a finance category group.', groupFields, (userId, { id, changes }) =>
-    prisma.categoryGroup.update({ where: { id, userId }, data: changes, select: groupSelect }))
+  edit('update_category_group', 'Update a finance category group. Changes affecting rows in locked periods must be confirmed in the app.', groupFields, (userId, { id, changes }) =>
+    changes.taxType === undefined && changes.name === undefined ? prisma.categoryGroup.update({ where: { id, userId }, data: changes, select: groupSelect }) :
+      prisma.$transaction(async tx => {
+        await requireLockedImpactConfirmation(tx, userId, { categoryRef: { groupId: id, userId } })
+        return tx.categoryGroup.update({ where: { id, userId }, data: changes, select: groupSelect })
+      }))
 
   tool('list_categories', 'List your finance categories, optionally by category group. Ordered by sort order then ID.', z.strictObject({ ...pagination, groupId: id.optional() }), false, async (userId, input) => {
     await requireOwnedGroup(userId, input.groupId)
@@ -289,7 +331,13 @@ export function registerFinanceTools(server: McpServer) {
   })
   edit('update_category', 'Rename, reorder or move a finance category, or set its statement role for the financial statements flow. Pass null to clear it.', categoryUpdateFields, async (userId, { id, changes }) => {
     await requireGroup(userId, changes.groupId)
-    return prisma.category.update({ where: { id, userId }, data: changes, select: categorySelect })
+    if (changes.statementRole === undefined && changes.groupId === undefined && changes.name === undefined) {
+      return prisma.category.update({ where: { id, userId }, data: changes, select: categorySelect })
+    }
+    return prisma.$transaction(async tx => {
+      await requireLockedImpactConfirmation(tx, userId, { categoryId: id })
+      return tx.category.update({ where: { id, userId }, data: changes, select: categorySelect })
+    })
   })
 
   tool('list_payees', 'List your transaction payees, ordered by name then ID. A payee may carry a default category; resolve defaultCategoryId with list_categories.', pageSchema, false, (userId, input) =>
@@ -320,6 +368,10 @@ export function registerFinanceTools(server: McpServer) {
       proposalInput, true, (userId, input) => changeSets.propose(userId, input))
     tool('get_transaction_change_set', 'Check the status of one owned ledger change set. Returns metadata, not the changes. Open the relative review path in Backoffice to review or see a receipt.',
       z.strictObject({ id: proposalId }), false, (userId, { id }) => changeSets.status(userId, id))
+    if (closeVelocityEnabled()) {
+      tool('propose_property_attribution', 'Save a project-only proposal for 1–200 explicit assignments from suggest_property_attribution. Does not edit transactions or run invoice matching. Present the relative review path for the signed-in owner to review and approve in Backoffice; do not fetch or approve it yourself.',
+        attributionProposalInput, true, (userId, input) => changeSets.proposeAttribution(userId, input))
+    }
   }
 
   if (propertyChangeEnabled()) {
@@ -480,6 +532,10 @@ export function registerFinanceTools(server: McpServer) {
   }
 
   if (process.env.FINANCIAL_STATEMENTS_ENABLED === '1') {
+    if (closeVelocityEnabled()) {
+      tool('preview_statement_roles', 'Project the impact of each suggested statement role on one owned set, including lease and deposit warnings and the number of affected locked rows. Each impact is calculated on its own. Read-only; batch approval is app-only.',
+        roleBatchPreviewInput, false, (userId, input) => roleBatches.preview(userId, input))
+    }
     tool('list_financial_statement_sets', 'List owned interim financial statement sets (lender package): entity, year, as-of date, status and latest revision. Amounts elsewhere are fixed-2 strings; no raw ledger rows are returned.',
       listFinancialStatementSetsSchema, false, listFinancialStatementSetsTool)
     tool('preview_financial_statements', 'Readiness, steps, nextActions, income statement, balance sheet, debt schedule and difference attribution for one owned set. Never call the figures audited, reviewed, or tax-return figures; drafts are drafts. Lead with the top two nextActions, naming accounts and months. Does not write and never issues.',
@@ -490,7 +546,7 @@ export function registerFinanceTools(server: McpServer) {
       listDebtsSchema, false, listDebtsTool)
     tool('list_balance_items', 'List owned balance items: fixed asset cost, improvements, accumulated depreciation, other assets and other liabilities. Point-in-time, carried forward until superseded.',
       listBalanceItemsSchema, false, listBalanceItemsTool)
-    tool('create_financial_statement_set', 'Create an interim statement set (year-to-date income statement and balance sheet). The entity name and personal projects must be owner-stated, never inferred from ledger labels. A retry with the same entity, year and as-of date returns the existing set. Requires finance:write.',
+    tool('create_financial_statement_set', 'Create an interim statement set (year-to-date income statement and balance sheet). Confirm the entity name and personal project scope with the owner. When omitted, personal projects default to projects already marked PERSONAL by the owner, never inferred from labels. A retry with the same entity, year and as-of date returns the existing set. Requires finance:write.',
       createFinancialStatementSetSchema, true, createFinancialStatementSetTool)
     tool('update_financial_statement_set', 'Update the scope of an owned statement set. Pass expectedUpdatedAt from the last read to reject a stale write. Requires finance:write.',
       updateFinancialStatementSetSchema, true, updateFinancialStatementSetTool)

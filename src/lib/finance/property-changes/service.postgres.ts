@@ -128,8 +128,10 @@ it('rejects missing, foreign and inactive targets and rows uniformly', async () 
   for (const args of [previewArgs('missing'), previewArgs(f.other, null),
     previewArgs(f.a, f.inactive.id), previewArgs(f.a, f.foreignProject.id), previewArgs(f.a, 'missing')]) {
     await expect(preview(args)).rejects.toMatchObject(unavailable)
-    await expect(changes.preview(f.foreign, args)).rejects.toMatchObject(unavailable)
+    if (args.transactionId !== f.other) await expect(changes.preview(f.foreign, args)).rejects.toMatchObject(unavailable)
   }
+  // The other owner may clear their own row, but may not assign it to our project.
+  await expect(changes.preview(f.foreign, previewArgs(f.other, f.rockbluff.id))).rejects.toMatchObject(unavailable)
   await db.transaction.update({ where: { id: f.c }, data: { workspaceId: f.foreignProject.id } })
   await expect(preview(previewArgs(f.c, f.rockbluff.id))).rejects.toMatchObject(unavailable)
   expect(await db.propertyChangeIntent.count({ where: { userId: f.userId } })).toBe(0)

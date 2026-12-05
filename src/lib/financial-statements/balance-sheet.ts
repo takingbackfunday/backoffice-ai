@@ -14,7 +14,7 @@
  *   transfers   = Σ TRANSFER + CARD_PAYMENT
  *   unclassified= Σ UNCLASSIFIED
  *   debt        = Σ LOAN_PROCEEDS + Σ LOAN_PRINCIPAL − ΔDebt
- *   deposits    = Σ DEPOSIT_HELD + Σ DEPOSIT_RETURNED − ΔDepositsHeld
+ *   deposits    = Σ DEPOSIT_HELD + Σ DEPOSIT_RETURNED − ΔDepositsHeld − deposit income
  *   fixedAssets = Δ(cost + improvements) + Σ CAPITAL_PURCHASE
  *   otherItems  = ΔOA − ΔOL
  *
@@ -27,6 +27,7 @@
  * Pure, integer cents, no I/O.
  */
 
+import { rollDepositForward, type DepositEvent } from '@/lib/deposits/rollforward'
 import {
   AccountAnchorInput,
   AccountInfo,
@@ -67,6 +68,9 @@ export type BalanceSheetInput = {
   balanceItems: BalanceItemInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
+  depositEvents?: DepositEvent[]
+  depositIncomeCents?: Cents
+  depositCashMismatch?: boolean
   /** The current-period lines; used to attribute the movement components. */
   lines: ClassifiedLine[]
 }
@@ -160,10 +164,13 @@ export function otherItemsAt(items: BalanceItemInput[], kind: 'OTHER_ASSET' | 'O
  * Deposits held at `t`: security deposits on leases active at `t`
  * (`startDate <= t`, `endDate` null or `>= t`, status not DRAFT).
  */
-export function depositsHeldAt(leases: LeaseInput[], date: string): Cents {
-  return sumCents(leases
-    .filter(lease => lease.status !== 'DRAFT' && lease.startDate <= date && (lease.endDate === null || lease.endDate >= date))
-    .map(lease => lease.securityDepositCents))
+export function depositsHeldAt(leases: LeaseInput[], date: string, events: readonly DepositEvent[] = []): Cents {
+  const grouped = Map.groupBy(events, event => event.leaseId)
+  return sumCents(leases.map(lease => {
+    const history = grouped.get(lease.id)
+    if (history) return rollDepositForward(history, '0001-01-01', date).closingCents
+    return lease.status !== 'DRAFT' && lease.startDate <= date && (lease.endDate === null || lease.endDate >= date) ? lease.securityDepositCents : 0
+  }))
 }
 
 /** Nearest dated debt balance; on a tie prefers `date <= target`. No interpolation. */
@@ -284,8 +291,8 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   const scheduleTotalCents = sumCents(schedule.map(row => row.balanceCents))
 
   // ── Deposits held ────────────────────────────────────────────────────────
-  const depositsHeldCents = depositsHeldAt(leases, asOf)
-  const depositsHeldAtOpeningCents = depositsHeldAt(leases, opening)
+  const depositsHeldCents = depositsHeldAt(leases, asOf, input.depositEvents)
+  const depositsHeldAtOpeningCents = depositsHeldAt(leases, opening, input.depositEvents)
 
   // ── Net assets and the equity tie ────────────────────────────────────────
   const totalAssetsCents = cashCents + fixedAssetsNetCents + otherAssetsCents
@@ -341,7 +348,7 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   const unclassifiedCents = buckets.UNCLASSIFIED
   const debtCents = buckets.LOAN_PROCEEDS + buckets.LOAN_PRINCIPAL -
     sumCents(debts.map(debt => debtBalanceAt(debt, asOf) - debtBalanceAt(debt, opening)))
-  const depositsCents = buckets.DEPOSIT_HELD + buckets.DEPOSIT_RETURNED - (depositsHeldCents - depositsHeldAtOpeningCents)
+  const depositsCents = buckets.DEPOSIT_HELD + buckets.DEPOSIT_RETURNED - (depositsHeldCents - depositsHeldAtOpeningCents) - (input.depositIncomeCents ?? 0)
   const fixedAssetsCents = (basisAtAsOf - basisAtOpening) + buckets.CAPITAL_PURCHASE
   const otherItemsCents = (otherAssetsCents - otherAssetsAtOpeningCents) - (otherLiabilitiesCents - otherLiabilitiesAtOpeningCents)
 
@@ -368,7 +375,7 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   }
 
   if (debtCents !== 0 && buckets.LOAN_PRINCIPAL === 0) warnings.add('PRINCIPAL_NOT_RECORDED')
-  if (depositsCents !== 0) warnings.add('DEPOSIT_MISMATCH')
+  if (depositsCents !== 0 || input.depositCashMismatch) warnings.add('DEPOSIT_MISMATCH')
 
   return {
     asOfDate: asOf,

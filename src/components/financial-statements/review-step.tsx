@@ -6,6 +6,7 @@ import { BlockerList } from './blocker-list'
 import { IncomeStatementTable } from './income-statement-table'
 import { BalanceSheetTable } from './balance-sheet-table'
 import { IssuePanel } from './issue-panel'
+import { ComparativePnlTable } from './comparative-pnl-table'
 import { ApiError, formatCents, statementsApi } from './fmt'
 
 type SnapshotSummary = {
@@ -63,10 +64,17 @@ export function ReviewStep({ handle }: { handle: StatementSetHandle }) {
     <section id="review" className="space-y-6" aria-label="Review and issue">
       <BlockerList handle={handle} step="review" />
 
+      <div className="space-y-1 rounded-md border p-3 text-xs text-muted-foreground">
+        <h3 className="font-semibold text-foreground">Statement scope</h3>
+        {Object.values(preview.scopeDisclosure).map(text => <p key={text}>{text}</p>)}
+      </div>
+
       <div className="grid gap-6 lg:grid-cols-2">
         <IncomeStatementTable statement={preview.incomeStatement} currency={set.currency} />
         <BalanceSheetTable sheet={preview.balanceSheet} currency={set.currency} />
       </div>
+
+      {preview.comparatives && <ComparativePnlTable comparison={preview.comparatives} handle={handle} />}
 
       <div className="space-y-2">
         <h3 className="text-sm font-semibold">Difference attribution</h3>

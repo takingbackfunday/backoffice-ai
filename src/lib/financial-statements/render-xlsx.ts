@@ -34,6 +34,7 @@ export function buildStatementsWorkbook(snapshot: StatementsSnapshotRow): Buffer
   const payload = asRecord(snapshot.payload)
   const scope = asRecord(payload.scope)
   const statement = asRecord(payload.incomeStatement)
+  const notes = asRecord(payload.notes)
   const sheet = asRecord(payload.balanceSheet)
   const opening = asRecord(sheet.opening)
   const workbook = XLSX.utils.book_new()
@@ -59,6 +60,26 @@ export function buildStatementsWorkbook(snapshot: StatementsSnapshotRow): Buffer
     }
   }
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(isRows), 'Income Statement')
+
+  const comparison = payload.version === '2026.2' ? asRecord(payload.comparatives) : {}
+  const columns = asArray(comparison.columns).map(asRecord)
+  if (columns.length) {
+    const hasYtd = columns.some(column => column.id === 'PRIOR_YTD')
+    const hasFy = columns.some(column => column.id === 'PRIOR_FY')
+    const rows: Cell[][] = [['Section', 'Line', 'Current YTD', ...(hasYtd ? ['Prior YTD', 'Variance', 'Variance %'] : []), ...(hasFy ? ['Prior full year'] : [])].map(text)]
+    for (const line of asArray(comparison.lines).map(asRecord)) rows.push([text(line.section), text(line.kind === 'category' ? `  ${line.label}` : line.label), money(line.currentCents),
+      ...(hasYtd ? [money(line.priorYtdCents), money(line.varianceCents), line.variancePctBps == null ? text('') : { t: 'n' as const, v: Number(line.variancePctBps) / 10_000, z: '0.00%' }] : []),
+      ...(hasFy ? [money(line.priorFyCents)] : [])])
+    rows.push([], ['Column', 'Coverage', 'Start', 'End', 'Unclassified net'].map(text))
+    for (const column of columns) {
+      const period = asRecord(column.incomeStatement)
+      rows.push([text(column.id), text(column.coverageStatus), text(period.from), text(period.to), money(column.unclassifiedCents)])
+      for (const gap of asArray(column.coverageGaps).map(asRecord)) rows.push([text(column.id), text(gap.message)])
+    }
+    rows.push([text('Expense increases are positive. Empty or partial coverage does not establish zero activity.')])
+    if (notes.scopeDisclosure) rows.push([text('Coverage refers to selected-account ledger activity, not non-cash items. See Notes for deposit scope.')])
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Comparative P&L')
+  }
 
   // ── Balance Sheet (as-of + prior year-end comparative) ───────────────────
   const bsRows: Cell[][] = [[text(`As of ${sheet.asOfDate}`), text(`Opening ${sheet.openingDate}`)]]
@@ -116,7 +137,6 @@ export function buildStatementsWorkbook(snapshot: StatementsSnapshotRow): Buffer
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(debtRows), 'Debt Schedule')
 
   // ── Notes ────────────────────────────────────────────────────────────────
-  const notes = asRecord(payload.notes)
   const notesRows: Cell[][] = [
     [text('Snapshot ID'), text(snapshot.id)],
     [text('Revision'), number(snapshot.revision)],
@@ -129,11 +149,22 @@ export function buildStatementsWorkbook(snapshot: StatementsSnapshotRow): Buffer
     [text('Cutoff'), text(notes.cutoff)],
     [text('Disclaimer'), text(notes.disclaimer)],
   ]
+  const disclosure = asRecord(notes.scopeDisclosure)
+  if (typeof disclosure.accounts === 'string') notesRows.push([text('Account scope'), text(disclosure.accounts)])
+  if (typeof disclosure.deposits === 'string') notesRows.push([text('Deposit project scope'), text(disclosure.deposits)])
+  if (typeof disclosure.otherItems === 'string') notesRows.push([text('Other statement items'), text(disclosure.otherItems)])
   for (const waiver of asArray(payload.waivers).map(asRecord)) {
     notesRows.push([text(`Waiver — ${waiver.code} (${waiver.subjectKey})`), text(waiver.explanation)])
   }
   for (const evidence of asArray(notes.anchorEvidence)) {
     notesRows.push([text('Anchor evidence'), text(asArray(evidence).join(' · '))])
+  }
+  if (payload.version === '2026.2') {
+    const issuedPrior = asRecord(comparison.issuedPrior)
+    if (Object.keys(issuedPrior).length) notesRows.push([text(`Prior full year — fresh net income less issued rev ${issuedPrior.revision}`), money(issuedPrior.differenceCents),
+      text(issuedPrior.scopeDiffers ? 'Scope or depreciation setting differs.' : '')])
+    const labels = new Map(asArray(comparison.lines).map(asRecord).map(line => [line.key, line.label]))
+    for (const note of asArray(payload.varianceNotes).map(asRecord)) notesRows.push([text(`Variance note — ${labels.get(note.lineKey) ?? note.lineKey} (${note.column})`), text(note.text)])
   }
   const attestation = asRecord(snapshot.attestation)
   if (Object.keys(attestation).length > 0) {

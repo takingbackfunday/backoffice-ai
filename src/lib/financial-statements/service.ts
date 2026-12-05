@@ -12,6 +12,15 @@
 import type { PrismaClient, Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { hashCanonical } from '@/lib/tax-close/snapshot'
+import { personalWorkspaceWhere } from '@/lib/workspaces/accounting-role'
+import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
+import { loadScopedTaxWarnings } from '@/lib/tax-warnings/service'
+import { fingerprintInputs } from '@/lib/period-locks/drift'
+import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
+import { changePeriodLock } from '@/lib/period-locks/service'
+import { isSerializationConflict } from '@/lib/db-conflicts'
+import { readVarianceNotes, type VarianceNote, varianceNotesInput } from './variance-notes'
+import type { z } from 'zod/v4'
 import { isMonthEnd } from './balances'
 import { FinancialStatementsError } from './errors'
 import { loadStatementInputs, parseWaivers, type LoadedStatements } from './load'
@@ -24,7 +33,7 @@ import {
 export { FinancialStatementsError }
 
 export const STATEMENTS_EXPORT_PATH = '/api/finance/statements-export'
-export const STATEMENTS_SNAPSHOT_VERSION = '2026.1'
+export const STATEMENTS_SNAPSHOT_VERSION = '2026.2'
 
 const iso = (date: Date): string => date.toISOString().slice(0, 10)
 const utc = (date: string): Date => new Date(`${date}T00:00:00Z`)
@@ -117,6 +126,8 @@ export type PreviewResult = {
   roleSuggestions: RoleSuggestion[]
   improvementSuggestions: ImprovementSuggestion[]
   notes: string[]
+  taxWarnings?: Awaited<ReturnType<typeof loadScopedTaxWarnings>>
+  varianceNotes?: VarianceNote[]
   /** Editable records, refreshed with the preview so the rail never goes stale. */
   anchors: AnchorDto[]
   debts: DebtDto[]
@@ -159,6 +170,25 @@ function snapshotSummary(row: {
       ? row.attestation as Record<string, unknown> : null,
     createdAt: row.createdAt.toISOString(),
   }
+}
+
+export function statementInputFingerprints(loaded: LoadedStatements) {
+  const { engine, categories } = loaded
+  const set = engine.scope
+  return fingerprintInputs({
+    scope: [set.entityName, set.basis, set.fiscalYear, set.asOfDate, set.currency, set.accountIds, set.personalWorkspaceIds, set.includeDepreciation, set.comparatives],
+    ledger: [...engine.rows, ...(engine.comparativeRows ?? [])].map(row => [row.transactionId, row.accountId, row.date, row.amountCents, row.category?.id, row.workspaceId, row.description, row.legacyLabel]),
+    balanceActivity: engine.balanceRows,
+    anchors: engine.anchors, debts: engine.debts, balanceItems: engine.balanceItems,
+    taxonomy: [engine.groups, categories], properties: engine.properties, deposits: [engine.leases, engine.depositEvents?.filter(event => event.date <= set.asOfDate) ?? []],
+    allocations: [...(engine.allocationsByTransactionId ?? [])], movements: [...(engine.movementMatchesByTransactionId ?? [])],
+  })
+}
+
+export async function liveStatementInputFingerprints(tx: Prisma.TransactionClient, userId: string, setId: string) {
+  const set = await tx.financialStatementSet.findFirst({ where: { id: setId, userId } })
+  if (!set) throw new FinancialStatementsError('Record not found.', 404)
+  return statementInputFingerprints(await loadStatementInputs(tx, userId, set))
 }
 
 export function createFinancialStatementsService(db: Db) {
@@ -206,8 +236,10 @@ export function createFinancialStatementsService(db: Db) {
     if (accounts.length !== accountIds.length) throw new FinancialStatementsError('Record not found.', 404)
     const currencies = [...new Set(accounts.map(account => account.currency))]
     if (currencies.length !== 1) throw new FinancialStatementsError('All in-scope accounts must share one currency.', 400, 'MULTI_CURRENCY')
-    const personalWorkspaceIds = [...new Set(input.personalWorkspaceIds ?? [])]
-    if (personalWorkspaceIds.length > 0) {
+    const personalWorkspaceIds = input.personalWorkspaceIds === undefined
+      ? (await db.workspace.findMany({ where: { userId, ...personalWorkspaceWhere }, select: { id: true }, orderBy: { id: 'asc' } })).map(row => row.id)
+      : [...new Set(input.personalWorkspaceIds)]
+    if (input.personalWorkspaceIds !== undefined && personalWorkspaceIds.length > 0) {
       const workspaces = await db.workspace.findMany({ where: { userId, id: { in: personalWorkspaceIds } }, select: { id: true } })
       if (workspaces.length !== personalWorkspaceIds.length) throw new FinancialStatementsError('Record not found.', 404)
     }
@@ -285,24 +317,67 @@ export function createFinancialStatementsService(db: Db) {
 
   // ── Preview, freeze, issue ────────────────────────────────────────────────
 
+  async function previewWithPriorIssue(tx: Prisma.TransactionClient, userId: string, loaded: LoadedStatements) {
+    const preview = buildStatementsPreview(loaded.engine)
+    const fullYear = preview.comparatives?.columns.find(column => column.id === 'PRIOR_FY')
+    if (!fullYear || !preview.comparatives) return preview
+    const scope = loaded.engine.scope
+    const previousYear = scope.fiscalYear - 1
+    const snapshot = await tx.financialStatementSnapshot.findFirst({ where: { userId, isDraft: false,
+      set: { userId, entityName: scope.entityName ?? '', currency: scope.currency ?? '', fiscalYear: previousYear, asOfDate: utc(`${previousYear}-12-31`) } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], select: { revision: true, payload: true } })
+    if (!snapshot || !snapshot.payload || typeof snapshot.payload !== 'object' || Array.isArray(snapshot.payload)) return preview
+    const stored = snapshot.payload as { scope?: { accountIds?: string[]; personalWorkspaceIds?: string[]; includeDepreciation?: boolean };
+      incomeStatement?: { netIncomeCents?: number } }
+    const netIncomeCents = stored.incomeStatement?.netIncomeCents
+    if (typeof netIncomeCents !== 'number' || !Number.isSafeInteger(netIncomeCents)) return preview
+    const sameIds = (a: readonly string[] = [], b: readonly string[] = []) => [...a].sort().join('\u0000') === [...b].sort().join('\u0000')
+    preview.comparatives.issuedPrior = { revision: snapshot.revision, netIncomeCents, differenceCents: fullYear.incomeStatement.netIncomeCents - netIncomeCents,
+      scopeDiffers: !sameIds(stored.scope?.accountIds, scope.accountIds) || !sameIds(stored.scope?.personalWorkspaceIds, scope.personalWorkspaceIds) ||
+        stored.scope?.includeDepreciation !== scope.includeDepreciation }
+    return preview
+  }
+
+  async function saveVarianceNotes(userId: string, setId: string, input: z.output<typeof varianceNotesInput>) {
+    return db.$transaction(async tx => {
+      const set = await tx.financialStatementSet.findFirst({ where: { id: setId, userId } })
+      if (!set) throw new FinancialStatementsError('Record not found.', 404)
+      const stale = () => new FinancialStatementsError('The set changed after review. Reload before saving variance notes.', 409)
+      if (set.updatedAt.toISOString() !== input.expectedUpdatedAt) throw stale()
+      const timestamp = new Date(Math.max(Date.now(), set.updatedAt.getTime() + 1))
+      const existingNotes = readVarianceNotes(set.varianceNotes)
+      const notes = input.notes.map(note => existingNotes.find(old => old.lineKey === note.lineKey && old.column === note.column && old.text === note.text) ??
+        { ...note, byUserId: userId, at: timestamp.toISOString() })
+      const saved = await tx.financialStatementSet.updateMany({ where: { id: setId, userId, updatedAt: set.updatedAt },
+        data: { varianceNotes: notes, status: 'DRAFT', updatedAt: timestamp } })
+      if (saved.count !== 1) throw stale()
+      return { savedCount: notes.length, updatedAt: timestamp.toISOString() }
+    })
+  }
+
   async function previewStatements(userId: string, setId: string): Promise<PreviewResult> {
     const set = await requireSet(userId, setId)
     const loaded = await loadStatementInputs(db, userId, set)
-    const preview = buildStatementsPreview(loaded.engine)
+    const preview = await previewWithPriorIssue(db, userId, loaded)
     const roleSuggestions = suggestStatementRoles(
       loaded.categories,
       loaded.engine.rows.map(row => ({ categoryId: row.category?.id ?? null, amountCents: row.amountCents })),
     )
     const improvementSuggestions = suggestImprovements(preview.classified)
-    const [anchors, debts, items] = await Promise.all([
+    const [anchors, debts, items, taxWarnings] = await Promise.all([
       listAnchors(userId, set.accountIds),
       listDebts(userId),
       listItems(userId),
+      closeVelocityEnabled() ? loadScopedTaxWarnings(db, userId, set.fiscalYear, set.accountIds, { through: set.asOfDate, omitLegacy: true }) : undefined,
     ])
-    return { set: summarizeSet(set), preview, roleSuggestions, improvementSuggestions, notes: loaded.notes, anchors, debts, items }
+    return { set: summarizeSet(set), preview, roleSuggestions, improvementSuggestions, notes: loaded.notes, anchors, debts, items,
+      ...(taxWarnings ? { taxWarnings } : {}), varianceNotes: readVarianceNotes(set.varianceNotes) }
   }
 
-  function buildSnapshotPayload(set: StatementSetSummary, loaded: LoadedStatements, preview: StatementsPreview) {
+  function buildSnapshotPayload(set: StatementSetSummary, loaded: LoadedStatements, preview: StatementsPreview, varianceNotes: VarianceNote[]) {
+    const hasDepositEvents = Boolean(loaded.engine.depositEvents?.some(event => event.date <= set.asOfDate))
+    const hasDepositIncome = [preview.incomeStatement, ...(preview.comparatives?.columns.map(column => column.incomeStatement) ?? [])]
+      .some(statement => statement.revenue.some(group => group.groupId === 'non-cash:deposit-income'))
     const inputsDigest = {
       rows: loaded.engine.rows.map(row => [row.transactionId, row.accountId, row.date, row.amountCents, row.category?.id ?? null, row.workspaceId]),
       anchors: loaded.engine.anchors.map(anchor => [anchor.id, anchor.accountId, anchor.date, anchor.balanceCents, anchor.source]),
@@ -312,6 +387,7 @@ export function createFinancialStatementsService(db: Db) {
       allocations: [...(loaded.engine.allocationsByTransactionId ?? new Map<string, AllocationPortionInput[]>())]
         .map(([transactionId, portions]) => [transactionId, portions.map(portion => [portion.amountCents, portion.treatment])]),
       movements: [...(loaded.engine.movementMatchesByTransactionId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>())],
+      ...(hasDepositEvents ? { depositEvents: loaded.engine.depositEvents?.filter(event => event.date <= set.asOfDate) } : {}),
     }
     return {
       kind: 'financial-statements',
@@ -331,10 +407,13 @@ export function createFinancialStatementsService(db: Db) {
       readiness: preview.readiness,
       coverage: preview.coverage,
       rollForward: preview.rollForward,
+      ...(preview.comparatives ? { comparatives: preview.comparatives } : {}),
+      ...(varianceNotes.length ? { varianceNotes } : {}),
       waivers: loaded.engine.waivers,
       notes: {
         disclaimer: 'Prepared by management. Unaudited; not reviewed or compiled by a CPA.',
-        basis: 'Book, cash basis. Not tax return figures.',
+        basis: hasDepositIncome ? 'Book, modified cash basis; includes non-cash deposit income where shown in the P&L. Not tax return figures.' : 'Book, cash basis. Not tax return figures.',
+        scopeDisclosure: preview.scopeDisclosure,
         asOfDate: set.asOfDate,
         cutoff: `Ledger data through ${set.asOfDate}.`,
         anchorEvidence: loaded.engine.anchors
@@ -342,6 +421,7 @@ export function createFinancialStatementsService(db: Db) {
           .map(anchor => [anchor.accountId, anchor.date, anchor.evidence]),
       },
       inputsDigest,
+      inputFingerprints: statementInputFingerprints(loaded),
     }
   }
 
@@ -359,8 +439,8 @@ export function createFinancialStatementsService(db: Db) {
         if (!set) throw new FinancialStatementsError('Record not found.', 404)
         const loaded = await loadStatementInputs(txn, userId, set)
         const summary = summarizeSet({ ...set, snapshots: [] })
-        const preview = buildStatementsPreview(loaded.engine)
-        const payload = buildSnapshotPayload(summary, loaded, preview)
+        const preview = await previewWithPriorIssue(txn, userId, loaded)
+        const payload = buildSnapshotPayload(summary, loaded, preview, readVarianceNotes(set.varianceNotes))
         const contentHash = hashCanonical(payload)
         const latest = await txn.financialStatementSnapshot.findFirst({ where: { setId, userId }, orderBy: { revision: 'desc' }, select: { revision: true } })
         const created = await txn.financialStatementSnapshot.create({
@@ -374,7 +454,7 @@ export function createFinancialStatementsService(db: Db) {
       })
     } catch (error) {
       if (error instanceof FinancialStatementsError) throw error
-      if (code(error) === 'P2002' || code(error) === 'P2034') {
+      if (code(error) === 'P2002' || isSerializationConflict(error)) {
         throw new FinancialStatementsError('The set was revised concurrently. Reload the preview and freeze again.', 409)
       }
       throw error
@@ -393,9 +473,9 @@ export function createFinancialStatementsService(db: Db) {
       if (!set) throw new FinancialStatementsError('Record not found.', 404)
       const loaded = await loadStatementInputs(txn, userId, set)
       const summary = summarizeSet({ ...set, snapshots: [] })
-      const preview = buildStatementsPreview(loaded.engine)
+      const preview = await previewWithPriorIssue(txn, userId, loaded)
       const blockers = openBlockers(preview)
-      const previewHash = blockers.length === 0 ? hashCanonical(buildSnapshotPayload(summary, loaded, preview)) : null
+      const previewHash = blockers.length === 0 ? hashCanonical(buildSnapshotPayload(summary, loaded, preview, readVarianceNotes(set.varianceNotes))) : null
       return { previewHash, blockers, ready: blockers.length === 0 }
     }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
   }
@@ -405,6 +485,7 @@ export function createFinancialStatementsService(db: Db) {
     setId: string,
     previewHash: string,
     attestation: IssueAttestation,
+    options: { lockThrough?: boolean } = {},
   ): Promise<FrozenStatements> {
     const name = attestation.name?.trim()
     const title = attestation.title?.trim()
@@ -413,21 +494,24 @@ export function createFinancialStatementsService(db: Db) {
     }
     try {
       return await db.$transaction(async txn => {
+        if (options.lockThrough) await acquirePeriodLockGate(txn, userId, true)
         const set = await txn.financialStatementSet.findFirst({ where: { id: setId, userId } })
         if (!set) throw new FinancialStatementsError('Record not found.', 404)
         const loaded = await loadStatementInputs(txn, userId, set)
         const summary = summarizeSet({ ...set, snapshots: [] })
-        const preview = buildStatementsPreview(loaded.engine)
+        const preview = await previewWithPriorIssue(txn, userId, loaded)
         const blockers = openBlockers(preview)
         if (blockers.length > 0) {
           throw new FinancialStatementsError(`Statement issue is blocked. ${blockers.map(blocker => blocker.message).join(' ')}`, 409)
         }
-        const payload = buildSnapshotPayload(summary, loaded, preview)
+        const payload = buildSnapshotPayload(summary, loaded, preview, readVarianceNotes(set.varianceNotes))
         const contentHash = hashCanonical(payload)
         if (contentHash !== previewHash) {
           throw new FinancialStatementsError('The statements changed after preview. Reload and review before issuing.', 409)
         }
         const existing = await txn.financialStatementSnapshot.findFirst({ where: { setId, userId, contentHash, isDraft: false } })
+        if (options.lockThrough) await changePeriodLock(txn, userId, { date: summary.asOfDate, source: 'STATEMENT_ISSUE', sourceId: setId,
+          reason: 'Owner locked the period when issuing financial statements.' })
         if (existing) return { ...snapshotSummary(existing), downloadPath: `${STATEMENTS_EXPORT_PATH}?snapshotId=${existing.id}&format=pdf` }
         const latest = await txn.financialStatementSnapshot.findFirst({ where: { setId, userId }, orderBy: { revision: 'desc' }, select: { revision: true } })
         const signedAt = new Date().toISOString()
@@ -447,7 +531,7 @@ export function createFinancialStatementsService(db: Db) {
       }, { isolationLevel: 'Serializable', timeout: 15_000 })
     } catch (error) {
       if (error instanceof FinancialStatementsError) throw error
-      if (code(error) === 'P2002' || code(error) === 'P2034') {
+      if (code(error) === 'P2002' || isSerializationConflict(error)) {
         throw new FinancialStatementsError('The set was revised concurrently. Reload the preview and try again.', 409)
       }
       throw error
@@ -731,6 +815,7 @@ export function createFinancialStatementsService(db: Db) {
   }
 
   return {
+    saveVarianceNotes,
     listSets, createSet, getSet, updateSet, deleteSet,
     previewStatements, freezeStatements, issuePreview, issueStatements, listSnapshots, getSnapshot, setWaivers,
     listAnchors, createAnchor, updateAnchor, deleteAnchor,

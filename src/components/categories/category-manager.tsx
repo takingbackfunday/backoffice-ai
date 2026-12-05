@@ -14,10 +14,11 @@ interface CategoryGroupWithCounts {
   id: string
   name: string
   sortOrder: number
+  taxType?: string | null
   categories: Category[]
 }
 
-export function CategoryManager({ initialGroups }: { initialGroups?: CategoryGroupWithCounts[] } = {}) {
+export function CategoryManager({ initialGroups, enableTaxType = false }: { initialGroups?: CategoryGroupWithCounts[]; enableTaxType?: boolean } = {}) {
   const [groups, setGroups] = useState<CategoryGroupWithCounts[]>(initialGroups ?? [])
   const [loading, setLoading] = useState(!initialGroups)
   const [error, setError] = useState<string | null>(null)
@@ -40,6 +41,7 @@ export function CategoryManager({ initialGroups }: { initialGroups?: CategoryGro
 
   // Delete
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const savingRef = useRef(false)
 
   useEffect(() => {
     if (initialGroups) return
@@ -104,16 +106,32 @@ export function CategoryManager({ initialGroups }: { initialGroups?: CategoryGro
     }
   }
 
+  async function patchTaxonomy(path: string, data: Record<string, unknown>) {
+    if (savingRef.current) return false
+    savingRef.current = true
+    setError(null)
+    try {
+      const send = async (body: Record<string, unknown>) => {
+        const response = await fetch(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        return { response, result: await response.json() }
+      }
+      let { response, result } = await send(data)
+      if (response.status === 409 && result.meta?.code === 'CONFIRM_LOCKED_IMPACT') {
+        if (!window.confirm(`${result.error}\n\nApply the change?`)) return false
+        ;({ response, result } = await send({ ...data, expectedLockedRowCount: result.meta.lockedRowCount }))
+      }
+      if (!response.ok || result.error) throw new Error(result.error ?? 'Could not update the category.')
+      return true
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Could not update the category.')
+      return false
+    } finally { savingRef.current = false }
+  }
+
   async function renameGroup(id: string) {
     const name = renameValue.trim()
     if (!name) { setRenamingId(null); return }
-    const res = await fetch(`/api/category-groups/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
-    })
-    const j = await res.json()
-    if (res.ok && !j.error) {
+    if (await patchTaxonomy(`/api/category-groups/${id}`, { name })) {
       setGroups((prev) => prev.map((g) => g.id === id ? { ...g, name } : g))
     }
     setRenamingId(null)
@@ -122,13 +140,7 @@ export function CategoryManager({ initialGroups }: { initialGroups?: CategoryGro
   async function renameCategory(id: string) {
     const name = renameValue.trim()
     if (!name) { setRenamingId(null); return }
-    const res = await fetch(`/api/categories/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
-    })
-    const j = await res.json()
-    if (res.ok && !j.error) {
+    if (await patchTaxonomy(`/api/categories/${id}`, { name })) {
       setGroups((prev) => prev.map((g) => ({
         ...g,
         categories: g.categories.map((c) => c.id === id ? { ...c, name } : c),
@@ -196,7 +208,16 @@ export function CategoryManager({ initialGroups }: { initialGroups?: CategoryGro
               </span>
             )}
 
-            <span className="text-[10px] text-muted-foreground">{group.categories.length}</span>
+          <span className="text-[10px] text-muted-foreground">{group.categories.length}</span>
+            {enableTaxType && <select className="rounded border bg-background p-1 text-xs" aria-label={`Tax treatment for ${group.name}`}
+              value={group.taxType ?? ''} onChange={async event => {
+                const taxType = event.target.value || null
+                if (await patchTaxonomy(`/api/category-groups/${group.id}`, { taxType })) {
+                  setGroups(items => items.map(item => item.id === group.id ? { ...item, taxType } : item))
+                }
+              }}>
+              <option value="">Untyped</option><option value="income">Income</option><option value="expense">Expense</option><option value="non_deductible">Non-deductible</option>
+            </select>}
 
             <button
               onClick={() => deleteGroup(group.id)}

@@ -70,7 +70,8 @@ export interface UploadState {
   files: UploadFile[]
   signature: string | null
   profileHit: ImportProfile | null
-  lastImport: { imported: number; skipped: number; unreadable: number; jobIds: string[] } | null
+  lastImport: { imported: number; skipped: number; unreadable: number; jobIds: string[];
+    lockedRows?: { count: number; firstDate: string | null; lastDate: string | null } } | null
   profileStatus: 'idle' | 'loading' | 'done'
   previewRows: PreviewRow[]
   totalRows: number

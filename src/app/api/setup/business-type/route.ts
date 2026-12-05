@@ -51,6 +51,7 @@ export async function POST(request: Request) {
             description:
               'General business expenses not tied to a specific client or property — subscriptions, insurance, office costs, etc.',
             isDefault: true,
+            accountingRole: 'SHARED_OVERHEAD',
           },
         })
       }

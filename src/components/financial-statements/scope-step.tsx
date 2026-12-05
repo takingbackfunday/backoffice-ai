@@ -68,7 +68,7 @@ export function ScopeStep({ handle, accounts, workspaces }: {
       </div>
 
       <fieldset className="space-y-2">
-        <legend className="text-xs font-medium">In-scope accounts</legend>
+        <legend className="text-xs font-medium">Accounts for ledger activity and bank/card balances</legend>
         <div className="grid gap-1 sm:grid-cols-2">
           {accounts.map(account => (
             <label key={account.id} className="flex items-center gap-2 text-xs">
@@ -91,7 +91,7 @@ export function ScopeStep({ handle, accounts, workspaces }: {
             </label>
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">Their rows go to owner equity, never into the P&amp;L.</p>
+        <p className="text-xs text-muted-foreground">Deposit income and liabilities exclude these projects. Unselecting a bank account alone does not exclude a rental&apos;s deposits.</p>
       </fieldset>
 
       <fieldset className="flex flex-wrap gap-4">

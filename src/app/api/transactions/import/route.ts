@@ -1,11 +1,12 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse } from '@/lib/api-response'
 import { enqueueJob } from '@/lib/background-jobs'
 import { headerSignature } from '@/lib/import-signature'
 import { logger } from '@/lib/log'
 import { verifyRowHashes, scrubForeignRefs, ImportHashMismatchError } from '@/lib/import-rows'
+import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/period-locks/guard'
 
 const nullableString = z.union([z.string(), z.null()]).transform((v) => v ?? '')
 const optionalNullableString = z.union([z.string(), z.null()]).transform((v) => (v && v.trim()) ? v.trim() : null).optional()
@@ -96,17 +97,21 @@ export async function POST(request: Request) {
     })
     const existingHashes = new Set(existing.map((e) => e.duplicateHash))
 
-    const { totalImported, totalSkipped, batchIds, allImportedIds } = await prisma.$transaction(
+    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows } = await prisma.$transaction(
       async (tx) => {
+        await acquirePeriodLockGate(tx, userId, false)
+        const through = await lockedThrough(tx, userId)
+        const lockedRows = splitLockedRows(cleanFiles.flatMap(file => file.rows), through, row => new Date(row.date)).lockedRows
         let totalImported = 0
         let totalSkipped = 0
         const batchIds: string[] = []
         const allImportedIds: string[] = []
 
         for (const file of cleanFiles) {
-          const newRows = file.rows.filter((r) => !existingHashes.has(r.duplicateHash))
+          const { unlocked } = splitLockedRows(file.rows, through, row => new Date(row.date))
+          const newRows = unlocked.filter((r) => !existingHashes.has(r.duplicateHash))
           if (newRows.length === 0) {
-            totalSkipped += file.rows.length
+            totalSkipped += unlocked.length
             continue
           }
 
@@ -134,13 +139,13 @@ export async function POST(request: Request) {
 
           if (count === 0) {
             await tx.importBatch.delete({ where: { id: importBatch.id } })
-            totalSkipped += file.rows.length
+            totalSkipped += unlocked.length
             continue
           }
 
           await tx.importBatch.update({
             where: { id: importBatch.id },
-            data: { rowCount: count, skippedCount: file.rows.length - count },
+            data: { rowCount: count, skippedCount: unlocked.length - count },
           })
 
           const importedTxs = await tx.transaction.findMany({
@@ -149,7 +154,7 @@ export async function POST(request: Request) {
           })
           allImportedIds.push(...importedTxs.map((t) => t.id))
           totalImported += count
-          totalSkipped += file.rows.length - count
+          totalSkipped += unlocked.length - count
           batchIds.push(importBatch.id)
         }
 
@@ -157,7 +162,7 @@ export async function POST(request: Request) {
           await tx.account.update({ where: { id: accountId }, data: { lastImportAt: new Date() } })
         }
 
-        return { totalImported, totalSkipped, batchIds, allImportedIds }
+        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows }
       },
       { maxWait: 10_000, timeout: 60_000 }
     )
@@ -212,8 +217,11 @@ export async function POST(request: Request) {
       skipped: totalSkipped,
       batchIds,
       jobIds,
+      lockedRows,
     })
   } catch (err) {
+    const locked = periodLockResponse(err)
+    if (locked) return locked
     logger.error('import', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to import transactions')
   }

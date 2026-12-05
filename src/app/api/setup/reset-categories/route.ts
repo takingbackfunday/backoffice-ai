@@ -1,6 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
-import { ok, unauthorized, serverError } from '@/lib/api-response'
+import { ok, unauthorized, serverError, periodLockResponse } from '@/lib/api-response'
 import { parsePreferences } from '@/types/preferences'
 import { logger } from '@/lib/log'
 
@@ -40,6 +40,8 @@ export async function POST() {
 
     return ok({ reset: true })
   } catch (err) {
+    const locked = periodLockResponse(err)
+    if (locked) return locked
     logger.error('setup-reset-categories', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to reset categories')
   }

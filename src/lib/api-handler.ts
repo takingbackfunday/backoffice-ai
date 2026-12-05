@@ -1,6 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
-import { badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { badRequest, unauthorized, notFound, serverError, periodLockResponse, depositEvidenceResponse } from '@/lib/api-response'
 import { NotFoundError } from '@/lib/not-found-error'
 
 type HandlerCtx<P = void, B = void> = {
@@ -64,6 +64,8 @@ export function authedRoute<P = void, B = void>(opts: {
 
       return await opts.handler({ userId, params, body, request })
     } catch (err) {
+      const locked = periodLockResponse(err) ?? depositEvidenceResponse(err)
+      if (locked) return locked
       if (err instanceof NotFoundError) {
         return notFound(err.message)
       }

@@ -558,6 +558,7 @@ export type Readiness = {
 
 export type StatementsPreview = {
   scope: StatementScope
+  scopeDisclosure: Readonly<{ accounts: string; deposits: string; otherItems: string }>
   incomeStatement: IncomeStatement
   balanceSheet: BalanceSheet
   readiness: Readiness
@@ -570,4 +571,5 @@ export type StatementsPreview = {
   coverage: CoverageGap[]
   /** Anchor-pair roll-forward checks touching the close window. */
   rollForward: RollForwardCheck[]
+  comparatives?: import('./comparative-pnl').ComparativePnl
 }

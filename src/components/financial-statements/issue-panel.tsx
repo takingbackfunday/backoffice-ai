@@ -8,6 +8,7 @@ type IssueReview = {
   previewHash: string | null
   blockers: { code: string; subjectKey: string; message: string; waivable: boolean }[]
   ready: boolean
+  periodLockAvailable?: boolean
 }
 
 /**
@@ -24,9 +25,11 @@ export function IssuePanel({ handle, onIssued }: {
   const [title, setTitle] = useState('')
   const [issued, setIssued] = useState<{ id: string; contentHash: string; downloadPath: string } | null>(null)
   const [loading, setLoading] = useState(false)
+  const [lockThrough, setLockThrough] = useState(false)
 
   async function check() {
     setLoading(true)
+    setLockThrough(false)
     try {
       setReview(await statementsApi<IssueReview>(`/api/finance/statements/${set.id}/issue-preview`))
     } catch (err) {
@@ -41,7 +44,7 @@ export function IssuePanel({ handle, onIssued }: {
     try {
       const result = await handle.run('issue', () => statementsApi<{ id: string; contentHash: string; downloadPath: string }>(
         `/api/finance/statements/${set.id}/issue`,
-        { method: 'POST', body: { previewHash: review.previewHash, attestation: { name: name.trim(), title: title.trim() } } },
+        { method: 'POST', body: { previewHash: review.previewHash, attestation: { name: name.trim(), title: title.trim() }, ...(lockThrough && { lockThrough: true }) } },
       ))
       setIssued(result)
       setReview(null)
@@ -93,6 +96,10 @@ export function IssuePanel({ handle, onIssued }: {
           <p className="text-xs text-muted-foreground">
             &ldquo;I certify that these statements are true and complete to the best of my knowledge.&rdquo;
           </p>
+          {review.periodLockAvailable && <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={lockThrough} disabled={Boolean(handle.busy)} onChange={event => setLockThrough(event.target.checked)} />
+            Also lock all bookkeeping through {set.asOfDate}.
+          </label>}
           <button type="button" onClick={() => void issue()} disabled={handle.busy === 'issue' || !name.trim() || !title.trim()}
             className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50">
             {handle.busy === 'issue' ? 'Issuing…' : 'Issue statements'}

@@ -4,7 +4,7 @@ import { approveFinalTaxClose, taxCloseExportPath } from '@/lib/tax-close/report
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { readJsonBody, taxCloseRoute } from '../../_lib'
 
-const Approval = z.strictObject({ previewHash: z.string().regex(/^[0-9a-f]{64}$/), confirmed: z.literal(true) })
+const Approval = z.strictObject({ previewHash: z.string().regex(/^[0-9a-f]{64}$/), confirmed: z.literal(true), lockThrough: z.literal(true).optional() })
 
 export const POST = taxCloseRoute(async ({ userId, request, params }) => {
   if (process.env.TAX_CLOSE_FINAL_APPROVAL_ENABLED !== '1') throw new TaxCloseServiceError('Record not found.', 404)
@@ -13,7 +13,8 @@ export const POST = taxCloseRoute(async ({ userId, request, params }) => {
   }
   const input = Approval.safeParse(await readJsonBody(request))
   if (!input.success) return badRequest('Explicit confirmation of the reviewed preview is required.')
-  const frozen = await approveFinalTaxClose(userId, params.closeId, input.data.previewHash)
+  const frozen = input.data.lockThrough ? await approveFinalTaxClose(userId, params.closeId, input.data.previewHash, { lockThrough: true }) :
+    await approveFinalTaxClose(userId, params.closeId, input.data.previewHash)
   const response = ok({ snapshotId: frozen.id, revision: frozen.revision, contentHash: frozen.contentHash,
     isDraft: frozen.isDraft, downloadPath: taxCloseExportPath(frozen.id) })
   response.headers.set('Cache-Control', 'private, no-store')

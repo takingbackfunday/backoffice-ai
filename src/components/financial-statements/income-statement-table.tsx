@@ -54,7 +54,8 @@ export function IncomeStatementTable({ statement, currency }: {
     <div className="space-y-4">
       <div>
         <p className="text-sm font-semibold">{statement.label}</p>
-        <p className="text-xs text-muted-foreground">Cash basis · unaudited · amounts in {currency}</p>
+        <p className="text-xs text-muted-foreground">{statement.revenue.some(group => group.groupId === 'non-cash:deposit-income') ?
+          'Modified cash basis · includes non-cash deposit income' : 'Cash basis'} · unaudited · amounts in {currency}</p>
       </div>
       {section('Revenue', statement.revenue)}
       {section('Operating expenses', statement.operatingExpenses)}

@@ -6,6 +6,7 @@ import { StatementsRail } from '@/components/financial-statements/statements-rai
 import { prisma } from '@/lib/prisma'
 import { financialStatementsEnabled } from '@/lib/financial-statements/config'
 import { FinancialStatementsError, financialStatements } from '@/lib/financial-statements/service'
+import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 
 export default async function FinancialStatementsSetPage({ params }: { params: Promise<{ setId: string }> }) {
   const { setId } = await params
@@ -47,6 +48,7 @@ export default async function FinancialStatementsSetPage({ params }: { params: P
               kind: account.type === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'CASH',
             }))}
             workspaces={workspaces}
+            enableRoleBatch={closeVelocityEnabled()}
           />
         </main>
       </div>

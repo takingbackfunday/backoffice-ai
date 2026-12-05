@@ -14,14 +14,25 @@
 import * as XLSX from 'xlsx'
 import type { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
+import { isScheduleUnit, isSharedOverhead } from '@/lib/workspaces/accounting-role'
 import { allocationEffects, AllocationEffects, AllocationTreatment } from './allocate'
 import { buildBridge, BridgeLineInput, BridgeResult } from './bridge'
 import { canonicalJson, computeSnapshotHash, freezeSnapshot, FrozenSnapshot, SnapshotPayload } from './snapshot'
 import { closeTransactionScope, getCloseStatus, CloseStatus, TaxCloseServiceError, toIsoDate } from './service'
 import { reconcilePeriod } from './reconcile'
 import { createHash } from 'node:crypto'
-import { centsFromDecimal, Cents } from './types'
+import { centsFromDecimal, centsToString, Cents } from './types'
 import { proposeMovementMatches } from './movements'
+import { isStaleDerivedAllocation, STALE_ALLOCATION_REASON } from './allocation-staleness'
+import { loadDepositEvents } from '@/lib/deposits/service'
+import { depositCashConflicts, invalidDepositTransfers, rollDepositForward } from '@/lib/deposits/rollforward'
+import { depositNonCashItems, type NonCashItem } from '@/lib/financial-statements/non-cash'
+import { loadScopedTaxWarnings } from '@/lib/tax-warnings/service'
+import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
+import { fingerprintInputs } from '@/lib/period-locks/drift'
+import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
+import { changePeriodLock } from '@/lib/period-locks/service'
+import { isSerializationConflict } from '@/lib/db-conflicts'
 
 /** Tax-line mapping version recorded on every snapshot. */
 export const TAX_MAP_VERSION = '2025.1'
@@ -42,7 +53,11 @@ export type TaxCloseReport = {
   reconciliation: CloseStatus
   bridge: BridgeResult
   propertyTotals: AllocationEffects['propertyTotals']
+  sharedOverheadTotals?: AllocationEffects['propertyTotals']
   depositBalances: AllocationEffects['depositBalances']
+  nonCashAdjustments?: (NonCashItem & { currency: string })[]
+  depositUnsubstantiatedCount?: number
+  taxWarnings?: Awaited<ReturnType<typeof loadScopedTaxWarnings>>
   candidateTaxLines: { rentIncomeCents: Cents; expenseCents: Cents }
   unresolvedItems: UnresolvedItem[]
   allocationVersions: Record<string, number>
@@ -56,7 +71,7 @@ export async function buildTaxCloseReport(userId: string, closeId: string): Prom
 
 /** Live review hints, not final approval or changes to the saved checklist. */
 export async function assessTaxClose(userId: string, closeId: string) {
-  const { report, close, transactions, acceptedSets, movements } = await loadReport(userId, closeId, prisma)
+  const { report, close, transactions, acceptedSets, movements, attributionBlocker } = await loadReport(userId, closeId, prisma, true)
   const accounts = await prisma.account.findMany({ where: { userId, id: { in: close.accountIds } }, select: { id: true, name: true } })
   const periods = new Map(report.reconciliation.periods.map(period => [`${period.accountId}:${period.period}`, period.status]))
   const activity = new Map<string, number>()
@@ -86,19 +101,19 @@ export async function assessTaxClose(userId: string, closeId: string) {
   })
 
   const allocationLines = acceptedSets.flatMap(set => set.lines)
-  const missingAttribution = allocationLines.filter(line => ['RENT_INCOME', 'EXPENSE'].includes(line.treatment) &&
-    (!line.workspaceId || !line.filingOwner?.trim())).length
   const nextActions: { kind: string; action: string; reason: string; evidence: string[]; resolution: 'user_or_app' | 'mcp_review' }[] = []
   const unreadyMonths = statementTargets.reduce((sum, account) => sum + account.months.length, 0)
   if (unreadyMonths) nextActions.push({ kind: 'statement_coverage', action: 'Provide or review statements for the priority account first.',
     reason: `${unreadyMonths} expected account-months are not marked reconciled; zero ledger rows do not prove inactivity.`,
     evidence: ['Bank or card statements for the listed months, or opening/closure evidence where applicable.'], resolution: 'user_or_app' })
-  if (missingAttribution || (!close.filingOwner?.trim() && report.unresolvedItems.length)) nextActions.push({ kind: 'filing_ownership',
-    action: 'Confirm the filing owner and ownership share for each rental in scope.',
-    reason: missingAttribution ? `${missingAttribution} candidate lines are missing a property or filing owner.` : 'This close has unresolved items and no close-level filing owner; confirm ownership before assigning them.',
+  if (attributionBlocker || (!close.filingOwner?.trim() && report.unresolvedItems.length)) nextActions.push({ kind: 'filing_ownership',
+    action: 'Review project attribution and confirm the filing owner for each rental in scope.',
+    reason: attributionBlocker ?? 'This close has unresolved items and no close-level filing owner; confirm ownership before assigning them.',
     evidence: ['Property-to-owner list, ownership percentages, and any ownership changes during the tax year.'], resolution: 'user_or_app' })
   if (!report.bridge.ties || report.bridge.violations.length) nextActions.push({ kind: 'bridge_review', action: 'Review the bank-to-tax bridge before relying on candidate totals.',
     reason: 'The preview found bridge exceptions.', evidence: ['Source ledger and allocation detail for bridge exceptions.'], resolution: 'mcp_review' })
+  if (report.depositUnsubstantiatedCount) nextActions.push({ kind: 'deposit_substantiation', action: 'Match refundable deposits to the lease and deposit events.',
+    reason: `${report.depositUnsubstantiatedCount} deposit evidence item(s) need review.`, evidence: ['Lease terms, linked cash receipts and refunds, and opening or renewal-transfer evidence.'], resolution: 'user_or_app' })
   if (proposed.matches.length) nextActions.push({ kind: 'movement_review', action: 'Verify proposed transfers and card payments, starting with refund-label conflicts.',
     reason: `${proposed.matches.length} exact opposite-leg proposals are not verified matches.`,
     evidence: ['Statement evidence for both legs; amount and date alone do not prove a match.'], resolution: 'mcp_review' })
@@ -113,20 +128,22 @@ export async function assessTaxClose(userId: string, closeId: string) {
   } }
 }
 
-async function loadReport(userId: string, closeId: string, db: Prisma.TransactionClient) {
+async function loadReport(userId: string, closeId: string, db: Prisma.TransactionClient, includeGuardrails = false) {
   const close = await db.taxClose.findFirst({ where: { id: closeId, userId } })
   if (!close) throw new TaxCloseServiceError('Record not found.', 404)
 
   const reconciliation = await getCloseStatus(userId, closeId, db)
-  const [sets, movements, transactions] = await Promise.all([
+  const [sets, movements, transactions, allDepositEvents, taxWarnings] = await Promise.all([
     db.allocationSet.findMany({ where: { closeId, userId, isActive: true }, orderBy: { id: 'asc' }, include: { lines: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } }),
     db.movementMatch.findMany({ where: { closeId, userId }, orderBy: { id: 'asc' } }),
     db.transaction.findMany({
       where: closeTransactionScope(userId, close),
       orderBy: { id: 'asc' },
-      select: { id: true, amount: true, accountId: true, date: true, updatedAt: true, category: true, categoryId: true,
+      select: { id: true, amount: true, accountId: true, date: true, updatedAt: true, category: true, categoryId: true, workspaceId: true,
         categoryRef: { select: { name: true, userId: true } }, account: { select: { currency: true, type: true } } },
     }),
+    loadDepositEvents(db, userId),
+    includeGuardrails && closeVelocityEnabled() ? loadScopedTaxWarnings(db, userId, close.taxYear, close.accountIds) : undefined,
   ])
 
   const ledger = new Map(transactions.map(tx => [tx.id, { ...tx, cents: centsFromDecimal(tx.amount) }]))
@@ -156,6 +173,10 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
   const acceptedSets = sets.filter(set => {
     const tx = ledger.get(set.transactionId)
     if (!tx) return false
+    if (isStaleDerivedAllocation(set, tx)) {
+      rejectedAllocations.set(tx.id, STALE_ALLOCATION_REASON)
+      return false
+    }
     if (set.lines.length === 0 || set.lines.reduce((sum, line) => sum + centsFromDecimal(line.amount), 0) !== tx.cents) {
       rejectedAllocations.set(tx.id, 'allocation no longer sums to the source row')
       return false
@@ -203,6 +224,48 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     depositRef: line.depositRef,
   }))))
 
+  const candidateLines = acceptedSets.flatMap(set => set.lines)
+    .filter(line => line.treatment === 'RENT_INCOME' || line.treatment === 'EXPENSE')
+  const projectIds = effects.propertyTotals.map(total => total.workspaceId)
+  const projects = projectIds.length ? await db.workspace.findMany({ where: { userId, id: { in: projectIds } },
+    select: { id: true, type: true, accountingRole: true }, orderBy: { id: 'asc' } }) : []
+  const projectById = new Map(projects.map(project => [project.id, project]))
+  const sharedOverheadTotals = effects.propertyTotals.filter(total => isSharedOverhead(projectById.get(total.workspaceId)))
+  const invalid = candidateLines.filter(line => {
+    const project = line.workspaceId ? projectById.get(line.workspaceId) : undefined
+    return (!isScheduleUnit(project) && !isSharedOverhead(project)) ||
+      (close.workspaceId && line.workspaceId !== close.workspaceId) || !line.filingOwner?.trim()
+  })
+  const from = `${close.taxYear}-01-01`, through = `${close.taxYear}-12-31`
+  const scopeAccounts = new Set(close.accountIds)
+  const scopedEvents = allDepositEvents.filter(event => event.date <= through && (!close.workspaceId || event.workspaceId === close.workspaceId))
+  const yearEvents = scopedEvents.filter(event => event.date >= from)
+  const cashEvents = yearEvents.filter(event => event.transactionId && event.accountId && scopeAccounts.has(event.accountId))
+  const cashLines = acceptedSets.flatMap(set => set.lines.flatMap(line => line.treatment === 'REFUNDABLE_DEPOSIT' ? [{ transactionId: set.transactionId,
+    amountCents: centsFromDecimal(line.amount), workspaceId: line.workspaceId, leaseRef: line.depositRef,
+    currency: ledger.get(set.transactionId)!.account.currency }] : []))
+  const cashConflicts = new Set(depositCashConflicts(cashEvents, cashLines, true))
+  for (const event of cashEvents) if (!event.cashValid || !event.propertyValid) cashConflicts.add(event.transactionId!)
+  const scopedEventIds = new Set(scopedEvents.map(event => event.id))
+  const invalidLeases = new Set(invalidDepositTransfers(allDepositEvents).filter(event => scopedEventIds.has(event.id)).map(event => event.leaseId))
+  for (const [leaseId, events] of Map.groupBy(scopedEvents, event => event.leaseId)) {
+    if (events.some(event => !event.propertyValid) || rollDepositForward(events, from, through).negativeDays.length) invalidLeases.add(leaseId)
+  }
+  const depositUnsubstantiatedCount = cashConflicts.size + invalidLeases.size
+  const eventCurrency = new Map(yearEvents.map(event => [event.id, event.currency]))
+  const nonCashAdjustments = depositNonCashItems(yearEvents.filter(event => event.propertyValid), from, through)
+    .map(item => ({ ...item, currency: eventCurrency.get(item.id)! }))
+  const attributionBlocker = invalid.length ? (() => {
+    const { inflow, outflow } = invalid.reduce((totals, line) => {
+      const cents = centsFromDecimal(line.amount)
+      if (cents >= 0) totals.inflow += cents
+      else totals.outflow -= cents
+      return totals
+    }, { inflow: 0, outflow: 0 })
+    return `${invalid.length} candidate line(s) lack valid attribution (${centsToString(inflow)} inflows, ${centsToString(outflow)} outflows). ` +
+      'Assign an in-scope standard property or eligible shared-overhead project and a filing owner, or correct the treatment for personal activity.'
+  })() : null
+
   const report: TaxCloseReport = {
     closeId,
     taxYear: close.taxYear,
@@ -210,13 +273,17 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     generatedAt: new Date().toISOString(),
     reconciliation,
     bridge,
-    propertyTotals: effects.propertyTotals,
+    propertyTotals: effects.propertyTotals.filter(total => !isSharedOverhead(projectById.get(total.workspaceId))),
+    ...(sharedOverheadTotals.length ? { sharedOverheadTotals } : {}),
     depositBalances: effects.depositBalances,
+    ...(depositUnsubstantiatedCount ? { depositUnsubstantiatedCount } : {}),
+    ...(nonCashAdjustments.length ? { nonCashAdjustments } : {}),
+    ...(taxWarnings ? { taxWarnings } : {}),
     candidateTaxLines: { rentIncomeCents: bridge.candidateIncomeCents, expenseCents: bridge.candidateExpenseCents },
     unresolvedItems: unresolvedItems.sort((a, b) => a.transactionId.localeCompare(b.transactionId)),
     allocationVersions,
   }
-  return { report, close, transactions, acceptedSets, movements, matchedById }
+  return { report, close, transactions, acceptedSets, movements, matchedById, attributionBlocker, projects, scopedEvents }
 }
 
 export type FrozenTaxClose = FrozenSnapshot & { id: string }
@@ -232,7 +299,10 @@ function snapshotPayload(report: TaxCloseReport): SnapshotPayload {
       expenseCents: report.candidateTaxLines.expenseCents,
       bridge: report.bridge.buckets,
       propertyTotals: report.propertyTotals,
+      ...(report.sharedOverheadTotals ? { sharedOverheadTotals: report.sharedOverheadTotals } : {}),
       depositBalances: report.depositBalances,
+      ...(report.nonCashAdjustments ? { nonCashAdjustments: report.nonCashAdjustments } : {}),
+      ...(report.depositUnsubstantiatedCount ? { depositUnsubstantiatedCount: report.depositUnsubstantiatedCount } : {}),
     },
     unresolvedItems: report.unresolvedItems,
     evidenceRefs: [],
@@ -243,8 +313,8 @@ function digest(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex')
 }
 
-async function loadFinalReview(db: Prisma.TransactionClient, userId: string, closeId: string) {
-  const { report, close, transactions, acceptedSets, movements, matchedById } = await loadReport(userId, closeId, db)
+async function loadFinalReview(db: Prisma.TransactionClient, userId: string, closeId: string, includeGuardrails = false) {
+  const { report, close, transactions, acceptedSets, movements, matchedById, attributionBlocker, projects, scopedEvents } = await loadReport(userId, closeId, db, includeGuardrails)
   const periods = await db.statementPeriod.findMany({
     where: { closeId, userId }, orderBy: [{ accountId: 'asc' }, { period: 'asc' }],
     include: { lines: { orderBy: { id: 'asc' } }, timingItems: { orderBy: { id: 'asc' } } },
@@ -285,13 +355,6 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
   unreadyPeriods += expectedPeriods.size
 
   const allocationLines = acceptedSets.flatMap(set => set.lines)
-  const candidateLines = allocationLines.filter(line => line.treatment === 'RENT_INCOME' || line.treatment === 'EXPENSE')
-  const propertyIds = [...new Set(candidateLines.flatMap(line => line.workspaceId ? [line.workspaceId] : []))].sort()
-  const properties = propertyIds.length ? await db.workspace.findMany({ where: { id: { in: propertyIds }, userId, type: 'PROPERTY' },
-    select: { id: true }, orderBy: { id: 'asc' } }) : []
-  const ownedProperties = new Set(properties.map(property => property.id))
-  const unattributed = candidateLines.filter(line => !line.workspaceId || !ownedProperties.has(line.workspaceId) ||
-    (close.workspaceId && line.workspaceId !== close.workspaceId) || !line.filingOwner?.trim()).length
 
   const blockers: string[] = []
   if (!close.accountIds.length || currencyByAccount.size !== close.accountIds.length || new Set(currencyByAccount.values()).size !== 1) {
@@ -311,10 +374,9 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
     blockers.push('The bank-to-tax bridge does not tie to ledger inflows and outflows.')
   }
   if (matchedById.size !== movements.length * 2) blockers.push('One or more stored movement matches need review.')
-  if (unattributed) blockers.push(`${unattributed} candidate line(s) lack a valid property or filing owner.`)
-  if (allocationLines.some(line => line.treatment === 'REFUNDABLE_DEPOSIT')) {
-    blockers.push('Deposit activity needs documented substantiation; final handoff for deposits is not available yet.')
-  }
+  if (attributionBlocker) blockers.push(attributionBlocker)
+  if (report.depositUnsubstantiatedCount) blockers.push(`DEPOSIT_UNSUBSTANTIATED: ${report.depositUnsubstantiatedCount} deposit evidence item(s) need a verified lease, cash link, or roll-forward.`)
+  if (report.nonCashAdjustments?.some(item => ![...currencyByAccount.values()].includes(item.currency))) blockers.push('Non-cash deposit activity does not share the close currency.')
 
   const base = snapshotPayload(report)
   const payload: SnapshotPayload = {
@@ -325,10 +387,20 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
       reconciliation: report.reconciliation.counts, periods: report.reconciliation.periods,
       ledgerHash: digest(transactions.map(tx => [tx.id, tx.accountId, tx.date.toISOString(), tx.updatedAt.toISOString(), tx.amount.toString()])),
       statementsHash: digest(statements),
+      projectRolesHash: digest(projects),
+      ...(scopedEvents.length ? { depositEventsHash: digest(scopedEvents) } : {}),
       allocationsHash: digest(acceptedSets.map(set => [set.id, set.version, set.lines.map(line => [line.id, line.amount.toString(),
         line.treatment, line.workspaceId, line.filingOwner, line.tenantRef, line.depositRef, line.evidenceRef])])),
       movementsHash: digest(movements.map(match => [match.id, match.kind, match.fromTransactionId, match.toTransactionId,
         match.matchedAmount.toString(), match.remainderAmount.toString()])),
+      inputFingerprints: fingerprintInputs({
+        scope: [close.taxYear, close.workspaceId, close.filingOwner, accountCurrencies],
+        ledger: transactions.map(tx => [tx.id, tx.accountId, toIsoDate(tx.date), tx.amount.toString(), tx.categoryId, tx.workspaceId]),
+        projects, allocations: acceptedSets.map(set => [set.transactionId, set.version, set.lines.map(line => [line.amount.toString(),
+          line.treatment, line.workspaceId, line.depositRef, line.filingOwner, line.tenantRef, line.evidenceRef])]),
+        movements: movements.map(match => [match.id, match.kind, match.fromTransactionId, match.toTransactionId,
+          match.matchedAmount.toString(), match.remainderAmount.toString()]), statements, deposits: scopedEvents,
+      }),
     },
     evidenceRefs: [...new Set([...statements.map(row => row.sourceEvidence), ...allocationLines.map(line => line.evidenceRef)]
       .filter((ref): ref is string => Boolean(ref)))].sort(),
@@ -338,29 +410,37 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
 
 export async function previewFinalTaxClose(userId: string, closeId: string) {
   const { report, blockers, unreadyPeriods, previewHash } = await prisma.$transaction(
-    db => loadFinalReview(db, userId, closeId), { isolationLevel: 'RepeatableRead', timeout: 15_000 },
+    db => loadFinalReview(db, userId, closeId, true), { isolationLevel: 'RepeatableRead', timeout: 15_000 },
   )
   return { report, finalReview: { blockers, unreadyPeriods, previewHash, regime: 'SCHEDULE_E', basis: 'CASH' } }
 }
 
 /** Called only by the app's attended, session-authenticated approval route. */
-export async function approveFinalTaxClose(userId: string, closeId: string, previewHash: string): Promise<FrozenTaxClose> {
+export async function approveFinalTaxClose(userId: string, closeId: string, previewHash: string, options: { lockThrough?: boolean } = {}): Promise<FrozenTaxClose> {
   try {
     return await prisma.$transaction(async db => {
+      if (options.lockThrough) await acquirePeriodLockGate(db, userId, true)
       const review = await loadFinalReview(db, userId, closeId)
       if (review.blockers.length) throw new TaxCloseServiceError(`Final handoff is blocked. ${review.blockers.join(' ')}`, 409)
       if (review.previewHash !== previewHash) throw new TaxCloseServiceError('The close changed after preview. Reload and review it before approving.', 409)
       const existing = await db.closeSnapshot.findFirst({ where: { closeId, userId, contentHash: previewHash, isDraft: false } })
+      if (options.lockThrough) await changePeriodLock(db, userId, { date: `${review.report.taxYear}-12-31`,
+        source: 'TAX_CLOSE_APPROVAL', sourceId: closeId, reason: 'Owner locked the tax year when approving the rental close.' })
       if (existing) return { ...freezeSnapshot(review.payload, { revision: existing.revision, isDraft: false,
         createdByUserId: existing.createdByUserId, createdAt: existing.createdAt.toISOString() }), id: existing.id }
       return persistSnapshot(db, userId, closeId, review.payload, false, userId)
     }, { isolationLevel: 'Serializable', timeout: 15_000 })
   } catch (error) {
-    if (typeof error === 'object' && error && 'code' in error && (error.code === 'P2034' || error.code === 'P2002')) {
+    if (isSerializationConflict(error) || (typeof error === 'object' && error && 'code' in error && error.code === 'P2002')) {
       throw new TaxCloseServiceError('The close was updated concurrently. Reload the preview and try again.', 409)
     }
     throw error
   }
+}
+
+export async function taxCloseInputFingerprints(db: Prisma.TransactionClient, userId: string, closeId: string) {
+  const { payload } = await loadFinalReview(db, userId, closeId)
+  return (payload.sourceVersions as { inputFingerprints: ReturnType<typeof fingerprintInputs> }).inputFingerprints
 }
 
 export async function freezeTaxClose(
@@ -371,8 +451,12 @@ export async function freezeTaxClose(
   if (options.isDraft === false) {
     throw new TaxCloseServiceError('Final freeze requires preview-bound approval in the app.', 409)
   }
-  const report = await buildTaxCloseReport(userId, closeId)
-  return persistSnapshot(prisma, userId, closeId, snapshotPayload(report), true, options.createdByUserId ?? null)
+  return prisma.$transaction(async db => {
+    const { report, payload: reviewed } = await loadFinalReview(db, userId, closeId)
+    const payload = snapshotPayload(report)
+    payload.sourceVersions = { ...(payload.sourceVersions as object), inputFingerprints: (reviewed.sourceVersions as { inputFingerprints: unknown }).inputFingerprints }
+    return persistSnapshot(db, userId, closeId, payload, true, options.createdByUserId ?? null)
+  }, { isolationLevel: 'Serializable', timeout: 15_000 })
 }
 
 async function persistSnapshot(db: Prisma.TransactionClient, userId: string, closeId: string, payload: SnapshotPayload,
@@ -476,12 +560,33 @@ export function buildTaxCloseWorkbook(snapshot: {
   }
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(propertyRows), 'Property totals')
 
+  const shared = asArray(totals.sharedOverheadTotals)
+  if (shared.length) {
+    const rows: Cell[][] = [[text('Shared overhead — preparer allocates')], propertyRows[0]]
+    for (const item of shared) {
+      const row = asRecord(item)
+      rows.push([text(row.workspaceId), money2(Number(row.rentIncomeCents ?? 0)), money2(Number(row.expenseCents ?? 0)), money2(Number(row.refundableDepositCents ?? 0))])
+    }
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Shared overhead')
+  }
+
   const depositRows: Cell[][] = [[text('Deposit ref'), text('Delta')]]
   for (const item of asArray(totals.depositBalances)) {
     const row = asRecord(item)
     depositRows.push([text(row.depositRef), money2(Number(row.deltaCents ?? 0))])
   }
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(depositRows), 'Deposits')
+
+  const nonCash = asArray(totals.nonCashAdjustments)
+  if (nonCash.length) {
+    const rows: Cell[][] = [[text('Non-cash deposit income — excluded from the bank-to-tax bridge')],
+      ['Date', 'Property', 'Event', 'Currency', 'Rent income'].map(text)]
+    for (const item of nonCash) {
+      const row = asRecord(item)
+      rows.push([text(row.date), text(row.workspaceId), text(row.label), text(row.currency), money2(Number(row.amountCents ?? 0))])
+    }
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Non-cash adjustments')
+  }
 
   const reconRows: Cell[][] = [[text('Account ID'), text('Period'), text('Currency'), text('Status')]]
   for (const item of asArray(asRecord(snapshot.sourceVersions).periods)) {

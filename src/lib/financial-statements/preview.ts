@@ -25,11 +25,15 @@ import {
   WaiverInput,
   sumCents,
 } from './types'
-import { classifyRows } from './classify'
+import { classifyRows, summarizeBuckets } from './classify'
 import { accumulatedDepreciationAt, buildBalanceSheet } from './balance-sheet'
 import { addDays, balanceAt, detectAnchorConflicts, rollForwardChecks } from './balances'
 import { buildIncomeStatement } from './income-statement'
 import { buildReadiness, coverageGaps } from './readiness'
+import { type DepositEvent, depositCashConflicts } from '@/lib/deposits/rollforward'
+import { depositNonCashItems } from './non-cash'
+import { buildComparativePnl } from './comparative-pnl'
+import { STATEMENT_SCOPE_DISCLOSURE } from './scope-disclosure'
 
 export const ROLLFORWARD_WINDOW_DAYS = 45
 
@@ -40,6 +44,7 @@ export type StatementsEngineInput = {
   groups: CategoryGroupInfo[]
   /** In-scope rows over `(O, D]`. */
   rows: StatementRowInput[]
+  comparativeRows?: StatementRowInput[]
   /** Rows over the wider balance window `[min(anchorDate) + 1, max(anchorDate)]`. */
   balanceRows: ActivityRow[]
   anchors: AccountAnchorInput[]
@@ -49,6 +54,8 @@ export type StatementsEngineInput = {
   balanceItems: BalanceItemInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
+  depositEvents?: DepositEvent[]
+  invalidDepositEvidence?: boolean
   waivers?: WaiverInput[]
   capitalThresholdCents?: number
 }
@@ -59,13 +66,18 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
   const opening = `${scope.fiscalYear - 1}-12-31`
 
   // Classify the period rows; buckets must tie to the gross.
-  const classified = classifyRows({
-    rows: input.rows,
+  const allClassified = classifyRows({
+    rows: input.comparativeRows ? [...input.rows, ...input.comparativeRows] : input.rows,
     allocationsByTransactionId: input.allocationsByTransactionId,
     movementMatchesByTransactionId: input.movementMatchesByTransactionId,
     personalWorkspaceIds: scope.personalWorkspaceIds,
     capitalThresholdCents: input.capitalThresholdCents,
   })
+  const rowsById = new Map(input.rows.map(row => [row.transactionId, row]))
+  const lines = input.comparativeRows ? allClassified.lines.filter(line => rowsById.has(line.transactionId)) : allClassified.lines
+  const classified = input.comparativeRows ? { lines, bucketTotals: summarizeBuckets(lines),
+    grossActivityCents: sumCents(input.rows.map(row => row.amountCents)),
+    warnings: allClassified.warnings.filter(warning => rowsById.has(warning.transactionId)) } : allClassified
 
   // Balances at O and D per account, and the per-account activity that must
   // reconcile the anchor bank to the ledger bank.
@@ -96,6 +108,12 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     ? null
     : sumCents(activeDebts.map(debt => (debt.monthlyPaymentCents ?? 0) * 12))
 
+  const nonCashItems = depositNonCashItems(input.depositEvents ?? [], `${scope.fiscalYear}-01-01`, asOf)
+  const depositCashMismatch = input.depositEvents?.length ? depositCashConflicts(
+    input.depositEvents.filter(event => event.transactionId && rowsById.has(event.transactionId)),
+    classified.lines.filter(line => line.bucket === 'DEPOSIT_HELD' || line.bucket === 'DEPOSIT_RETURNED').map(line => ({
+      transactionId: line.transactionId, workspaceId: line.workspaceId, currency: scope.currency ?? '', amountCents: line.amountCents,
+    })), false).length > 0 : false
   const incomeStatement = buildIncomeStatement({
     from: `${scope.fiscalYear}-01-01`,
     to: asOf,
@@ -104,6 +122,7 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     depreciationCents,
     includeDepreciation: scope.includeDepreciation,
     annualDebtServiceCents,
+    nonCashItems,
   })
 
   const balanceSheet = buildBalanceSheet({
@@ -119,6 +138,9 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     balanceItems: input.balanceItems,
     properties: input.properties,
     leases: input.leases,
+    depositEvents: input.depositEvents,
+    depositIncomeCents: sumCents(nonCashItems.map(item => item.amountCents)),
+    depositCashMismatch: depositCashMismatch || input.invalidDepositEvidence,
     lines: classified.lines,
   })
 
@@ -138,9 +160,11 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     properties: input.properties,
     waivers: input.waivers ?? [],
   })
+  const comparatives = buildComparativePnl(input, incomeStatement, input.comparativeRows ? allClassified.lines.filter(line => !rowsById.has(line.transactionId)) : [], coverage)
 
   return {
     scope,
+    scopeDisclosure: STATEMENT_SCOPE_DISCLOSURE,
     incomeStatement,
     balanceSheet,
     readiness,
@@ -149,5 +173,6 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     grossActivityCents: classified.grossActivityCents,
     coverage,
     rollForward,
+    ...(comparatives ? { comparatives } : {}),
   }
 }

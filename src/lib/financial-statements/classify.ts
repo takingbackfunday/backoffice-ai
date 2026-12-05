@@ -27,6 +27,7 @@ import {
   StatementWarningCode,
   sumCents,
 } from './types'
+import { statementWarningRules } from '@/lib/tax-warnings/registry'
 
 export type ClassifyWarning = {
   code: StatementWarningCode
@@ -53,8 +54,6 @@ export type ClassifyResult = {
   violations: string[]
   warnings: ClassifyWarning[]
 }
-
-const DEFAULT_CAPITAL_THRESHOLD_CENTS = 250_000 // $2,500
 
 export const ROLE_TO_BUCKET: Record<StatementRole, StatementBucketId> = {
   TRANSFER: 'TRANSFER',
@@ -101,21 +100,10 @@ function baseLine(row: StatementRowInput, amountCents: Cents): ClassifiedLine {
   }
 }
 
-/** True when the category/group name reads as repairs or maintenance. */
-function looksLikeRepair(name: string | null | undefined): boolean {
-  return Boolean(name && /repair|maintenance/i.test(name))
-}
-
-/** True when the category/group name reads as a rent line. */
-function looksLikeRent(name: string | null | undefined): boolean {
-  return Boolean(name && /rent/i.test(name))
-}
-
 export function classifyRows(input: ClassifyInput): ClassifyResult {
   const personal = new Set(input.personalWorkspaceIds ?? [])
   const allocations = input.allocationsByTransactionId ?? new Map<string, AllocationPortionInput[]>()
   const movements = input.movementMatchesByTransactionId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>()
-  const threshold = input.capitalThresholdCents ?? DEFAULT_CAPITAL_THRESHOLD_CENTS
   const lines: ClassifiedLine[] = []
   const warnings: ClassifyWarning[] = []
   let grossActivityCents = 0
@@ -123,6 +111,11 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
   const warn = (warning: ClassifyWarning, line: ClassifiedLine) => {
     warnings.push(warning)
     if (!line.warnings.includes(warning.code)) line.warnings.push(warning.code)
+  }
+  function evaluate(row: StatementRowInput, line: ClassifiedLine, signals: Parameters<typeof statementWarningRules>[0]) {
+    for (const warning of statementWarningRules(signals, input.capitalThresholdCents)) {
+      warn({ ...warning, transactionId: row.transactionId, subjectKey: row.transactionId, amountCents: signals.amountCents }, line)
+    }
   }
 
   /** Rules 2–6 for one amount. */
@@ -137,29 +130,13 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
 
     // Rule 2 — movement match.
     if (movementKind) {
-      if (plTyped) {
-        warn({
-          code: 'MATCHED_MOVEMENT_ON_PL',
-          transactionId: row.transactionId,
-          subjectKey: row.transactionId,
-          amountCents,
-          message: 'A matched transfer or card payment has a P&L-typed category; confirm the movement is not income or an expense.',
-        }, line)
-      }
+      evaluate(row, line, { amountCents, description: row.description, categoryName: null, groupName: null, plTyped, matchedMovement: true })
       return { bucket: movementKind === 'TRANSFER' ? 'TRANSFER' : 'CARD_PAYMENT', rule: 2, groupId: null, groupName: null, categoryId: null, categoryName: null }
     }
 
     // Rule 3 — personal project rows are owner equity, never P&L.
     if (row.workspaceId !== null && personal.has(row.workspaceId) && role !== 'TRANSFER' && role !== 'CARD_PAYMENT') {
-      if (plTyped) {
-        warn({
-          code: 'PERSONAL_PROJECT_PL',
-          transactionId: row.transactionId,
-          subjectKey: row.transactionId,
-          amountCents,
-          message: 'P&L-typed activity is booked on a personal project; it is treated as owner equity, not revenue or expense.',
-        }, line)
-      }
+      evaluate(row, line, { amountCents, description: row.description, categoryName: null, groupName: null, plTyped, personalProject: true })
       return {
         bucket: amountCents >= 0 ? 'OWNER_CONTRIBUTION' : 'OWNER_DRAW',
         rule: 3,
@@ -246,25 +223,8 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
   const rowById = new Map(input.rows.map(row => [row.transactionId, row]))
   for (const line of lines) {
     const row = rowById.get(line.transactionId)
-    if (!row || line.amountCents === 0) continue
-    if (line.bucket === 'REVENUE' && /\binterest\b/i.test(row.description) && (looksLikeRent(line.categoryName) || looksLikeRent(line.groupName))) {
-      warn({
-        code: 'INTEREST_AS_RENT',
-        transactionId: row.transactionId,
-        subjectKey: row.transactionId,
-        amountCents: line.amountCents,
-        message: 'An income row that looks like interest is booked in a rent category; confirm the category.',
-      }, line)
-    }
-    if (line.bucket === 'EXPENSE' && Math.abs(line.amountCents) >= threshold && (looksLikeRepair(line.categoryName) || looksLikeRepair(line.groupName))) {
-      warn({
-        code: 'CAPITAL_CANDIDATE',
-        transactionId: row.transactionId,
-        subjectKey: row.transactionId,
-        amountCents: line.amountCents,
-        message: `A repair or maintenance row of ${(Math.abs(line.amountCents) / 100).toFixed(2)} may be a capital improvement; the owner decides.`,
-      }, line)
-    }
+    if (row) evaluate(row, line, { bucket: line.bucket, description: row.description, amountCents: line.amountCents,
+      categoryName: line.categoryName, groupName: line.groupName })
   }
 
   const bucketTotals = summarizeBuckets(lines)

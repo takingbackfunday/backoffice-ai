@@ -21,7 +21,7 @@ export function liveReviewInput(assessment: TaxCloseAssessment, snapshotCount: n
     unresolvedItems: report.unresolvedItems,
     periods: report.reconciliation.periods,
     proposedMovementCount: movementReview.proposedCount,
-    depositCount: report.depositBalances.length,
+    depositCount: report.depositUnsubstantiatedCount ?? 0,
     snapshotCount,
   }
 }

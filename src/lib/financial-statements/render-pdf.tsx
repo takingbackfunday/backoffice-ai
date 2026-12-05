@@ -51,12 +51,12 @@ function Row({ label, value, bold = false, indent = false, comparative }: { labe
   )
 }
 
-function IncomeStatementSection({ statement }: { statement: Record<string, unknown> }) {
+function IncomeStatementSection({ statement, modified = false }: { statement: Record<string, unknown>; modified?: boolean }) {
   return (
     <View>
       <Text style={S.h2}>Income statement</Text>
       <Text>{String(statement.label ?? '')}</Text>
-      <Text style={S.muted}>Book, cash basis · unaudited · not reviewed or compiled by a CPA</Text>
+      <Text style={S.muted}>{modified ? 'Book, modified cash basis · includes non-cash deposit income · unaudited · not reviewed or compiled by a CPA' : 'Book, cash basis · unaudited · not reviewed or compiled by a CPA'}</Text>
       {asArray(statement.revenue).map(asRecord).map(group => (
         <Row key={String(group.groupId)} label={String(group.groupName)} value={fmt(group.amountCents)} />
       ))}
@@ -81,6 +81,36 @@ function IncomeStatementSection({ statement }: { statement: Record<string, unkno
       </Text>
     </View>
   )
+}
+
+function ComparativePnlSection({ comparison, scoped }: { comparison: Record<string, unknown>; scoped: boolean }) {
+  const columns = asArray(comparison.columns).map(asRecord)
+  if (columns.length === 0) return null
+  const hasYtd = columns.some(column => column.id === 'PRIOR_YTD')
+  const hasFy = columns.some(column => column.id === 'PRIOR_FY')
+  type ColumnName = 'CURRENT' | 'PRIOR_YTD' | 'PRIOR_FY'
+  const names: Record<ColumnName, string> = { CURRENT: 'Current YTD', PRIOR_YTD: 'Prior YTD', PRIOR_FY: 'Prior full year' }
+  const cell = { width: 63, textAlign: 'right' as const }
+  return <View break>
+    <Text style={S.h2}>Comparative profit and loss</Text>
+    <Text style={S.small}>Expense increases are positive. Empty or partial coverage does not establish zero activity.</Text>
+    {scoped && <Text style={S.small}>Coverage refers to selected-account ledger activity, not non-cash items. See Notes for deposit scope.</Text>}
+    {columns.map(column => {
+      const period = asRecord(column.incomeStatement)
+      return <Text style={S.small} key={String(column.id)}>{names[column.id as ColumnName]}: {String(period.from)} – {String(period.to)} · {String(column.coverageStatus)} · unclassified net {fmt(column.unclassifiedCents)} · {asArray(column.coverageGaps).length} coverage gaps</Text>
+    })}
+    <View style={[S.row, S.bold]}>
+      <Text style={S.label}>Line</Text><Text style={cell}>Current YTD</Text>
+      {hasYtd && <><Text style={cell}>Prior YTD</Text><Text style={cell}>Variance</Text><Text style={cell}>Variance %</Text></>}
+      {hasFy && <Text style={cell}>Prior full year</Text>}
+    </View>
+    {asArray(comparison.lines).map(asRecord).map(line => <View style={S.row} key={String(line.key)} wrap={false}>
+      <Text style={[S.label, line.kind === 'category' ? { paddingLeft: 10 } : S.bold]}>{String(line.label)}</Text><Text style={cell}>{fmt(line.currentCents)}</Text>
+      {hasYtd && <><Text style={cell}>{fmt(line.priorYtdCents)}</Text><Text style={cell}>{fmt(line.varianceCents)}</Text>
+        <Text style={cell}>{line.variancePctBps == null ? '—' : `${(Number(line.variancePctBps) / 100).toFixed(2)}%`}</Text></>}
+      {hasFy && <Text style={cell}>{fmt(line.priorFyCents)}</Text>}
+    </View>)}
+  </View>
 }
 
 function BalanceSheetSection({ sheet }: { sheet: Record<string, unknown> }) {
@@ -165,6 +195,7 @@ function DebtScheduleSection({ sheet }: { sheet: Record<string, unknown> }) {
 function NotesSection({ snapshot, payload }: { snapshot: StatementsSnapshotRow; payload: Record<string, unknown> }) {
   const notes = asRecord(payload.notes)
   const scope = asRecord(payload.scope)
+  const disclosure = asRecord(notes.scopeDisclosure)
   const attestation = asRecord(snapshot.attestation)
   return (
     <View break>
@@ -174,6 +205,9 @@ function NotesSection({ snapshot, payload }: { snapshot: StatementsSnapshotRow; 
       <Text style={[S.small, { marginTop: 6 }]}>
         In scope: {asArray(scope.accountIds).length} account(s). Personal/owner projects: {asArray(scope.personalWorkspaceIds).length}.
       </Text>
+      {['accounts', 'deposits', 'otherItems'].map(key => typeof disclosure[key] === 'string' && (
+        <Text key={key} style={S.small}>{String(disclosure[key])}</Text>
+      ))}
       {asArray(payload.waivers).map(asRecord).map(waiver => (
         <Text key={`${waiver.code}:${waiver.subjectKey}`} style={S.small}>
           Waiver — {String(waiver.code)} ({String(waiver.subjectKey)}): {String(waiver.explanation)}
@@ -183,6 +217,7 @@ function NotesSection({ snapshot, payload }: { snapshot: StatementsSnapshotRow; 
       {asArray(notes.anchorEvidence).map(evidence => (
         <Text key={asArray(evidence).join(':')} style={S.small}>{asArray(evidence).join(' · ')}</Text>
       ))}
+      {payload.version === '2026.2' && <VarianceNotesSection payload={payload} />}
       <Text style={[S.small, { marginTop: 6 }]}>Content hash {snapshot.contentHash} · revision {snapshot.revision} · {snapshot.isDraft ? 'DRAFT' : 'ISSUED'}</Text>
       <Text style={[S.h2, { marginTop: 16 }]}>Owner attestation</Text>
       {Object.keys(attestation).length > 0 ? (
@@ -200,8 +235,27 @@ function NotesSection({ snapshot, payload }: { snapshot: StatementsSnapshotRow; 
   )
 }
 
+function VarianceNotesSection({ payload }: { payload: Record<string, unknown> }) {
+  const comparison = asRecord(payload.comparatives)
+  const issued = asRecord(comparison.issuedPrior)
+  const labels = new Map(asArray(comparison.lines).map(asRecord).map(line => [line.key, line.label]))
+  const notes = asArray(payload.varianceNotes).map(asRecord)
+  return <>
+    {Object.keys(issued).length > 0 && <Text style={S.small}>Prior full-year net income less issued rev {String(issued.revision)}: {fmt(issued.differenceCents)}.{issued.scopeDiffers ? ' Scope or depreciation setting differs.' : ''}</Text>}
+    {notes.length > 0 && <Text style={S.h2}>Variance notes</Text>}
+    {notes.map(note => <Text key={JSON.stringify([note.lineKey, note.column])} style={S.small}>
+      {String(labels.get(note.lineKey) ?? note.lineKey)} ({String(note.column)}): {String(note.text)}
+    </Text>)}
+  </>
+}
+
 function StatementsDocument({ snapshot, payload }: { snapshot: StatementsSnapshotRow; payload: Record<string, unknown> }) {
   const scope = asRecord(payload.scope)
+  const notes = asRecord(payload.notes)
+  const scoped = Boolean(notes.scopeDisclosure)
+  const statement = asRecord(payload.incomeStatement)
+  const modified = scoped ? asArray(statement.revenue).some(group => asRecord(group).groupId === 'non-cash:deposit-income') :
+    payload.version === '2026.2' && String(notes.basis).includes('non-cash deposit income')
   const created = snapshot.createdAt
   return (
     <Document
@@ -216,7 +270,8 @@ function StatementsDocument({ snapshot, payload }: { snapshot: StatementsSnapsho
         <Text style={S.muted}>
           Interim financial statements · as of {String(scope.asOfDate)} · {String(scope.currency ?? '')} · prepared by management; unaudited
         </Text>
-        <IncomeStatementSection statement={asRecord(payload.incomeStatement)} />
+        <IncomeStatementSection statement={statement} modified={modified} />
+        {payload.version === '2026.2' && Boolean(payload.comparatives) && <ComparativePnlSection comparison={asRecord(payload.comparatives)} scoped={scoped} />}
         <BalanceSheetSection sheet={asRecord(payload.balanceSheet)} />
         <DebtScheduleSection sheet={asRecord(payload.balanceSheet)} />
         <NotesSection snapshot={snapshot} payload={payload} />

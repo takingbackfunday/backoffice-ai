@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { lockedDateFromError, LockedClassificationImpact, PeriodLockError, periodLockedMessage } from '@/lib/period-locks/guard'
 
 export interface ApiResponse<T = unknown> {
   data: T | null
@@ -35,4 +36,21 @@ export function conflict<T = null>(message: string, opts?: { meta?: Record<strin
 
 export function serverError(message = 'An unexpected error occurred. Please try again.'): NextResponse<ApiResponse<null>> {
   return NextResponse.json({ data: null, error: message }, { status: 500 })
+}
+
+export function periodLockResponse(error: unknown) {
+  if (error instanceof LockedClassificationImpact) return conflict(error.message,
+    { meta: { code: error.code, lockedRowCount: error.count, lockedThroughDate: error.through } })
+  const date = lockedDateFromError(error)
+  if (date) return conflict(periodLockedMessage(date), { meta: { code: 'PERIOD_LOCKED', date } })
+  if (error instanceof PeriodLockError) return NextResponse.json({ data: null, error: error.message, meta: { code: error.code } }, { status: error.status })
+  return null
+}
+
+export function depositEvidenceResponse(error: unknown) {
+  if (!(error instanceof Error) || !('code' in error) || error.code !== 'P2003') return null
+  const meta = (error as Error & { meta?: unknown }).meta
+  if (!/SecurityDepositEvent_(?:leaseId|transactionId)_fkey/.test(`${error.message} ${JSON.stringify(meta)}`)) return null
+  return conflict('This record substantiates a security deposit. Review the linked event in the lease’s deposit roll-forward before deleting it.',
+    { meta: { code: 'DEPOSIT_EVIDENCE_LINK' } })
 }

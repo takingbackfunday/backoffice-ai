@@ -15,6 +15,11 @@
 
 import type { Prisma } from '@/generated/prisma/client'
 import { resolveLedgerCategory } from '@/lib/mcp/finance-data'
+import { scheduleUnitWhere } from '@/lib/workspaces/accounting-role'
+import { isStaleDerivedAllocation, STALE_ALLOCATION_REASON } from '@/lib/tax-close/allocation-staleness'
+import { loadDepositEvents } from '@/lib/deposits/service'
+import { invalidDepositTransfers, rollDepositForward } from '@/lib/deposits/rollforward'
+import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { anchorsFromStatementPeriods } from './balances'
 import { FinancialStatementsError } from './errors'
 import {
@@ -24,9 +29,10 @@ import {
 } from './types'
 import { centsFromDecimal } from './types'
 import type { StatementsEngineInput } from './preview'
+import { priorPeriodRanges } from './comparative-pnl'
 
 export const ROW_CAP = 20_000
-const FETCH_CAP = 40_000
+const FETCH_CAP = 60_000
 const CHUNK = 4_000
 
 export type LoadedStatements = {
@@ -144,7 +150,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
       orderBy: [{ date: 'asc' }, { id: 'asc' }],
     }),
     db.workspace.findMany({
-      where: { userId, type: 'PROPERTY' },
+      where: { userId, ...scheduleUnitWhere },
       select: { id: true, name: true, propertyProfile: { select: { purchasePrice: true, purchaseDate: true } } },
       orderBy: { id: 'asc' },
     }),
@@ -200,14 +206,32 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   }))
 
   const leasesRaw = await db.lease.findMany({
-    where: { unit: { propertyProfile: { workspace: { userId } } } },
+    where: { tenant: { userId }, unit: { propertyProfile: { workspace: { userId } } } },
     select: {
-      id: true, status: true, startDate: true, endDate: true, securityDeposit: true,
+      id: true, status: true, startDate: true, endDate: true, securityDeposit: true, currency: true,
       unit: { select: { propertyProfile: { select: { workspaceId: true } } } },
     },
     orderBy: { id: 'asc' },
   })
-  const leases: LeaseInput[] = leasesRaw.map(lease => ({
+  const depositRecords = await loadDepositEvents(db, userId).catch(error => {
+    if (error instanceof TaxCloseServiceError) throw new FinancialStatementsError(error.message, error.status)
+    throw error
+  })
+  // A tenant liability belongs to the lease, not the bank that received the cash.
+  // Keep its lifecycle together for the current and comparative P&Ls and both balance dates.
+  const excludedProjects = new Set(set.personalWorkspaceIds)
+  const scopedLeases = leasesRaw.filter(lease => !excludedProjects.has(lease.unit.propertyProfile.workspaceId))
+  const scopedLeaseIds = new Set(scopedLeases.map(lease => lease.id))
+  const scopedDeposits = depositRecords.filter(event => scopedLeaseIds.has(event.leaseId))
+  const depositEvents = scopedDeposits.filter(event => event.currency === set.currency)
+  const trackedLeases = new Set(depositRecords.map(event => event.leaseId))
+  const usedLeases = new Set(depositEvents.map(event => event.leaseId))
+  const invalidDepositEvidence = scopedDeposits.some(event => event.date <= asOf && (!event.cashValid || !event.propertyValid || event.currency !== set.currency)) ||
+    invalidDepositTransfers(depositRecords).some(event => event.date <= asOf && usedLeases.has(event.leaseId)) ||
+    [...Map.groupBy(depositEvents, event => event.leaseId).values()].some(events => rollDepositForward(events, periodFrom, asOf).negativeDays.length > 0)
+  const leases: LeaseInput[] = scopedLeases.filter(lease =>
+    lease.currency === set.currency && (!trackedLeases.has(lease.id) || usedLeases.has(lease.id)),
+  ).map(lease => ({
     id: lease.id,
     workspaceId: lease.unit.propertyProfile.workspaceId,
     startDate: iso(lease.startDate),
@@ -218,10 +242,13 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
 
   // ── Ledger rows over the union window, split into period vs balance rows ──
   const anchorDates = anchors.map(anchor => anchor.date)
-  const windowFrom = [opening, ...anchorDates].reduce((min, date) => (date < min ? date : min), opening)
+  const comparatives = set.comparatives.filter((value): value is ComparativeId => (COMPARATIVE_IDS as string[]).includes(value))
+  const priorPeriods = priorPeriodRanges(set.fiscalYear, asOf, comparatives)
+  const balanceWindowFrom = [opening, ...anchorDates].reduce((min, date) => (date < min ? date : min), opening)
+  const windowFrom = [balanceWindowFrom, ...priorPeriods.map(period => period.from)].sort()[0]
   const windowTo = [asOf, ...anchorDates].reduce((max, date) => (date > max ? date : max), asOf)
   const rowsRaw = await db.transaction.findMany({
-    where: { account: { userId }, accountId: { in: accountIds }, date: { gte: utc(windowFrom), lte: utc(windowTo) } },
+    where: { account: { userId }, accountId: { in: accountIds }, date: { gte: utc(windowFrom), lt: new Date(utc(windowTo).getTime() + 86_400_000) } },
     select: {
       id: true, accountId: true, workspaceId: true, date: true, amount: true, description: true,
       category: true, categoryId: true,
@@ -264,7 +291,13 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     throw new FinancialStatementsError(`Too many ledger rows in the period (over ${ROW_CAP}). Narrow the account scope or use a shorter period.`, 400, 'ROW_LIMIT')
   }
   const rows = periodRows.map(toRowInput)
-  const balanceRows = rowsRaw.map(row => ({ transactionId: row.id, accountId: row.accountId, date: iso(row.date), amountCents: centsFromDecimal(row.amount) }))
+  const priorRows = rowsRaw.filter(row => priorPeriods.some(period => iso(row.date) >= period.from && iso(row.date) <= period.through))
+  for (const period of priorPeriods) {
+    if (priorRows.filter(row => iso(row.date) <= period.through).length > ROW_CAP) throw new FinancialStatementsError(
+      `Too many ledger rows in the ${period.id === 'PRIOR_FY' ? 'prior full-year' : 'prior YTD'} column (over ${ROW_CAP}). Narrow the account scope or turn off that comparative.`, 400, 'ROW_LIMIT')
+  }
+  const balanceRows = rowsRaw.filter(row => iso(row.date) >= balanceWindowFrom).map(row => ({ transactionId: row.id, accountId: row.accountId,
+    date: iso(row.date), amountCents: centsFromDecimal(row.amount) }))
 
   // ── Active allocations (rule 1) ──────────────────────────────────────────
   const ids = rowsRaw.map(row => row.id)
@@ -278,6 +311,10 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     if (allocationsByTransactionId.has(allocation.transactionId)) continue
     const tx = txById.get(allocation.transactionId)
     if (!tx) continue
+    if (isStaleDerivedAllocation(allocation, tx)) {
+      notes.push(`Allocation set ${allocation.id} was ignored: ${STALE_ALLOCATION_REASON}.`)
+      continue
+    }
     const sourceCents = centsFromDecimal(tx.amount)
     const lines = allocation.lines.map(line => ({ amountCents: centsFromDecimal(line.amount), treatment: line.treatment.toLowerCase() as AllocationPortionInput['treatment'] }))
     const total = lines.reduce((sum, line) => sum + line.amountCents, 0)
@@ -313,7 +350,6 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     movementMatchesByTransactionId.set(to.id, match.kind)
   }
 
-  const comparatives = set.comparatives.filter((value): value is ComparativeId => (COMPARATIVE_IDS as string[]).includes(value))
   const currencies = [...new Set(accounts.map(account => account.currency))]
   const currency = currencies.length === 1 && currencies[0] === set.currency ? set.currency : null
 
@@ -333,6 +369,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     accounts,
     groups,
     rows,
+    ...(priorPeriods.length ? { comparativeRows: priorRows.map(toRowInput) } : {}),
     balanceRows,
     anchors,
     allocationsByTransactionId,
@@ -341,6 +378,8 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     balanceItems,
     properties,
     leases,
+    ...(depositEvents.length ? { depositEvents } : {}),
+    ...(invalidDepositEvidence ? { invalidDepositEvidence } : {}),
     waivers: parseWaivers(set.waivers),
   }
 

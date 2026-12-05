@@ -7,6 +7,7 @@ const ParamsSchema = z.object({ setId: z.string().min(1).max(128) })
 
 const IssueBodySchema = z.strictObject({
   previewHash: z.string().regex(/^[0-9a-f]{64}$/),
+  lockThrough: z.literal(true).optional(),
   attestation: z.strictObject({
     name: z.string().trim().min(1).max(200),
     title: z.string().trim().min(1).max(200),
@@ -21,5 +22,6 @@ export const POST = statementsRoute(async ({ userId, params, request }) => {
   if (!parsed.success) return badRequest(parsed.error.issues.map(issue => issue.message).join('; '))
   return created(await financialStatements.issueStatements(
     userId, parsedParams.data.setId, parsed.data.previewHash, parsed.data.attestation,
+    ...(parsed.data.lockThrough ? [{ lockThrough: true }] as const : []),
   ))
 }, { attended: true })

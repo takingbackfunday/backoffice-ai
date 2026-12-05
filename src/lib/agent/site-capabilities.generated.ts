@@ -130,6 +130,7 @@ const _data: any[] = [
       "Classify unclassified activity with statement roles",
       "Enter the debt schedule, fixed assets and other balance items",
       "Review the income statement, balance sheet and equity tie",
+      "Compare prior YTD and full-year profit and loss and record variance notes",
       "Freeze a draft snapshot and issue the package owner-side"
     ],
     "deepLinks": {},
@@ -146,7 +147,9 @@ const _data: any[] = [
       "CategoryGroup",
       "Lease",
       "Project",
-      "StatementPeriod"
+      "StatementPeriod",
+      "SecurityDepositEvent",
+      "PeriodLock"
     ],
     "writes": [
       "FinancialStatementSet",
@@ -155,7 +158,8 @@ const _data: any[] = [
       "Debt",
       "DebtBalance",
       "BalanceItem",
-      "Category"
+      "Category",
+      "PeriodLock"
     ],
     "relatedRoutes": [
       "/transactions",
@@ -479,16 +483,19 @@ const _data: any[] = [
       "See all active, expired, and expiring-soon leases",
       "Check which leases are month-to-month",
       "View rent amount and lease term per lease",
-      "Navigate to a unit or tenant from a lease record"
+      "Navigate to a unit or tenant from a lease record",
+      "Review the deposit roll-forward and record substantiated deposit events when enabled"
     ],
     "deepLinks": {},
     "reads": [
       "Lease",
       "Tenant",
-      "Unit"
+      "Unit",
+      "SecurityDepositEvent"
     ],
     "writes": [
-      "Lease"
+      "Lease",
+      "SecurityDepositEvent"
     ],
     "relatedRoutes": [
       "/projects/[slug]/units",
@@ -1066,7 +1073,8 @@ const _data: any[] = [
       "Add or edit payment methods (bank transfer, PayPal, Stripe, custom)",
       "Set default text for invoice notes and payment instructions",
       "Choose an invoice template (logo placement) and toggle the text business name",
-      "Configure margin rules used in quote generation"
+      "Configure margin rules used in quote generation",
+      "Review the bookkeeping period lock and snapshot drift; set or change the lock only in the app when enabled"
     ],
     "deepLinks": {
       "business-name": "#business-name",
@@ -1075,15 +1083,21 @@ const _data: any[] = [
       "invoice-notes-default": "#invoice-notes-default",
       "payment-instructions": "#payment-instructions",
       "payment-methods": "#payment-methods",
-      "margin-rules": "#margin-rules"
+      "margin-rules": "#margin-rules",
+      "period-lock": "#period-lock"
     },
     "reads": [
       "UserPreference",
-      "MarginRule"
+      "MarginRule",
+      "PeriodLock",
+      "CloseSnapshot",
+      "FinancialStatementSnapshot"
     ],
     "writes": [
       "UserPreference",
-      "MarginRule"
+      "MarginRule",
+      "PeriodLock",
+      "PeriodLockEvent"
     ],
     "relatedRoutes": [
       "/projects/[slug]/invoices/new"
@@ -1138,6 +1152,31 @@ const _data: any[] = [
     ]
   },
   {
+    "route": "/tax-close/[closeId]/batches/[batchId]",
+    "title": "Tax-close allocation batch review",
+    "purpose": "Review a saved proposal for routine allocations and resolve it in the signed-in app.",
+    "jobsToBeDone": [
+      "Review treatments, filing owners, signed offsets, and exceptions",
+      "Apply, discard, or revert an allocation batch"
+    ],
+    "deepLinks": {},
+    "reads": [
+      "TaxClose",
+      "AllocationBatch",
+      "AllocationSet",
+      "Transaction"
+    ],
+    "writes": [
+      "AllocationBatch",
+      "AllocationSet",
+      "AllocationLine"
+    ],
+    "relatedRoutes": [
+      "/tax-close/[closeId]",
+      "/transactions"
+    ]
+  },
+  {
     "route": "/tax-close/[closeId]",
     "title": "Tax close detail",
     "purpose": "Work one tax-year close: reconcile statement periods, split transactions between rent, deposits, and expenses, review the bank-to-tax bridge, and freeze the handoff.",
@@ -1145,6 +1184,7 @@ const _data: any[] = [
       "Reconcile a statement period against the ledger",
       "Split a bank entry among rent, refundable deposits, or expenses",
       "Review candidate tax lines and unresolved amounts",
+      "Preview routine allocations and stage a batch for owner review when Close Velocity is enabled",
       "Freeze the close and export the handoff workbook"
     ],
     "deepLinks": {},
@@ -1153,15 +1193,20 @@ const _data: any[] = [
       "StatementPeriod",
       "Transaction",
       "AllocationSet",
-      "CloseSnapshot"
+      "AllocationBatch",
+      "CloseSnapshot",
+      "SecurityDepositEvent"
     ],
     "writes": [
       "StatementPeriod",
       "AllocationSet",
-      "CloseSnapshot"
+      "AllocationBatch",
+      "CloseSnapshot",
+      "PeriodLock"
     ],
     "relatedRoutes": [
       "/tax-close",
+      "/tax-close/[closeId]/batches/[batchId]",
       "/transactions",
       "/portfolio"
     ]
@@ -1358,7 +1403,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     1,
     2,
     8,
-    45
+    46
   ],
   "manually": [
     0,
@@ -1371,9 +1416,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     12,
     37,
     39,
-    42,
-    45,
-    47
+    43,
+    46,
+    48
   ],
   "financial": [
     0,
@@ -1432,7 +1477,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     1,
     2,
     4,
-    43
+    44
   ],
   "manage": [
     1,
@@ -1448,7 +1493,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     34,
     38,
     39,
-    49
+    50
   ],
   "view": [
     1,
@@ -1468,10 +1513,10 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     33,
     37,
     38,
-    44,
-    46,
-    48,
-    49
+    45,
+    47,
+    49,
+    50
   ],
   "balances": [
     1,
@@ -1488,9 +1533,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     8,
     12,
     37,
-    44,
     45,
-    46
+    46,
+    47
   ],
   "counts": [
     1,
@@ -1506,8 +1551,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     24,
     36,
     39,
-    47,
-    49
+    48,
+    50
   ],
   "current": [
     1,
@@ -1526,7 +1571,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     3,
     16,
     30,
-    43
+    44
   ],
   "uses": [
     1
@@ -1537,7 +1582,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "fetch": [
     2,
-    47
+    48
   ],
   "transactions": [
     2,
@@ -1545,12 +1590,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     8,
     10,
     38,
-    42,
-    44,
+    43,
     45,
     46,
     47,
-    48
+    48,
+    49
   ],
   "from": [
     2,
@@ -1558,12 +1603,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     12,
     17,
     40,
-    45,
-    47
+    46,
+    48
   ],
   "supported": [
     2,
-    47
+    48
   ],
   "banks": [
     2
@@ -1573,7 +1618,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "browser": [
     2,
-    47
+    48
   ],
   "data": [
     2,
@@ -1586,7 +1631,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "chase": [
     2,
-    47
+    48
   ],
   "forget": [
     2
@@ -1607,7 +1652,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "export": [
     2,
     8,
-    42
+    43
   ],
   "route": [
     2
@@ -1624,8 +1669,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     7,
     8,
     10,
-    44,
-    45
+    45,
+    46
   ],
   "groups": [
     3
@@ -1658,7 +1703,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     31,
     37,
     38,
-    45
+    46
   ],
   "existing": [
     3,
@@ -1726,7 +1771,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     8,
     10,
     35,
-    42
+    43
   ],
   "income": [
     4,
@@ -1753,13 +1798,13 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     11,
     13,
     37,
-    45,
-    47
+    46,
+    48
   ],
   "range": [
     4,
     10,
-    47
+    48
   ],
   "track": [
     4,
@@ -1773,7 +1818,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     4,
     8,
     9,
-    49
+    50
   ],
   "expense": [
     4,
@@ -1783,7 +1828,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     4,
     8,
     25,
-    42
+    39,
+    43
   ],
   "switch": [
     4
@@ -1795,8 +1841,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "statement": [
     5,
     6,
-    42,
-    47
+    43,
+    48
   ],
   "detail": [
     5,
@@ -1809,9 +1855,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     30,
     32,
     36,
-    42,
-    48,
-    49
+    43,
+    49,
+    50
   ],
   "work": [
     5,
@@ -1824,9 +1870,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     36,
     40,
     41,
-    42,
-    48,
-    49
+    43,
+    49,
+    50
   ],
   "interim": [
     5,
@@ -1846,10 +1892,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "roll": [
     5,
-    9
+    9,
+    17
   ],
   "forward": [
-    5
+    5,
+    17
   ],
   "ties": [
     5
@@ -1875,25 +1923,28 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "then": [
     5,
-    44,
-    46,
-    47
+    45,
+    47,
+    48
   ],
   "review": [
     5,
     12,
+    17,
     24,
     25,
     26,
+    39,
     40,
     42,
-    44,
-    46,
-    47
+    43,
+    45,
+    47,
+    48
   ],
   "freeze": [
     5,
-    42
+    43
   ],
   "issue": [
     5,
@@ -1955,6 +2006,48 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "equity": [
     5
   ],
+  "compare": [
+    5,
+    8,
+    45,
+    47
+  ],
+  "prior": [
+    5
+  ],
+  "full": [
+    5,
+    19,
+    21
+  ],
+  "year": [
+    5,
+    6,
+    43,
+    44
+  ],
+  "profit": [
+    5
+  ],
+  "loss": [
+    5,
+    9
+  ],
+  "record": [
+    5,
+    12,
+    17
+  ],
+  "variance": [
+    5
+  ],
+  "notes": [
+    5,
+    11,
+    13,
+    39,
+    46
+  ],
   "draft": [
     5,
     12,
@@ -1967,11 +2060,13 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     41
   ],
   "snapshot": [
-    5
+    5,
+    39
   ],
   "owner": [
     5,
-    44
+    43,
+    45
   ],
   "side": [
     5
@@ -1992,11 +2087,11 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     30,
     34,
     36,
-    43
+    44
   ],
   "sets": [
     6,
-    44
+    45
   ],
   "create": [
     6,
@@ -2017,20 +2112,15 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     36,
     38,
     41,
-    45,
-    48
-  ],
-  "year": [
-    6,
-    42,
-    43
+    46,
+    49
   ],
   "entity": [
     6
   ],
   "find": [
     6,
-    43
+    44
   ],
   "issued": [
     6
@@ -2055,8 +2145,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "vendors": [
     7,
-    48,
-    49
+    49,
+    50
   ],
   "merchants": [
     7
@@ -2071,7 +2161,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     34,
     36,
     40,
-    49
+    50
   ],
   "change": [
     7,
@@ -2080,17 +2170,17 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     24,
     34,
     39,
-    44,
-    46
+    45,
+    47
   ],
   "payee": [
     7,
     8,
-    45
+    46
   ],
   "search": [
     7,
-    45
+    46
   ],
   "name": [
     7,
@@ -2133,20 +2223,15 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     34,
     35,
     36,
-    44,
     45,
-    46
+    46,
+    47
   ],
   "time": [
     8,
     16,
     31,
     40
-  ],
-  "compare": [
-    8,
-    44,
-    46
   ],
   "different": [
     8
@@ -2205,8 +2290,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     33,
     35,
     36,
-    43,
-    46
+    44,
+    47
   ],
   "showing": [
     9
@@ -2228,7 +2313,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     29,
     32,
     33,
-    42
+    43
   ],
   "maintenance": [
     9,
@@ -2247,15 +2332,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     24,
     26,
     31,
-    49
+    50
   ],
   "monthly": [
     9
   ],
   "vacancy": [
-    9
-  ],
-  "loss": [
     9
   ],
   "check": [
@@ -2267,8 +2349,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     30,
     32,
     34,
-    44,
-    46
+    45,
+    47
   ],
   "which": [
     9,
@@ -2282,7 +2364,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     34,
     38,
     41,
-    47
+    48
   ],
   "leases": [
     9,
@@ -2329,7 +2411,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     30,
     33,
     36,
-    49
+    50
   ],
   "financials": [
     10,
@@ -2349,8 +2431,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     23,
     29,
     32,
-    46,
-    48
+    47,
+    49
   ],
   "receipts": [
     10,
@@ -2359,8 +2441,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "categorisation": [
     10,
     38,
-    45,
-    47
+    46,
+    48
   ],
   "attributed": [
     10
@@ -2378,24 +2460,24 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     31,
     32,
     34,
-    48
+    49
   ],
   "categorise": [
     10,
     38,
-    45
+    46
   ],
   "linked": [
     10,
     15,
-    48
+    49
   ],
   "filter": [
     10,
     14,
     20,
     41,
-    45
+    46
   ],
   "projects": [
     10,
@@ -2466,8 +2548,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     37,
     38,
     39,
-    45,
-    48
+    46,
+    49
   ],
   "invoice": [
     11,
@@ -2479,7 +2561,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     31,
     39,
     41,
-    46
+    47
   ],
   "modify": [
     11,
@@ -2494,19 +2576,13 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     25,
     26
   ],
-  "notes": [
-    11,
-    13,
-    39,
-    45
-  ],
   "payment": [
     11,
     12,
     13,
     39,
     41,
-    49
+    50
   ],
   "instructions": [
     11,
@@ -2532,7 +2608,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "changes": [
     11,
     12,
-    46
+    47
   ],
   "download": [
     11,
@@ -2567,7 +2643,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     21,
     29,
     32,
-    49
+    50
   ],
   "status": [
     12,
@@ -2584,8 +2660,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     33,
     34,
     41,
-    44,
-    46
+    45,
+    47
   ],
   "send": [
     12,
@@ -2635,7 +2711,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     14,
     29,
     32,
-    49
+    50
   ],
   "outstanding": [
     12,
@@ -2651,10 +2727,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "stepper": [
     12
-  ],
-  "record": [
-    12,
-    17
   ],
   "link": [
     12,
@@ -2676,7 +2748,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     24,
     30,
     36,
-    49
+    50
   ],
   "make": [
     12
@@ -2698,8 +2770,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "apply": [
     13,
     25,
-    44,
-    46
+    42,
+    45,
+    47
   ],
   "overdue": [
     14,
@@ -2735,8 +2808,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     16,
     23,
     34,
-    48,
-    49
+    49,
+    50
   ],
   "cost": [
     15,
@@ -2753,7 +2826,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     34,
     36,
     41,
-    49
+    50
   ],
   "revenue": [
     15
@@ -2766,7 +2839,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     34,
     36,
     41,
-    48
+    49
   ],
   "bill": [
     15,
@@ -2779,7 +2852,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     15,
     31,
     34,
-    42
+    43
   ],
   "active": [
     15,
@@ -2830,7 +2903,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     27,
     29,
     32,
-    48
+    49
   ],
   "price": [
     16
@@ -2845,12 +2918,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     17,
     22,
     27,
-    43
+    44
   ],
   "amounts": [
     17,
     41,
-    42
+    43
   ],
   "tenant": [
     17,
@@ -2898,6 +2971,25 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     32,
     33
   ],
+  "deposit": [
+    17
+  ],
+  "substantiated": [
+    17
+  ],
+  "events": [
+    17
+  ],
+  "when": [
+    17,
+    39,
+    43
+  ],
+  "enabled": [
+    17,
+    39,
+    43
+  ],
   "listings": [
     18
   ],
@@ -2906,7 +2998,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     32,
     33,
     35,
-    43
+    44
   ],
   "vacant": [
     18,
@@ -2937,7 +3029,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     19,
     35,
     40,
-    45
+    46
   ],
   "photos": [
     18
@@ -2951,11 +3043,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "bills": [
     19,
-    48
-  ],
-  "full": [
-    19,
-    21
+    49
   ],
   "priority": [
     19,
@@ -2966,8 +3054,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     20,
     34,
     37,
-    48,
-    49
+    49,
+    50
   ],
   "once": [
     19
@@ -2996,7 +3084,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "assigned": [
     20,
     30,
-    48
+    49
   ],
   "conversation": [
     21,
@@ -3068,8 +3156,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     30,
     32,
     39,
-    48,
-    49
+    49,
+    50
   ],
   "upcoming": [
     23
@@ -3081,8 +3169,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     23,
     29,
     30,
-    48,
-    49
+    49,
+    50
   ],
   "phone": [
     23,
@@ -3132,9 +3220,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "before": [
     24,
     40,
-    44,
-    46,
-    47
+    45,
+    47,
+    48
   ],
   "submitting": [
     24
@@ -3176,7 +3264,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     25,
     38,
     39,
-    47
+    48
   ],
   "auto": [
     25,
@@ -3197,7 +3285,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "signed": [
     26,
-    28
+    28,
+    42
   ],
   "convert": [
     26
@@ -3258,7 +3347,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "entry": [
     31,
-    42
+    43
   ],
   "logged": [
     31
@@ -3320,8 +3409,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "upload": [
     37,
-    47,
-    48
+    48,
+    49
   ],
   "automatically": [
     37
@@ -3331,8 +3420,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "receipt": [
     37,
-    44,
-    46
+    45,
+    47
   ],
   "image": [
     37
@@ -3345,7 +3434,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "matching": [
     37,
-    46
+    47
   ],
   "retry": [
     37
@@ -3358,11 +3447,11 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "that": [
     38,
-    46
+    47
   ],
   "import": [
     38,
-    47
+    48
   ],
   "accept": [
     38
@@ -3379,7 +3468,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "suggestions": [
     38,
-    47
+    48
   ],
   "settings": [
     39,
@@ -3403,7 +3492,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "preview": [
     39,
-    47
+    43,
+    48
   ],
   "address": [
     39
@@ -3443,6 +3533,19 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "generation": [
     39
+  ],
+  "bookkeeping": [
+    39
+  ],
+  "lock": [
+    39
+  ],
+  "drift": [
+    39
+  ],
+  "only": [
+    39,
+    47
   ],
   "first": [
     40
@@ -3509,7 +3612,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "money": [
     41,
-    47
+    48
   ],
   "unsent": [
     41
@@ -3522,222 +3625,274 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "close": [
     42,
-    43
-  ],
-  "reconcile": [
-    42
-  ],
-  "periods": [
-    42
-  ],
-  "split": [
-    42
-  ],
-  "between": [
-    42
-  ],
-  "deposits": [
-    42
-  ],
-  "bridge": [
-    42
-  ],
-  "handoff": [
-    42,
-    43
-  ],
-  "ledger": [
-    42,
+    43,
     44
   ],
-  "among": [
+  "allocation": [
     42
   ],
-  "refundable": [
+  "batch": [
+    42,
+    43
+  ],
+  "saved": [
     42
   ],
-  "candidate": [
+  "proposal": [
+    42,
+    45
+  ],
+  "routine": [
+    42,
+    43
+  ],
+  "allocations": [
+    42,
+    43
+  ],
+  "resolve": [
     42
   ],
-  "lines": [
+  "treatments": [
     42
   ],
-  "unresolved": [
+  "filing": [
     42
   ],
-  "workbook": [
+  "owners": [
+    42
+  ],
+  "offsets": [
+    42
+  ],
+  "exceptions": [
+    42
+  ],
+  "discard": [
+    42,
+    45,
+    47
+  ],
+  "revert": [
     42
   ],
   "closeid": [
+    42,
+    43
+  ],
+  "batches": [
     42
   ],
-  "closes": [
+  "batchid": [
+    42
+  ],
+  "reconcile": [
     43
+  ],
+  "periods": [
+    43
+  ],
+  "split": [
+    43
+  ],
+  "between": [
+    43
+  ],
+  "deposits": [
+    43
+  ],
+  "bridge": [
+    43
+  ],
+  "handoff": [
+    43,
+    44
+  ],
+  "ledger": [
+    43,
+    45
+  ],
+  "among": [
+    43
+  ],
+  "refundable": [
+    43
+  ],
+  "candidate": [
+    43
+  ],
+  "lines": [
+    43
+  ],
+  "unresolved": [
+    43
+  ],
+  "stage": [
+    43
+  ],
+  "velocity": [
+    43
+  ],
+  "workbook": [
+    43
+  ],
+  "closes": [
+    44
   ],
   "tracks": [
-    43
+    44
   ],
   "reconciliation": [
-    43
+    44
   ],
   "splits": [
-    43
+    44
   ],
   "frozen": [
-    43
+    44
   ],
   "exact": [
-    44,
-    46
+    45,
+    47
   ],
   "edits": [
-    44
+    45
   ],
   "scoped": [
-    44
-  ],
-  "proposal": [
-    44
+    45
   ],
   "approve": [
-    44,
-    46
-  ],
-  "discard": [
-    44,
-    46
+    45,
+    47
   ],
   "backoffice": [
-    44,
-    46
+    45,
+    47
   ],
   "after": [
-    44,
-    46,
-    47
+    45,
+    47,
+    48
   ],
   "values": [
-    44
+    45
   ],
   "every": [
-    44
+    45
   ],
   "changed": [
-    44
+    45
   ],
   "entire": [
-    44
+    45
   ],
   "browse": [
-    45
+    46
   ],
   "bulk": [
-    45
+    46
   ],
   "duplicate": [
-    45
+    46
   ],
   "unwanted": [
-    45
+    46
   ],
   "rule": [
-    45
+    46
   ],
   "edited": [
-    45
+    46
   ],
   "move": [
-    46
+    47
   ],
   "approving": [
-    46
-  ],
-  "only": [
-    46
+    47
   ],
   "never": [
-    46
+    47
   ],
   "runs": [
-    46
+    47
   ],
   "files": [
-    47
+    48
   ],
   "through": [
-    47
+    48
   ],
   "attended": [
-    47
+    48
   ],
   "assistant": [
-    47
+    48
   ],
   "drop": [
-    47
+    48
   ],
   "file": [
-    47
+    48
   ],
   "signing": [
-    47
+    48
   ],
   "confirming": [
-    47
+    48
   ],
   "extract": [
-    47
+    48
   ],
   "excel": [
-    47
+    48
   ],
   "separate": [
-    47
+    48
   ],
   "columns": [
-    47
+    48
   ],
   "right": [
-    47
+    48
   ],
   "fields": [
-    47
+    48
   ],
   "will": [
-    47
+    48
   ],
   "imported": [
-    47
+    48
   ],
   "duplicates": [
-    47
+    48
   ],
   "trigger": [
-    47
+    48
   ],
   "automatic": [
-    47
+    48
   ],
   "uploaded": [
-    48
+    49
   ],
   "documents": [
-    48,
-    49
+    49,
+    50
   ],
   "payments": [
-    48
+    49
   ],
   "contracts": [
-    48
+    49
   ],
   "insurance": [
-    48
+    49
   ],
   "vendorid": [
-    48
+    49
   ],
   "subcontractors": [
-    49
+    50
   ]
 }

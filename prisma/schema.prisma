@@ -116,6 +116,7 @@ model Transaction {
   invoicePaymentSuggestions InvoicePaymentSuggestion[]
   receipts                  Receipt[]
   bill                      Bill?
+  securityDepositEvent      SecurityDepositEvent?
   createdAt                 DateTime                   @default(now())
   updatedAt                 DateTime                   @updatedAt
 
@@ -357,6 +358,7 @@ model Workspace {
   name                String
   slug                String
   type                WorkspaceType
+  accountingRole      WorkspaceAccountingRole @default(STANDARD)
   description         String?
   isActive            Boolean              @default(true)
   isDefault           Boolean              @default(false)
@@ -392,6 +394,13 @@ model TimeEntry {
 
   @@index([workspaceId])
   @@index([userId])
+}
+
+enum WorkspaceAccountingRole {
+  STANDARD
+  SHARED_OVERHEAD
+  PERSONAL
+  UNATTRIBUTED
 }
 
 enum WorkspaceType {
@@ -704,6 +713,7 @@ model Lease {
   replacedBy          Lease?              @relation("LeaseReplacement")
   tenantFiles         TenantFile[]
   invoices            Invoice[]
+  securityDepositEvents SecurityDepositEvent[]
   createdAt           DateTime            @default(now())
   updatedAt           DateTime            @updatedAt
 
@@ -718,6 +728,37 @@ enum LeaseContractStatus {
   SENT
   SIGNED
   COUNTERSIGNED
+}
+
+enum SecurityDepositEventKind {
+  OPENING_BALANCE
+  HELD
+  RETURNED
+  RETAINED_AS_INCOME
+  APPLIED_TO_RENT
+  TRANSFERRED_OUT
+  TRANSFERRED_IN
+}
+
+model SecurityDepositEvent {
+  id            String                   @id @default(cuid())
+  userId        String
+  leaseId       String
+  lease         Lease                    @relation(fields: [leaseId], references: [id], onDelete: Restrict)
+  workspaceId   String                   @map("projectId")
+  kind          SecurityDepositEventKind
+  date          DateTime                 @db.Date
+  amount        Decimal                  @db.Decimal(12, 2)
+  // Phase 1 links a whole cash row; multiple deposit portions need ledger splits.
+  transactionId String?                  @unique
+  transaction   Transaction?             @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  pairedEventId String?                  @unique
+  evidence      String?
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+
+  @@index([userId, leaseId, date])
+  @@index([userId, workspaceId, date])
 }
 
 enum LeaseStatus {
@@ -1567,6 +1608,77 @@ enum AllocationTreatment {
   UNRESOLVED
 }
 
+enum AllocationBatchState {
+  PENDING
+  APPLIED
+  DISCARDED
+  REVERTED
+}
+
+// An immutable review payload, independent of live ledger rows.
+model AllocationBatch {
+  id               String               @id @default(uuid()) @db.Uuid
+  userId           String
+  closeId          String
+  kind             String
+  requestId        String               @db.Uuid
+  requestHash      String
+  payloadVersion   Int
+  reviewVersion    String
+  payload          Json
+  selectedCount    Int
+  exceptionCount   Int
+  state            AllocationBatchState @default(PENDING)
+  createdAt        DateTime             @default(now())
+  expiresAt        DateTime
+  purgeAt          DateTime
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+  revertedAt       DateTime?
+
+  @@unique([userId, requestId])
+  @@index([closeId, createdAt])
+  @@index([userId, createdAt])
+  @@index([purgeAt, id])
+}
+
+// Replay barrier left after retiring a batch snapshot. No payload or ledger FK.
+model RetiredAllocationBatchRequest {
+  userId    String
+  requestId String @db.Uuid
+
+  @@id([userId, requestId])
+}
+
+model PeriodLock {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  lockedThroughDate DateTime @db.Date
+  reason            String
+  source            String
+  sourceId          String?
+  updatedAt         DateTime @updatedAt
+}
+
+model PeriodLockEvent {
+  id           String    @id @default(cuid())
+  userId       String
+  action       String
+  previousDate DateTime? @db.Date
+  newDate      DateTime? @db.Date
+  reason       String
+  source       String
+  createdAt    DateTime  @default(now())
+
+  @@index([userId, createdAt])
+}
+
+// Internal marker for dated writers whose transaction snapshot predates a lock.
+model PeriodLockEpoch {
+  userId  String @id
+  version BigInt @default(0)
+}
+
 model AllocationSet {
   id             String           @id @default(cuid())
   userId         String
@@ -1579,6 +1691,9 @@ model AllocationSet {
   sourceAmount   Decimal          @db.Decimal(14, 2)
   idempotencyKey String?
   reviewerUserId String?
+  batchId        String?          @db.Uuid
+  derivedCategoryId String?
+  derivedWorkspaceId String?
   supersededById String?
   supersededBy   AllocationSet?   @relation("AllocationSupersede", fields: [supersededById], references: [id])
   supersedes     AllocationSet[]  @relation("AllocationSupersede")
@@ -1591,6 +1706,7 @@ model AllocationSet {
   @@index([userId])
   @@index([closeId])
   @@index([transactionId, isActive])
+  @@index([batchId])
 }
 
 model AllocationLine {
@@ -1793,6 +1909,7 @@ model FinancialStatementSet {
   comparatives         String[]
   includeDepreciation  Boolean                     @default(false)
   waivers              Json                        @default("[]")
+  varianceNotes        Json                        @default("[]")
   status               StatementSetStatus          @default(DRAFT)
   snapshots            FinancialStatementSnapshot[]
   createdAt            DateTime                    @default(now())

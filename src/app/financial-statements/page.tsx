@@ -21,7 +21,7 @@ export default async function FinancialStatementsPage() {
     }),
     prisma.workspace.findMany({
       where: { userId },
-      select: { id: true, name: true, type: true },
+      select: { id: true, name: true, type: true, accountingRole: true },
       orderBy: { name: 'asc' },
     }),
   ])

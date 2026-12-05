@@ -29,14 +29,20 @@ const mocks = vi.hoisted(() => ({
   statementPeriodFindFirst: vi.fn(), statementPeriodFindMany: vi.fn(),
   allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
   movementMatchFindMany: vi.fn(),
+  readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(),
 }))
-vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, status: mocks.getChangeSet } }))
+vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch } }))
+vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch } }))
+vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, proposeAttribution: mocks.proposeAttribution, status: mocks.getChangeSet } }))
 vi.mock('@/lib/finance/property-changes/server', () => ({ propertyChanges: { preview: mocks.previewPropertyChange, review: mocks.reviewPropertyChange, applyWithApproval: mocks.applyPropertyChange } }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
   authenticateRequest: mocks.authenticateRequest, users: { getUser: mocks.getUser },
   idPOAuthAccessToken: { verify: mocks.verifyOpaque },
 }) }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
+  $transaction: mocks.readTransaction,
+  $queryRaw: async () => [{ acquired: 1 }],
+  periodLock: { findUnique: async () => null },
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount },
   payee: { findFirst: mocks.findPayee },
   category: { findFirst: mocks.findCategory, update: mocks.updateCategory },
@@ -63,6 +69,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   taxCloseReviewProgress: { createMany: mocks.reviewCreateMany, updateMany: mocks.reviewUpdateMany },
   statementPeriod: { findFirst: mocks.statementPeriodFindFirst, findMany: mocks.statementPeriodFindMany },
   allocationSet: { findMany: mocks.allocationSetFindMany },
+  securityDepositEvent: { findMany: async () => [] },
   movementMatch: { findMany: mocks.movementMatchFindMany },
   closeSnapshot: { findMany: mocks.closeSnapshotFindMany },
 } }))
@@ -150,6 +157,9 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
     vi.stubEnv('MCP_TAX_INTAKE_ENABLED', undefined)
     vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', undefined)
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', undefined)
+    vi.stubEnv('DEPOSIT_LIFECYCLE_ENABLED', undefined)
+    vi.stubEnv('PERIOD_LOCKS_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ, FINANCE_WRITE)
@@ -300,6 +310,8 @@ describe('finance MCP', () => {
   })
 
   it('sets a category statement role through update_category for the statements flow', async () => {
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.updateCategory.mockResolvedValue({
       id: 'cat-1', name: 'Rents received', groupId: 'group-1', sortOrder: 0, statementRole: 'OWNER_DRAW',
@@ -353,6 +365,8 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1')
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', '1')
     vi.stubEnv('MCP_TAX_INTAKE_ENABLED', '1')
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    grant(FINANCE_READ)
     const pages = readdirSync(new URL('../../app/', import.meta.url), { encoding: 'utf8', recursive: true })
       .map(path => path.split(sep))
       .filter(segments => segments.at(-1) === 'page.tsx')
@@ -360,6 +374,28 @@ describe('finance MCP', () => {
     const listedTools = await rpcBody(await rpc('tools/list'))
     const tools = listedTools.result.tools.map((tool: { name: string }) => tool.name)
     expect(coverageInventory()).toEqual({ pages: pages.sort(), tools: tools.sort() })
+  })
+
+  it('exposes attribution only when enabled, with read scope and owner-scoped queries', async () => {
+    grant(FINANCE_READ)
+    const before = await rpcBody(await rpc('tools/list'))
+    expect(before.result.tools.some((tool: { name: string }) => tool.name === 'suggest_property_attribution')).toBe(false)
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    mocks.readTransaction.mockImplementation(async (queries: Promise<unknown>[]) => Promise.all(queries))
+    mocks.listProjects.mockResolvedValue([{ ...project, type: 'PROPERTY', accountingRole: 'STANDARD', propertyProfile: { address: '321 Main Street' } }])
+    mocks.listTransactions.mockResolvedValue([{ ...listed({ description: 'work at 321 Main Street' }), workspaceId: null,
+      workspace: null, payee: null, _count: { invoicePaymentSuggestions: 0 } }])
+
+    const preview = await rpcBodyForTool('suggest_property_attribution', { year: 2026 })
+    expect(preview.result.structuredContent).toMatchObject({ year: 2026, suggestionCount: 1, exceptionCount: 0, nextOffset: null,
+      suggestions: [{ transactionId: 'tx', targetWorkspaceId: project.id, confidence: 'HIGH', amount: '-2.10', currency: 'EUR' }],
+    })
+    expect(JSON.stringify(preview)).not.toContain('321 Main Street')
+    expect(mocks.listProjects).toHaveBeenCalledWith(expect.objectContaining({ where: { userId, type: 'PROPERTY', accountingRole: 'STANDARD', isActive: true } }))
+    expect(mocks.listTransactions).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ account: { userId } }) }))
+    expect(mocks.createTransaction).not.toHaveBeenCalled()
+    expect(mocks.updateTransaction).not.toHaveBeenCalled()
+    expect(mocks.proposeChangeSet).not.toHaveBeenCalled()
   })
 
   it('scans owned bookkeeping clues and asks current-year questions without saving prior suggestions', async () => {
@@ -504,6 +540,92 @@ describe('finance MCP', () => {
     }
     expect(mocks.proposeChangeSet).toHaveBeenCalledTimes(1)
     expect(mocks.getChangeSet).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows MCP to stage attribution with write consent, but never offers attribution approval', async () => {
+    vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    const requestId = '12345678-abcd-4333-8444-1234567890ab'
+    const args = { requestId, year: 2026, assignments: [{ transactionId: 'tx', targetWorkspaceId: 'project' }] }
+    const receipt = { id: requestId, status: 'pending', selectedCount: 1, changedCount: 1, createdAt: '2026-12-04T00:00:00.000Z',
+      expiresAt: '2026-12-04T00:30:00.000Z', resolvedAt: null, reviewPath: `/transactions/change-sets/${requestId}` }
+    const name = 'propose_property_attribution'
+    const names = (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(names.filter((tool: string) => tool.includes('attribution')).sort()).toEqual([name, 'suggest_property_attribution'])
+    grant(FINANCE_READ)
+    expect((await rpc('tools/call', { name, arguments: args })).status).toBe(403)
+    expect(mocks.proposeAttribution).not.toHaveBeenCalled()
+    grant(FINANCE_READ, FINANCE_WRITE)
+    mocks.proposeAttribution.mockResolvedValue(receipt)
+    expect((await rpcBodyForTool(name, args)).result.structuredContent).toEqual(receipt)
+    expect(mocks.proposeAttribution).toHaveBeenCalledWith(userId, args)
+    expect(mocks.updateTransaction).not.toHaveBeenCalled()
+  })
+
+  it('scopes allocation previews to the owned close and leaves warnings, conflicting allocations, and totals read-only', async () => {
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    grant(FINANCE_READ)
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+    mocks.taxCloseFindFirst.mockResolvedValueOnce(null)
+    expect((await rpcBodyForTool('preview_bulk_allocation', { closeId: 'foreign' })).result.isError).toBe(true)
+    expect(mocks.listTransactions).not.toHaveBeenCalled()
+
+    const tax = { id: 'property-tax', name: 'Property taxes', statementRole: null, userId,
+      group: { userId, name: 'Property costs', taxType: 'expense' } }
+    const workspace = { ...project, type: 'PROPERTY', accountingRole: 'STANDARD' }
+    const base = { accountId: 'bank', updatedAt: transaction.date, workspaceId: project.id, workspace, categoryRef: tax, payee: null }
+    mocks.listTransactions.mockResolvedValue([
+      listed({ ...base, id: 'property-tax-a', description: 'private memo text' }),
+      listed({ ...base, id: 'property-tax-b', workspaceId: null, workspace: null }),
+      listed({ ...base, id: 'already-allocated' }),
+    ])
+    mocks.taxCloseFindFirst.mockResolvedValue({ taxYear: 2026, workspaceId: null, accountIds: ['bank'], filingOwner: 'Private owner' })
+    mocks.movementMatchFindMany.mockResolvedValue([])
+    mocks.allocationSetFindMany.mockResolvedValue([{ transactionId: 'already-allocated', version: 2 }])
+    const result = await rpcBodyForTool('preview_bulk_allocation', { closeId: 'close' })
+    expect(result.result.structuredContent).toMatchObject({ selectedCount: 1, exceptionCount: 2, groups: [{ signedAmount: '-2.10', currency: 'EUR' }],
+      exceptions: [{ reason: 'ACTIVE_ALLOCATION' }, { reason: 'GUARDRAIL', warningCodes: ['PROPERTY_TAX_UNATTRIBUTED'] }] })
+    expect(mocks.listTransactions).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ account: { userId }, accountId: { in: ['bank'] } }) }))
+    expect(JSON.stringify(result)).not.toMatch(/Private owner|private memo text/)
+    expect(mocks.updateTransaction).not.toHaveBeenCalled()
+    const warnings = await rpcBodyForTool('list_tax_warnings', { year: 2026 })
+    expect(warnings.result.structuredContent).toMatchObject({ warningCount: 2, warnings: expect.arrayContaining([
+      expect.objectContaining({ code: 'PROPERTY_TAX_UNATTRIBUTED', transactionIds: ['property-tax-b'] }),
+    ]) })
+  })
+
+  it('only exposes allocation proposals behind both flags and requires write scope', async () => {
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(await names()).not.toContain('propose_bulk_allocation')
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    expect((await names()).filter((name: string) => name.includes('bulk_allocation')).sort()).toEqual(['preview_bulk_allocation', 'propose_bulk_allocation'])
+    const input = { closeId: 'close', requestId: '12345678-abcd-4333-8444-1234567890ab', selection: ['transaction'] }
+    grant(FINANCE_READ)
+    expect((await rpc('tools/call', { name: 'propose_bulk_allocation', arguments: input })).status).toBe(403)
+    expect(mocks.proposeAllocationBatch).not.toHaveBeenCalled()
+    grant(FINANCE_READ, FINANCE_WRITE)
+    const result = { id: input.requestId, closeId: input.closeId, status: 'pending', selectedCount: 1, exceptionCount: 0,
+      reviewPath: `/tax-close/close/batches/${input.requestId}`, expiresAt: '2026-12-04T00:30:00.000Z', resolvedAt: null, revertedAt: null, groups: [] }
+    mocks.proposeAllocationBatch.mockResolvedValue(result)
+    expect((await rpcBodyForTool('propose_bulk_allocation', input)).result.structuredContent).toEqual(result)
+    expect(mocks.proposeAllocationBatch).toHaveBeenCalledWith(userId, input)
+  })
+
+  it('exposes read-only statement-role impact when both flags are on', async () => {
+    vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
+    const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    expect(await names()).not.toContain('preview_statement_roles')
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    expect((await names()).filter((name: string) => name.includes('statement_roles'))).toEqual(['preview_statement_roles'])
+    grant(FINANCE_READ)
+    const result = { setId: 'set-1', currency: 'USD', lockedThroughDate: null, suggestions: [] }
+    mocks.previewRoleBatch.mockResolvedValue(result)
+    expect((await rpcBodyForTool('preview_statement_roles', { setId: 'set-1' })).result.structuredContent).toEqual(result)
+    expect(mocks.previewRoleBatch).toHaveBeenCalledWith(userId, { setId: 'set-1' })
+    expect(mocks.updateCategory).not.toHaveBeenCalled()
   })
 
   it('gates property preview/apply by flag, write consent, owner role and strict IDs', async () => {

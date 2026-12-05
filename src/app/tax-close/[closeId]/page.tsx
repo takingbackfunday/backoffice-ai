@@ -1,10 +1,13 @@
 import { auth } from '@clerk/nextjs/server'
 import { redirect, notFound } from 'next/navigation'
+import Link from 'next/link'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { TaxCloseDetailClient } from '@/components/tax-close/tax-close-detail-client'
+import { BulkAllocationPreview } from '@/components/tax-close/bulk-allocation-preview'
 import { prisma } from '@/lib/prisma'
 import { getCloseStatus, TaxCloseServiceError } from '@/lib/tax-close/service'
+import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 
 export default async function TaxCloseDetailPage({ params }: { params: Promise<{ closeId: string }> }) {
   const { closeId } = await params
@@ -19,7 +22,8 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
     throw error
   }
 
-  const [accounts, workspaces] = await Promise.all([
+  const velocityEnabled = closeVelocityEnabled()
+  const [accounts, workspaces, batches] = await Promise.all([
     prisma.account.findMany({
       where: { userId },
       select: { id: true, name: true },
@@ -30,6 +34,8 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),
+    velocityEnabled ? prisma.allocationBatch.findMany({ where: { userId, closeId, kind: 'ALLOCATION' }, take: 20,
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], select: { id: true, state: true, selectedCount: true, createdAt: true, expiresAt: true } }) : [],
   ])
 
   return (
@@ -43,6 +49,15 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
             accounts={accounts}
             workspaces={workspaces}
           />
+          {velocityEnabled && <BulkAllocationPreview closeId={closeId} workspaces={workspaces} />}
+          {batches.length > 0 && <section className="mt-4 space-y-2 rounded-lg border p-4 text-sm">
+            <h2 className="font-semibold">Recent allocation batches</h2>
+            <ul>{batches.map(batch => <li className="py-1" key={batch.id}>
+              <Link className="underline" href={`/tax-close/${encodeURIComponent(closeId)}/batches/${batch.id}`}>
+                {batch.createdAt.toISOString().slice(0, 10)} · {batch.selectedCount} rows · {batch.state === 'PENDING' && batch.expiresAt <= new Date() ? 'expired' : batch.state.toLowerCase()}
+              </Link>
+            </li>)}</ul>
+          </section>}
         </main>
       </div>
     </div>
