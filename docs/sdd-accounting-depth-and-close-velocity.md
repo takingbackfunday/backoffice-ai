@@ -985,7 +985,7 @@ Every tool follows `docs/mcp-product-parity.md`: typed schemas, fixed-2 decimal 
 - **Propose:** stores an intent and returns a review path; never applies.
 - **Owner-stated:** single-record data entry, recorded with provenance.
 
-Batch approval is browser-session only (owner decision, 2026-11-30).
+Batch approval is browser-session only (owner decision, 2026-11-30). *Amendment (2026-12-06): with `MCP_DIRECT_APPROVAL_ENABLED=1` deployed, batch approvals (allocation batches, statement-role batches) are additionally resolvable through the MCP client after in-conversation owner confirmation; browser review remains available at every review path. See `docs/mcp-product-parity.md` execution modes.*
 
 | Phase | Read | Propose | Owner-stated / direct (existing contracts unchanged) | App-only |
 |---|---|---|---|---|

@@ -388,7 +388,7 @@ Mutations that change preview inputs return the fresh preview, so the rail updat
 | `freeze_financial_statements({setId})` | write | Draft only; `isDraft:false` is rejected. Returns snapshot id, hash and a relative download path. |
 | `export_financial_statements({snapshotId})` | read | Totals and path, like `export_tax_close`. The agent never fetches or forwards the file. |
 
-**Deferred to phase 2:** MCP writes for anchors, debts and balance items, with `provenance: 'owner_stated'` required. Version 1 keeps them app-only, consistent with "statement evidence intake goes to the app" for the tax close.
+**Deferred to phase 2:** MCP writes for anchors, debts and balance items, with `provenance: 'owner_stated'` required. Version 1 keeps them app-only, consistent with "statement evidence intake goes to the app" for the tax close. *Update (2026-12-06): shipped ahead of the deferral — anchor/debt/balance-item MCP writes are live with owner-declared provenance recorded on agent writes; issuing remains app-only. See `docs/finance-mcp.md`.*
 
 Server instructions gain one paragraph: *"For a loan package, P&L or balance sheet: list sets, then `preview_financial_statements`, then lead with the top two nextActions (named accounts and months). Never call figures audited, reviewed or tax-return figures. Never invent or estimate a balance. Issuing is app-only."*
 

@@ -1,6 +1,6 @@
 # SDD: Single-transaction property reassignment through MCP
 
-**Status:** Implemented locally behind a default-off flag (`MCP_FINANCE_PROPERTY_CHANGE_ENABLED`, `=== '1'`), not shipped, not deployed. Additive schema is local-only; rollout, retention/erasure setup and live test-account verification remain separate authorizations. This document does not authorize production writes or rollout.
+**Status (2026-12-06):** Deployed and enabled (`MCP_FINANCE_PROPERTY_CHANGE_ENABLED=1` live). With `MCP_DIRECT_APPROVAL_ENABLED=1`, approval additionally supports a direct fallback channel when the client cannot elicit, and `discard_transaction_property_change` joins the toolset. Approval remains owner-driven (MCP elicitation prompt or browser review). This document is the design record and does not itself authorize further rollout — see the session handover for the live deploy ledger.
 
 **Read first:** [parity inventory](mcp-product-parity.md) (execution modes), [ledger change sets](sdd-mcp-ledger-change-sets.md) (C2 safeguards reused here), [finance MCP contract](finance-mcp.md).
 
