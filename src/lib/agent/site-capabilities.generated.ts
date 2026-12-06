@@ -1164,7 +1164,10 @@ const _data: any[] = [
       "TaxClose",
       "AllocationBatch",
       "AllocationSet",
-      "Transaction"
+      "Transaction",
+      "Account",
+      "Category",
+      "Workspace"
     ],
     "writes": [
       "AllocationBatch",

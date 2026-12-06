@@ -7,10 +7,13 @@ import type { previewBulkAllocation } from '@/lib/tax-close/bulk-allocation-prev
 
 const LIMIT = 25
 const readable = (value: string) => value.replaceAll('_', ' ').toLowerCase()
+type PreviewResult = Awaited<ReturnType<typeof previewBulkAllocation>> & {
+  labels?: { transactions: Record<string, string>; categories: Record<string, string> }
+}
 
 export function BulkAllocationPreview({ closeId, workspaces }: { closeId: string; workspaces: { id: string; name: string }[] }) {
   const router = useRouter()
-  const [result, setResult] = useState<Awaited<ReturnType<typeof previewBulkAllocation>> | null>(null)
+  const [result, setResult] = useState<PreviewResult | null>(null)
   const [offset, setOffset] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
@@ -90,21 +93,21 @@ export function BulkAllocationPreview({ closeId, workspaces }: { closeId: string
             return next
           })
         }}>Select this page</Button>
-        {result.candidates.map(row => <label key={row.transactionId} className="block break-words">
+        {result.candidates.map(row => <label key={row.transactionId} className="block break-words" title={row.transactionId}>
           <input className="mr-2" type="checkbox" checked={Object.hasOwn(selection, row.transactionId)}
             disabled={!Object.hasOwn(selection, row.transactionId) && selectedCount >= 200}
             onChange={() => toggle(row.transactionId, row.previewVersion)} />
-          {row.date} · {row.currency} {row.amount} · {readable(row.treatment)}{row.offset ? ' (offset)' : ''} · {row.transactionId}
+          {row.date} · {result.labels?.transactions[row.transactionId] ?? '—'} · {row.currency} {row.amount} · {readable(row.treatment)}{row.offset ? ' (offset)' : ''}
         </label>)}
       </fieldset>}
       <Button size="sm" disabled={!selectedCount || staging} onClick={() => void stage()}>{staging ? 'Saving…' : `Save ${selectedCount} selected rows for review`}</Button>
       {result.groups.length > 0 && <ul className="space-y-1" aria-label="Candidate groups">{result.groups.map((group, index) => <li key={offset + index} className="break-words">
-        {readable(group.treatment)}{group.offset ? ' (offset)' : ''} · {workspaces.find(project => project.id === group.workspaceId)?.name ?? group.workspaceId ?? 'No project'} · {group.currency} {group.signedAmount} · {group.count} rows
-        <p className="text-xs text-muted-foreground">Category: {group.categoryId} · Examples: {group.exampleIds.join(', ')}</p>
+        {readable(group.treatment)}{group.offset ? ' (offset)' : ''} · {group.workspaceId ? workspaces.find(project => project.id === group.workspaceId)?.name ?? '—' : 'No project'} · {group.currency} {group.signedAmount} · {group.count} rows
+        <p className="text-xs text-muted-foreground">Category: <span title={group.categoryId}>{result.labels?.categories[group.categoryId] ?? '—'}</span> · Examples: {group.exampleIds.map(id => result.labels?.transactions[id] ?? '—').join(', ')}</p>
       </li>)}</ul>}
       {result.exceptions.length > 0 && <details><summary>Exceptions on this page ({result.exceptions.length})</summary>
         <ul className="mt-2 space-y-1">{result.exceptions.map(item => <li key={item.transactionId} className="break-words">
-          {item.transactionId} · {item.currency} {item.amount} · {readable(item.reason)}{item.warningCodes?.length ? `: ${item.warningCodes.map(readable).join(', ')}` : ''}
+          <span title={item.transactionId}>{result.labels?.transactions[item.transactionId] ?? '—'}</span> · {item.currency} {item.amount} · {readable(item.reason)}{item.warningCodes?.length ? `: ${item.warningCodes.map(readable).join(', ')}` : ''}
         </li>)}</ul>
       </details>}
       <div className="flex gap-2">
