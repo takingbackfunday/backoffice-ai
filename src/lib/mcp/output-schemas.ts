@@ -304,6 +304,45 @@ const statementExport = z.object({
     totalLiabilities: money, netAssets: money, debtScheduleTotal: money, unreconciledDifference: money,
   }),
 })
+const changeSetSummary = z.object({
+  id: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
+  selectedCount: z.number().int(), changedCount: z.number().int(),
+  createdAt: timestamp, expiresAt: timestamp, resolvedAt: timestamp.nullable(), reviewPath: text,
+})
+const changeSetValues = z.object({
+  categoryId: text.nullable(), legacyCategory: text.nullable(), workspaceId: text.nullable(),
+  categoryName: text.nullable(), projectName: text.nullable(),
+})
+const changeSetSnapshotRow = z.object({
+  id: text, accountId: text, accountName: text, currency: text, date: timestamp, amount: money,
+  before: changeSetValues, after: changeSetValues, fingerprint: text,
+})
+const changeSetReview = z.object({
+  summary: changeSetSummary, reviewVersion: text, isStale: z.boolean(),
+  rows: z.array(changeSetSnapshotRow),
+  groups: z.array(z.object({
+    project: z.object({ id: text, name: text }),
+    rows: z.array(changeSetSnapshotRow.extend({ confidence: z.enum(['HIGH', 'MEDIUM']), evidence: z.array(text) })),
+  })).optional(),
+})
+const allocationBatchReview = z.object({
+  summary: allocationBatchReceipt,
+  reviewVersion: text,
+  isStale: z.boolean(),
+  groups: z.array(z.object({
+    treatment: text, workspaceId: text.nullable(), categoryId: text, currency: text,
+    offset: z.boolean(), count: z.number().int(), signedAmount: money, exampleIds: z.array(text),
+  })),
+  exceptions: z.array(z.object({
+    transactionId: text, reason: text, currency: text, amount: money, warningCodes: z.array(text).optional(),
+  })),
+})
+const propertyChangeSummary = z.object({
+  id: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
+  createdAt: timestamp, expiresAt: timestamp, resolvedAt: timestamp.nullable(),
+  approvalChannel: text.nullable(), reviewPath: text,
+})
+const roleBatchApplyOutput = z.object({ appliedCount: z.number().int() })
 
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
@@ -316,6 +355,7 @@ export const toolTitles: Record<string, string> = {
   list_tax_warnings: 'List tax warnings',
   propose_property_attribution: 'Propose property attribution',
   get_project: 'Get project',
+  update_project: 'Update project',
   list_category_groups: 'List category groups',
   create_category_group: 'Create category group',
   update_category_group: 'Update category group',
@@ -334,8 +374,11 @@ export const toolTitles: Record<string, string> = {
   get_finance_export: 'Get accountant export',
   propose_transaction_change_set: 'Propose transaction change set',
   get_transaction_change_set: 'Get transaction change set',
+  get_transaction_change_set_review: 'Review transaction change set',
+  resolve_transaction_change_set: 'Resolve transaction change set',
   preview_transaction_property_change: 'Preview transaction property change',
   apply_transaction_property_change: 'Apply transaction property change',
+  discard_transaction_property_change: 'Discard transaction property change',
   list_invoices: 'List invoices',
   list_bills: 'List bills',
   list_work_orders: 'List work orders',
@@ -350,7 +393,10 @@ export const toolTitles: Record<string, string> = {
   preview_allocation: 'Preview allocation',
   preview_bulk_allocation: 'Preview bulk allocation',
   propose_bulk_allocation: 'Propose bulk allocation',
+  get_bulk_allocation_batch: 'Review bulk allocation batch',
+  resolve_bulk_allocation_batch: 'Resolve bulk allocation batch',
   preview_statement_roles: 'Preview statement roles',
+  apply_statement_roles: 'Apply statement roles',
   get_deposit_rollforward: 'Get deposit roll-forward',
   get_period_lock: 'Get period lock',
   preview_tax_close: 'Preview tax close',
@@ -401,12 +447,16 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_tax_warnings: taxWarningsOutput,
   preview_bulk_allocation: bulkAllocationPreviewOutput,
   propose_bulk_allocation: allocationBatchReceipt,
+  get_bulk_allocation_batch: allocationBatchReview,
+  resolve_bulk_allocation_batch: allocationBatchReceipt,
   preview_statement_roles: roleBatchPreviewOutput,
+  apply_statement_roles: roleBatchApplyOutput,
   get_deposit_rollforward: depositRollforwardOutput,
   get_period_lock: periodLockStatusOutput,
-  propose_property_attribution: z.object({ id: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
-    selectedCount: z.number().int(), changedCount: z.number().int(), createdAt: timestamp, expiresAt: timestamp,
-    resolvedAt: timestamp.nullable(), reviewPath: text }),
+  propose_property_attribution: changeSetSummary,
+  get_transaction_change_set_review: changeSetReview,
+  resolve_transaction_change_set: changeSetSummary,
+  discard_transaction_property_change: propertyChangeSummary,
   get_project: project,
   list_category_groups: page(categoryGroup),
   list_categories: page(category),

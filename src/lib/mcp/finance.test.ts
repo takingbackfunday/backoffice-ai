@@ -17,9 +17,9 @@ import { RULE_PREVIEW_ROW_LIMIT } from './finance-rule-preview'
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
   findAccount: vi.fn(), findCategory: vi.fn(), updateCategory: vi.fn(), findPayee: vi.fn(), findGroup: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
-  listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), listImportBatches: vi.fn(),
-  proposeChangeSet: vi.fn(), getChangeSet: vi.fn(),
-  previewPropertyChange: vi.fn(), reviewPropertyChange: vi.fn(), applyPropertyChange: vi.fn(),
+  listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), updateProject: vi.fn(), listImportBatches: vi.fn(),
+  proposeChangeSet: vi.fn(), getChangeSet: vi.fn(), reviewChangeSet: vi.fn(), resolveChangeSet: vi.fn(),
+  previewPropertyChange: vi.fn(), reviewPropertyChange: vi.fn(), applyPropertyChange: vi.fn(), resolvePropertyChange: vi.fn(),
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
   listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
   listJobs: vi.fn(), findJob: vi.fn(), listTimeEntries: vi.fn(), listQuotes: vi.fn(), findQuote: vi.fn(),
@@ -29,12 +29,12 @@ const mocks = vi.hoisted(() => ({
   statementPeriodFindFirst: vi.fn(), statementPeriodFindMany: vi.fn(),
   allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
   movementMatchFindMany: vi.fn(),
-  readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(),
+  readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), reviewAllocationBatch: vi.fn(), resolveAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(), applyRoleBatch: vi.fn(),
 }))
-vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch } }))
-vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch } }))
-vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, proposeAttribution: mocks.proposeAttribution, status: mocks.getChangeSet } }))
-vi.mock('@/lib/finance/property-changes/server', () => ({ propertyChanges: { preview: mocks.previewPropertyChange, review: mocks.reviewPropertyChange, applyWithApproval: mocks.applyPropertyChange } }))
+vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
+vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch, apply: mocks.applyRoleBatch } }))
+vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, proposeAttribution: mocks.proposeAttribution, status: mocks.getChangeSet, review: mocks.reviewChangeSet, resolve: mocks.resolveChangeSet } }))
+vi.mock('@/lib/finance/property-changes/server', () => ({ propertyChanges: { preview: mocks.previewPropertyChange, review: mocks.reviewPropertyChange, applyWithApproval: mocks.applyPropertyChange, resolveBrowser: mocks.resolvePropertyChange } }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
   authenticateRequest: mocks.authenticateRequest, users: { getUser: mocks.getUser },
   idPOAuthAccessToken: { verify: mocks.verifyOpaque },
@@ -50,7 +50,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
     create: mocks.createTransaction, update: mocks.updateTransaction,
     findMany: mocks.listTransactions, groupBy: mocks.groupTransactions,
   },
-  workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject },
+  workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject, update: mocks.updateProject },
   importBatch: { findMany: mocks.listImportBatches },
   invoice: { findMany: mocks.listInvoices },
   bill: { findMany: mocks.listBills },
@@ -153,6 +153,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_RESOURCE_URL', endpoint)
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', undefined)
     vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', undefined)
+    vi.stubEnv('MCP_DIRECT_APPROVAL_ENABLED', undefined)
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
     vi.stubEnv('MCP_TAX_INTAKE_ENABLED', undefined)
@@ -271,7 +272,7 @@ describe('finance MCP', () => {
       'create_account', 'create_category', 'create_category_group', 'create_payee', 'create_transaction',
       'get_project', 'list_accounts', 'list_categories', 'list_category_groups', 'list_import_batches', 'list_institutions',
       'list_payees', 'list_projects', 'list_transactions', 'preview_categorization_rule', 'preview_finance_export', 'summarize_transactions',
-      'update_account', 'update_category', 'update_category_group', 'update_payee', 'update_transaction',
+      'update_account', 'update_category', 'update_category_group', 'update_payee', 'update_project', 'update_transaction',
     ])
     expect(tools.find(x => x.name === 'create_transaction')?.inputSchema).toMatchObject({ required: expect.arrayContaining(['amount', 'accountId']) })
     for (const name of ['preview_categorization_rule', 'list_import_batches']) {
@@ -284,18 +285,18 @@ describe('finance MCP', () => {
     const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
     grant(FINANCE_READ)
     const readOnly = await names()
-    expect(readOnly).toHaveLength(22)
-    for (const write of ['create_transaction', 'update_transaction', 'create_payee', 'update_account']) {
+    expect(readOnly).toHaveLength(23)
+    for (const write of ['create_transaction', 'update_transaction', 'create_payee', 'update_account', 'update_project']) {
       expect(readOnly).toContain(write)
     }
     grant(FINANCE_READ, FINANCE_WRITE)
-    expect(await names()).toHaveLength(22)
+    expect(await names()).toHaveLength(23)
 
     // The financial-statements catalog stays out until the feature flag is on;
     // turning it on adds exactly the statements tools (gate 13).
     vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
     const statements = await names()
-    expect(statements).toHaveLength(42)
+    expect(statements).toHaveLength(43)
     for (const name of [
       'list_financial_statement_sets', 'preview_financial_statements', 'list_balance_anchors', 'list_debts',
       'list_balance_items', 'create_financial_statement_set', 'update_financial_statement_set',
@@ -362,6 +363,7 @@ describe('finance MCP', () => {
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
     vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', '1')
+    vi.stubEnv('MCP_DIRECT_APPROVAL_ENABLED', '1')
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1')
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', '1')
     vi.stubEnv('MCP_TAX_INTAKE_ENABLED', '1')
@@ -1392,17 +1394,149 @@ describe('finance MCP', () => {
     expect(mocks.findProject).not.toHaveBeenCalled()
   })
 
-  it('denies project reads to tenant users', async () => {
+  it('denies project reads and updates to tenant users', async () => {
     mocks.getUser.mockResolvedValue({ publicMetadata: { role: 'tenant' } })
     for (const call of [
       { name: 'list_projects', arguments: {} },
       { name: 'get_project', arguments: { id: project.id } },
+      { name: 'update_project', arguments: { id: project.id, changes: { accountingRole: 'UNATTRIBUTED' } } },
     ]) {
       const result = await rpcBody(await rpc('tools/call', call))
       expect(result.result).toMatchObject({ isError: true, content: [{ text: 'Finance access denied.' }] })
     }
     expect(mocks.listProjects).not.toHaveBeenCalled()
     expect(mocks.findProject).not.toHaveBeenCalled()
+    expect(mocks.updateProject).not.toHaveBeenCalled()
+  })
+
+  it('updates owned project name, active status and accounting role with write scope', async () => {
+    const updated = { id: project.id, name: 'Business', slug: 'business', type: 'PROPERTY', isActive: true, accountingRole: 'UNATTRIBUTED' }
+    grant(FINANCE_READ)
+    const denied = await rpc('tools/call', { name: 'update_project', arguments: { id: project.id, changes: { accountingRole: 'UNATTRIBUTED' } } })
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+    expect(mocks.updateProject).not.toHaveBeenCalled()
+
+    grant(FINANCE_READ, FINANCE_WRITE)
+    const empty = await rpcBodyForTool('update_project', { id: project.id, changes: {} })
+    expect(empty.result).toMatchObject({ isError: true, content: [{ text: 'Provide at least one change.' }] })
+
+    mocks.updateProject.mockResolvedValueOnce(updated)
+    const ok = await rpcBodyForTool('update_project', { id: project.id, changes: { name: 'Business', isActive: true, accountingRole: 'UNATTRIBUTED' } })
+    expect(JSON.parse(ok.result.content[0].text)).toEqual(updated)
+    expect(mocks.updateProject).toHaveBeenCalledWith({
+      where: { id: project.id, userId },
+      data: { name: 'Business', isActive: true, accountingRole: 'UNATTRIBUTED' },
+      select: { id: true, name: true, slug: true, type: true, isActive: true, accountingRole: true },
+    })
+
+    mocks.updateProject.mockRejectedValueOnce({ code: 'P2025' })
+    const missing = await rpcBodyForTool('update_project', { id: 'foreign-project', changes: { accountingRole: 'PERSONAL' } })
+    expect(missing.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+  })
+
+  it('exposes optional MCP resolution for all prepare-and-approve workflows behind MCP_DIRECT_APPROVAL_ENABLED', async () => {
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
+    vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', '1')
+    vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
+
+    const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    const optInTools = [
+      'get_bulk_allocation_batch', 'resolve_bulk_allocation_batch',
+      'get_transaction_change_set_review', 'resolve_transaction_change_set',
+      'apply_statement_roles', 'discard_transaction_property_change',
+    ]
+    const before = await names()
+    for (const toolName of optInTools) expect(before).not.toContain(toolName)
+
+    vi.stubEnv('MCP_DIRECT_APPROVAL_ENABLED', '1')
+    const after = await names()
+    for (const toolName of optInTools) expect(after).toContain(toolName)
+
+    const batchId = '12345678-abcd-4333-8444-1234567890ab'
+    const digest = 'a'.repeat(64)
+    const batchSummary = {
+      id: batchId, closeId: 'close-1', status: 'pending', selectedCount: 1, exceptionCount: 1,
+      reviewPath: `/tax-close/close-1/batches/${batchId}`, expiresAt: '2026-12-06T12:30:00.000Z',
+      resolvedAt: null, revertedAt: null, groups: [],
+    }
+    mocks.reviewAllocationBatch.mockResolvedValue({
+      summary: batchSummary, reviewVersion: digest, isStale: false, rows: [],
+      groups: [{ treatment: 'expense', workspaceId: 'p1', categoryId: 'c1', currency: 'USD', offset: false, count: 1, signedCents: -10000, exampleIds: ['tx-1'] }],
+      exceptions: [{ transactionId: 'tx-2', reason: 'ACTIVE_ALLOCATION', currency: 'USD', amountCents: -5000 }],
+    })
+    grant(FINANCE_READ)
+    const batchReview = await rpcBodyForTool('get_bulk_allocation_batch', { closeId: 'close-1', batchId })
+    expect(batchReview.result.structuredContent).toEqual({
+      summary: batchSummary, reviewVersion: digest, isStale: false,
+      groups: [{ treatment: 'expense', workspaceId: 'p1', categoryId: 'c1', currency: 'USD', offset: false, count: 1, signedAmount: '-100.00', exampleIds: ['tx-1'] }],
+      exceptions: [{ transactionId: 'tx-2', reason: 'ACTIVE_ALLOCATION', currency: 'USD', amount: '-50.00' }],
+    })
+    expect((await rpc('tools/call', { name: 'resolve_bulk_allocation_batch', arguments: { closeId: 'close-1', batchId, reviewVersion: digest, action: 'apply' } })).status).toBe(403)
+    expect((await rpc('tools/call', { name: 'resolve_transaction_change_set', arguments: { id: batchId, reviewVersion: digest, action: 'apply' } })).status).toBe(403)
+    expect((await rpc('tools/call', { name: 'apply_statement_roles', arguments: { changes: [{ categoryId: 'c1', statementRole: 'TRANSFER', expectedUpdatedAt: '2026-12-06T00:00:00.000Z' }] } })).status).toBe(403)
+    expect((await rpc('tools/call', { name: 'discard_transaction_property_change', arguments: { intentId: batchId } })).status).toBe(403)
+
+    grant(FINANCE_READ, FINANCE_WRITE)
+    const appliedBatch = { ...batchSummary, status: 'applied', resolvedAt: '2026-12-06T12:05:00.000Z' }
+    mocks.resolveAllocationBatch.mockResolvedValue(appliedBatch)
+    const resolvedBatch = await rpcBodyForTool('resolve_bulk_allocation_batch', { closeId: 'close-1', batchId, reviewVersion: digest, action: 'apply' })
+    expect(resolvedBatch.result.structuredContent).toEqual(appliedBatch)
+    expect(mocks.resolveAllocationBatch).toHaveBeenCalledWith(userId, 'close-1', batchId, digest, 'apply')
+
+    const csSummary = {
+      id: batchId, status: 'pending', selectedCount: 1, changedCount: 1,
+      createdAt: '2026-12-06T12:00:00.000Z', expiresAt: '2026-12-06T12:30:00.000Z',
+      resolvedAt: null, reviewPath: `/transactions/change-sets/${batchId}`,
+    }
+    mocks.reviewChangeSet.mockResolvedValue({ summary: csSummary, reviewVersion: digest, isStale: false, rows: [] })
+    const csReview = await rpcBodyForTool('get_transaction_change_set_review', { id: batchId })
+    expect(csReview.result.structuredContent).toEqual({ summary: csSummary, reviewVersion: digest, isStale: false, rows: [] })
+
+    const appliedCs = { ...csSummary, status: 'applied', resolvedAt: '2026-12-06T12:05:00.000Z' }
+    mocks.resolveChangeSet.mockResolvedValue(appliedCs)
+    const resolvedCs = await rpcBodyForTool('resolve_transaction_change_set', { id: batchId, reviewVersion: digest, action: 'apply' })
+    expect(resolvedCs.result.structuredContent).toEqual(appliedCs)
+    expect(mocks.resolveChangeSet).toHaveBeenCalledWith(userId, batchId, digest, 'apply')
+
+    const roleChanges = [{ categoryId: 'c1', statementRole: 'TRANSFER', expectedUpdatedAt: '2026-12-06T00:00:00.000Z', expectedLockedRowCount: 0 }]
+    mocks.applyRoleBatch.mockResolvedValue({ appliedCount: 1 })
+    const appliedRoles = await rpcBodyForTool('apply_statement_roles', { changes: roleChanges })
+    expect(appliedRoles.result.structuredContent).toEqual({ appliedCount: 1 })
+    expect(mocks.applyRoleBatch).toHaveBeenCalledWith(userId, roleChanges)
+
+    const propPayload = {
+      version: 1, transactionId: 'tx-1', accountId: 'acc', accountName: 'Checking', currency: 'USD',
+      date: '2026-11-02T00:00:00.000Z', amount: '-20.00',
+      before: { projectId: 'business', projectName: 'Business' },
+      after: { projectId: 'rockbluff', projectName: 'Rockbluff' },
+      sideEffects: 'none: invoice matching is not run', closeImpact: [],
+    }
+    mocks.reviewPropertyChange.mockResolvedValue({
+      summary: { id: batchId, status: 'pending', createdAt: '2026-12-06T12:00:00.000Z', expiresAt: '2026-12-06T12:10:00.000Z',
+        resolvedAt: null, approvalChannel: null, reviewPath: `/transactions/property-changes/${batchId}` },
+      reviewVersion: digest, payload: propPayload, isStale: false,
+    })
+    const directReceipt = {
+      status: 'applied', intentId: batchId, receiptId: batchId, before: propPayload.before, after: propPayload.after,
+      transactionId: 'tx-1', accountLabel: 'Checking', date: '2026-11-02', amount: '-20.00', currency: 'USD',
+      approvalChannel: 'mcp_direct', resolvedAt: '2026-12-06T12:01:00.000Z', reviewPath: `/transactions/property-changes/${batchId}`,
+    }
+    mocks.applyPropertyChange.mockResolvedValue(directReceipt)
+    const directApply = await rpcBodyForTool('apply_transaction_property_change', { intentId: batchId })
+    expect(JSON.parse(directApply.result.content[0].text)).toEqual(directReceipt)
+    expect(mocks.applyPropertyChange).toHaveBeenCalledWith(userId, batchId, { channel: 'mcp_direct', clientName: null, clientVersion: null })
+
+    const discardedProp = {
+      id: batchId, status: 'discarded', createdAt: '2026-12-06T12:00:00.000Z', expiresAt: '2026-12-06T12:10:00.000Z',
+      resolvedAt: '2026-12-06T12:02:00.000Z', approvalChannel: null, reviewPath: `/transactions/property-changes/${batchId}`,
+    }
+    mocks.resolvePropertyChange.mockResolvedValue(discardedProp)
+    const discarded = await rpcBodyForTool('discard_transaction_property_change', { intentId: batchId })
+    expect(discarded.result.structuredContent).toEqual(discardedProp)
+    expect(mocks.resolvePropertyChange).toHaveBeenCalledWith(userId, batchId, digest, 'discard')
   })
 
   it('previews an export without returning ledger rows or descriptions', async () => {
@@ -1499,7 +1633,7 @@ describe('finance MCP', () => {
 
       vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
       const off = (await toolNames()).map(tool => tool.name)
-      expect(off).toHaveLength(22)
+      expect(off).toHaveLength(23)
       for (const name of ['list_invoices', 'list_bills', 'list_work_orders', 'list_receipts']) expect(off).not.toContain(name)
 
       vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', 'true')
@@ -1695,7 +1829,7 @@ describe('finance MCP', () => {
 
       vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
       const off = (await toolNames()).map(tool => tool.name)
-      expect(off).toHaveLength(22)
+      expect(off).toHaveLength(23)
       expect(off).not.toContain('list_jobs')
 
       vi.stubEnv('MCP_STUDIO_READS_ENABLED', 'true')

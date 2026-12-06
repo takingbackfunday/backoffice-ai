@@ -41,3 +41,7 @@ export function financeMcpConfig() {
 export function canUseFinance(scopes: readonly string[], write: boolean, role: unknown) {
   return role !== 'tenant' && scopes.includes(FINANCE_READ) && (!write || scopes.includes(FINANCE_WRITE))
 }
+
+export function mcpDirectApprovalEnabled() {
+  return process.env.MCP_DIRECT_APPROVAL_ENABLED === '1'
+}

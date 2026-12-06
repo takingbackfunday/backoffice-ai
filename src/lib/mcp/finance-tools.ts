@@ -7,9 +7,10 @@ import { AttributionPreviewError, previewPropertyAttribution } from '@/lib/attri
 import { taxWarningsInput } from '@/lib/tax-warnings/contracts'
 import { listTaxWarnings, WarningScanError } from '@/lib/tax-warnings/service'
 import { bulkAllocationPreviewInput, previewBulkAllocation } from '@/lib/tax-close/bulk-allocation-preview'
-import { allocationBatchProposal } from '@/lib/tax-close/allocation-batches'
+import { allocationBatchAction, allocationBatchId, allocationBatchProposal } from '@/lib/tax-close/allocation-batches'
 import { allocationBatches } from '@/lib/tax-close/allocation-batch-server'
-import { roleBatchPreviewInput } from '@/lib/financial-statements/role-batch'
+import { centsToString } from '@/lib/tax-close/types'
+import { roleBatchApplyInput, roleBatchPreviewInput } from '@/lib/financial-statements/role-batch'
 import { roleBatches } from '@/lib/financial-statements/role-batch-server'
 import { depositLifecycleEnabled, depositRollforwardInput } from '@/lib/deposits/service'
 import { deposits } from '@/lib/deposits/server'
@@ -24,7 +25,7 @@ import { applyInput, previewInput, PropertyChangeError, stale as propertyStale }
 import { propertyChanges } from '@/lib/finance/property-changes/server'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
-import { canUseFinance, FINANCE_WRITE } from './finance-access'
+import { canUseFinance, FINANCE_WRITE, mcpDirectApprovalEnabled } from './finance-access'
 import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, exportReadsEnabled, financeExportResult, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
@@ -97,6 +98,9 @@ const statementRole = z.enum([
 const categoryFields = { name, groupId: id, sortOrder: groupFields.sortOrder }
 const categoryUpdateFields = { ...categoryFields, statementRole }
 const payeeFields = { name, defaultCategoryId: id.nullable().optional() }
+const accountingRole = z.enum(['STANDARD', 'SHARED_OVERHEAD', 'PERSONAL', 'UNATTRIBUTED'])
+const projectUpdateFields = { name, isActive: z.boolean(), accountingRole }
+const reviewVersionDigest = z.string().regex(/^[0-9a-f]{64}$/)
 const institutionSelect = { id: true, name: true, country: true, isGlobal: true } as const
 const filterFields = {
   ...dateFilters, ...amountFilters, accountId: id.optional(), payeeId: id.optional(),
@@ -288,6 +292,9 @@ export function registerFinanceTools(server: McpServer) {
       if (!project) throw new FinanceInputError('Record not found.')
       return project
     })
+  edit('update_project', 'Update one of your projects (workspaces): rename, activate/archive, or change its accounting role (STANDARD, SHARED_OVERHEAD, PERSONAL, UNATTRIBUTED). Confirm accounting-role changes with the owner first.',
+    projectUpdateFields, (userId, { id, changes }) =>
+      prisma.workspace.update({ where: { id, userId }, data: changes, select: projectSelect }))
 
   if (closeVelocityEnabled()) {
     tool('suggest_property_attribution', 'Preview likely property assignments for a calendar year from memo and prior payee evidence. Returns bounded suggestions and exceptions with exact total counts. These are unverified; the tool writes nothing.',
@@ -297,8 +304,24 @@ export function registerFinanceTools(server: McpServer) {
     if (taxCloseEnabled()) {
       tool('preview_bulk_allocation', 'Preview candidate close allocations grouped by treatment, property and category, with signed offsets and exceptions kept separate. Read only: does not save or apply allocations and does not establish filing ownership.',
         bulkAllocationPreviewInput, false, previewBulkAllocation)
-      tool('propose_bulk_allocation', 'Save an allocation intent for 1–200 explicit rows from an owned close. This writes only a proposal. Confirm the selection and any filing-owner overrides with the owner, then present the relative review path for browser approval. Do not apply or revert the batch.',
+      tool('propose_bulk_allocation', 'Save an allocation intent for 1–200 explicit rows from an owned close. This writes only a proposal. Confirm the selection and any filing-owner overrides with the owner, then present the relative review path for browser approval (or resolve via MCP when enabled).',
         allocationBatchProposal, true, (userId, input) => allocationBatches.propose(userId, input))
+      if (mcpDirectApprovalEnabled()) {
+        tool('get_bulk_allocation_batch', 'Inspect one owned bulk allocation batch, including its reviewVersion, staleness status, grouped totals and exceptions. Use reviewVersion with resolve_bulk_allocation_batch.',
+          z.strictObject({ closeId: id, batchId: allocationBatchId }), false, async (userId, input) => {
+            const reviewed = await allocationBatches.review(userId, input.closeId, input.batchId)
+            return {
+              summary: reviewed.summary,
+              reviewVersion: reviewed.reviewVersion,
+              isStale: reviewed.isStale,
+              groups: reviewed.groups.map(({ signedCents, ...group }) => ({ ...group, signedAmount: centsToString(signedCents) })),
+              exceptions: reviewed.exceptions.map(({ amountCents, ...item }) => ({ ...item, amount: centsToString(amountCents) })),
+            }
+          })
+        tool('resolve_bulk_allocation_batch', 'Apply, discard or revert one owned bulk allocation batch using its reviewVersion from get_bulk_allocation_batch. Confirm with the owner before resolving; browser review remains available at reviewPath.',
+          z.strictObject({ closeId: id, batchId: allocationBatchId, reviewVersion: reviewVersionDigest, action: allocationBatchAction }), true,
+          (userId, input) => allocationBatches.resolve(userId, input.closeId, input.batchId, input.reviewVersion, input.action))
+      }
     }
   }
   if (depositLifecycleEnabled()) {
@@ -364,20 +387,27 @@ export function registerFinanceTools(server: McpServer) {
     updateTransaction(userId, id, changes))
 
   if (changeSetOrigin()) {
-    tool('propose_transaction_change_set', 'Save a proposal for one category and/or project patch across 1–25 explicit owned transactions. Does not edit the ledger. Present the relative review path on the configured Backoffice origin so the signed-in owner can review and approve it there; do not fetch or approve it yourself.',
+    tool('propose_transaction_change_set', 'Save a proposal for one category and/or project patch across 1–25 explicit owned transactions. Does not edit the ledger. Present the relative review path on the configured Backoffice origin so the signed-in owner can review and approve it there (or resolve via MCP when enabled).',
       proposalInput, true, (userId, input) => changeSets.propose(userId, input))
     tool('get_transaction_change_set', 'Check the status of one owned ledger change set. Returns metadata, not the changes. Open the relative review path in Backoffice to review or see a receipt.',
       z.strictObject({ id: proposalId }), false, (userId, { id }) => changeSets.status(userId, id))
     if (closeVelocityEnabled()) {
-      tool('propose_property_attribution', 'Save a project-only proposal for 1–200 explicit assignments from suggest_property_attribution. Does not edit transactions or run invoice matching. Present the relative review path for the signed-in owner to review and approve in Backoffice; do not fetch or approve it yourself.',
+      tool('propose_property_attribution', 'Save a project-only proposal for 1–200 explicit assignments from suggest_property_attribution. Does not edit transactions or run invoice matching. Present the relative review path for the signed-in owner to review and approve in Backoffice (or resolve via MCP when enabled).',
         attributionProposalInput, true, (userId, input) => changeSets.proposeAttribution(userId, input))
+    }
+    if (mcpDirectApprovalEnabled()) {
+      tool('get_transaction_change_set_review', 'Inspect one owned ledger change set or property attribution proposal, including its reviewVersion, staleness status and before/after rows. Use reviewVersion with resolve_transaction_change_set.',
+        z.strictObject({ id: proposalId }), false, (userId, { id }) => changeSets.review(userId, id))
+      tool('resolve_transaction_change_set', 'Apply or discard one owned ledger change set or property attribution proposal using its reviewVersion from get_transaction_change_set_review. Confirm with the owner before resolving; browser review remains available at reviewPath.',
+        z.strictObject({ id: proposalId, reviewVersion: reviewVersionDigest, action: z.enum(['apply', 'discard']) }), true,
+        (userId, input) => changeSets.resolve(userId, input.id, input.reviewVersion, input.action))
     }
   }
 
   if (propertyChangeEnabled()) {
     tool('preview_transaction_property_change', 'Preview moving one owned transaction to one owned active project, or clearing its project. Stores a short-lived intent and shows exact before/after values, side effects (none: invoice matching is not run) and tax-close impact. Does not edit the ledger. Present the exact before/after values and the review path so the owner can approve in this conversation or at the Backoffice review page.',
       previewInput, true, (userId, input) => propertyChanges.preview(userId, input))
-    tool('apply_transaction_property_change', 'Apply one previewed property move by ID only. The server asks the owner directly: via an MCP approval prompt when the client supports it, otherwise by returning a Backoffice review link (pending_approval) for the owner to approve there. Applies only if the row has not changed since the preview, changes only the project, and never runs invoice matching.',
+    tool('apply_transaction_property_change', 'Apply one previewed property move by ID only. Uses an MCP approval prompt when the client supports it; otherwise applies directly when MCP direct approval is enabled or returns a Backoffice review link (pending_approval). Applies only if the row has not changed since the preview, changes only the project, and never runs invoice matching.',
       applyInput, true, async (userId, { intentId }, toolContext) => {
         const current = await propertyChanges.review(userId, intentId)
         const context = {
@@ -408,11 +438,23 @@ export function registerFinanceTools(server: McpServer) {
         if (decision === 'decline' || decision === 'cancel') {
           return { status: decision === 'decline' ? 'declined' : 'cancelled', ...context }
         }
+        if (mcpDirectApprovalEnabled()) {
+          return propertyChanges.applyWithApproval(userId, intentId, {
+            channel: 'mcp_direct', clientName: toolContext.clientName, clientVersion: toolContext.clientVersion,
+          })
+        }
         return {
           status: 'pending_approval', ...context,
           sideEffects: current.payload.sideEffects, closeImpact: current.payload.closeImpact,
         }
       })
+    if (mcpDirectApprovalEnabled()) {
+      tool('discard_transaction_property_change', 'Discard one pending previewed property change by ID without editing the transaction.',
+        applyInput, true, async (userId, { intentId }) => {
+          const current = await propertyChanges.review(userId, intentId)
+          return propertyChanges.resolveBrowser(userId, intentId, current.reviewVersion, 'discard')
+        })
+    }
   }
 
   tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Optionally filter signed amounts within one currency. Includes transfers and is not a profit or net-worth report.',
@@ -533,8 +575,12 @@ export function registerFinanceTools(server: McpServer) {
 
   if (process.env.FINANCIAL_STATEMENTS_ENABLED === '1') {
     if (closeVelocityEnabled()) {
-      tool('preview_statement_roles', 'Project the impact of each suggested statement role on one owned set, including lease and deposit warnings and the number of affected locked rows. Each impact is calculated on its own. Read-only; batch approval is app-only.',
+      tool('preview_statement_roles', 'Project the impact of each suggested statement role on one owned set, including lease and deposit warnings and the number of affected locked rows. Each impact is calculated on its own. Read-only.',
         roleBatchPreviewInput, false, (userId, input) => roleBatches.preview(userId, input))
+      if (mcpDirectApprovalEnabled()) {
+        tool('apply_statement_roles', 'Apply 1–50 reviewed statement role suggestions from preview_statement_roles using each category\'s expectedUpdatedAt and expectedLockedRowCount. Confirm with the owner before applying; browser approval remains available.',
+          z.strictObject({ changes: roleBatchApplyInput }), true, (userId, input) => roleBatches.apply(userId, input.changes))
+      }
     }
     tool('list_financial_statement_sets', 'List owned interim financial statement sets (lender package): entity, year, as-of date, status and latest revision. Amounts elsewhere are fixed-2 strings; no raw ledger rows are returned.',
       listFinancialStatementSetsSchema, false, listFinancialStatementSetsTool)

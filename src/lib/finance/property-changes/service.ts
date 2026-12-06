@@ -16,7 +16,7 @@ const reviewSelect = {
 type ReviewTransaction = Prisma.TransactionGetPayload<{ select: typeof reviewSelect }>
 
 export type Approval = {
-  channel: 'mcp_elicitation' | 'browser'
+  channel: 'mcp_elicitation' | 'mcp_direct' | 'browser'
   clientName?: string | null
   clientVersion?: string | null
 }
