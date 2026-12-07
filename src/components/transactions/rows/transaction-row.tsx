@@ -16,7 +16,8 @@ import { DescriptionCell } from '../cells/description-cell'
 import type { EditableField } from '../hooks/use-inline-edit'
 import type { MakeRuleSnapType } from '../hooks/make-rule-snap'
 import { usePayeeCreatePrompt, upsertPayee } from '../hooks/use-payee-create-prompt'
-import { RuleEditor } from '@/components/rules/rule-editor'
+import { RuleEditorSubRow } from './rule-editor-sub-row'
+import { SplitAffordanceRow } from './split-affordance-row'
 
 export function renderEditableCell(
   row: TransactionWithRelations,
@@ -219,6 +220,8 @@ export function TransactionRow({
   handleApplyComplete,
   payeeExitGuardRef,
   dateDraftRef,
+  splitsEnabled,
+  onOpenSplits,
 }: {
   row: TransactionWithRelations
   editingRowId: string | null
@@ -246,6 +249,8 @@ export function TransactionRow({
   handleApplyComplete: () => void
   payeeExitGuardRef: React.RefObject<((rowId: string) => boolean) | null>
   dateDraftRef: React.RefObject<{ rowId: string; value: string } | null>
+  splitsEnabled?: boolean
+  onOpenSplits?: (row: TransactionWithRelations) => void
 }) {
   const isDeleting = deletingIds.has(row.id)
   const isSelected = selectedIds.has(row.id)
@@ -340,7 +345,11 @@ export function TransactionRow({
             </button>
           </td>
         ) : (
-          <td />
+          <td className="px-2 py-0.5 whitespace-nowrap">
+            {splitsEnabled && onOpenSplits && (
+              <SplitAffordanceRow splitCount={row.splits?.length ?? 0} onOpen={() => onOpenSplits(row)} />
+            )}
+          </td>
         )}
       </tr>
       {/* Payee create prompt — portaled, anchored to the payee cell */}
@@ -357,43 +366,15 @@ export function TransactionRow({
       )}
       {/* Rule editor sub-row — appears below the edited row */}
       {makeRuleSnap && lastEditedRowId === row.id && showMakeRuleEditor && (
-        <tr className="border-t border-[#534AB7]/15 bg-[#EEEDFE]/20">
-          <td colSpan={13} className="px-4 py-3">
-            <div className="flex items-center gap-2 mb-2">
-              <span className="text-[11px]">💡</span>
-              <span className="text-xs font-medium text-[#3C3489]">New rule from this change</span>
-              <button
-                onClick={() => { setMakeRuleSnap(null); setShowMakeRuleEditor(false) }}
-                className="ml-auto text-muted-foreground hover:text-foreground leading-none text-sm"
-                aria-label="Dismiss"
-              >✕</button>
-            </div>
-            <RuleEditor
-              projects={projects}
-              payees={payees}
-              accounts={accounts}
-              categoryGroups={categoryGroups}
-              editingRule={{
-                id: '',
-                name: '',
-                priority: 50,
-                categoryName: makeRuleSnap.categoryName ?? '',
-                categoryId: makeRuleSnap.categoryId ?? null,
-                categoryRef: null,
-                payeeId: makeRuleSnap.payeeId ?? null,
-                payee: makeRuleSnap.payeeName ? { id: makeRuleSnap.payeeId ?? '', name: makeRuleSnap.payeeName } : null,
-                projectId: null,
-                workspace: null,
-                conditions: { all: [{ field: 'description', operator: 'contains', value: makeRuleSnap.description }] },
-                isActive: true,
-              }}
-              onSave={() => { setMakeRuleSnap(null); setShowMakeRuleEditor(false) }}
-              onCancel={() => { setMakeRuleSnap(null); setShowMakeRuleEditor(false) }}
-              showSaveAndApply={true}
-              onApplyComplete={handleApplyComplete}
-            />
-          </td>
-        </tr>
+        <RuleEditorSubRow
+          makeRuleSnap={makeRuleSnap}
+          projects={projects}
+          payees={payees}
+          accounts={accounts}
+          categoryGroups={categoryGroups}
+          onClose={() => { setMakeRuleSnap(null); setShowMakeRuleEditor(false) }}
+          onApplyComplete={handleApplyComplete}
+        />
       )}
     </>
   )

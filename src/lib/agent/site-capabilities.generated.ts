@@ -1269,6 +1269,7 @@ const _data: any[] = [
     "jobsToBeDone": [
       "Search transactions by description, payee, category, or date",
       "Edit a transaction's category, payee, project, or notes",
+      "Split a transaction into ledger lines with their own amounts, categories and projects",
       "Bulk delete duplicate or unwanted transactions",
       "Create a categorisation rule from an edited row",
       "Filter by account or project"
@@ -1276,6 +1277,7 @@ const _data: any[] = [
     "deepLinks": {},
     "reads": [
       "Transaction",
+      "TransactionSplit",
       "Category",
       "Payee",
       "Project",
@@ -1283,6 +1285,7 @@ const _data: any[] = [
     ],
     "writes": [
       "Transaction",
+      "TransactionSplit",
       "CategorizationRule"
     ],
     "relatedRoutes": [
@@ -1554,6 +1557,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     24,
     36,
     39,
+    46,
     48,
     50
   ],
@@ -1664,7 +1668,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     3,
     4,
     7,
-    38
+    38,
+    46
   ],
   "category": [
     3,
@@ -2164,6 +2169,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     34,
     36,
     40,
+    46,
     50
   ],
   "change": [
@@ -2509,7 +2515,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     33,
     34,
     35,
-    36
+    36,
+    46
   ],
   "slug": [
     10,
@@ -2926,7 +2933,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "amounts": [
     17,
     41,
-    43
+    43,
+    46
   ],
   "tenant": [
     17,
@@ -3696,7 +3704,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     43
   ],
   "split": [
-    43
+    43,
+    46
   ],
   "between": [
     43
@@ -3713,7 +3722,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "ledger": [
     43,
-    45
+    45,
+    46
   ],
   "among": [
     43
@@ -3725,7 +3735,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     43
   ],
   "lines": [
-    43
+    43,
+    46
   ],
   "unresolved": [
     43
@@ -3793,6 +3804,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     46
   ],
   "bulk": [
+    46
+  ],
+  "into": [
     46
   ],
   "duplicate": [

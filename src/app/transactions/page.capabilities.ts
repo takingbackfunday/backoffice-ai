@@ -7,12 +7,13 @@ export const capability: PageCapability = {
   jobsToBeDone: [
     'Search transactions by description, payee, category, or date',
     'Edit a transaction\'s category, payee, project, or notes',
+    'Split a transaction into ledger lines with their own amounts, categories and projects',
     'Bulk delete duplicate or unwanted transactions',
     'Create a categorisation rule from an edited row',
     'Filter by account or project',
   ],
   deepLinks: {},
-  reads: ['Transaction', 'Category', 'Payee', 'Project', 'CategorizationRule'],
-  writes: ['Transaction', 'CategorizationRule'],
+  reads: ['Transaction', 'TransactionSplit', 'Category', 'Payee', 'Project', 'CategorizationRule'],
+  writes: ['Transaction', 'TransactionSplit', 'CategorizationRule'],
   relatedRoutes: ['/upload', '/rules', '/accounts'],
 }

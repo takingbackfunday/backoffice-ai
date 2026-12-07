@@ -90,6 +90,7 @@ export async function GET(request: Request) {
           categoryRef: { include: { group: true } },
           payee: true,
           receipts: { select: { id: true } },
+          splits: { include: { workspace: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
         },
         orderBy: { [sortBy]: sortDir },
         skip: (page - 1) * pageSize,

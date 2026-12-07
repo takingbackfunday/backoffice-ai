@@ -11,6 +11,7 @@ import { useBulkSelect } from './hooks/use-bulk-select'
 import { useNlSearch } from './hooks/use-nl-search'
 import { TransactionTableHead } from './headers/transaction-table-head'
 import { TransactionRow } from './rows/transaction-row'
+import { SplitDrawer } from './split-drawer'
 import { NewRow } from './rows/new-row'
 import { BulkDeleteBar } from './toolbar/bulk-delete-bar'
 import { NlSearchBar } from './toolbar/nl-search-bar'
@@ -25,12 +26,13 @@ interface Props {
   initialPayees?: Payee[]
   initialAccounts?: { id: string; name: string }[]
   aiSuggestionsEnabled?: boolean
+  splitsEnabled?: boolean
   initialFilters?: import('./hooks/use-transaction-data').ColumnFilters
   initialDateFrom?: string
   initialDateTo?: string
 }
 
-export function TransactionTable({ initialRows, initialTotal, initialWorkspaces, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, initialFilters, initialDateFrom, initialDateTo }: Props) {
+export function TransactionTable({ initialRows, initialTotal, initialWorkspaces, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo }: Props) {
   const data = useTransactionData({ initialRows, initialTotal, initialFilters, initialDateFrom, initialDateTo })
 
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(initialAccounts ?? [])
@@ -88,6 +90,9 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
   // Toolbar modals
   const [showNewRuleModal, setShowNewRuleModal] = useState(false)
   const [showAgentModal, setShowAgentModal] = useState(false)
+
+  // Split drawer (only reachable when LEDGER_SPLITS_ENABLED is on)
+  const [splitDrawerRow, setSplitDrawerRow] = useState<TransactionWithRelations | null>(null)
 
   // Account options for filter
   const accountOptions = Array.from(
@@ -333,6 +338,8 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
                   handleApplyComplete={handleApplyComplete}
                   payeeExitGuardRef={edit.payeeExitGuardRef}
                   dateDraftRef={edit.dateDraftRef}
+                  splitsEnabled={splitsEnabled}
+                  onOpenSplits={setSplitDrawerRow}
                 />
               ))
             )}
@@ -377,6 +384,17 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
         categoryGroups={categoryGroups}
         onApplyComplete={handleApplyComplete}
       />
+
+      {/* Split drawer — only rendered when the flag is on and a row is chosen */}
+      {splitsEnabled && splitDrawerRow && (
+        <SplitDrawer
+          row={splitDrawerRow}
+          projects={projects}
+          categoryGroups={categoryGroups}
+          onClose={() => setSplitDrawerRow(null)}
+          onSaved={data.refetch}
+        />
+      )}
     </div>
   )
 }

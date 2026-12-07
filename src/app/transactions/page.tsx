@@ -57,6 +57,7 @@ export default async function TransactionsPage({
         workspace: true,
         categoryRef: { include: { group: true } },
         payee: true,
+        splits: { include: { workspace: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
       },
       orderBy: { date: 'desc' },
       take: PAGE_SIZE,
@@ -85,6 +86,7 @@ export default async function TransactionsPage({
             initialPayees={payees}
             initialAccounts={accounts}
             aiSuggestionsEnabled={aiSuggestionsEnabled}
+            splitsEnabled={process.env.LEDGER_SPLITS_ENABLED === '1'}
             initialFilters={Object.keys(initialFilters).length > 0 ? initialFilters : undefined}
             initialDateFrom={params.dateFrom}
             initialDateTo={params.dateTo}

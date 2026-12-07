@@ -1,7 +1,7 @@
-import type { Account, Workspace, Transaction, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile } from '@/generated/prisma/client'
+import type { Account, Workspace, Transaction, TransactionSplit, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile } from '@/generated/prisma/client'
 
 // Re-export Prisma types for convenience
-export type { Account, Workspace, Transaction, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile }
+export type { Account, Workspace, Transaction, TransactionSplit, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile }
 export type Project = Workspace  // backward compat alias
 
 export type AccountType = 'CREDIT_CARD' | 'DEBIT_CARD' | 'CHECKING' | 'SAVINGS' | 'BUSINESS_CHECKING' | 'TRUST_ACCOUNT'
@@ -94,6 +94,8 @@ export type TransactionWithRelations = Transaction & {
   categoryRef: (Category & { group: CategoryGroup }) | null
   payee: Payee | null
   receipts: { id: string }[]
+  /** Ledger split lines when the row is split; expanded reads always include them. */
+  splits?: (TransactionSplit & { workspace: Workspace | null })[]
 }
 
 // === Projects expansion types ===
