@@ -1,8 +1,16 @@
 # HANDOVER — Deploy execution: apply Phase 2 DDL, then push v330 (owner-gated)
 
-**Date:** 2026-12-07 (session #7 prep) · **Repo:** `~/backoffice-ai` (takingbackfunday/backoffice-ai) · **Status of this document:** an execution runbook for the next agent; **nothing here has been executed against production yet.**
+**Date:** 2026-12-07 (session #7 prep) · **Repo:** `~/backoffice-ai` (takingbackfunday/backoffice-ai) · **Status of this document:** **executed 2026-12-07 (session #8)** — the record of what ran is in the Execution record below. Only step 6 (flag enablement) remains, as a separate owner decision.
 
 This handover prepares the owner-requested deployment of the current unpushed work (Checkpoint B). It exists because the owner wants to close the drift between local `main` and `origin/main`, and because there is a **hard ordering constraint**: the production database must get the Phase 2 additive DDL **before** `main` is pushed (pushing deploys v330 via GitHub Actions).
+
+## Execution record — 2026-12-07 (session #8)
+
+- **Step 1 rehearsal** (temp Neon branch, real prod data): expand 15/15 ✅; guards + view applied clean ✅; verification exactly `table_ok=t, view_ok=t, period_guard=1, sum_guard=1, split_rows=0, revised_rows=0`; view parity 16,299 = 16,299; temp branch discarded.
+- **Step 2 apply:** expand applied to production via `prepare` → `complete(apply_changes=true)` (15/15, additive); guards reapplied in order via the `run_sql_transaction` path; the step-3 verification returned the exact expected values.
+- **Steps 4–5:** pushed `da77be2` (includes the pre-push fix below); CI 4m20s green (`validate:sql` with the view; all four disposable-PG suites, incl. the new NaN case); Fly **v330** deployed; smoke: health ok, totals unchanged (`-5,430,162¢`), app reads ok. **Step 6 (flag) not done — remains a separate decision.**
+- **Deviation found & fixed before push:** production held one NaN-amount row (2022-06-29, GMAS owner); the v330 pivot would have failed for that owner on scopes touching it. `ledger-line-view.sql` now maps NaN → NULL `amountCents` + a disposable-PG regression test (`da77be2`); the row was repaired to -300.00 (owner-chosen provisional value) via `update_transaction`.
+- **Correction to the Neon note below:** `ledger-line-view.sql` is **not** prepare-safe — its header comment contains a semicolon (prepare fails with `syntax error at or near "a"`). Rehearse with a comment-stripped body or apply via `run_sql_transaction`.
 
 ## The hard constraint (do not violate)
 
@@ -33,7 +41,7 @@ Deploying v330 onto the current production schema (verified today: 78 tables, **
 - **Never push/deploy/set flags without explicit owner approval.** Pushing `main` deploys via Actions. Verify deploys with `gh run list`, not `fly logs`.
 - Do not reproduce secrets in output. Do not fetch XLSX/files.
 - `LEDGER_SPLITS_ENABLED` stays unset until a **separate** H4 decision; the default MCP catalog must stay 23 tools until then.
-- Neon note: `prepare_database_migration` splits its SQL on every semicolon, including inside `$$` function bodies. `phase-two-prod-expand.sql` and `ledger-line-view.sql` are safe (semicolons only end statements). If `period-lock-guard.sql` / `split-sum-guard.sql` fail to prepare for that reason, apply those two idempotent files with `run_sql` on the production branch instead (each is a single transaction; safe to reapply).
+- Neon note: `prepare_database_migration` splits its SQL on every semicolon, including inside `$$` function bodies. `phase-two-prod-expand.sql` is safe (semicolons only end statements). **Correction (session #8): `ledger-line-view.sql` is NOT prepare-safe — a semicolon inside its header comment trips the splitter (`syntax error at or near "a"`); pass a comment-stripped body for a prepare-style rehearsal, or apply it with `run_sql_transaction`.** If `period-lock-guard.sql` / `split-sum-guard.sql` fail to prepare for that reason, apply them with `run_sql_transaction` on the production branch instead (each is idempotent and safe to reapply).
 
 ## Execution runbook
 
