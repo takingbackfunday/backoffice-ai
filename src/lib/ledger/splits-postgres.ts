@@ -285,6 +285,33 @@ it('keeps loadLedgerLines() byte-identical to the "LedgerLine" view', async () =
   expect(JSON.stringify(byLineId(tsLines))).toBe(JSON.stringify(byLineId(sqlLines)))
 })
 
+it('keeps the "LedgerLine" view readable when a numeric NaN amount exists (NULL cents, row visible)', async () => {
+  const client = new pg.Client({ connectionString: process.env.SPLITS_TEST_DATABASE_URL! })
+  await client.connect()
+  const id = randomUUID()
+  try {
+    await client.query(
+      `INSERT INTO "Transaction" (id, "accountId", date, amount, description, "duplicateHash", "rawData", tags, "updatedAt")
+       VALUES ($1, $2, $3, 'NaN'::numeric, 'NaN guard fixture', $4, '{}'::jsonb, '{}'::text[], now())`,
+      [id, f.account.id, day('2022-06-29'), `dup-${f.token}-nan-guard`],
+    )
+    const row = await client.query(
+      `SELECT "amountCents", "lineId" FROM "LedgerLine" WHERE "transactionId" = $1`, [id],
+    )
+    expect(row.rowCount).toBe(1)
+    expect(row.rows[0].amountCents).toBeNull()
+
+    const totals = await client.query(
+      `SELECT count(*)::int AS lines, count("amountCents")::int AS lines_with_cents
+       FROM "LedgerLine" WHERE "userId" = $1`, [f.userId],
+    )
+    expect(totals.rows[0]).toEqual({ lines: 4, lines_with_cents: 3 })
+  } finally {
+    await client.query('DELETE FROM "Transaction" WHERE id = $1', [id])
+    await client.end()
+  }
+})
+
 // ── Cross-surface parity (gate 3) ────────────────────────────────────────────
 
 it('agrees on category and project totals across every ledger-line surface', async () => {

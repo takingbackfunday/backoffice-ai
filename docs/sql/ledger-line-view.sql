@@ -8,7 +8,9 @@
 --   "userId"        the account owner (extra vs. the TS contract, so owner
 --                   filters never need a join — rule 5)
 --   "date"          UTC calendar day (YYYY-MM-DD)
---   "amountCents"   signed integer cents; the sign is part of the value
+--   "amountCents"   signed integer cents; the sign is part of the value.
+--                   A stored numeric NaN (corrupt data) yields NULL here
+--                   instead of a cast error; the row stays visible
 --
 -- Only raw-SQL consumers read this view; the app and MCP aggregate through the
 -- pure expansion. Reapply after every schema push (idempotent). Disposable
@@ -24,7 +26,7 @@ SELECT
   t."accountId",
   a."userId" AS "userId",
   t."date"::date AS "date",
-  (t."amount" * 100)::bigint AS "amountCents",
+  (NULLIF(t."amount", 'NaN'::numeric) * 100)::bigint AS "amountCents",
   t."categoryId",
   t."projectId" AS "workspaceId",
   t."payeeId",
@@ -40,7 +42,7 @@ SELECT
   t."accountId",
   a."userId" AS "userId",
   t."date"::date AS "date",
-  (s."amount" * 100)::bigint AS "amountCents",
+  (NULLIF(s."amount", 'NaN'::numeric) * 100)::bigint AS "amountCents",
   s."categoryId",
   s."projectId" AS "workspaceId",
   t."payeeId",
