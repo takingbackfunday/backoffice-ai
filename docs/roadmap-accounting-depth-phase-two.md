@@ -1,6 +1,6 @@
 # Roadmap: Accounting Depth Phase 2 — Splits, Bills/Email-in & 1099
 
-**Status:** Proposed execution plan — awaiting owner review (2026-12-06) · **Companions:** [PRD](./prd-accounting-depth-and-close-velocity.md) §3 Phase 2 (Tracks F–H), §5 · [SDD](./sdd-accounting-depth-and-close-velocity.md) §2.2, §3.9–3.13, §4–6 · **Repo:** `~/backoffice-ai` · **Flags:** `LEDGER_SPLITS_ENABLED`, `INBOUND_RECEIPTS_ENABLED`, `TAX_1099_ENABLED` (all default off)
+**Status:** Approved for execution (2026-12-07) — development starts at Checkpoint A; schema pushes, deploys and flag enablement still need their per-step owner approvals · **Companions:** [PRD](./prd-accounting-depth-and-close-velocity.md) §3 Phase 2 (Tracks F–H), §5 · [SDD](./sdd-accounting-depth-and-close-velocity.md) §2.2, §3.9–3.13, §4–6 · **Repo:** `~/backoffice-ai` · **Flags:** `LEDGER_SPLITS_ENABLED`, `INBOUND_RECEIPTS_ENABLED`, `TAX_1099_ENABLED` (all default off)
 
 This roadmap slices Phase 2 into **six engineering checkpoints (A–F)** and **five human gates (H1–H5)**: everyday splits and debt payment splits (R6.1–R6.2), direct bills and email-in capture (R7.1–R7.2), and 1099-NEC readiness (R8.1). A checkpoint exits only when its release gates are green locally and its diff is reviewable on its own. Each track ships independently: the PRD's three flags enable one at a time once a track's checkpoints pass (SDD §6: "Each phase must pass all of its gates before its flag is enabled for the owner"), its review gate (H5) follows enablement, and R7.1 (direct bills) has no separate flag — it rides the enablement deploy (PRD §5).
 
@@ -8,7 +8,7 @@ This roadmap slices Phase 2 into **six engineering checkpoints (A–F)** and **f
 
 **Current state (2026-12-06):** Phase 1 is shipped (v329); Phase 2 is greenfield on top of it — no splits model, bills still require a work order, there is no inbound parsing, no 1099 report, and the three Phase 2 flags do not exist in code yet.
 
-This plan proposes; it does not authorize any migration, deploy, or flag change. Every schema step, deploy and flag enablement below records the explicit owner approval it needs.
+This plan does not by itself authorize any migration, deploy, or flag change — every schema step, deploy and flag enablement below records the explicit owner approval it needs.
 
 ## 1. Standing rules
 
@@ -104,7 +104,7 @@ This plan proposes; it does not authorize any migration, deploy, or flag change.
 
 - Schema: `DebtPaymentRule`; `Debt.interest1098` (owner-entered, per year).
 - `src/lib/debts/payment-splits.ts` (pure): window principal `P = B(a₁) − B(a₂)` from dated lender balances; interest `I = S − P`; declining-balance shares at `rateMilliPct` (BigInt, round half-up), scaled so the window's interest equals `I` exactly (largest remainder, residual cent to the last payment); `EXTRA_OR_ODD_PAYMENT` flag; year-end 1098 true-up proposed on December's payment; without two bracketing anchors only owner-entered fixed splits are allowed (SDD §3.10).
-- Service + proposals: `preview_debt_payment_splits` (read), `propose_debt_payment_splits` (stores a batch intent); browser approval per SDD §3.10. **Design the batch host in this checkpoint** — the C2 change-set store cannot express split lines (category/project patches only), so either extend it explicitly or add a stored split-batch intent modeled on the allocation-batch pattern (fingerprint/CAS, expiry, idempotency). If the owner wants MCP resolution parity (H1), extend `MCP_DIRECT_APPROVAL_ENABLED` handling to this batch type with identical checks.
+- Service + proposals: `preview_debt_payment_splits` (read), `propose_debt_payment_splits` (stores a batch intent); browser approval per SDD §3.10. **Design the batch host in this checkpoint** — the C2 change-set store cannot express split lines (category/project patches only), so either extend it explicitly or add a stored split-batch intent modeled on the allocation-batch pattern (fingerprint/CAS, expiry, idempotency). The owner wants MCP resolution parity (decided 2026-12-07): extend `MCP_DIRECT_APPROVAL_ENABLED` handling to this batch type with identical checks.
 - Routes + UI: `GET | PUT | DELETE /api/finance/debts/[debtId]/payment-rule`, `POST …/payment-rule/proposals`; payment-rule panel on debts.
 - Refusals: leases can't be targeted; payees with `LEASE_IN_LOAN_PRINCIPAL` hits are refused.
 - Tests: integer math at 6.125% and other rates; anchor windows; odd/extra payments; true-up; owner isolation.
@@ -133,7 +133,7 @@ This plan proposes; it does not authorize any migration, deploy, or flag change.
 - Job: fetch body/attachments (≤ 5 × ≤ 10 MB, PDF/JPEG/PNG/WebP only), **private** original storage + thumbnail (never a public URL), extraction (image vision; PDF `file-parser`; sanitized HTML/text bodies), Receipt rows deduped by `originalHash`; an invoice-shaped document becomes a draft Bill only when the vendor already exists. Nothing from an email creates vendors, payment details or ledger rows.
 - Matching: reuse the `suggest-transactions` scoring (extracted to `receipt-matching.ts`); HIGH-confidence auto-link only for `OWNER_VERIFIED` senders; unverified senders get suggestions only; Gmail forwarding confirmations are shown, never auto-confirmed.
 - UI + routes: email-in settings + inbox in `/receipts`; `GET /api/receipts/inbound-alias`, `POST …/rotate` (attended), `GET /api/receipts/inbound`; `list_receipts` gains `source`.
-- Owner setup (H1): Resend receiving enabled + MX for the inbound domain; verified owner sender addresses; private-storage decision.
+- Owner setup (H1): Resend receiving enabled + MX for the inbound domain; verified owner sender addresses; private-storage decision — owner preference (2026-12-07): match the existing file-storage service, private mode with time-limited links (confirm exact setup at design).
 - Latency: in-process drain usually ≤ 2 min; the 10-minute cron drain is the fallback. `INBOUND_RECEIPTS_ENABLED` gates the feature; the camera/upload path is untouched.
 
 **Exit criteria.** D1 and D2 each reviewable on their own; bill + webhook tests green (bad signature → 401, retries deduped, limits, trust labels, no auto-links for unverified senders); no public URLs; D2 catalog unchanged with `INBOUND_RECEIPTS_ENABLED` off, and D1 (unflagged per PRD §5) reviewed before it rides the enablement deploy. Report: `docs/checkpoint-d-phase-two-report.md`.
@@ -277,7 +277,7 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 
 | Human gate | Status | Date |
 |---|---|---|
-| H1 — Owner inputs & decisions | ☐ pending | |
+| H1 — Owner inputs & decisions | ◐ partial — 2026-12-07: H1d/e/g recorded; H1a–c, H1f await owner records | 2026-12-07 |
 | H2 — Schema step confirmations | ☐ pending | |
 | H3 — Data track complete | ☐ pending | |
 | H4 — Deploy approved + flags enabled per track | ☐ pending | |

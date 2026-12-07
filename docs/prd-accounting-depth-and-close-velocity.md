@@ -172,7 +172,7 @@ Every capability obeys the three-tier contract from TC-PRD §5 and FS-PRD §6, p
 
 R8.1 is date-bound. If Phase 2 can't ship by Jan 15, 2027, ship R8.1 on its own: it's read-only and depends only on the 2026 import and payee→vendor links.
 
-**Phase 2 execution plan:** [roadmap](./roadmap-accounting-depth-phase-two.md) — checkpoints A–F, human gates H1–H5, the 1099 window and the data track (proposed 2026-12-06).
+**Phase 2 execution plan:** [roadmap](./roadmap-accounting-depth-phase-two.md) — checkpoints A–F, human gates H1–H5, the 1099 window and the data track (proposed 2026-12-06; approved for execution 2026-12-07).
 
 ---
 
