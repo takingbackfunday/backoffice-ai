@@ -269,7 +269,7 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 | Checkpoint | Status | Evidence | Date |
 |---|---|---|---|
 | A — Ledger lines & splits core | ✅ complete — schema in tree only (not pushed) | [report](./checkpoint-a-phase-two-report.md); commits `725f61c`, `33f4d32` | 2026-12-07 |
-| B — Splits everywhere | ☐ pending | | |
+| B — Splits everywhere | ✅ complete locally — all gates green; DDL rehearsed on disposable local PG (no Neon MCP — temp-branch rehearsal still required at H2); flag off, nothing pushed | [report](./checkpoint-b-phase-two-report.md); commits `2e339a0`, `45a748d`, `572e776`, `1ec669c`, `a8617b2`, `397d328` | 2026-12-07 |
 | C — Debt payment splits | ☐ pending | | |
 | D — Direct bills & email-in | ☐ pending | | |
 | E — 1099 readiness | ☐ pending | | |

@@ -29,6 +29,7 @@ const row = {
   id: 'tx-1', date: new Date('2025-01-02T00:00:00Z'), amount: money('125.25'), description: 'Deposit',
   categoryId: category.id, category: null, account, workspace: null, workspaceId: null, categoryRef: category,
   invoicePayment: { id: 'payment-1' }, invoicePaymentSuggestions: [], bill: null, _count: { receipts: 1 },
+  splits: [],
 }
 
 function request(query: string) {
