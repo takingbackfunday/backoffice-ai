@@ -268,7 +268,7 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 
 | Checkpoint | Status | Evidence | Date |
 |---|---|---|---|
-| A — Ledger lines & splits core | ☐ pending | | |
+| A — Ledger lines & splits core | ✅ complete — schema in tree only (not pushed) | [report](./checkpoint-a-phase-two-report.md); commits `725f61c`, `33f4d32` | 2026-12-07 |
 | B — Splits everywhere | ☐ pending | | |
 | C — Debt payment splits | ☐ pending | | |
 | D — Direct bills & email-in | ☐ pending | | |
