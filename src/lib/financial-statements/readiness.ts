@@ -43,6 +43,7 @@ const WARNING_STEP: Record<StatementWarningCode, StatementStep> = {
   PERSONAL_PROJECT_PL: 'classify',
   INTEREST_AS_RENT: 'classify',
   CAPITAL_CANDIDATE: 'classify',
+  ALLOCATION_IGNORES_SPLITS: 'classify',
   DEBT_BALANCE_FAR: 'assets_debts',
   PRINCIPAL_NOT_RECORDED: 'assets_debts',
   DEPOSIT_MISMATCH: 'assets_debts',

@@ -44,7 +44,7 @@ function row(overrides: Record<string, unknown> = {}) {
     id: 'tx', date: new Date('2025-01-02T00:00:00Z'), amount: money('0.00'), description: 'Entry',
     categoryId: null, category: null, account: usdMain, workspace: null, workspaceId: null,
     categoryRef: null, invoicePayment: null, invoicePaymentSuggestions: [], bill: null,
-    _count: { receipts: 0 },
+    splits: [], _count: { receipts: 0 },
   }
   const merged = { ...base, ...overrides }
   return { ...merged, workspaceId: (merged.workspace as { id?: string } | null)?.id ?? null }

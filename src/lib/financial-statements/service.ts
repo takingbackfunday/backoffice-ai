@@ -181,7 +181,7 @@ export function statementInputFingerprints(loaded: LoadedStatements) {
     balanceActivity: engine.balanceRows,
     anchors: engine.anchors, debts: engine.debts, balanceItems: engine.balanceItems,
     taxonomy: [engine.groups, categories], properties: engine.properties, deposits: [engine.leases, engine.depositEvents?.filter(event => event.date <= set.asOfDate) ?? []],
-    allocations: [...(engine.allocationsByTransactionId ?? [])], movements: [...(engine.movementMatchesByTransactionId ?? [])],
+    allocations: [...(engine.allocationsByLineId ?? [])], movements: [...(engine.movementMatchesByLineId ?? [])],
   })
 }
 
@@ -384,9 +384,9 @@ export function createFinancialStatementsService(db: Db) {
       debts: loaded.engine.debts.map(debt => [debt.id, debt.status, debt.balances.map(balance => [balance.id, balance.date, balance.balanceCents])]),
       items: loaded.engine.balanceItems.map(item => [item.id, item.kind, item.date, item.amountCents]),
       roles: loaded.categories.map(category => [category.id, category.statementRole]),
-      allocations: [...(loaded.engine.allocationsByTransactionId ?? new Map<string, AllocationPortionInput[]>())]
-        .map(([transactionId, portions]) => [transactionId, portions.map(portion => [portion.amountCents, portion.treatment])]),
-      movements: [...(loaded.engine.movementMatchesByTransactionId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>())],
+      allocations: [...(loaded.engine.allocationsByLineId ?? new Map<string, AllocationPortionInput[]>())]
+        .map(([lineId, portions]) => [lineId, portions.map(portion => [portion.amountCents, portion.treatment])]),
+      movements: [...(loaded.engine.movementMatchesByLineId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>())],
       ...(hasDepositEvents ? { depositEvents: loaded.engine.depositEvents?.filter(event => event.date <= set.asOfDate) } : {}),
     }
     return {

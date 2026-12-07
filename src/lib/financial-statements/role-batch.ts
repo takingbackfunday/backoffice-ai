@@ -38,9 +38,18 @@ function checkEnabled(userId: string) {
 
 async function lockedImpact(tx: Prisma.TransactionClient, userId: string, categoryIds: string[]) {
   const lock = await tx.periodLock.findUnique({ where: { userId }, select: { lockedThroughDate: true } })
-  const rows = lock && categoryIds.length ? await tx.transaction.groupBy({ by: ['categoryId'], _count: { _all: true },
-    where: { account: { userId }, categoryId: { in: categoryIds }, date: { lt: new Date(lock.lockedThroughDate.getTime() + 86_400_000) } } }) : []
-  return { through: lock?.lockedThroughDate.toISOString().slice(0, 10) ?? null, counts: new Map(rows.map(row => [row.categoryId, row._count._all])) }
+  if (!lock || !categoryIds.length) return { through: lock?.lockedThroughDate.toISOString().slice(0, 10) ?? null, counts: new Map<string | null, number>() }
+  const before = new Date(lock.lockedThroughDate.getTime() + 86_400_000)
+  // Ledger lines, not transactions: split lines carry their own categories.
+  const [rows, splitRows] = await Promise.all([
+    tx.transaction.groupBy({ by: ['categoryId'], _count: { _all: true },
+      where: { account: { userId }, categoryId: { in: categoryIds }, date: { lt: before } } }),
+    tx.transactionSplit.groupBy({ by: ['categoryId'], _count: { _all: true },
+      where: { userId, categoryId: { in: categoryIds }, transaction: { date: { lt: before } } } }),
+  ])
+  const counts = new Map<string | null, number>(rows.map(row => [row.categoryId, row._count._all]))
+  for (const row of splitRows) counts.set(row.categoryId, (counts.get(row.categoryId) ?? 0) + row._count._all)
+  return { through: lock.lockedThroughDate.toISOString().slice(0, 10), counts }
 }
 
 /** Each projection changes only the proposed category. Allocation and movement precedence is unchanged. */

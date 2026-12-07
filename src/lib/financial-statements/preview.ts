@@ -48,8 +48,10 @@ export type StatementsEngineInput = {
   /** Rows over the wider balance window `[min(anchorDate) + 1, max(anchorDate)]`. */
   balanceRows: ActivityRow[]
   anchors: AccountAnchorInput[]
-  allocationsByTransactionId?: ReadonlyMap<string, AllocationPortionInput[]>
-  movementMatchesByTransactionId?: ReadonlyMap<string, 'TRANSFER' | 'CARD_SETTLEMENT'>
+  /** Rule 1 portions keyed by lineId (see ledger-lines.ts). */
+  allocationsByLineId?: ReadonlyMap<string, AllocationPortionInput[]>
+  /** Rule 2 movement kinds keyed by lineId. */
+  movementMatchesByLineId?: ReadonlyMap<string, 'TRANSFER' | 'CARD_SETTLEMENT'>
   debts: DebtInput[]
   balanceItems: BalanceItemInput[]
   properties: PropertyInput[]
@@ -68,8 +70,8 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
   // Classify the period rows; buckets must tie to the gross.
   const allClassified = classifyRows({
     rows: input.comparativeRows ? [...input.rows, ...input.comparativeRows] : input.rows,
-    allocationsByTransactionId: input.allocationsByTransactionId,
-    movementMatchesByTransactionId: input.movementMatchesByTransactionId,
+    allocationsByLineId: input.allocationsByLineId,
+    movementMatchesByLineId: input.movementMatchesByLineId,
     personalWorkspaceIds: scope.personalWorkspaceIds,
     capitalThresholdCents: input.capitalThresholdCents,
   })

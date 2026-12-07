@@ -9,6 +9,8 @@ export interface SortRule {
 
 export interface PivotRow {
   id: string
+  /** Set on lines that came from a split row (SDD §3.9). */
+  splitId?: string | null
   date: string
   month: string
   quarter: string

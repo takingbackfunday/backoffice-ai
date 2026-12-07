@@ -1,4 +1,5 @@
 import { auth } from '@clerk/nextjs/server'
+import type { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { ok, unauthorized, serverError } from '@/lib/api-response'
 import { startOfMonth, endOfMonth, subMonths, format } from 'date-fns'
@@ -34,25 +35,24 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
   const prevStart = startOfMonth(prevMonth)
   const prevEnd = endOfMonth(prevMonth)
 
-  // Exclude transactions in non-deductible category groups (e.g. "Account transfer",
-  // "Transfers & other") — these inflate both revenue and expenses and are not real
-  // income or spending regardless of the user's business-type category config.
-  const excludeNonDeductible = {
-    NOT: {
-      categoryRef: {
-        group: { taxType: 'non_deductible' },
-      },
+  // Category-group exclusions apply per ledger line so split lines are
+  // excluded individually (SDD §3.9); net worth stays transaction-level.
+  const kpiSelect = {
+    amount: true, date: true, account: { select: { currency: true } },
+    categoryRef: { select: { group: { select: { taxType: true } } } },
+    splits: {
+      select: { amount: true, sortOrder: true, category: { select: { group: { select: { taxType: true } } } } },
+      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     },
-  }
-
+  } satisfies Prisma.TransactionSelect
   const [thisRows, prevRows, allRows] = await Promise.all([
     prisma.transaction.findMany({
-      where: { account: { userId }, date: { gte: thisStart, lte: thisEnd }, ...excludeNonDeductible },
-      select: { amount: true, date: true, account: { select: { currency: true } } },
+      where: { account: { userId }, date: { gte: thisStart, lte: thisEnd } },
+      select: kpiSelect,
     }),
     prisma.transaction.findMany({
-      where: { account: { userId }, date: { gte: prevStart, lte: prevEnd }, ...excludeNonDeductible },
-      select: { amount: true, date: true, account: { select: { currency: true } } },
+      where: { account: { userId }, date: { gte: prevStart, lte: prevEnd } },
+      select: kpiSelect,
     }),
     // Net worth uses ALL transactions — transfers still move money between accounts
     prisma.transaction.findMany({
@@ -60,6 +60,16 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
       select: { amount: true, date: true, account: { select: { currency: true } } },
     }),
   ])
+
+  // Exclude lines in non-deductible category groups (e.g. "Account transfer",
+  // "Transfers & other") — they inflate both revenue and expenses and are not
+  // real income or spending regardless of the user's business-type config.
+  const deductibleLines = (rows: (typeof thisRows)[number][]) =>
+    rows.flatMap(row => (row.splits.length === 0
+      ? [{ amount: row.amount, date: row.date, account: row.account, groupTaxType: row.categoryRef?.group?.taxType ?? null }]
+      : row.splits.map(split => ({ amount: split.amount, date: row.date, account: row.account,
+          groupTaxType: split.category?.group?.taxType ?? null }))))
+      .filter(line => line.groupTaxType !== 'non_deductible')
 
   // Convert amounts to target currency using monthly rates
   const toConvertRows = (rows: { amount: unknown; date: Date; account: { currency: string } }[]) =>
@@ -70,8 +80,8 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
     }))
 
   const [thisConverted, prevConverted, allConverted] = await Promise.all([
-    convertAmounts(toConvertRows(thisRows), currency),
-    convertAmounts(toConvertRows(prevRows), currency),
+    convertAmounts(toConvertRows(deductibleLines(thisRows)), currency),
+    convertAmounts(toConvertRows(deductibleLines(prevRows)), currency),
     convertAmounts(toConvertRows(allRows), currency),
   ])
 

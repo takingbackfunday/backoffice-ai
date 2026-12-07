@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import type { ToolDefinition } from '@/lib/llm/openrouter'
 import { toDisplay, money } from '@/lib/money'
+import type Decimal from 'decimal.js'
 
 // ── Shared filter helpers ─────────────────────────────────────────────────────
 
@@ -61,6 +62,63 @@ function buildTransactionWhere(userId: string, p: {
 
 function fmtAmount(n: number) { return n.toFixed(2) }
 
+// ── Ledger lines (SDD §3.9) ───────────────────────────────────────────────────
+
+/**
+ * Expansion for agent aggregations: a split row reads its lines' categories,
+ * projects and amounts; an unsplit row is one line. Every aggregator that
+ * groups by category or project goes through this.
+ */
+type AgentLedgerSource = {
+  amount: Decimal.Value
+  date: Date
+  description?: string
+  notes?: string | null
+  tags: string[]
+  category: string | null
+  categoryRef: { name: string; group?: { name: string } | null } | null
+  payee?: { name: string } | null
+  account?: { name: string } | null
+  workspace?: { name: string } | null
+  splits: { amount: Decimal.Value; category: { name: string; group?: { name: string } | null } | null; workspace?: { name: string } | null }[]
+}
+
+type AgentLedgerLine = {
+  amount: number
+  date: Date
+  description: string
+  notes: string | null
+  tags: string[]
+  categoryName: string | null
+  categoryLabel: string | null
+  categoryGroup: string | null
+  payeeName: string | null
+  accountName: string | null
+  projectName: string | null
+}
+
+function agentLedgerLines(rows: AgentLedgerSource[]): AgentLedgerLine[] {
+  return rows.flatMap(row => {
+    const shared = {
+      date: row.date, description: row.description ?? '', notes: row.notes ?? null, tags: row.tags,
+      payeeName: row.payee?.name ?? null, accountName: row.account?.name ?? null,
+    }
+    if (row.splits.length === 0) {
+      return [{
+        ...shared, amount: toDisplay(row.amount),
+        categoryName: row.categoryRef?.name ?? null, categoryLabel: row.category ?? null,
+        categoryGroup: row.categoryRef?.group?.name ?? null, projectName: row.workspace?.name ?? null,
+      }]
+    }
+    return row.splits.map(split => ({
+      ...shared, amount: toDisplay(split.amount),
+      categoryName: split.category?.name ?? null, categoryLabel: null,
+      categoryGroup: split.category?.group?.name ?? null,
+      projectName: split.workspace?.name ?? row.workspace?.name ?? null,
+    }))
+  })
+}
+
 // ── Tool implementations ──────────────────────────────────────────────────────
 
 export async function query_transactions(userId: string, args: {
@@ -94,6 +152,10 @@ export async function query_transactions(userId: string, args: {
       payee: { select: { name: true } },
       account: { select: { name: true } },
       workspace: { select: { name: true } },
+      splits: {
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, workspace: { select: { name: true } } },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      },
     },
     orderBy: { [args.sortBy ?? 'date']: args.sortDir ?? 'desc' },
     take: limit,
@@ -101,19 +163,21 @@ export async function query_transactions(userId: string, args: {
 
   if (!rows.length) return 'No transactions matched.'
 
-  const total = rows.reduce((s, r) => s + toDisplay(r.amount), 0)
-  const lines = rows.map(r => {
+  const ledgerLines = agentLedgerLines(rows)
+  const total = ledgerLines.reduce((s, line) => s + line.amount, 0)
+  const lines = ledgerLines.map(r => {
     const date = new Date(r.date).toISOString().slice(0, 10)
-    const amt = fmtAmount(toDisplay(r.amount))
-    const cat = r.categoryRef?.name ?? r.category ?? '(uncategorised)'
-    const payee = r.payee?.name ?? '(no payee)'
-    const proj = r.workspace?.name ? ` [${r.workspace.name}]` : ''
+    const amt = fmtAmount(r.amount)
+    const cat = r.categoryName ?? r.categoryLabel ?? '(uncategorised)'
+    const payee = r.payeeName ?? '(no payee)'
+    const proj = r.projectName ? ` [${r.projectName}]` : ''
     const tags = r.tags.length ? ` {${r.tags.join(',')}}` : ''
     const notes = r.notes ? ` // ${r.notes.slice(0, 50)}` : ''
-    return `${date} | ${amt} | ${cat} | ${payee} | ${r.account.name} | ${r.description.slice(0, 70)}${proj}${tags}${notes}`
+    return `${date} | ${amt} | ${cat} | ${payee} | ${r.accountName ?? '(unknown)'} | ${r.description.slice(0, 70)}${proj}${tags}${notes}`
   })
 
-  return `${rows.length} transactions | net: ${fmtAmount(total)}\ndate | amount | category | payee | account | description\n${lines.join('\n')}`
+  const heading = ledgerLines.length === rows.length ? `${rows.length} transactions` : `${rows.length} transactions (${ledgerLines.length} ledger lines)`
+  return `${heading} | net: ${fmtAmount(total)}\ndate | amount | category | payee | account | description\n${lines.join('\n')}`
 }
 
 export async function aggregate_transactions(userId: string, args: {
@@ -140,15 +204,20 @@ export async function aggregate_transactions(userId: string, args: {
       payee: { select: { name: true } },
       account: { select: { name: true } },
       workspace: { select: { name: true } },
+      splits: {
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, workspace: { select: { name: true } } },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      },
     },
     orderBy: { date: 'asc' },
   })
 
   if (!rows.length) return 'No transactions matched.'
 
+  const ledgerLines = agentLedgerLines(rows)
   const buckets = new Map<string, { total: number; count: number }>()
 
-  for (const r of rows) {
+  for (const r of ledgerLines) {
     let key: string
     const d = new Date(r.date)
     switch (args.groupBy) {
@@ -159,16 +228,16 @@ export async function aggregate_transactions(userId: string, args: {
         key = `${d.getFullYear()}-W${String(week).padStart(2, '0')}`; break
       }
       case 'year': key = String(d.getFullYear()); break
-      case 'category': key = r.categoryRef?.name ?? r.category ?? '(uncategorised)'; break
-      case 'category_group': key = r.categoryRef?.group?.name ?? '(no group)'; break
-      case 'payee': key = r.payee?.name ?? '(no payee)'; break
-      case 'account': key = r.account?.name ?? '(unknown)'; break
-      case 'project': key = r.workspace?.name ?? '(no project)'; break
+      case 'category': key = r.categoryName ?? r.categoryLabel ?? '(uncategorised)'; break
+      case 'category_group': key = r.categoryGroup ?? '(no group)'; break
+      case 'payee': key = r.payeeName ?? '(no payee)'; break
+      case 'account': key = r.accountName ?? '(unknown)'; break
+      case 'project': key = r.projectName ?? '(no project)'; break
       case 'tag': {
         const tags = r.tags.length ? r.tags : ['(no tag)']
         for (const t of tags) {
           const b = buckets.get(t) ?? { total: 0, count: 0 }
-          b.total += toDisplay(r.amount)
+          b.total += r.amount
           b.count++
           buckets.set(t, b)
         }
@@ -177,7 +246,7 @@ export async function aggregate_transactions(userId: string, args: {
       default: key = '(unknown)'
     }
     const b = buckets.get(key) ?? { total: 0, count: 0 }
-    b.total += toDisplay(r.amount)
+    b.total += r.amount
     b.count++
     buckets.set(key, b)
   }
@@ -186,7 +255,7 @@ export async function aggregate_transactions(userId: string, args: {
   if (args.topN) entries = entries.slice(0, args.topN)
 
   const lines = entries.map(([k, v]) => `  ${k}: ${fmtAmount(v.total)} (${v.count} txns)`)
-  const grandTotal = rows.reduce((s, r) => s + toDisplay(r.amount), 0)
+  const grandTotal = ledgerLines.reduce((s, r) => s + r.amount, 0)
   return `Grouped by ${args.groupBy} | ${rows.length} transactions | total: ${fmtAmount(grandTotal)}\n${lines.join('\n')}`
 }
 
@@ -339,28 +408,35 @@ export async function get_projects(userId: string, args: {
 
   if (!projects.length) return 'No projects found.'
 
-  const breakdown = await Promise.all(
-    projects.map(async (p) => {
-      const [expAgg, incAgg] = await Promise.all([
-        prisma.transaction.aggregate({
-          where: { account: { userId }, workspace: { name: p.name }, amount: { lt: 0 }, ...dateWhere(args.dateFrom, args.dateTo) },
-          _sum: { amount: true }, _count: true,
-        }),
-        prisma.transaction.aggregate({
-          where: { account: { userId }, workspace: { name: p.name }, amount: { gt: 0 }, ...dateWhere(args.dateFrom, args.dateTo) },
-          _sum: { amount: true }, _count: true,
-        }),
-      ])
-      return {
-        name: p.name,
-        type: p.type,
-        active: p.isActive,
-        expenses: Math.abs(toDisplay(expAgg._sum.amount ?? 0)),
-        income: toDisplay(incAgg._sum.amount ?? 0),
-        txnCount: expAgg._count + incAgg._count,
-      }
-    })
-  )
+  const rows = await prisma.transaction.findMany({
+    where: { account: { userId }, ...dateWhere(args.dateFrom, args.dateTo) },
+    select: {
+      amount: true, date: true, description: true, notes: true, tags: true,
+      category: true,
+      categoryRef: { select: { name: true, group: { select: { name: true } } } },
+      workspace: { select: { name: true } },
+      splits: {
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, workspace: { select: { name: true } } },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      },
+    },
+  })
+
+  // Income and expenses per project are summed per ledger line so a split
+  // row contributes to each of its lines' projects (SDD §3.9).
+  const byProject = new Map<string, { expenses: number; income: number; txnCount: number }>()
+  for (const line of agentLedgerLines(rows)) {
+    const name = line.projectName ?? '(no project)'
+    const entry = byProject.get(name) ?? { expenses: 0, income: 0, txnCount: 0 }
+    if (line.amount < 0) entry.expenses += Math.abs(line.amount)
+    else entry.income += line.amount
+    entry.txnCount += 1
+    byProject.set(name, entry)
+  }
+  const breakdown = projects.map(p => {
+    const entry = byProject.get(p.name) ?? { expenses: 0, income: 0, txnCount: 0 }
+    return { name: p.name, type: p.type, active: p.isActive, ...entry }
+  })
 
   const lines = breakdown
     .sort((a, b) => (b.expenses + b.income) - (a.expenses + a.income))
@@ -451,12 +527,16 @@ export async function search_transactions(userId: string, args: {
       ],
     },
     select: {
-      date: true, amount: true, description: true, notes: true,
-      categoryRef: { select: { name: true } },
+      date: true, amount: true, description: true, notes: true, tags: true,
+      categoryRef: { select: { name: true, group: { select: { name: true } } } },
       category: true,
       payee: { select: { name: true } },
       account: { select: { name: true } },
       workspace: { select: { name: true } },
+      splits: {
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, workspace: { select: { name: true } } },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      },
     },
     orderBy: { date: 'desc' },
     take: limit,
@@ -464,17 +544,19 @@ export async function search_transactions(userId: string, args: {
 
   if (!rows.length) return `No transactions found matching "${q}".`
 
-  const total = rows.reduce((s, r) => s + toDisplay(r.amount), 0)
-  const lines = rows.map(r => {
+  const ledgerLines = agentLedgerLines(rows)
+  const total = ledgerLines.reduce((s, line) => s + line.amount, 0)
+  const lines = ledgerLines.map(r => {
     const date = new Date(r.date).toISOString().slice(0, 10)
-    const cat = r.categoryRef?.name ?? r.category ?? '(uncategorised)'
-    const payee = r.payee?.name ?? '(no payee)'
-    const proj = r.workspace?.name ? ` [${r.workspace.name}]` : ''
+    const cat = r.categoryName ?? r.categoryLabel ?? '(uncategorised)'
+    const payee = r.payeeName ?? '(no payee)'
+    const proj = r.projectName ? ` [${r.projectName}]` : ''
     const notes = r.notes ? ` // ${r.notes.slice(0, 50)}` : ''
-    return `${date} | ${fmtAmount(toDisplay(r.amount))} | ${cat} | ${payee} | ${r.account.name} | ${r.description.slice(0, 70)}${proj}${notes}`
+    return `${date} | ${fmtAmount(r.amount)} | ${cat} | ${payee} | ${r.accountName ?? '(unknown)'} | ${r.description.slice(0, 70)}${proj}${notes}`
   })
 
-  return `${rows.length} results for "${q}" | net: ${fmtAmount(total)}\ndate | amount | category | payee | account | description\n${lines.join('\n')}`
+  const heading = ledgerLines.length === rows.length ? `${rows.length} results` : `${rows.length} results (${ledgerLines.length} ledger lines)`
+  return `${heading} for "${q}" | net: ${fmtAmount(total)}\ndate | amount | category | payee | account | description\n${lines.join('\n')}`
 }
 
 // ── NEW: compare_periods ──────────────────────────────────────────────────────
@@ -502,26 +584,31 @@ export async function compare_periods(userId: string, args: {
         ...(amountFilter ? { amount: amountFilter } : {}),
       },
       select: {
-        amount: true,
+        amount: true, date: true, description: true, notes: true, tags: true,
         categoryRef: { select: { name: true } },
         category: true,
         payee: { select: { name: true } },
         account: { select: { name: true } },
+        splits: {
+          select: { amount: true, sortOrder: true, category: { select: { name: true } } },
+          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        },
       },
     })
+    const ledgerLines = agentLedgerLines(rows)
 
     if (groupBy === 'total') {
-      const total = rows.reduce((s, r) => s + toDisplay(r.amount), 0)
+      const total = ledgerLines.reduce((s, line) => s + line.amount, 0)
       return new Map([['total', total]])
     }
 
     const buckets = new Map<string, number>()
-    for (const r of rows) {
+    for (const r of ledgerLines) {
       const key =
-        groupBy === 'category' ? (r.categoryRef?.name ?? r.category ?? '(uncategorised)') :
-        groupBy === 'payee'    ? (r.payee?.name ?? '(no payee)') :
-        groupBy === 'account'  ? (r.account?.name ?? '(unknown)') : 'total'
-      buckets.set(key, (buckets.get(key) ?? 0) + toDisplay(r.amount))
+        groupBy === 'category' ? (r.categoryName ?? r.categoryLabel ?? '(uncategorised)') :
+        groupBy === 'payee'    ? (r.payeeName ?? '(no payee)') :
+        groupBy === 'account'  ? (r.accountName ?? '(unknown)') : 'total'
+      buckets.set(key, (buckets.get(key) ?? 0) + r.amount)
     }
     return buckets
   }
@@ -570,24 +657,28 @@ export async function detect_anomalies(userId: string, args: {
       ...(amountFilter ? { amount: amountFilter } : {}),
     },
     select: {
-      date: true, amount: true,
+      date: true, amount: true, description: true, notes: true, tags: true,
       categoryRef: { select: { name: true } },
       category: true,
       payee: { select: { name: true } },
+      splits: {
+        select: { amount: true, sortOrder: true, category: { select: { name: true } } },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      },
     },
   })
 
   if (!rows.length) return 'No data to analyse.'
 
   const buckets = new Map<string, number[]>()
-  for (const r of rows) {
+  for (const r of agentLedgerLines(rows)) {
     const d = new Date(r.date)
     const key =
       dimension === 'month'    ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` :
-      dimension === 'category' ? (r.categoryRef?.name ?? r.category ?? '(uncategorised)') :
-      dimension === 'payee'    ? (r.payee?.name ?? '(no payee)') : 'bucket'
+      dimension === 'category' ? (r.categoryName ?? r.categoryLabel ?? '(uncategorised)') :
+      dimension === 'payee'    ? (r.payeeName ?? '(no payee)') : 'bucket'
     const list = buckets.get(key) ?? []
-    list.push(Math.abs(toDisplay(r.amount)))
+    list.push(Math.abs(r.amount))
     buckets.set(key, list)
   }
 

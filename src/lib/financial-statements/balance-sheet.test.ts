@@ -72,7 +72,7 @@ const baseInput = (over: Partial<StatementsEngineInput> = {}): StatementsEngineI
   rows: baseRows,
   balanceRows: baseRows,
   anchors: baseAnchors,
-  movementMatchesByTransactionId: new Map([['card-pay-out', 'CARD_SETTLEMENT'], ['card-pay-in', 'CARD_SETTLEMENT']]),
+  movementMatchesByLineId: new Map([['card-pay-out', 'CARD_SETTLEMENT'], ['card-pay-in', 'CARD_SETTLEMENT']]),
   debts: [],
   balanceItems: baseItems,
   properties: [{ workspaceId: 'prop-a', name: 'Duplex', purchasePriceCents: 2_000_000, purchaseDate: '2024-06-01' }],
@@ -357,7 +357,7 @@ describe('difference attribution — identity property test (gate 2)', () => {
           { id: 'card-o', accountId: 'card', date: '2025-12-31', balanceCents: 0, source: 'STATEMENT', evidence: null },
           { id: 'card-d', accountId: 'card', date: '2026-06-30', balanceCents: card, source: 'STATEMENT', evidence: null },
         ],
-        movementMatchesByTransactionId: new Map([['pay-out', 'CARD_SETTLEMENT'], ['pay-in', 'CARD_SETTLEMENT']]),
+        movementMatchesByLineId: new Map([['pay-out', 'CARD_SETTLEMENT'], ['pay-in', 'CARD_SETTLEMENT']]),
         debts: [{
           id: 'debt-1', creditor: 'Bank', kind: 'MORTGAGE', workspaceId: 'prop-a', currency: 'USD',
           originalAmountCents: 2_500_000, originationDate: '2023-01-01', interestRatePct: 6, monthlyPaymentCents: 30_000,

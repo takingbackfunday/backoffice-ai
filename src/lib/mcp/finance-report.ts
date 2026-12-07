@@ -44,6 +44,8 @@ export type ExportCategory = {
 
 export type ExportRow = {
   id: string
+  lineId: string
+  splitId: string | null
   date: string
   accountId: string
   accountName: string
@@ -185,13 +187,32 @@ function exportSelect(userId: string) {
         group: { select: { name: true, taxType: true, scheduleRef: true, userId: true } },
       },
     },
+    // Split lines carry their own category and project (SDD §3.9).
+    splits: {
+      select: {
+        id: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true,
+        category: { select: { id: true, name: true, groupId: true, userId: true,
+          group: { select: { name: true, taxType: true, scheduleRef: true, userId: true } } } },
+        workspace: { select: { id: true, name: true, userId: true } },
+      },
+      orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+    },
     _count: { select: { receipts: { where: { userId } } } },
   } satisfies Prisma.TransactionSelect
 }
 
 type ExportRowSource = Prisma.TransactionGetPayload<{ select: ReturnType<typeof exportSelect> }>
 
-function categoryFor(row: ExportRowSource, userId: string): ExportCategory {
+type CategorySource = {
+  categoryId: string | null
+  category: string | null
+  categoryRef: {
+    id: string; name: string; groupId: string; userId: string
+    group: { name: string; taxType: string | null; scheduleRef: string | null; userId: string }
+  } | null
+}
+
+function categoryFor(row: CategorySource, userId: string): ExportCategory {
   const category = resolveLedgerCategory(userId, row)
   if (category.state === 'current') {
     const { id, name, group: relatedGroup } = category.record
@@ -271,33 +292,48 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
     fail('Export exceeds 10,000 transactions. Choose fewer accounts or a shorter period.', 413)
   }
 
-  const exportRows: ExportRow[] = rows.map(row => {
-    const category = categoryFor(row, userId)
-    const transfer = isCategorizedTransfer(category)
-    const pending = row.invoicePaymentSuggestions.length > 0
-    const exceptions: ExportExceptionCode[] = []
-    if (category.key === 'uncategorized') exceptions.push('UNCATEGORIZED')
-    if (transfer) exceptions.push('CATEGORIZED_TRANSFER')
-    if (pending) exceptions.push('PENDING_INVOICE_MATCH')
+  const exportRows: ExportRow[] = rows.flatMap(row => {
     const project = row.workspace?.userId === userId ? row.workspace : null
-    return {
+    const base = {
       id: row.id,
       date: row.date.toISOString().slice(0, 10),
       accountId: row.account.id,
       accountName: row.account.name,
       currency: row.account.currency,
-      amount: row.amount.toFixed(2),
       description: row.description,
-      projectId: project?.id ?? null,
-      projectName: project?.name ?? null,
-      category,
-      isTransferCategorized: transfer,
       invoicePayment: Boolean(row.invoicePayment),
-      pendingInvoicePaymentSuggestion: pending,
+      pendingInvoicePaymentSuggestion: row.invoicePaymentSuggestions.length > 0,
       bill: Boolean(row.bill),
       receiptCount: row._count.receipts,
-      exceptions,
     }
+    // One export row per ledger line: a split row exports its split lines
+    // with the split's own category, project and amount (SDD §3.9).
+    const lineSources = row.splits.length
+      ? row.splits.map(split => ({
+          lineId: `${row.id}:${split.id}`, splitId: split.id, amount: split.amount.toFixed(2),
+          categorySource: { categoryId: split.categoryId, category: null, categoryRef: split.category } as CategorySource,
+          project: split.workspace?.userId === userId ? split.workspace : null,
+        }))
+      : [{ lineId: row.id, splitId: null, amount: row.amount.toFixed(2), categorySource: row as CategorySource, project }]
+    return lineSources.map(line => {
+      const category = categoryFor(line.categorySource, userId)
+      const transfer = isCategorizedTransfer(category)
+      const exceptions: ExportExceptionCode[] = []
+      if (category.key === 'uncategorized') exceptions.push('UNCATEGORIZED')
+      if (transfer) exceptions.push('CATEGORIZED_TRANSFER')
+      if (base.pendingInvoicePaymentSuggestion) exceptions.push('PENDING_INVOICE_MATCH')
+      return {
+        ...base,
+        lineId: line.lineId,
+        splitId: line.splitId,
+        amount: line.amount,
+        projectId: line.project?.id ?? null,
+        projectName: line.project?.name ?? null,
+        category,
+        isTransferCategorized: transfer,
+        exceptions,
+      }
+    })
   })
 
   const currencies = [...new Set(orderedAccounts.map(account => account.currency))]
@@ -340,7 +376,9 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
     pivots: computePivots(exportRows),
     coverage,
     warnings: [...EXPORT_WARNINGS],
-    exceptions: exportRows.flatMap(row => row.exceptions.map(code => ({ transactionId: row.id, code }))),
+    exceptions: [...new Map(exportRows
+      .flatMap(row => row.exceptions.map(code => ({ transactionId: row.id, code })))
+      .map(exception => [`${exception.transactionId}:${exception.code}`, exception])).values()],
     downloadPath: downloadPathForScope(scope),
   }
 }
@@ -383,16 +421,21 @@ const number = (value: number): Cell => ({ t: 'n', v: value })
 const boolean = (value: boolean): Cell => ({ t: 'b', v: value })
 
 function transactionSheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
+  // Line columns appear only when the export contains split lines, so
+  // unsplit exports stay byte-identical to the pre-splits workbook.
+  const withLines = dataset.rows.some(row => row.splitId !== null)
   const header = [
     'Transaction ID', 'Date', 'Account ID', 'Account name', 'Currency', 'Signed amount', 'Description',
     'Project ID', 'Project name', 'Category ID', 'Category label', 'Category group', 'Tax type', 'Schedule ref',
     'Categorized transfer', 'Invoice payment', 'Pending invoice match', 'Bill', 'Receipt count',
+    ...(withLines ? ['Line ID', 'Split ID'] : []),
   ].map(text)
   const rows = dataset.rows.map(row => [
     text(row.id), text(row.date), text(row.accountId), text(row.accountName), text(row.currency), text(row.amount),
     text(row.description), text(row.projectId), text(row.projectName), text(row.category.id), text(row.category.label),
     text(row.category.group), text(row.category.taxType), text(row.category.scheduleRef), boolean(row.isTransferCategorized),
     boolean(row.invoicePayment), boolean(row.pendingInvoicePaymentSuggestion), boolean(row.bill), number(row.receiptCount),
+    ...(withLines ? [text(row.lineId), text(row.splitId)] : []),
   ])
   return XLSX.utils.aoa_to_sheet([header, ...rows])
 }

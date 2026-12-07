@@ -6,6 +6,7 @@ import { format, startOfMonth } from 'date-fns'
 import { getRate } from '@/lib/fx'
 import type { DashboardCurrency } from '@/lib/fx'
 import { toDisplay } from '@/lib/money'
+import { categoryValueMatch, isDeductible } from '@/lib/widgets/line-filters'
 import { logger } from '@/lib/log'
 
 export interface CashflowPoint {
@@ -29,39 +30,39 @@ export async function fetchCashflow(
 
   const { start, end } = resolveDateRange(dateRange)
 
-  // Build category filter if needed
-  let categoryFilter: object | undefined
   const names = categoryNames ?? []
-  if (names.length > 0) {
-    const hasUncategorized = names.includes('Uncategorized')
-    const namedCategories = names.filter((n) => n !== 'Uncategorized')
 
-    if (hasUncategorized && namedCategories.length > 0) {
-      categoryFilter = {
-        OR: [
-          { categoryId: null },
-          { categoryRef: { name: { in: namedCategories } } },
-        ],
-      }
-    } else if (hasUncategorized) {
-      categoryFilter = { categoryId: null }
-    } else {
-      categoryFilter = { categoryRef: { name: { in: namedCategories } } }
-    }
-  }
-
+  // Category filters and the non-deductible exclusion apply per ledger line
+  // so split rows match on their own categories (SDD §3.9).
   const rows = await prisma.transaction.findMany({
     where: {
       account: { userId },
       date: { gte: start, lte: end },
-      // Exclude non-deductible groups (account transfers, owner draws, etc.)
-      // unless the user has explicitly filtered to specific categories
-      ...(!categoryFilter ? { NOT: { categoryRef: { group: { taxType: 'non_deductible' } } } } : {}),
-      ...categoryFilter,
     },
-    select: { date: true, amount: true, account: { select: { currency: true } } },
+    select: {
+      date: true, amount: true, account: { select: { currency: true } },
+      categoryRef: { select: { name: true, group: { select: { taxType: true } } } },
+      splits: {
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { taxType: true } } } } },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      },
+    },
     orderBy: { date: 'asc' },
   })
+  type Line = { date: Date; amount: (typeof rows)[number]['amount']; currency: string; categoryName: string | null; groupTaxType: string | null }
+  const lines: Line[] = rows.flatMap((row) => {
+    if (row.splits.length === 0) {
+      return [{ date: row.date, amount: row.amount, currency: row.account.currency,
+        categoryName: row.categoryRef?.name ?? null, groupTaxType: row.categoryRef?.group?.taxType ?? null }]
+    }
+    return row.splits.map((split) => ({
+      date: row.date, amount: split.amount, currency: row.account.currency,
+      categoryName: split.category?.name ?? null, groupTaxType: split.category?.group?.taxType ?? null,
+    }))
+  })
+  const filtered = lines.filter((line) => names.length > 0
+    ? categoryValueMatch(line.categoryName, names, 'include')
+    : isDeductible(line.groupTaxType))
 
   // Build month buckets
   const buckets = new Map<string, { income: number; expenses: number }>()
@@ -75,10 +76,10 @@ export async function fetchCashflow(
 
   // Prefetch all distinct (sourceCurrency, month) rate pairs in parallel
   const ratePairs = new Set<string>()
-  for (const row of rows) {
-    const acctCurrency = row.account.currency
+  for (const line of filtered) {
+    const acctCurrency = line.currency
     if (acctCurrency !== currency) {
-      ratePairs.add(`${acctCurrency}:${format(new Date(row.date), 'yyyy-MM')}`)
+      ratePairs.add(`${acctCurrency}:${format(new Date(line.date), 'yyyy-MM')}`)
     }
   }
   await Promise.all(
@@ -88,12 +89,12 @@ export async function fetchCashflow(
     }),
   )
 
-  for (const row of rows) {
-    const key = format(new Date(row.date), 'yyyy-MM')
+  for (const line of filtered) {
+    const key = format(new Date(line.date), 'yyyy-MM')
     const bucket = buckets.get(key)
     if (!bucket) continue
-    const rawAmt = toDisplay(row.amount)
-    const rate = await getRate(row.account.currency, currency, key)
+    const rawAmt = toDisplay(line.amount)
+    const rate = await getRate(line.currency, currency, key)
     const amt = rawAmt * rate
     if (amt > 0) bucket.income += amt
     else bucket.expenses += Math.abs(amt)  // store as positive

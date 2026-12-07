@@ -12,6 +12,7 @@ const WARNING_LABEL: Record<string, string> = {
   CAPITAL_CANDIDATE: 'Possible capital improvement',
   PERSONAL_PROJECT_PL: 'P&L activity on a personal project',
   MATCHED_MOVEMENT_ON_PL: 'Movement with a P&L category',
+  ALLOCATION_IGNORES_SPLITS: 'Allocation ignores split lines',
 }
 
 /** Step 3 — Classified: unclassified rows, transfer residuals, role suggestions. */

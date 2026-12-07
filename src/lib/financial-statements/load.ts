@@ -21,6 +21,7 @@ import { loadDepositEvents } from '@/lib/deposits/service'
 import { invalidDepositTransfers, rollDepositForward } from '@/lib/deposits/rollforward'
 import { groupBy } from '@/lib/group-by'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
+import { ledgerLineId, orderSplitLines } from '@/lib/ledger/ledger-lines'
 import { anchorsFromStatementPeriods } from './balances'
 import { FinancialStatementsError } from './errors'
 import {
@@ -252,8 +253,15 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     where: { account: { userId }, accountId: { in: accountIds }, date: { gte: utc(windowFrom), lt: new Date(utc(windowTo).getTime() + 86_400_000) } },
     select: {
       id: true, accountId: true, workspaceId: true, date: true, amount: true, description: true,
-      category: true, categoryId: true,
+      category: true, categoryId: true, splitRevision: true,
       categoryRef: { select: { id: true, name: true, groupId: true, statementRole: true, userId: true, group: { select: { name: true, taxType: true } } } },
+      splits: {
+        select: {
+          id: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true,
+          category: { select: { id: true, name: true, groupId: true, statementRole: true, userId: true, group: { select: { name: true, taxType: true } } } },
+        },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      },
       account: { select: { currency: true } },
     },
     orderBy: { id: 'asc' },
@@ -264,66 +272,105 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   }
 
   const txById = new Map(rowsRaw.map(row => [row.id, row]))
-  const toRowInput = (row: typeof rowsRaw[number]): StatementRowInput => {
-    const resolved = resolveLedgerCategory(userId, row)
-    return {
-      transactionId: row.id,
-      accountId: row.accountId,
-      workspaceId: row.workspaceId,
-      date: iso(row.date),
-      amountCents: centsFromDecimal(row.amount),
-      description: row.description,
-      category: resolved.state === 'current' && row.categoryRef
-        ? {
-            id: row.categoryRef.id,
-            name: row.categoryRef.name,
-            statementRole: (row.categoryRef.statementRole ?? null) as StatementRole | null,
-            groupId: row.categoryRef.groupId,
-            groupName: row.categoryRef.group.name,
-            groupTaxType: toTaxType(row.categoryRef.group.taxType),
-          }
-        : null,
-      legacyLabel: resolved.state === 'legacy' ? resolved.label : null,
+  const toCategoryInput = (
+    record: { id: string; name: string; statementRole: string | null; groupId: string; group: { name: string; taxType: string | null } },
+  ): StatementRowInput['category'] => ({
+    id: record.id, name: record.name, statementRole: (record.statementRole ?? null) as StatementRole | null,
+    groupId: record.groupId, groupName: record.group.name, groupTaxType: toTaxType(record.group.taxType),
+  })
+  type RawRow = typeof rowsRaw[number]
+  /** Expand one fetched transaction into its ledger lines (SDD §3.9). */
+  const toLineRows = (row: RawRow): StatementRowInput[] => {
+    const base = { transactionId: row.id, accountId: row.accountId, date: iso(row.date), description: row.description }
+    if (row.splits.length === 0 || allocationIgnoresSplits.has(row.id)) {
+      const resolved = resolveLedgerCategory(userId, row)
+      return [{
+        ...base, lineId: row.id, splitId: null, workspaceId: row.workspaceId, amountCents: centsFromDecimal(row.amount),
+        category: resolved.state === 'current' && row.categoryRef ? toCategoryInput(row.categoryRef) : null,
+        legacyLabel: resolved.state === 'legacy' ? resolved.label : null,
+        ...(allocationIgnoresSplits.has(row.id) ? { allocationIgnoresSplits: true } : {}),
+      }]
     }
+    return orderSplitLines(row.splits).map(split => {
+      const resolved = resolveLedgerCategory(userId, { categoryId: split.categoryId, category: null, categoryRef: split.category })
+      return {
+        ...base, lineId: ledgerLineId(row.id, split.id), splitId: split.id, workspaceId: split.workspaceId,
+        amountCents: centsFromDecimal(split.amount),
+        category: resolved.state === 'current' && split.category ? toCategoryInput(split.category) : null,
+        legacyLabel: null,
+      }
+    })
   }
 
-  const periodRows = rowsRaw.filter(row => iso(row.date) >= periodFrom && iso(row.date) <= asOf)
-  if (periodRows.length > ROW_CAP) {
-    throw new FinancialStatementsError(`Too many ledger rows in the period (over ${ROW_CAP}). Narrow the account scope or use a shorter period.`, 400, 'ROW_LIMIT')
-  }
-  const rows = periodRows.map(toRowInput)
-  const priorRows = rowsRaw.filter(row => priorPeriods.some(period => iso(row.date) >= period.from && iso(row.date) <= period.through))
-  for (const period of priorPeriods) {
-    if (priorRows.filter(row => iso(row.date) <= period.through).length > ROW_CAP) throw new FinancialStatementsError(
-      `Too many ledger rows in the ${period.id === 'PRIOR_FY' ? 'prior full-year' : 'prior YTD'} column (over ${ROW_CAP}). Narrow the account scope or turn off that comparative.`, 400, 'ROW_LIMIT')
-  }
-  const balanceRows = rowsRaw.filter(row => iso(row.date) >= balanceWindowFrom).map(row => ({ transactionId: row.id, accountId: row.accountId,
-    date: iso(row.date), amountCents: centsFromDecimal(row.amount) }))
-
-  // ── Active allocations (rule 1) ──────────────────────────────────────────
+  // ── Active allocations (rule 1), keyed per ledger line ────────────────────
   const ids = rowsRaw.map(row => row.id)
   const allocationSets = await findInChunks(ids, chunk => db.allocationSet.findMany({
     where: { userId, isActive: true, transactionId: { in: chunk } },
     include: { lines: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
     orderBy: { id: 'asc' },
   }))
-  const allocationsByTransactionId = new Map<string, AllocationPortionInput[]>()
+  const allocationsByLineId = new Map<string, AllocationPortionInput[]>()
+  const allocationIgnoresSplits = new Set<string>()
+  const allocatedTx = new Set<string>()
   for (const allocation of allocationSets) {
-    if (allocationsByTransactionId.has(allocation.transactionId)) continue
+    if (allocatedTx.has(allocation.transactionId)) continue
     const tx = txById.get(allocation.transactionId)
     if (!tx) continue
+    if (allocation.currency !== tx.account.currency) {
+      notes.push(`Allocation set ${allocation.id} no longer matches its currency and was ignored.`)
+      continue
+    }
     if (isStaleDerivedAllocation(allocation, tx)) {
       notes.push(`Allocation set ${allocation.id} was ignored: ${STALE_ALLOCATION_REASON}.`)
       continue
     }
-    const sourceCents = centsFromDecimal(tx.amount)
-    const lines = allocation.lines.map(line => ({ amountCents: centsFromDecimal(line.amount), treatment: line.treatment.toLowerCase() as AllocationPortionInput['treatment'] }))
-    const total = lines.reduce((sum, line) => sum + line.amountCents, 0)
-    if (total !== sourceCents || allocation.currency !== tx.account.currency) {
-      notes.push(`Allocation set ${allocation.id} no longer sums to its source row or matches its currency and was ignored.`)
-      continue
+    const toPortion = (line: (typeof allocation.lines)[number]): AllocationPortionInput =>
+      ({ amountCents: centsFromDecimal(line.amount), treatment: line.treatment.toLowerCase() as AllocationPortionInput['treatment'] })
+    const sum = allocation.lines.reduce((total, line) => total + centsFromDecimal(line.amount), 0)
+    const splitAware = allocation.lines.length > 0 && allocation.lines.every(line => line.splitId != null)
+    if (tx.splits.length === 0) {
+      if (allocation.lines.length === 0 || sum !== centsFromDecimal(tx.amount)) {
+        notes.push(`Allocation set ${allocation.id} no longer sums to its source row and was ignored.`)
+        continue
+      }
+      allocatedTx.add(tx.id)
+      allocationsByLineId.set(tx.id, allocation.lines.map(toPortion))
+    } else if (splitAware) {
+      const splitIds = new Set(tx.splits.map(split => split.id))
+      const bySplit = new Map<string, AllocationPortionInput[]>()
+      let valid = allocation.lines.length > 0
+      for (const line of allocation.lines) {
+        if (!line.splitId || !splitIds.has(line.splitId)) { valid = false; break }
+        const list = bySplit.get(line.splitId) ?? []
+        list.push(toPortion(line))
+        bySplit.set(line.splitId, list)
+      }
+      if (valid) {
+        for (const split of tx.splits) {
+          const list = bySplit.get(split.id)
+          if (!list || list.reduce((total, portion) => total + portion.amountCents, 0) !== centsFromDecimal(split.amount)) {
+            valid = false
+            break
+          }
+        }
+      }
+      if (!valid) {
+        notes.push(`Allocation set ${allocation.id} no longer covers its split lines and was ignored.`)
+        continue
+      }
+      allocatedTx.add(tx.id)
+      for (const [splitId, list] of bySplit) allocationsByLineId.set(ledgerLineId(tx.id, splitId), list)
+    } else {
+      // A legacy transaction-level set on a split row still applies at
+      // transaction level; classification raises ALLOCATION_IGNORES_SPLITS.
+      if (allocation.lines.length === 0 || sum !== centsFromDecimal(tx.amount)) {
+        notes.push(`Allocation set ${allocation.id} no longer sums to its source row and was ignored.`)
+        continue
+      }
+      allocatedTx.add(tx.id)
+      allocationsByLineId.set(tx.id, allocation.lines.map(toPortion))
+      allocationIgnoresSplits.add(tx.id)
     }
-    allocationsByTransactionId.set(allocation.transactionId, lines)
   }
 
   // ── Movement matches (rule 2), filtered to provably valid matches ────────
@@ -336,20 +383,34 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     legCounts.set(match.fromTransactionId, (legCounts.get(match.fromTransactionId) ?? 0) + 1)
     legCounts.set(match.toTransactionId, (legCounts.get(match.toTransactionId) ?? 0) + 1)
   }
-  const movementMatchesByTransactionId = new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>()
+  const movementMatchesByLineId = new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>()
   for (const match of matches) {
     const from = txById.get(match.fromTransactionId)
     const to = txById.get(match.toTransactionId)
-    if (!from || !to || from.accountId === to.accountId || from.account.currency !== to.account.currency) continue
+    if (!from || !to || from.splits.length > 0 || to.splits.length > 0) continue
+    if (from.accountId === to.accountId || from.account.currency !== to.account.currency) continue
     const fromCents = centsFromDecimal(from.amount)
     const toCents = centsFromDecimal(to.amount)
     const matchedCents = centsFromDecimal(match.matchedAmount)
     if (fromCents * toCents >= 0 || matchedCents <= 0 || matchedCents > Math.min(Math.abs(fromCents), Math.abs(toCents))) continue
     if (legCounts.get(from.id) !== 1 || legCounts.get(to.id) !== 1) continue
-    if (movementMatchesByTransactionId.has(from.id) || movementMatchesByTransactionId.has(to.id)) continue
-    movementMatchesByTransactionId.set(from.id, match.kind)
-    movementMatchesByTransactionId.set(to.id, match.kind)
+    if (movementMatchesByLineId.has(from.id) || movementMatchesByLineId.has(to.id)) continue
+    movementMatchesByLineId.set(from.id, match.kind)
+    movementMatchesByLineId.set(to.id, match.kind)
   }
+
+  const periodRows = rowsRaw.filter(row => iso(row.date) >= periodFrom && iso(row.date) <= asOf).flatMap(toLineRows)
+  if (periodRows.length > ROW_CAP) {
+    throw new FinancialStatementsError(`Too many ledger lines in the period (over ${ROW_CAP}). Narrow the account scope or use a shorter period.`, 400, 'ROW_LIMIT')
+  }
+  const rows = periodRows
+  const priorRows = rowsRaw.filter(row => priorPeriods.some(period => iso(row.date) >= period.from && iso(row.date) <= period.through)).flatMap(toLineRows)
+  for (const period of priorPeriods) {
+    if (priorRows.filter(row => row.date <= period.through).length > ROW_CAP) throw new FinancialStatementsError(
+      `Too many ledger lines in the ${period.id === 'PRIOR_FY' ? 'prior full-year' : 'prior YTD'} column (over ${ROW_CAP}). Narrow the account scope or turn off that comparative.`, 400, 'ROW_LIMIT')
+  }
+  const balanceRows = rowsRaw.filter(row => iso(row.date) >= balanceWindowFrom).map(row => ({ transactionId: row.id, accountId: row.accountId,
+    date: iso(row.date), amountCents: centsFromDecimal(row.amount) }))
 
   const currencies = [...new Set(accounts.map(account => account.currency))]
   const currency = currencies.length === 1 && currencies[0] === set.currency ? set.currency : null
@@ -370,11 +431,11 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     accounts,
     groups,
     rows,
-    ...(priorPeriods.length ? { comparativeRows: priorRows.map(toRowInput) } : {}),
+    ...(priorPeriods.length ? { comparativeRows: priorRows } : {}),
     balanceRows,
     anchors,
-    allocationsByTransactionId,
-    movementMatchesByTransactionId,
+    allocationsByLineId,
+    movementMatchesByLineId,
     debts,
     balanceItems,
     properties,

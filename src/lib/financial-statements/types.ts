@@ -73,6 +73,7 @@ export type StatementWarningCode =
   | 'CAPITAL_CANDIDATE'
   | 'OVERDRAFT'
   | 'MATCHED_MOVEMENT_ON_PL'
+  | 'ALLOCATION_IGNORES_SPLITS'
 
 export type StatementBlockerCode =
   | 'SCOPE_INCOMPLETE'
@@ -121,6 +122,10 @@ export type CategoryInfo = {
  */
 export type StatementRowInput = {
   transactionId: string
+  /** `transactionId`, or `${transactionId}:${splitId}` for a split line (SDD §3.9). */
+  lineId?: string
+  /** Set on split lines; null for the unsplit row itself. */
+  splitId?: string | null
   accountId: string
   workspaceId: string | null
   /** UTC calendar day, `YYYY-MM-DD`. */
@@ -136,6 +141,11 @@ export type StatementRowInput = {
     groupTaxType: 'income' | 'expense' | 'non_deductible' | null
   } | null
   legacyLabel: string | null
+  /**
+   * A valid legacy (transaction-level) allocation applies to a split row; it
+   * still wins rule 1 but raises `ALLOCATION_IGNORES_SPLITS`.
+   */
+  allocationIgnoresSplits?: boolean
 }
 
 /** Active tax-close allocation portion for a row (rule 1). */
@@ -146,6 +156,8 @@ export type AllocationPortionInput = {
 
 export type ClassifiedLine = {
   transactionId: string
+  /** Set on lines that came from a split row (SDD §3.9). */
+  splitId?: string | null
   accountId: string
   workspaceId: string | null
   date: string

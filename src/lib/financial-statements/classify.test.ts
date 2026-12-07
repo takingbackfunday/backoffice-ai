@@ -38,7 +38,7 @@ describe('classifyRows — rule 1 allocations (gate 10)', () => {
     const rentRow = row({ transactionId: 'split-1', amountCents: 100_000 })
     const result = classifyRows({
       rows: [rentRow],
-      allocationsByTransactionId: new Map<string, AllocationPortionInput[]>([[
+      allocationsByLineId: new Map<string, AllocationPortionInput[]>([[
         'split-1',
         [
           { amountCents: 60_000, treatment: 'rent_income' },
@@ -60,7 +60,7 @@ describe('classifyRows — rule 1 allocations (gate 10)', () => {
     })
     const result = classifyRows({
       rows: [transferRow],
-      allocationsByTransactionId: new Map<string, AllocationPortionInput[]>([[
+      allocationsByLineId: new Map<string, AllocationPortionInput[]>([[
         'split-2',
         [
           { amountCents: -60_000, treatment: 'expense' },
@@ -79,7 +79,7 @@ describe('classifyRows — rule 1 allocations (gate 10)', () => {
   it('a refundable deposit is a liability inflow, not revenue', () => {
     const result = classifyRows({
       rows: [row({ transactionId: 'dep-1', amountCents: 150_000, description: 'Security deposit' })],
-      allocationsByTransactionId: new Map([['dep-1', [{ amountCents: 150_000, treatment: 'refundable_deposit' }]]]),
+      allocationsByLineId: new Map([['dep-1', [{ amountCents: 150_000, treatment: 'refundable_deposit' }]]]),
     })
     expect(sumByBucket(result.lines, 'DEPOSIT_HELD')).toBe(150_000)
     expect(sumByBucket(result.lines, 'REVENUE')).toBe(0)
@@ -99,7 +99,7 @@ describe('classifyRows — movement matches (gates 3 and 4)', () => {
     const cardLeg = row({ transactionId: 'pay-card', accountId: 'card', date: '2026-03-20', amountCents: 25_000, description: 'Payment received' })
     const result = classifyRows({
       rows: [purchase, checkingLeg, cardLeg],
-      movementMatchesByTransactionId: new Map([
+      movementMatchesByLineId: new Map([
         ['pay-checking', 'CARD_SETTLEMENT'], ['pay-card', 'CARD_SETTLEMENT'],
       ]),
     })
@@ -122,7 +122,7 @@ describe('classifyRows — movement matches (gates 3 and 4)', () => {
   it('warns when a P&L-typed row is claimed by a movement match', () => {
     const result = classifyRows({
       rows: [row({ transactionId: 'm1', amountCents: -10_000 })],
-      movementMatchesByTransactionId: new Map([['m1', 'TRANSFER']]),
+      movementMatchesByLineId: new Map([['m1', 'TRANSFER']]),
     })
     expect(result.lines[0].warnings).toContain('MATCHED_MOVEMENT_ON_PL')
     expect(result.warnings.some(warning => warning.code === 'MATCHED_MOVEMENT_ON_PL')).toBe(true)
@@ -297,7 +297,7 @@ describe('classifyRows — disjoint bridge property test (gate 1)', () => {
         }
       }
       const result = classifyRows({
-        rows, allocationsByTransactionId: allocations, movementMatchesByTransactionId: movements,
+        rows, allocationsByLineId: allocations, movementMatchesByLineId: movements,
         personalWorkspaceIds: ['personal'],
       })
       // buckets sum to the gross signed activity

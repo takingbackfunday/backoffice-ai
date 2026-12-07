@@ -39,8 +39,10 @@ export type ClassifyWarning = {
 
 export type ClassifyInput = {
   rows: StatementRowInput[]
-  allocationsByTransactionId?: ReadonlyMap<string, AllocationPortionInput[]>
-  movementMatchesByTransactionId?: ReadonlyMap<string, 'TRANSFER' | 'CARD_SETTLEMENT'>
+  /** Rule 1 portions keyed by `lineId` (`transactionId` or `${transactionId}:${splitId}`). */
+  allocationsByLineId?: ReadonlyMap<string, AllocationPortionInput[]>
+  /** Rule 2 movement kinds keyed by `lineId`. */
+  movementMatchesByLineId?: ReadonlyMap<string, 'TRANSFER' | 'CARD_SETTLEMENT'>
   personalWorkspaceIds?: string[]
   /** Repairs/maintenance at or above this amount are flagged, never reclassified. */
   capitalThresholdCents?: number
@@ -89,6 +91,7 @@ type LineClassification = Omit<LineCore, 'warnings'>
 function baseLine(row: StatementRowInput, amountCents: Cents): ClassifiedLine {
   return {
     transactionId: row.transactionId,
+    splitId: row.splitId ?? null,
     accountId: row.accountId,
     workspaceId: row.workspaceId,
     date: row.date,
@@ -102,8 +105,9 @@ function baseLine(row: StatementRowInput, amountCents: Cents): ClassifiedLine {
 
 export function classifyRows(input: ClassifyInput): ClassifyResult {
   const personal = new Set(input.personalWorkspaceIds ?? [])
-  const allocations = input.allocationsByTransactionId ?? new Map<string, AllocationPortionInput[]>()
-  const movements = input.movementMatchesByTransactionId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>()
+  const allocations = input.allocationsByLineId ?? new Map<string, AllocationPortionInput[]>()
+  const movements = input.movementMatchesByLineId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>()
+  const lineKey = (row: StatementRowInput) => row.lineId ?? row.transactionId
   const lines: ClassifiedLine[] = []
   const warnings: ClassifyWarning[] = []
   let grossActivityCents = 0
@@ -185,11 +189,12 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
   for (const row of input.rows) {
     if (!Number.isSafeInteger(row.amountCents)) throw new Error(`row ${row.transactionId} is not integer cents`)
     grossActivityCents += row.amountCents
-    const portions = allocations.get(row.transactionId)
-    const movementKind = movements.get(row.transactionId)
+    const portions = allocations.get(lineKey(row))
+    const movementKind = movements.get(lineKey(row))
 
     if (portions && portions.length > 0) {
       let allocatedCents = 0
+      const firstLineIndex = lines.length
       for (const portion of portions) {
         if (!Number.isSafeInteger(portion.amountCents)) {
           throw new Error(`allocation portion for ${row.transactionId} is not integer cents`)
@@ -213,6 +218,18 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
         const line = baseLine(row, residualCents)
         lines.push({ ...line, ...classifyAmount(row, residualCents, line, movementKind) })
       }
+      // A legacy transaction-level allocation on a split row applies at
+      // transaction level but warns (SDD §3.9).
+      if (row.allocationIgnoresSplits && lines.length > firstLineIndex) {
+        lines[firstLineIndex].warnings.push('ALLOCATION_IGNORES_SPLITS')
+        warnings.push({
+          code: 'ALLOCATION_IGNORES_SPLITS',
+          transactionId: row.transactionId,
+          subjectKey: lineKey(row),
+          amountCents: null,
+          message: 'This allocation was recorded at transaction level and ignores the row’s split lines; re-derive it from the splits.',
+        })
+      }
     } else {
       const line = baseLine(row, row.amountCents)
       lines.push({ ...line, ...classifyAmount(row, row.amountCents, line, movementKind) })
@@ -220,9 +237,9 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
   }
 
   // Cross-line warnings that depend on the classified bucket and the description.
-  const rowById = new Map(input.rows.map(row => [row.transactionId, row]))
+  const rowByLineKey = new Map(input.rows.map(row => [`${row.transactionId}:${row.splitId ?? ''}`, row]))
   for (const line of lines) {
-    const row = rowById.get(line.transactionId)
+    const row = rowByLineKey.get(`${line.transactionId}:${line.splitId ?? ''}`)
     if (row) evaluate(row, line, { bucket: line.bucket, description: row.description, amountCents: line.amountCents,
       categoryName: line.categoryName, groupName: line.groupName })
   }

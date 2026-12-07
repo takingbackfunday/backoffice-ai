@@ -35,7 +35,8 @@ const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Se
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
 interface RawTxRow {
-  id: string
+  id: string              // ledger line id: transactionId, or transactionId:splitId
+  split_id: string | null
   date_iso: string        // 'YYYY-MM-DD' in UTC, formatted by Postgres
   amount: string
   description: string
@@ -72,17 +73,21 @@ export async function GET(request: Request) {
 
     const dateClause = from || to
       ? Prisma.sql`
-          AND t.date >= ${from ? Prisma.sql`${from}::date` : Prisma.sql`'-infinity'::date`}
-          AND t.date < ${to ? Prisma.sql`(${to}::date + INTERVAL '1 day')` : Prisma.sql`'infinity'::date`}
+          AND l."date" >= ${from ? Prisma.sql`${from}::date` : Prisma.sql`'-infinity'::date`}
+          AND l."date" < ${to ? Prisma.sql`(${to}::date + INTERVAL '1 day')` : Prisma.sql`'infinity'::date`}
         `
       : Prisma.empty
 
+    // The "LedgerLine" view expands split rows into one row per split line and
+    // excludes split parents, so category/project totals are line-accurate
+    // (SDD §3.9). Tags stay on the transaction and are read through a join.
     const txRows = await prisma.$queryRaw<RawTxRow[]>`
       SELECT
-        t.id,
-        to_char(t.date AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date_iso,
-        t.amount::text AS amount,
-        t.description,
+        l."lineId" AS id,
+        l."splitId" AS split_id,
+        to_char(l."date", 'YYYY-MM-DD') AS date_iso,
+        (l."amountCents" / 100.0)::numeric(14, 2)::text AS amount,
+        l.description,
         t.tags,
         c.name AS category_name,
         cg.name AS category_group,
@@ -93,15 +98,16 @@ export async function GET(request: Request) {
         a.currency AS account_currency,
         w.name AS workspace_name,
         w.type AS workspace_type
-      FROM "Transaction" t
-      JOIN "Account" a ON t."accountId" = a.id
-      LEFT JOIN "Category" c ON t."categoryId" = c.id
-      LEFT JOIN "CategoryGroup" cg ON c."groupId" = cg.id
-      LEFT JOIN "Payee" p ON t."payeeId" = p.id
-      LEFT JOIN "Project" w ON t."projectId" = w.id
-      WHERE a."userId" = ${userId}
+      FROM "LedgerLine" l
+      JOIN "Account" a ON a.id = l."accountId"
+      LEFT JOIN "Transaction" t ON t.id = l."transactionId"
+      LEFT JOIN "Category" c ON c.id = l."categoryId"
+      LEFT JOIN "CategoryGroup" cg ON cg.id = c."groupId"
+      LEFT JOIN "Payee" p ON p.id = l."payeeId"
+      LEFT JOIN "Project" w ON w.id = l."workspaceId"
+      WHERE l."userId" = ${userId}
       ${dateClause}
-      ORDER BY t.date ASC
+      ORDER BY l."date" ASC, l."lineId" ASC
     `
 
     const rows: PivotRow[] = txRows.map(tx => {
@@ -118,6 +124,7 @@ export async function GET(request: Request) {
 
       return {
         id: tx.id,
+        splitId: tx.split_id,
         date: tx.date_iso,
         month: `${MONTH_NAMES[mo]} ${y}`,
         quarter: `Q${q} ${y}`,
