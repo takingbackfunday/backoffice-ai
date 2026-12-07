@@ -117,6 +117,16 @@ describe('buildStatementsWorkbook — gate 11', () => {
     expect(hash(await generateStatementsPdf(snapshot()))).toBe('7e4cd37c4a7c5427fc5812cf28df4998e641f3531dc30e92cfe48f9da9985fd1')
   })
 
+  it('preserves the current 2026.2 workbook and PDF bytes', async () => {
+    const withPrior = buildStatementsPreview({ ...engineInput, scope: { ...engineInput.scope, comparatives: ['PRIOR_YTD', 'PRIOR_FY'] },
+      comparativeRows: [row('prior-rent', '2025-01-05', 180_000, cats.rent, 'prop-a')] })
+    const record = snapshot({ payload: { ...payloadFor(withPrior), version: '2026.2', comparatives: withPrior.comparatives,
+      varianceNotes: [{ lineKey: 'total:net-income', column: 'VARIANCE', text: 'January rent timing' }] } })
+    const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+    expect(hash(buildStatementsWorkbook(record))).toBe('e0e9ea57e13f8f51587955247640d404b09c57bd572e52e5cf0108ce10e03b28')
+    expect(hash(await generateStatementsPdf(record))).toBe('5b6e6d981fff4ea291705b44995c750aafdae45673ecd5b81ae70fbf6fac9f59')
+  })
+
   it('renders a stored comparative column and its variance note only on the new payload', async () => {
     const withPrior = buildStatementsPreview({ ...engineInput, scope: { ...engineInput.scope, comparatives: ['PRIOR_YTD', 'PRIOR_FY'] },
       comparativeRows: [row('prior-rent', '2025-01-05', 180_000, cats.rent, 'prop-a')] })

@@ -11,6 +11,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { PrismaPg } from '@prisma/adapter-pg'
+import * as XLSX from 'xlsx'
 import { afterAll, beforeEach, expect, it } from 'vitest'
 import { PrismaClient } from '@/generated/prisma/client'
 import { FinancialStatementsError, createFinancialStatementsService } from './service'
@@ -179,6 +180,26 @@ it('re-downloading a stored snapshot after ledger edits is byte-identical (gate 
   const after = buildStatementsWorkbook(await db.financialStatementSnapshot.findUniqueOrThrow({ where: { id: frozen.id } }))
   expect(before.equals(after)).toBe(true)
   expect((await generateStatementsPdf(row)).subarray(0, 5).toString()).toBe('%PDF-')
+})
+
+it('renders a stored legacy 2026.1 payload byte-identically and ignores 2026.2-only fields (gate 4)', async () => {
+  const frozen = await service.freezeStatements(f.userId, f.set.id, { createdByUserId: f.userId })
+  const stored = await db.financialStatementSnapshot.findUniqueOrThrow({ where: { id: frozen.id } })
+  const payload = stored.payload as Record<string, unknown>
+  const legacy = JSON.parse(JSON.stringify({ ...payload, version: '2026.1', comparatives: undefined, varianceNotes: undefined }))
+  await db.financialStatementSnapshot.create({ data: {
+    setId: f.set.id, userId: f.userId, revision: stored.revision + 1, contentHash: 'legacy-2026.1',
+    isDraft: true, createdByUserId: f.userId, payload: legacy,
+  } })
+  const legacyRow = await db.financialStatementSnapshot.findUniqueOrThrow({
+    where: { setId_revision: { setId: f.set.id, revision: stored.revision + 1 } },
+  })
+  const bytes = buildStatementsWorkbook(legacyRow)
+  await db.transaction.update({ where: { id: f.rentId }, data: { amount: '1250.00' } })
+  const reread = await db.financialStatementSnapshot.findUniqueOrThrow({ where: { id: legacyRow.id } })
+  expect(buildStatementsWorkbook(reread).equals(bytes)).toBe(true)
+  expect(XLSX.read(bytes, { type: 'buffer' }).SheetNames).toContain('Income Statement')
+  expect(XLSX.read(bytes, { type: 'buffer' }).SheetNames).not.toContain('Comparative P&L')
 })
 
 // ── Issue (gate 12 groundwork) ───────────────────────────────────────────────

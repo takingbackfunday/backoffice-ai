@@ -64,6 +64,7 @@ jobs:
           DIRECT_URL: postgresql://postgres:postgres@localhost:5432/backoffice_ci
         run: |
           pnpm prisma db push --accept-data-loss
+          psql "$DIRECT_URL" -v ON_ERROR_STOP=1 -f docs/sql/ledger-line-view.sql
           pnpm validate:sql
 
       - name: Verify atomic ledger proposals on disposable PostgreSQL
@@ -89,6 +90,17 @@ jobs:
         run: |
           pnpm prisma db push
           pnpm test:financial-statements-postgres
+
+      # The suite applies docs/sql/period-lock-guard.sql, docs/sql/ledger-line-view.sql
+      # and docs/sql/split-sum-guard.sql after db push (idempotent scripts).
+      - name: Verify split writes and ledger-line parity on disposable PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_splits_test
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_splits_test
+          SPLITS_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_splits_test
+        run: |
+          pnpm prisma db push
+          pnpm test:splits-postgres
 
       - name: Build
         env:
