@@ -201,8 +201,6 @@ function exportSelect(userId: string) {
   } satisfies Prisma.TransactionSelect
 }
 
-type ExportRowSource = Prisma.TransactionGetPayload<{ select: ReturnType<typeof exportSelect> }>
-
 type CategorySource = {
   categoryId: string | null
   category: string | null

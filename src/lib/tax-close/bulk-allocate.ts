@@ -76,7 +76,7 @@ export function deriveAllocationBatch(input: DerivationInput) {
   }
 
   const deriveLine = (source: Source, warningCodes: string[] | undefined): LineOutcome => {
-    const { currency, category, amountCents, workspaceId, matchedMovement, activeVersion, project, deposit } = source
+    const { category, amountCents, workspaceId, matchedMovement, activeVersion, project, deposit } = source
     assertCents(amountCents, 'allocation source amount')
     const exception = (reason: ExceptionCode, codes?: string[]): LineOutcome =>
       ({ kind: 'exception', reason, ...(codes && { warningCodes: codes }) })
