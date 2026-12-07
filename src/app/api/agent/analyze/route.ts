@@ -53,6 +53,9 @@ export async function GET() {
               account: { select: { name: true, currency: true } },
               workspace: { select: { name: true } },
               categoryRef: { select: { name: true } },
+              // Ledger lines (SDD §3.9): category and project spend read split
+              // lines, not split parents (the parent is unassigned while split).
+              splits: { select: { amount: true, category: { select: { name: true } }, workspace: { select: { name: true } } } },
             },
           }),
           prisma.categorizationRule.count({ where: { userId, isActive: true } }),
@@ -75,11 +78,16 @@ export async function GET() {
         const totalIncome = income.reduce((s, t) => s + toDisplay(t.amount), 0)
         const totalExpenses = expenses.reduce((s, t) => s + toDisplay(t.amount), 0)
 
-        // Top 5 spend categories
+        // Top 5 spend categories — per ledger line, so split lines carry their
+        // own category (a split parent contributes no line of its own).
         const byCat = new Map<string, number>()
-        for (const tx of expenses) {
-          const key = tx.categoryRef?.name ?? '(uncategorised)'
-          byCat.set(key, (byCat.get(key) ?? 0) + Math.abs(toDisplay(tx.amount)))
+        const spendLines = transactions.flatMap(t => t.splits.length
+          ? t.splits.map(split => ({ amount: toDisplay(split.amount), categoryName: split.category?.name ?? null, projectName: split.workspace?.name ?? null }))
+          : [{ amount: toDisplay(t.amount), categoryName: t.categoryRef?.name ?? null, projectName: t.workspace?.name ?? null }])
+        for (const line of spendLines) {
+          if (line.amount >= 0) continue
+          const key = line.categoryName ?? '(uncategorised)'
+          byCat.set(key, (byCat.get(key) ?? 0) + Math.abs(line.amount))
         }
         const topCategories = [...byCat.entries()]
           .sort((a, b) => b[1] - a[1])
@@ -96,11 +104,11 @@ export async function GET() {
           .sort((a, b) => b[1] - a[1])
           .slice(0, 5)
 
-        // Project spend breakdown
+        // Project spend breakdown — per ledger line with its own project.
         const byProject = new Map<string, number>()
-        for (const tx of transactions) {
-          if (!tx.workspace) continue
-          byProject.set(tx.workspace.name, (byProject.get(tx.workspace.name) ?? 0) + Math.abs(toDisplay(tx.amount)))
+        for (const line of spendLines) {
+          if (!line.projectName) continue
+          byProject.set(line.projectName, (byProject.get(line.projectName) ?? 0) + Math.abs(line.amount))
         }
         const projectBreakdown = [...byProject.entries()]
           .sort((a, b) => b[1] - a[1])

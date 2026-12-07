@@ -20,8 +20,21 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
 
   const [transactions, receipts] = await Promise.all([
     prisma.transaction.findMany({
-      where: { workspaceId: project.id },
-      include: { categoryRef: true, payee: true },
+      // Ledger lines, not transactions (SDD §3.9): a split row's lines carry
+      // the project, the parent row itself is unassigned while split.
+      where: { OR: [
+        { workspaceId: project.id, splits: { none: {} } },
+        { splits: { some: { workspaceId: project.id } } },
+      ] },
+      include: {
+        categoryRef: true,
+        payee: true,
+        splits: {
+          where: { workspaceId: project.id },
+          include: { category: { select: { name: true } } },
+          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        },
+      },
       orderBy: { date: 'desc' },
     }),
     prisma.receipt.findMany({
@@ -30,13 +43,25 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
     }),
   ])
 
-  const totalIncome = transactions
-    .filter(t => new Decimal(t.amount.toString()).greaterThan(0))
-    .reduce((sum, t) => sum.plus(t.amount.toString()), new Decimal(0))
+  // One display line per ledger line: a split row shows its lines on this
+  // project, an unsplit row shows itself.
+  const lines = transactions.flatMap(t => t.splits.length
+    ? t.splits.map(split => ({
+        key: split.id, date: t.date, description: t.description,
+        categoryName: split.category?.name ?? '—', amount: split.amount,
+      }))
+    : [{
+        key: t.id, date: t.date, description: t.description,
+        categoryName: t.categoryRef?.name ?? t.category ?? '—', amount: t.amount,
+      }])
 
-  const totalExpenses = transactions
-    .filter(t => new Decimal(t.amount.toString()).lessThan(0))
-    .reduce((sum, t) => sum.plus(t.amount.toString()), new Decimal(0))
+  const totalIncome = lines
+    .filter(line => new Decimal(line.amount.toString()).greaterThan(0))
+    .reduce((sum, line) => sum.plus(line.amount.toString()), new Decimal(0))
+
+  const totalExpenses = lines
+    .filter(line => new Decimal(line.amount.toString()).lessThan(0))
+    .reduce((sum, line) => sum.plus(line.amount.toString()), new Decimal(0))
 
   const net = totalIncome.plus(totalExpenses)
 
@@ -80,22 +105,22 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
             </tr>
           </thead>
           <tbody className="divide-y">
-            {transactions.length === 0 ? (
+            {lines.length === 0 ? (
               <tr>
                 <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
                   No transactions linked to this project.
                 </td>
               </tr>
             ) : (
-              transactions.map(t => (
-                <tr key={t.id} className="hover:bg-muted/20">
+              lines.map(line => (
+                <tr key={line.key} className="hover:bg-muted/20">
                   <td className="px-4 py-2 text-muted-foreground">
-                    {new Date(t.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                    {new Date(line.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
                   </td>
-                  <td className="px-4 py-2">{t.description}</td>
-                  <td className="px-4 py-2 text-muted-foreground">{t.categoryRef?.name ?? t.category ?? '—'}</td>
-                  <td className={`px-4 py-2 text-right font-medium ${new Decimal(t.amount.toString()).greaterThan(0) ? 'text-green-700' : 'text-red-700'}`}>
-                    {fmt(new Decimal(t.amount.toString()))}
+                  <td className="px-4 py-2">{line.description}</td>
+                  <td className="px-4 py-2 text-muted-foreground">{line.categoryName}</td>
+                  <td className={`px-4 py-2 text-right font-medium ${new Decimal(line.amount.toString()).greaterThan(0) ? 'text-green-700' : 'text-red-700'}`}>
+                    {fmt(new Decimal(line.amount.toString()))}
                   </td>
                 </tr>
               ))
