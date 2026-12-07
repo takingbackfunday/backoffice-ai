@@ -32,6 +32,7 @@ import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-pre
 import {
   getTransactionSplitsSchema, getTransactionSplitsTool, setTransactionSplitsSchema, setTransactionSplitsTool,
 } from './ledger-splits-data'
+import { SplitServiceError } from '@/lib/ledger/splits-service'
 import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
@@ -236,7 +237,7 @@ export function registerFinanceTools(server: McpServer) {
         const lockedDate = lockedDateFromError(cause)
         if (lockedDate) return error(`PERIOD_LOCKED: ${periodLockedMessage(lockedDate)}`)
         if (cause instanceof PeriodLockError) return error(cause.message)
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')

@@ -15,6 +15,7 @@ All tools are always published, including writes. A read-only token calling a wr
 | Accounts | List accounts and available institutions; list recorded import batches for an account | Create a bookkeeping account; rename an existing account |
 | Projects | List projects and get one project by ID (ID, name, slug, type and active status only) | Not available in this release |
 | Transactions | List and filter by date, account, category, payee, project, description or signed amount; summarize inflow, outflow and net by currency | Record or edit a manual transaction; change its category, payee, tags and notes |
+| Ledger splits (opt-in; off by default) | Read one transaction's split lines and its `splitRevision` | Replace one transaction's split lines in a single write; a single line equal to the transaction amount unsplits |
 | Ledger change sets (opt-in; off by default) | Check the status of one owned proposal | Propose bulk category/project edits; only the signed-in owner can apply them in Backoffice |
 | Single-transaction property change (opt-in; off by default) | — | Preview one project set/clear; apply only by its preview ID after owner approval in the MCP conversation (elicitation) or in Backoffice |
 | Categories and groups | List categories and category groups | Create and edit both |
@@ -54,6 +55,7 @@ Profiles are owner-scoped in the Backoffice database and persist across sessions
 - **Amount filters:** `list_transactions` and `summarize_transactions` accept `currency` (an uppercase three-letter code), and optional `amountMin` and `amountMax` as signed decimal strings. Bounds are inclusive: for example, `-50.00` to `-5.00` selects debits with magnitudes 5–50. Specify a currency with either bound; the filter applies to accounts in that currency without FX. Omitting both bounds preserves existing results, except when also specifying a currency filter.
 - **Missing category IDs:** `categoryId: null` in either tool selects rows with no stored category ID. Some still have a legacy category label. To identify uncategorized matches using the accountant export definition, use `categoryState: "uncategorized"` in the rule preview instead.
 - **Import history:** `list_import_batches({ accountId, page?, limit? })` returns `{ items, nextPage }` newest first (ID breaks ties). Items contain `id`, `accountId`, `createdAt` (UTC ISO timestamp), `rowCount` (recorded imported rows), and `skippedCount`. A foreign or missing account returns `Record not found.`. There are no filenames, raw rows, credentials, or bank-session details. Absence of batches or successful imports does not establish statement coverage or reconciliation.
+- **Splits:** `list_transactions` rows include `splits[]` for split transactions (each line with `lineId`, signed `amount`, `categoryId`, owned `projectId`/`projectName`, `debtId`, `sortOrder` and `notes`). `summarize_transactions` applies `categoryId` and `projectId` filters per ledger line, so filtered totals match the statements, tax close and accountant export. `update_transaction` refuses category and amount edits on a split transaction; use `set_transaction_splits` below.
 
 ### Rule preview
 
@@ -122,6 +124,26 @@ preview_transaction_property_change({ transactionId: "transaction_id", projectId
 apply_transaction_property_change({ intentId: "intent_uuid" })
 ```
 The feature requires `MCP_FINANCE_PROPERTY_CHANGE_ENABLED=1`; the tools are absent when off, and the review page/action routes return `404` without touching the intent table. Both tools count toward the same 30-per-24h owner proposal quota as C2. The server records `approvalChannel` and the eliciting client name/version on the receipt but cannot prove a human answered the prompt — this narrow allowance covers only this one-row, side-effect-free, reversible move; bulk or consequential actions keep browser-session approval. For local integration tests, use a disposable PostgreSQL database (same guard as C2): apply the schema with `DIRECT_URL` set to it, then run `PROPERTY_CHANGES_TEST_DATABASE_URL=<same-url> pnpm test:property-postgres`. See the [property-change SDD](sdd-mcp-transaction-property-reassignment.md).
+
+## Ledger splits (opt-in)
+
+These tools are **off by default** and require `LEDGER_SPLITS_ENABLED=1`; `set_transaction_splits` additionally requires `finance:write`. A transaction is split when it has 2–50 non-zero lines that sum to its amount exactly (mixed signs allowed); saving splits clears the parent's category and project, and every read surface expands the lines, so totals do not depend on the flag.
+
+- `get_transaction_splits({ transactionId })` is read-only. It returns `{ transactionId, splitRevision, currency, amount, splits }` — each split has its `id`, `lineId` (`transactionId:splitId`), signed fixed-2 `amount`, and owned `categoryId`, `workspaceId`, `debtId`, `sortOrder` and `notes`. An unsplit transaction returns `splits: []`. A missing or foreign transaction returns `Record not found.`
+- `set_transaction_splits({ transactionId, expectedSplitRevision, idempotencyKey, lines })` is owner-stated data entry: it replaces every line of one owned transaction in a single write. Pass the `splitRevision` from the latest read; the write increments it by one, and a stale revision returns the current revision and writes nothing. A retry that carries the pre-write revision with identical lines converges on the stored state instead of applying twice; `idempotencyKey` is the caller's audit label. Every line needs a non-zero signed `amount` decimal string, and `categoryId`, `workspaceId` and `debtId` must be owned (foreign ids return `Record not found.`). A single line equal to the transaction amount unsplits it and promotes that line's category and project back to the parent.
+- Refusals: a matched movement leg cannot be split, a locked bookkeeping period blocks the write, and `update_transaction` refuses category and amount edits on a split transaction and points to the split editor. `list_transactions` returns the split lines as `splits[]` on the parent (see Ledger review).
+
+```text
+get_transaction_splits({ transactionId: "transaction_id" })
+
+set_transaction_splits({
+  transactionId: "transaction_id", expectedSplitRevision: 0, idempotencyKey: "splits-1",
+  lines: [
+    { amount: "1800.00", categoryId: "rent_category_id", workspaceId: "property_project_id" },
+    { amount: "-200.00", categoryId: "repair_category_id", workspaceId: "property_project_id" }
+  ]
+})
+```
 
 ## Accountant export
 

@@ -30,7 +30,8 @@ const mocks = vi.hoisted(() => ({
   allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
   movementMatchFindMany: vi.fn(),
   readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), reviewAllocationBatch: vi.fn(), resolveAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(), applyRoleBatch: vi.fn(),
-  splitFindMany: vi.fn(), splitCount: vi.fn(),
+  splitFindMany: vi.fn(), splitCount: vi.fn(), splitCreateMany: vi.fn(), splitDeleteMany: vi.fn(),
+  findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(),
 }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
 vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch, apply: mocks.applyRoleBatch } }))
@@ -46,12 +47,16 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   periodLock: { findUnique: async () => null },
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount },
   payee: { findFirst: mocks.findPayee },
-  category: { findFirst: mocks.findCategory, update: mocks.updateCategory },
+  category: { findFirst: mocks.findCategory, findMany: mocks.findCategories, update: mocks.updateCategory },
   categoryGroup: { findFirst: mocks.findGroup }, transaction: {
-    create: mocks.createTransaction, update: mocks.updateTransaction,
-    findMany: mocks.listTransactions, groupBy: mocks.groupTransactions,
+    create: mocks.createTransaction, update: mocks.updateTransaction, findFirst: mocks.findTransaction,
+    findMany: mocks.listTransactions, groupBy: mocks.groupTransactions, updateMany: mocks.updateManyTransactions,
   },
-  transactionSplit: { findMany: mocks.splitFindMany, count: mocks.splitCount },
+  transactionSplit: {
+    findMany: mocks.splitFindMany, count: mocks.splitCount,
+    createMany: mocks.splitCreateMany, deleteMany: mocks.splitDeleteMany,
+  },
+  debt: { findMany: mocks.listDebts },
   workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject, update: mocks.updateProject },
   importBatch: { findMany: mocks.listImportBatches },
   invoice: { findMany: mocks.listInvoices },
@@ -72,7 +77,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   statementPeriod: { findFirst: mocks.statementPeriodFindFirst, findMany: mocks.statementPeriodFindMany },
   allocationSet: { findMany: mocks.allocationSetFindMany },
   securityDepositEvent: { findMany: async () => [] },
-  movementMatch: { findMany: mocks.movementMatchFindMany },
+  movementMatch: { findMany: mocks.movementMatchFindMany, findFirst: mocks.findMatchedMovement },
   closeSnapshot: { findMany: mocks.closeSnapshotFindMany },
 } }))
 
@@ -756,6 +761,214 @@ describe('finance MCP', () => {
     const tenant = await rpcBody(await rpc('tools/call', call))
     expect(tenant.result.isError).toBe(true)
     expect(mocks.findAccount).not.toHaveBeenCalled()
+  })
+
+  describe('ledger splits', () => {
+    beforeEach(() => vi.stubEnv('LEDGER_SPLITS_ENABLED', '1'))
+
+    const splitParent = (overrides: Record<string, unknown> = {}) => ({
+      id: 'tx-split', amount: money('1600.00'), date: new Date('2026-11-10T00:00:00Z'),
+      categoryId: null, category: null, workspaceId: null, splitRevision: 2,
+      account: { currency: 'USD' }, ...overrides,
+    })
+    const storedLine = (overrides: Record<string, unknown> = {}) => ({
+      id: 'sp-1', amount: money('1800.00'), categoryId: 'cat-rent', workspaceId: 'ws-property',
+      debtId: null, sortOrder: 0, notes: null, ...overrides,
+    })
+
+    async function runThroughPrisma() {
+      const { prisma } = await import('@/lib/prisma')
+      mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+    }
+
+    it('is absent unless the flag is exactly 1 and then adds exactly the two split tools', async () => {
+      type Listed = { name: string; title?: string; outputSchema?: unknown; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }
+      const tools = async () => (await rpcBody(await rpc('tools/list'))).result.tools as Listed[]
+      vi.stubEnv('LEDGER_SPLITS_ENABLED', undefined)
+      const off = await tools()
+      expect(off).toHaveLength(23)
+      expect(off.map(tool => tool.name)).not.toContain('get_transaction_splits')
+
+      vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+      const on = await tools()
+      expect(on).toHaveLength(25)
+      expect(on.map(tool => tool.name).filter(name => name.includes('split')).sort())
+        .toEqual(['get_transaction_splits', 'set_transaction_splits'])
+      expect(on.find(tool => tool.name === 'get_transaction_splits')).toMatchObject({
+        title: 'Get transaction splits', annotations: { readOnlyHint: true, destructiveHint: false },
+      })
+      expect(on.find(tool => tool.name === 'set_transaction_splits')).toMatchObject({
+        title: 'Set transaction splits', annotations: { readOnlyHint: false, destructiveHint: true },
+      })
+      expect(on.find(tool => tool.name === 'get_transaction_splits')?.outputSchema).toBeDefined()
+      expect(on.find(tool => tool.name === 'set_transaction_splits')?.outputSchema).toBeDefined()
+
+      vi.stubEnv('LEDGER_SPLITS_ENABLED', 'true')
+      expect((await tools()).map(tool => tool.name)).toHaveLength(23)
+    })
+
+    it('reads one owned transaction, ordered by sortOrder, and hides foreign ids', async () => {
+      await runThroughPrisma()
+      mocks.findTransaction.mockResolvedValue(null)
+      const foreign = await rpcBodyForTool('get_transaction_splits', { transactionId: 'tx-foreign' })
+      expect(foreign.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+      expect(mocks.findTransaction).toHaveBeenCalledWith({
+        where: { id: 'tx-foreign', account: { userId } }, select: expect.anything(),
+      })
+      expect(mocks.splitFindMany).not.toHaveBeenCalled()
+
+      mocks.findTransaction.mockResolvedValue(splitParent())
+      mocks.splitFindMany.mockResolvedValue([
+        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', workspaceId: null, sortOrder: 1 }),
+        storedLine(),
+      ])
+      const reply = await rpcBodyForTool('get_transaction_splits', { transactionId: 'tx-split' })
+      expect(reply.result.isError).not.toBe(true)
+      expect(reply.result.structuredContent).toEqual({
+        transactionId: 'tx-split', splitRevision: 2, currency: 'USD', amount: '1600.00',
+        splits: [
+          { id: 'sp-1', lineId: 'tx-split:sp-1', amount: '1800.00', categoryId: 'cat-rent', workspaceId: 'ws-property', debtId: null, sortOrder: 0, notes: null },
+          { id: 'sp-2', lineId: 'tx-split:sp-2', amount: '-200.00', categoryId: 'cat-repair', workspaceId: null, debtId: null, sortOrder: 1, notes: null },
+        ],
+      })
+      expect(JSON.parse(reply.result.content[0].text)).toEqual(reply.result.structuredContent)
+    })
+
+    it('replaces the lines in one CAS write that clears the parent', async () => {
+      await runThroughPrisma()
+      mocks.findTransaction.mockResolvedValue(splitParent())
+      mocks.findMatchedMovement.mockResolvedValue(null)
+      mocks.findCategories.mockResolvedValue([{ id: 'cat-rent' }])
+      mocks.listProjects.mockResolvedValue([{ id: 'ws-property' }])
+      mocks.updateManyTransactions.mockResolvedValue({ count: 1 })
+      mocks.splitDeleteMany.mockResolvedValue({ count: 1 })
+      mocks.splitCreateMany.mockResolvedValue({ count: 2 })
+      mocks.splitFindMany.mockResolvedValue([
+        storedLine(),
+        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: null, workspaceId: null, sortOrder: 1 }),
+      ])
+      const reply = await rpcBodyForTool('set_transaction_splits', {
+        transactionId: 'tx-split', expectedSplitRevision: 2, idempotencyKey: 'split-write-1',
+        lines: [{ amount: '1800.00', categoryId: 'cat-rent', workspaceId: 'ws-property' }, { amount: '-200.00' }],
+      })
+      expect(reply.result.isError).not.toBe(true)
+      expect(reply.result.structuredContent).toMatchObject({ transactionId: 'tx-split', splitRevision: 3, amount: '1600.00' })
+      expect(mocks.updateManyTransactions).toHaveBeenCalledWith({
+        where: { id: 'tx-split', splitRevision: 2, account: { userId } },
+        data: { splitRevision: { increment: 1 }, categoryId: null, category: null, workspaceId: null },
+      })
+      expect(mocks.splitDeleteMany).toHaveBeenCalledWith({ where: { transactionId: 'tx-split' } })
+      expect(mocks.splitCreateMany).toHaveBeenCalledWith({ data: [
+        { transactionId: 'tx-split', userId, sortOrder: 0, amount: '1800.00', categoryId: 'cat-rent', workspaceId: 'ws-property', debtId: null, notes: null },
+        { transactionId: 'tx-split', userId, sortOrder: 1, amount: '-200.00', categoryId: null, workspaceId: null, debtId: null, notes: null },
+      ] })
+    })
+
+    it('rejects a stale revision with the current one and writes nothing', async () => {
+      await runThroughPrisma()
+      mocks.findTransaction.mockResolvedValue(splitParent({ splitRevision: 3 }))
+      mocks.splitFindMany.mockResolvedValue([storedLine({ amount: money('1600.00'), categoryId: null, workspaceId: null })])
+      const reply = await rpcBodyForTool('set_transaction_splits', {
+        transactionId: 'tx-split', expectedSplitRevision: 2, idempotencyKey: 'split-write-stale',
+        lines: [{ amount: '1000.00' }, { amount: '600.00' }],
+      })
+      expect(reply.result).toMatchObject({ isError: true })
+      expect(reply.result.content[0].text).toContain('Splits changed since revision 2; the current revision is 3.')
+      expect(mocks.updateManyTransactions).not.toHaveBeenCalled()
+      expect(mocks.splitDeleteMany).not.toHaveBeenCalled()
+      expect(mocks.splitCreateMany).not.toHaveBeenCalled()
+    })
+
+    it('converges an identical retry that still carries the previous revision', async () => {
+      await runThroughPrisma()
+      mocks.findTransaction.mockResolvedValue(splitParent({ splitRevision: 3 }))
+      mocks.splitFindMany.mockResolvedValue([
+        storedLine(),
+        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', workspaceId: null, sortOrder: 1 }),
+      ])
+      const reply = await rpcBodyForTool('set_transaction_splits', {
+        transactionId: 'tx-split', expectedSplitRevision: 2, idempotencyKey: 'split-write-1',
+        lines: [
+          { amount: '1800.00', categoryId: 'cat-rent', workspaceId: 'ws-property' },
+          { amount: '-200.00', categoryId: 'cat-repair' },
+        ],
+      })
+      expect(reply.result.isError).not.toBe(true)
+      expect(reply.result.structuredContent).toMatchObject({
+        transactionId: 'tx-split', splitRevision: 3,
+        splits: [{ lineId: 'tx-split:sp-1' }, { lineId: 'tx-split:sp-2' }],
+      })
+      expect(mocks.updateManyTransactions).not.toHaveBeenCalled()
+      expect(mocks.splitDeleteMany).not.toHaveBeenCalled()
+    })
+
+    it('unsplits when a single line equals the transaction amount and promotes it to the parent', async () => {
+      await runThroughPrisma()
+      mocks.findTransaction.mockResolvedValue(splitParent())
+      mocks.findMatchedMovement.mockResolvedValue(null)
+      mocks.findCategories.mockResolvedValue([{ id: 'cat-rent' }])
+      mocks.listProjects.mockResolvedValue([{ id: 'ws-property' }])
+      mocks.updateManyTransactions.mockResolvedValue({ count: 1 })
+      mocks.splitDeleteMany.mockResolvedValue({ count: 1 })
+      mocks.splitFindMany.mockResolvedValue([])
+      const reply = await rpcBodyForTool('set_transaction_splits', {
+        transactionId: 'tx-split', expectedSplitRevision: 2, idempotencyKey: 'unsplit-1',
+        lines: [{ amount: '1600.00', categoryId: 'cat-rent', workspaceId: 'ws-property' }],
+      })
+      expect(reply.result.isError).not.toBe(true)
+      expect(reply.result.structuredContent).toEqual({ transactionId: 'tx-split', splitRevision: 3, currency: 'USD', amount: '1600.00', splits: [] })
+      expect(mocks.updateManyTransactions).toHaveBeenCalledWith({
+        where: { id: 'tx-split', splitRevision: 2, account: { userId } },
+        data: { splitRevision: { increment: 1 }, categoryId: 'cat-rent', category: null, workspaceId: 'ws-property' },
+      })
+      expect(mocks.splitCreateMany).not.toHaveBeenCalled()
+    })
+
+    it('refuses foreign category, workspace and debt ids without leaking them', async () => {
+      await runThroughPrisma()
+      mocks.findTransaction.mockResolvedValue(splitParent())
+      mocks.findMatchedMovement.mockResolvedValue(null)
+      mocks.findCategories.mockResolvedValue([{ id: 'cat-rent' }])
+      mocks.listProjects.mockResolvedValue([])
+      mocks.listDebts.mockResolvedValue([])
+      const reply = await rpcBodyForTool('set_transaction_splits', {
+        transactionId: 'tx-split', expectedSplitRevision: 2, idempotencyKey: 'split-write-foreign',
+        lines: [
+          { amount: '1800.00', categoryId: 'cat-rent' },
+          { amount: '-200.00', workspaceId: 'ws-foreign', debtId: 'debt-foreign' },
+        ],
+      })
+      expect(reply.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+      expect(reply.result.content[0].text).not.toContain('ws-foreign')
+      expect(mocks.updateManyTransactions).not.toHaveBeenCalled()
+    })
+
+    it('refuses category and amount edits on a split transaction through update_transaction', async () => {
+      mocks.findCategory.mockResolvedValue({ id: 'cat-1' })
+      mocks.splitCount.mockResolvedValue(1)
+      for (const changes of [{ categoryId: 'cat-1' }, { amount: '10.00' }]) {
+        const reply = await rpcBodyForTool('update_transaction', { id: 'tx-split', changes })
+        expect(reply.result).toMatchObject({ isError: true })
+        expect(reply.result.content[0].text).toContain('split editor')
+      }
+      expect(mocks.updateTransaction).not.toHaveBeenCalled()
+    })
+
+    it('serializes split lines on list rows with owned project names and redacts foreign projects', async () => {
+      mocks.listTransactions.mockResolvedValue([listed({
+        id: 'tx-split',
+        splits: [
+          { id: 'sp-1', amount: money('1800.00'), categoryId: 'cat-rent', workspaceId: 'ws-own', workspace: { id: 'ws-own', name: 'Rockbluff', userId }, debtId: null, sortOrder: 0, notes: null },
+          { id: 'sp-2', amount: money('-200.00'), categoryId: null, workspaceId: 'ws-other', workspace: { id: 'ws-other', name: 'Foreign', userId: 'user_other' }, debtId: null, sortOrder: 1, notes: null },
+        ],
+      })])
+      const reply = await rpcBodyForTool('list_transactions', {})
+      const item = JSON.parse(reply.result.content[0].text).items[0]
+      expect(item.splits).toEqual([
+        { id: 'sp-1', lineId: 'tx-split:sp-1', amount: '1800.00', categoryId: 'cat-rent', projectId: 'ws-own', projectName: 'Rockbluff', debtId: null, sortOrder: 0, notes: null },
+        { id: 'sp-2', lineId: 'tx-split:sp-2', amount: '-200.00', categoryId: null, projectId: null, projectName: null, debtId: null, sortOrder: 1, notes: null },
+      ])
+    })
   })
 
   it('exposes tax-close catalog when enabled and challenges read-only create_tax_close', async () => {

@@ -45,6 +45,13 @@ const splitLine = z.object({
   projectId: text.nullable(), projectName: text.nullable(), debtId: text.nullable(),
   sortOrder: z.number().int(), notes: text.nullable(),
 })
+// The split-state read/write tools round-trip raw references (workspaceId),
+// while list rows resolve project names; keep the two schemas distinct.
+const splitStateLine = z.object({
+  id: text, lineId: text, amount: money, categoryId: text.nullable(),
+  workspaceId: text.nullable(), debtId: text.nullable(),
+  sortOrder: z.number().int(), notes: text.nullable(),
+})
 const transaction = z.object({
   id: text, date: day, amount: money, description: text,
   categoryId: text.nullable(), category: text.nullable(), accountId: text, payeeId: text.nullable(),
@@ -56,7 +63,7 @@ const transaction = z.object({
   }),
 })
 const transactionSplitsState = z.object({
-  transactionId: text, splitRevision: z.number().int(), currency: text, amount: money, splits: z.array(splitLine),
+  transactionId: text, splitRevision: z.number().int(), currency: text, amount: money, splits: z.array(splitStateLine),
 })
 const currencyTotal = z.object({
   currency: text, inflow: money, outflow: money, net: money, count: z.number().int(),
