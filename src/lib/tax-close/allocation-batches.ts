@@ -5,7 +5,7 @@ import { purgeDeadline } from '@/lib/finance/ledger-change-sets/retention-policy
 import { MAX_PAYLOAD_BYTES, QUOTA, QUOTA_WINDOW_MS } from '@/lib/finance/ledger-change-sets/policy'
 import { id } from '@/lib/mcp/finance-scope'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
-import { allocationOwnerMap, allocationPreviewVersion, loadBulkAllocation, reviewedAllocationRow } from './bulk-allocation-preview'
+import { allocationOwnerMap, loadBulkAllocation, reviewedAllocationRow, transactionPreviewVersions } from './bulk-allocation-preview'
 import { canonicalJson, hashCanonical } from './snapshot'
 import { TaxCloseServiceError } from './service'
 import { centsToString } from './types'
@@ -116,7 +116,10 @@ export function allocationBatchService(db: Db, clock: () => Date = () => new Dat
       if (count >= QUOTA) throw new TaxCloseServiceError('Too many allocation proposals in the past 24 hours.', 409)
       const derived = await loadBulkAllocation(tx, userId, closeId, ownerMap, new Set(selection))
       const rows = reviewedRows(derived)
-      if (previewVersions && (rows.length !== selection.length || rows.some(row => previewVersions[row.sourceFingerprint[0]] !== allocationPreviewVersion(row)))) throw stale()
+      if (previewVersions) {
+        const versions = transactionPreviewVersions(derived)
+        if (versions.size !== selection.length || [...versions].some(([transactionId, version]) => previewVersions[transactionId] !== version)) throw stale()
+      }
       if (!derived.selected.length) throw new TaxCloseServiceError('None of these rows are eligible. Refresh the allocation preview.', 409)
       const batchId = randomUUID()
       const usedOwners = new Set(derived.selected.flatMap(({ line }) => line.filingOwner && line.workspaceId ? [line.workspaceId] : []))
@@ -126,7 +129,7 @@ export function allocationBatchService(db: Db, clock: () => Date = () => new Dat
       const expiresAt = new Date(now.getTime() + LIFETIME)
       const saved = await tx.allocationBatch.create({ data: { id: batchId, userId, closeId, kind: KIND, requestId, requestHash,
         payloadVersion: VERSION, payload: payload as Prisma.InputJsonValue, reviewVersion: seal(batchId, payload),
-        selectedCount: payload.rows.length, exceptionCount: payload.exceptions.length, createdAt: now, expiresAt,
+        selectedCount: new Set(payload.rows.map(row => row.sourceFingerprint[0])).size, exceptionCount: payload.exceptions.length, createdAt: now, expiresAt,
         purgeAt: purgeDeadline('PENDING', expiresAt) } })
       return receipt(saved, now)
     }, true)
@@ -175,7 +178,7 @@ export function allocationBatchService(db: Db, clock: () => Date = () => new Dat
       if (action === 'apply') {
         // An overlapping edit must either be visible to verification or wait
         // for this approval to commit. A fixed-snapshot version change retries.
-        const ids = payload.rows.map(row => row.sourceFingerprint[0])
+        const ids = [...new Set(payload.rows.map(row => row.sourceFingerprint[0]))]
         const locked = await tx.$queryRaw<{ id: string }[]>`
           SELECT t.id FROM "Transaction" t JOIN "Account" a ON a.id = t."accountId"
           WHERE a."userId" = ${userId} AND t.id IN (${Prisma.join(ids)}) ORDER BY t.id FOR SHARE OF t`
@@ -232,17 +235,32 @@ async function latestVersions(tx: Prisma.TransactionClient, batch: AllocationBat
 }
 
 async function applyRows(tx: Prisma.TransactionClient, batch: AllocationBatch, rows: ReviewedRow[]) {
-  const versions = await latestVersions(tx, batch, rows.map(row => row.sourceFingerprint[0]))
-  const sets = rows.map(({ sourceFingerprint: [transactionId, , , amount, , derivedCategoryId, derivedWorkspaceId], currency, predecessorId, line }) => ({
-    predecessorId, set: { id: randomUUID(), userId: batch.userId, closeId: batch.closeId, transactionId, currency,
-      version: (versions.get(transactionId) ?? 0) + 1, sourceAmount: centsToString(amount), reviewerUserId: batch.userId,
-      batchId: batch.id, derivedCategoryId, derivedWorkspaceId, idempotencyKey: `${batch.requestId}:${transactionId}` },
-    line,
-  }))
+  // One set per transaction; split rows carry every line of the row (SDD §3.9).
+  const byTransaction = new Map<string, ReviewedRow[]>()
+  for (const row of rows) {
+    const transactionId = row.sourceFingerprint[0]
+    const list = byTransaction.get(transactionId) ?? []
+    list.push(row)
+    byTransaction.set(transactionId, list)
+  }
+  const versions = await latestVersions(tx, batch, [...byTransaction.keys()])
+  const sets = [...byTransaction.entries()].map(([transactionId, group]) => {
+    const [first] = group
+    const [, , , , , derivedCategoryId, derivedWorkspaceId] = first.sourceFingerprint
+    const splitAware = group.some(row => row.sourceFingerprint[8] !== null)
+    const sourceAmount = group.reduce((sum, row) => sum + row.line.amountCents, 0)
+    return { predecessorId: first.predecessorId, set: { id: randomUUID(), userId: batch.userId, closeId: batch.closeId, transactionId,
+      currency: first.currency, version: (versions.get(transactionId) ?? 0) + 1, sourceAmount: centsToString(sourceAmount),
+      reviewerUserId: batch.userId, batchId: batch.id,
+      derivedCategoryId: splitAware ? null : derivedCategoryId, derivedWorkspaceId: splitAware ? null : derivedWorkspaceId,
+      sourceSplitRevision: first.sourceFingerprint[9], idempotencyKey: `${batch.requestId}:${transactionId}` },
+    lines: group.map(row => ({ ...row.line, splitId: row.sourceFingerprint[8], sortOrder: row.sourceFingerprint[10] })) }
+  })
   await tx.allocationSet.createMany({ data: sets.map(({ set }) => set) })
-  await tx.allocationLine.createMany({ data: sets.map(({ set, line }) => ({ setId: set.id, userId: batch.userId,
+  await tx.allocationLine.createMany({ data: sets.flatMap(({ set, lines }) => lines.map(line => ({ setId: set.id, userId: batch.userId,
     amount: centsToString(line.amountCents), treatment: line.treatment.toUpperCase() as Uppercase<typeof line.treatment>,
-    workspaceId: line.workspaceId, filingOwner: line.filingOwner, tenantRef: line.tenantRef, depositRef: line.depositRef, evidenceRef: line.evidenceRef })) })
+    workspaceId: line.workspaceId, filingOwner: line.filingOwner, tenantRef: line.tenantRef, depositRef: line.depositRef,
+    evidenceRef: line.evidenceRef, splitId: line.splitId ?? null, sortOrder: line.sortOrder ?? 0 }))) })
   for (const { set, predecessorId } of sets) if (predecessorId) await supersede(tx, batch, predecessorId, set.id)
 }
 
@@ -255,6 +273,10 @@ async function revertRows(tx: Prisma.TransactionClient, batch: AllocationBatch) 
   const sources = await tx.transaction.findMany({ where: { id: { in: ids }, account: { userId: batch.userId } },
     select: { id: true, amount: true, date: true, account: { select: { currency: true } } } })
   await assertDatesUnlocked(tx, batch.userId, sources.map(row => row.date))
+  // A split row reads its split lines; a row unsplit since the batch restores
+  // at transaction level, so those restoration lines drop their splitId.
+  const stillSplit = new Set((await tx.transactionSplit.findMany({ where: { transactionId: { in: ids } },
+    select: { transactionId: true } })).map(row => row.transactionId))
   const byId = new Map(sources.map(row => [row.id, row]))
   const successors = active.map(set => {
     if (set.supersedes.length > 1 || set.supersedes.some(previous => previous.transactionId !== set.transactionId)) throw stale()
@@ -264,9 +286,11 @@ async function revertRows(tx: Prisma.TransactionClient, batch: AllocationBatch) 
     const next = { id: randomUUID(), userId: batch.userId, closeId: batch.closeId, transactionId: set.transactionId,
       version: (versions.get(set.transactionId) ?? set.version) + 1, sourceAmount, reviewerUserId: batch.userId,
       currency: previous?.currency ?? source?.account.currency ?? set.currency,
-      derivedCategoryId: previous?.derivedCategoryId, derivedWorkspaceId: previous?.derivedWorkspaceId }
-    const lines = previous ? previous.lines.map(({ amount, treatment, workspaceId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder }) => ({
-      amount, treatment, workspaceId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder,
+      derivedCategoryId: previous?.derivedCategoryId, derivedWorkspaceId: previous?.derivedWorkspaceId,
+      sourceSplitRevision: previous?.sourceSplitRevision ?? null }
+    const restoredSplit = stillSplit.has(set.transactionId)
+    const lines = previous ? previous.lines.map(({ amount, treatment, workspaceId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId }) => ({
+      amount, treatment, workspaceId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId: restoredSplit ? splitId : null,
     })) : [{ amount: sourceAmount, treatment: 'UNRESOLVED' as const }]
     return { previousId: set.id, next, lines: lines.map(line => ({ ...line, setId: next.id, userId: batch.userId })) }
   })

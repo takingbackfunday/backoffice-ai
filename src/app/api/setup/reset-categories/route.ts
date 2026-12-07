@@ -15,6 +15,13 @@ export async function POST() {
       data: { categoryId: null, category: null },
     })
 
+    // 1b. Split lines carry their own categories (FK Restrict); clear them
+    // before the categories are deleted so the reset stays whole.
+    await prisma.transactionSplit.updateMany({
+      where: { transaction: { account: { userId } }, categoryId: { not: null } },
+      data: { categoryId: null },
+    })
+
     // 2. Delete rule suggestions (reference old categories)
     await prisma.ruleSuggestion.deleteMany({ where: { userId } })
 

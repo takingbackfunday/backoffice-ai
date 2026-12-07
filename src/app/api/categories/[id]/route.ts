@@ -73,12 +73,15 @@ export async function DELETE(
     const { id } = await params
     const existing = await prisma.category.findFirst({
       where: { id, userId },
-      include: { _count: { select: { transactions: true } } },
+      include: { _count: { select: { transactions: true, splits: true } } },
     })
     if (!existing) return notFound('Category not found')
 
     if (existing._count.transactions > 0) {
       return badRequest('Cannot delete category: it has transactions')
+    }
+    if (existing._count.splits > 0) {
+      return badRequest('Cannot delete category: it is used by transaction splits')
     }
 
     await prisma.category.delete({ where: { id } })

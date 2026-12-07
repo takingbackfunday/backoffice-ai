@@ -12,6 +12,7 @@ const reviewSelect = {
   id: true, accountId: true, date: true, amount: true, updatedAt: true, description: true, workspaceId: true,
   account: { select: { userId: true, name: true, currency: true } },
   workspace: { select: { userId: true, name: true } },
+  splits: { select: { id: true }, take: 1 },
 } satisfies Prisma.TransactionSelect
 type ReviewTransaction = Prisma.TransactionGetPayload<{ select: typeof reviewSelect }>
 
@@ -60,6 +61,11 @@ async function resolveRow(db: Prisma.TransactionClient, userId: string, transact
   })
   if (!row || row.account.userId !== userId
     || (row.workspaceId !== null && row.workspace?.userId !== userId)) throw notFound()
+  // Split rows carry their project on the lines; the parent is uncategorized
+  // by design (SDD §3.9, 409 HAS_SPLITS).
+  if (row.splits.length > 0) {
+    throw new PropertyChangeError(409, 'This transaction has splits; edit its project through the split editor instead.')
+  }
   return row
 }
 

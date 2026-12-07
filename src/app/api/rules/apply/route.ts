@@ -16,14 +16,17 @@ export async function POST() {
     const userRules = await loadUserRules(userId)
     if (userRules.length === 0) return ok({ updated: 0, total: 0 })
 
-    // Fetch all transactions for this user with their payee and account
+    // Fetch all transactions for this user with their payee and account.
+    // Split parents carry their category/project on the lines: category and
+    // project patches skip them (a visible skip, not silent misattribution).
     const transactions = await prisma.transaction.findMany({
       where: { account: { userId } },
-      include: { account: { select: { name: true, currency: true } }, payee: { select: { name: true } } },
+      include: { account: { select: { name: true, currency: true } }, payee: { select: { name: true } }, splits: { select: { id: true }, take: 1 } },
     })
 
     // Build list of patches to apply
     const patches: { id: string; date: Date; data: Record<string, unknown> }[] = []
+    let splitSkipped = 0
 
     for (const tx of transactions) {
       const fact: TransactionFact = {
@@ -60,6 +63,16 @@ export async function POST() {
       }
 
       if (Object.keys(patch).length === 0) continue
+      if (tx.splits.length > 0) {
+        // 409 HAS_SPLITS semantics: rules never rewrite a split parent's
+        // category or project; the split editor stays canonical (SDD §3.9).
+        const dropped = 'categoryId' in patch || 'category' in patch || 'workspaceId' in patch
+        delete patch.categoryId
+        delete patch.category
+        delete patch.workspaceId
+        if (dropped) splitSkipped++
+        if (Object.keys(patch).length === 0) continue
+      }
       patches.push({ id: tx.id, date: tx.date, data: patch })
     }
 
@@ -74,7 +87,7 @@ export async function POST() {
       }
       return { updated, lockedRows }
     }, { timeout: 60_000 }) : { updated: 0, lockedRows: { count: 0, firstDate: null, lastDate: null } }
-    return ok({ ...outcome, total: transactions.length })
+    return ok({ ...outcome, splitSkipped: { count: splitSkipped }, total: transactions.length })
   } catch (err) {
     const locked = periodLockResponse(err)
     if (locked) return locked

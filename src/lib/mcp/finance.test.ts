@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
   movementMatchFindMany: vi.fn(),
   readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), reviewAllocationBatch: vi.fn(), resolveAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(), applyRoleBatch: vi.fn(),
+  splitFindMany: vi.fn(), splitCount: vi.fn(),
 }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
 vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch, apply: mocks.applyRoleBatch } }))
@@ -50,6 +51,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
     create: mocks.createTransaction, update: mocks.updateTransaction,
     findMany: mocks.listTransactions, groupBy: mocks.groupTransactions,
   },
+  transactionSplit: { findMany: mocks.splitFindMany, count: mocks.splitCount },
   workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject, update: mocks.updateProject },
   importBatch: { findMany: mocks.listImportBatches },
   invoice: { findMany: mocks.listInvoices },
@@ -82,7 +84,7 @@ const project = { id: 'project-1', name: 'Main Street', userId }
 const transaction = { id: 'tx', date: new Date('2026-11-26'), amount: money('-2.10'), account: { currency: 'EUR' } }
 const listed = (overrides: Record<string, unknown> = {}) => ({
   ...transaction, description: 'Coffee shop', categoryId: null, category: null,
-  accountId: 'acc', payeeId: null, notes: null, tags: [],
+  accountId: 'acc', payeeId: null, notes: null, tags: [], splits: [],
   invoicePayment: null, invoicePaymentSuggestions: [], bill: null, ...overrides,
 })
 const noLinkage = { invoicePayment: false, pendingInvoicePaymentSuggestion: false, bill: false }
@@ -161,11 +163,14 @@ describe('finance MCP', () => {
     vi.stubEnv('CLOSE_VELOCITY_ENABLED', undefined)
     vi.stubEnv('DEPOSIT_LIFECYCLE_ENABLED', undefined)
     vi.stubEnv('PERIOD_LOCKS_ENABLED', undefined)
+    vi.stubEnv('LEDGER_SPLITS_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.getUser.mockResolvedValue({ publicMetadata: {} })
     mocks.listAccounts.mockResolvedValue([])
+    mocks.splitFindMany.mockResolvedValue([])
+    mocks.splitCount.mockResolvedValue(0)
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -919,8 +924,8 @@ describe('finance MCP', () => {
     mocks.taxCloseFindFirst.mockResolvedValue(close)
 
     mocks.listTransactions.mockResolvedValue([{
-      id: 'tx-1', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 15)), amount: money('100.00'),
-      description: 'Rent', account: { name: 'Checking', currency: 'USD', type: 'CHECKING' },
+      id: 'tx-1', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 15)), amount: money('100.00'), description: 'Rent',
+      splitRevision: 0, splits: [], account: { name: 'Checking', currency: 'USD', type: 'CHECKING' },
     }])
     mocks.allocationSetFindMany.mockResolvedValue([])
     const txs = await rpcBodyForTool('list_close_transactions', { closeId: 'close-1', limit: 10 })
@@ -1144,9 +1149,9 @@ describe('finance MCP', () => {
     ])
     const result = await rpcBody(await rpc('tools/call', { name: 'list_transactions', arguments: {} }))
     expect(JSON.parse(result.result.content[0].text)).toEqual({ nextPage: null, items: [
-      { id: 'tx', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], currency: 'EUR', projectId: project.id, projectName: project.name, linkage: noLinkage },
-      { id: 'unassigned', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
-      { id: 'foreign-link', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
+      { id: 'tx', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], splits: [], currency: 'EUR', projectId: project.id, projectName: project.name, linkage: noLinkage },
+      { id: 'unassigned', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], splits: [], currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
+      { id: 'foreign-link', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], splits: [], currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
     ] })
     expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('workspaceId')
   })
@@ -1156,13 +1161,22 @@ describe('finance MCP', () => {
     ['owned project', project.id, { workspaceId: project.id, workspace: { userId } }],
     ['physically unassigned', null, { workspaceId: null }],
   ] as const)('applies projectId %s to lists and both summary aggregations', async (_label, projectId, scope) => {
-    mocks.listTransactions.mockResolvedValue([])
     mocks.findAccount.mockResolvedValue({ id: 'acc' })
     mocks.findProject.mockResolvedValue({ id: project.id })
     mocks.listAccounts.mockResolvedValue([{ id: 'acc', currency: 'EUR' }])
-    mocks.groupTransactions.mockResolvedValueOnce([]).mockResolvedValueOnce([
-      { accountId: 'acc', _sum: { amount: money('-2.10') }, _count: { _all: 1 } },
-    ])
+    const lineAware = projectId !== undefined
+    if (lineAware) {
+      // List → empty; the line-aware summary fetch → one matching line.
+      mocks.listTransactions
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ accountId: 'acc', amount: money('-2.10'), categoryId: null, workspaceId: projectId, splits: [] }])
+      mocks.groupTransactions.mockResolvedValue([])
+    } else {
+      mocks.listTransactions.mockResolvedValue([])
+      mocks.groupTransactions.mockResolvedValueOnce([]).mockResolvedValueOnce([
+        { accountId: 'acc', _sum: { amount: money('-2.10') }, _count: { _all: 1 } },
+      ])
+    }
     const dates = { dateFrom: '2026-11-01', dateTo: '2026-11-30' }
     const args = { ...dates, accountId: 'acc', ...(projectId === undefined ? {} : { projectId }) }
     const list = await rpcBody(await rpc('tools/call', { name: 'list_transactions', arguments: args }))
@@ -1171,15 +1185,24 @@ describe('finance MCP', () => {
     expect(JSON.parse(summary.result.content[0].text)).toEqual({ ...dates, currencies: [
       { currency: 'EUR', inflow: '0.00', outflow: '2.10', net: '-2.10', count: 1 },
     ] })
-    const where = {
+    const baseWhere = {
       account: { userId }, accountId: 'acc',
       date: { gte: new Date('2026-11-01T00:00:00Z'), lte: new Date('2026-11-30T23:59:59.999Z') },
-      ...scope,
     }
-    expect(mocks.listTransactions).toHaveBeenCalledWith(expect.objectContaining({ where }))
-    expect(mocks.groupTransactions).toHaveBeenCalledTimes(2)
-    for (const amount of [{ gte: 0 }, { lt: 0 }]) {
-      expect(mocks.groupTransactions).toHaveBeenCalledWith(expect.objectContaining({ where: { ...where, amount } }))
+    expect(mocks.listTransactions).toHaveBeenCalledWith(expect.objectContaining({ where: { ...baseWhere, ...scope } }))
+    if (lineAware) {
+      // category/project filters are line-level (SDD §3.9): split lines match
+      // on their own category/project, unsplit rows on the parent's.
+      expect(mocks.groupTransactions).not.toHaveBeenCalled()
+      expect(mocks.listTransactions.mock.calls[1][0].where).toEqual({ AND: [baseWhere, { OR: [
+        { splits: { some: { workspaceId: projectId } } },
+        { splits: { none: {} }, workspaceId: projectId },
+      ] }] })
+    } else {
+      expect(mocks.groupTransactions).toHaveBeenCalledTimes(2)
+      for (const amount of [{ gte: 0 }, { lt: 0 }]) {
+        expect(mocks.groupTransactions).toHaveBeenCalledWith(expect.objectContaining({ where: { ...baseWhere, amount } }))
+      }
     }
     for (const call of [mocks.listTransactions.mock.calls[0][0], ...mocks.groupTransactions.mock.calls.map(call => call[0])]) {
       expect(call.where).not.toHaveProperty('bill')
@@ -1217,20 +1240,29 @@ describe('finance MCP', () => {
   })
 
   it('uses identical currency and signed amount bounds on lists and both summary aggregations', async () => {
-    mocks.listTransactions.mockResolvedValue([])
+    mocks.listTransactions.mockResolvedValueOnce([]).mockResolvedValueOnce([])
     mocks.groupTransactions.mockResolvedValue([])
     const args = { dateFrom: '2026-11-01', dateTo: '2026-11-30', currency: 'EUR', amountMin: '-10.30', amountMax: '0.00', categoryId: null }
-    for (const name of ['list_transactions', 'summarize_transactions']) {
-      const result = await rpcBody(await rpc('tools/call', { name, arguments: args }))
-      expect(result.result.isError).not.toBe(true)
-    }
+    const list = await rpcBody(await rpc('tools/call', { name: 'list_transactions', arguments: args }))
+    expect(list.result.isError).not.toBe(true)
+    const summary = await rpcBody(await rpc('tools/call', { name: 'summarize_transactions', arguments: args }))
+    expect(summary.result.isError).not.toBe(true)
     const where = {
       account: { userId, currency: 'EUR' }, categoryId: null, amount: { gte: '-10.30', lte: '0.00' },
       date: { gte: new Date('2026-11-01T00:00:00Z'), lte: new Date('2026-11-30T23:59:59.999Z') },
     }
     expect(mocks.listTransactions).toHaveBeenCalledWith(expect.objectContaining({ where }))
-    expect(mocks.groupTransactions).toHaveBeenNthCalledWith(1, expect.objectContaining({ where: { AND: [where, { amount: { gte: 0 } }] } }))
-    expect(mocks.groupTransactions).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { AND: [where, { amount: { lt: 0 } }] } }))
+    // categoryId (null) makes the summary line-aware: the parent filter drops
+    // categoryId and the line scope matches split lines and unsplit parents.
+    const baseWhere = {
+      account: { userId, currency: 'EUR' }, amount: { gte: '-10.30', lte: '0.00' },
+      date: { gte: new Date('2026-11-01T00:00:00Z'), lte: new Date('2026-11-30T23:59:59.999Z') },
+    }
+    expect(mocks.listTransactions).toHaveBeenNthCalledWith(2, expect.objectContaining({ where: { AND: [baseWhere, { OR: [
+      { splits: { some: { categoryId: null } } },
+      { splits: { none: {} }, categoryId: null },
+    ] }] } }))
+    expect(mocks.groupTransactions).not.toHaveBeenCalled()
   })
 
   it.each([

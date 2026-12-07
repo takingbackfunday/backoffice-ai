@@ -661,6 +661,10 @@ export type CloseTransactionRow = {
   amountCents: Cents
   description: string
   currency: string
+  splitRevision: number
+  /** Split lines when the row is split; the parent is uncategorized then. */
+  splits: { id: string; lineId: string; amountCents: Cents; categoryId: string | null; workspaceId: string | null;
+    debtId: string | null; sortOrder: number; notes: string | null }[]
   allocation: { version: number; revision: number; lines: AllocationLineInput[] } | null
 }
 
@@ -672,11 +676,14 @@ export async function listCloseTransactions(userId: string, closeId: string, lim
   const [transactions, sets] = await Promise.all([
     prisma.transaction.findMany({
       where: { accountId: { in: close.accountIds }, account: { userId }, date: { gte: from, lt: to } },
-      select: { id: true, accountId: true, date: true, amount: true, description: true, account: { select: { name: true, currency: true } } },
+      select: { id: true, accountId: true, date: true, amount: true, description: true, splitRevision: true,
+        splits: { select: { id: true, amount: true, categoryId: true, workspaceId: true, debtId: true, sortOrder: true, notes: true },
+          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+        account: { select: { name: true, currency: true } } },
       orderBy: { date: 'desc' },
       take: limit,
     }),
-    prisma.allocationSet.findMany({ where: { closeId, userId, isActive: true }, include: { lines: { orderBy: { sortOrder: 'asc' } } } }),
+    prisma.allocationSet.findMany({ where: { closeId, userId, isActive: true }, include: { lines: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } }),
   ])
   const setByTx = new Map(sets.map(set => [set.transactionId, set]))
   return transactions.map(tx => {
@@ -689,6 +696,17 @@ export async function listCloseTransactions(userId: string, closeId: string, lim
       amountCents: centsFromDecimal(tx.amount),
       description: tx.description,
       currency: tx.account.currency,
+      splitRevision: tx.splitRevision,
+      splits: tx.splits.map(split => ({
+        id: split.id,
+        lineId: `${tx.id}:${split.id}`,
+        amountCents: centsFromDecimal(split.amount),
+        categoryId: split.categoryId,
+        workspaceId: split.workspaceId,
+        debtId: split.debtId,
+        sortOrder: split.sortOrder,
+        notes: split.notes,
+      })),
       allocation: set
         ? {
             version: set.version,
@@ -701,6 +719,7 @@ export async function listCloseTransactions(userId: string, closeId: string, lim
               tenantRef: line.tenantRef,
               depositRef: line.depositRef,
               evidenceRef: line.evidenceRef,
+              splitId: line.splitId,
             })),
           }
         : null,
@@ -806,6 +825,13 @@ export async function applyMovementMatch(userId: string, input: ApplyMovementMat
     }),
   ])
   if (!fromTx || !toTx) throw new TaxCloseServiceError('Record not found.', 404)
+  // A split row's category and project live on its lines; matching it as a
+  // movement leg would bypass them (SDD §3.9).
+  const splitLegs = await prisma.transactionSplit.findMany({
+    where: { transactionId: { in: [input.fromTransactionId, input.toTransactionId] } },
+    select: { transactionId: true }, take: 1,
+  })
+  if (splitLegs.length) throw new TaxCloseServiceError('A split transaction cannot be matched as a movement leg.', 409, 'HAS_SPLITS')
   if (!close.accountIds.includes(fromTx.accountId) || !close.accountIds.includes(toTx.accountId)) {
     throw new TaxCloseServiceError('Transaction is not in this close.', 400)
   }

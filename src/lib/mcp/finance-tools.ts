@@ -29,6 +29,10 @@ import { canUseFinance, FINANCE_WRITE, mcpDirectApprovalEnabled } from './financ
 import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, exportReadsEnabled, financeExportResult, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
+import {
+  getTransactionSplitsSchema, getTransactionSplitsTool, setTransactionSplitsSchema, setTransactionSplitsTool,
+} from './ledger-splits-data'
+import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
 import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
@@ -74,7 +78,7 @@ import {
 } from './obligations-data'
 import {
   accountSelect, amountFilters, categorySelect, createTransaction, currencyCode, dateFilters, FinanceInputError, groupSelect, id,
-  institutionWhere, name, paged, pagination, payeeSelect, projectSelect, requireCategory, requireGroup,
+  institutionWhere, ledgerLineScopeWhere, name, paged, pagination, payeeSelect, projectSelect, requireCategory, requireGroup,
   requireOwnedAccount, requireOwnedCategoryFilter, requireOwnedGroup, requireOwnedPayee, requireOwnedProject,
   serializeTransactionList, transactionFields, transactionFilter, transactionListSelect, updateTransaction,
 } from './finance-data'
@@ -374,7 +378,7 @@ export function registerFinanceTools(server: McpServer) {
     return prisma.payee.update({ where: { id, userId }, data: changes, select: payeeSelect })
   })
 
-  tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring, inclusive UTC dates, or signed amount in one currency. Invoice-payment and bill-linked rows are included; linkage flags report visible evidence, not edit eligibility.',
+  tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring, inclusive UTC dates, or signed amount in one currency. Split transactions return their split lines as `splits` (the parent row itself is uncategorized while split). Invoice-payment and bill-linked rows are included; linkage flags report visible evidence, not edit eligibility.',
     z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }), false, async (userId, input) => {
       await requireTransactionFilterOwnership(userId, input)
       const where = transactionFilter(userId, input)
@@ -383,8 +387,16 @@ export function registerFinanceTools(server: McpServer) {
     })
   tool('create_transaction', 'Record one manual finance transaction. Dates use YYYY-MM-DD and amounts are signed decimal strings. Does not move money.',
     z.strictObject({ accountId: id, ...transactionFields }), true, createTransaction)
-  edit('update_transaction', 'Edit one transaction, including category, payee, tags and notes. Pass null to clear nullable fields.', transactionFields, (userId, { id, changes }) =>
+  edit('update_transaction', 'Edit one transaction, including category, payee, tags and notes. Pass null to clear nullable fields. Category and amount edits are refused on split transactions; use set_transaction_splits instead.',
+    transactionFields, (userId, { id, changes }) =>
     updateTransaction(userId, id, changes))
+
+  if (ledgerSplitsEnabled()) {
+    tool('get_transaction_splits', 'Read one owned transaction’s split lines with their splitRevision CAS token, per-line amounts, categories, projects and debts. An unsplit transaction returns an empty list. Read-only.',
+      getTransactionSplitsSchema, false, getTransactionSplitsTool)
+    tool('set_transaction_splits', 'Owner-stated ledger split: replace one owned transaction’s split lines in a single write. 2–50 non-zero lines must sum to the transaction amount exactly (mixed signs allowed); one line unsplits when it equals the transaction amount. Pass expectedSplitRevision from get_transaction_splits; a stale revision conflicts and writes nothing. Category and project edits to split parents go through this tool.',
+      setTransactionSplitsSchema, true, setTransactionSplitsTool)
+  }
 
   if (changeSetOrigin()) {
     tool('propose_transaction_change_set', 'Save a proposal for one category and/or project patch across 1–25 explicit owned transactions. Does not edit the ledger. Present the relative review path on the configured Backoffice origin so the signed-in owner can review and approve it there (or resolve via MCP when enabled).',
@@ -457,30 +469,63 @@ export function registerFinanceTools(server: McpServer) {
     }
   }
 
-  tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Optionally filter signed amounts within one currency. Includes transfers and is not a profit or net-worth report.',
+  tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Optionally filter signed amounts within one currency, or filter by ledger line (split lines are expanded so category and project totals match the other reports). Includes transfers and is not a profit or net-worth report.',
     z.strictObject({ ...filterFields, dateFrom: z.iso.date(), dateTo: z.iso.date() }), false, async (userId, input) => {
       await requireTransactionFilterOwnership(userId, input)
-      const where = transactionFilter(userId, input)
-      const group = (positive: boolean) => {
-        const sign = { amount: positive ? { gte: 0 } : { lt: 0 } }
-        return prisma.transaction.groupBy({
-          by: ['accountId'], where: where.amount ? { AND: [where, sign] } : { ...where, ...sign },
-          _sum: { amount: true }, _count: { _all: true },
-        })
-      }
-      const [inflows, outflows, accounts] = await Promise.all([
-        group(true), group(false), prisma.account.findMany({ where: { userId, id: input.accountId }, select: { id: true, currency: true } }),
-      ])
-      const currencies = new Map(accounts.map(a => [a.id, a.currency]))
+      const accounts = await prisma.account.findMany({ where: { userId, id: input.accountId }, select: { id: true, currency: true } })
+      const currencyByAccount = new Map(accounts.map(a => [a.id, a.currency]))
       const totals = new Map<string, { inflow: ReturnType<typeof money>; outflow: ReturnType<typeof money>; count: number }>()
-      for (const [kind, rows] of [['inflow', inflows], ['outflow', outflows]] as const) {
+      const add = (code: string, amount: ReturnType<typeof money>) => {
+        const item = totals.get(code) ?? { inflow: money(0), outflow: money(0), count: 0 }
+        if (amount.gte(0)) item.inflow = item.inflow.plus(amount)
+        else item.outflow = item.outflow.plus(amount.abs())
+        totals.set(code, item)
+      }
+      if (input.categoryId === undefined && input.projectId === undefined) {
+        const where = transactionFilter(userId, input)
+        const group = (positive: boolean) => {
+          const sign = { amount: positive ? { gte: 0 } : { lt: 0 } }
+          return prisma.transaction.groupBy({
+            by: ['accountId'], where: where.amount ? { AND: [where, sign] } : { ...where, ...sign },
+            _sum: { amount: true }, _count: { _all: true },
+          })
+        }
+        const [inflows, outflows] = await Promise.all([group(true), group(false)])
+        for (const [kind, rows] of [['inflow', inflows], ['outflow', outflows]] as const) {
+          for (const row of rows) {
+            const code = currencyByAccount.get(row.accountId)
+            if (!code) continue
+            const item = totals.get(code) ?? { inflow: money(0), outflow: money(0), count: 0 }
+            item[kind] = item[kind].plus(money(row._sum.amount ?? 0).abs())
+            item.count += row._count._all
+            totals.set(code, item)
+          }
+        }
+      } else {
+        // Line-level filters: expand splits and match category/project per
+        // ledger line, so totals agree with the statements, export and pivot.
+        const { categoryId, projectId, ...rest } = input
+        const rows = await prisma.transaction.findMany({
+          where: { AND: [transactionFilter(userId, rest), ...ledgerLineScopeWhere({ categoryId, projectId })] },
+          select: {
+            accountId: true, amount: true, categoryId: true, workspaceId: true,
+            splits: { select: { amount: true, categoryId: true, workspaceId: true } },
+          },
+          take: 50_001,
+        })
+        if (rows.length > 50_000) throw new FinanceInputError('Too many matching rows to summarize (over 50,000). Narrow the filters.')
         for (const row of rows) {
-          const code = currencies.get(row.accountId)
+          const code = currencyByAccount.get(row.accountId)
           if (!code) continue
-          const item = totals.get(code) ?? { inflow: money(0), outflow: money(0), count: 0 }
-          item[kind] = item[kind].plus(money(row._sum.amount ?? 0).abs())
-          item.count += row._count._all
-          totals.set(code, item)
+          const lines = row.splits.length
+            ? row.splits.map(split => ({ amount: split.amount, categoryId: split.categoryId, workspaceId: split.workspaceId }))
+            : [{ amount: row.amount, categoryId: row.categoryId, workspaceId: row.workspaceId }]
+          const matched = lines.filter(line =>
+            (categoryId === undefined || line.categoryId === categoryId) &&
+            (projectId === undefined || line.workspaceId === projectId))
+          if (!matched.length) continue
+          for (const line of matched) add(code, money(line.amount))
+          totals.get(code)!.count += 1
         }
       }
       return { dateFrom: input.dateFrom, dateTo: input.dateTo, currencies: [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, item]) => ({

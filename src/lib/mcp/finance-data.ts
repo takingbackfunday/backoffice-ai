@@ -3,6 +3,8 @@ import { buildDuplicateHash } from '@/lib/dedup'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod/v4'
+import { HAS_SPLITS } from '@/lib/ledger/splits'
+import { SplitServiceError } from '@/lib/ledger/splits-service'
 import { editableTransactionWhere, financeTransactionWhere, id } from './finance-scope'
 
 export { editableTransactionWhere, financeTransactionWhere, id } from './finance-scope'
@@ -126,6 +128,13 @@ export function serializeTransaction(userId: string, row: Prisma.TransactionGetP
 export function transactionListSelect(userId: string) {
   return {
     ...transactionSelect,
+    splits: {
+      select: {
+        id: true, amount: true, categoryId: true, workspaceId: true, debtId: true, sortOrder: true, notes: true,
+        workspace: { select: { id: true, name: true, userId: true } },
+      },
+      orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
+    },
     invoicePayment: {
       where: { voidedAt: null, invoice: invoiceOwnerWhere(userId) },
       select: { id: true },
@@ -144,9 +153,25 @@ export function transactionListSelect(userId: string) {
 type TransactionListRow = Prisma.TransactionGetPayload<{ select: ReturnType<typeof transactionListSelect> }>
 
 export function serializeTransactionList(userId: string, row: TransactionListRow) {
-  const { invoicePayment, invoicePaymentSuggestions, bill, ...base } = row
+  const { invoicePayment, invoicePaymentSuggestions, bill, splits, ...base } = row
   return {
     ...serializeTransaction(userId, base),
+    // Split lines are the canonical category/project of a split row; the
+    // parent returns them so agents never infer from the cleared parent.
+    splits: splits.map(split => {
+      const project = split.workspace?.userId === userId ? split.workspace : null
+      return {
+        id: split.id,
+        lineId: `${row.id}:${split.id}`,
+        amount: split.amount.toFixed(2),
+        categoryId: split.categoryId,
+        projectId: project?.id ?? null,
+        projectName: project?.name ?? null,
+        debtId: split.debtId,
+        sortOrder: split.sortOrder,
+        notes: split.notes,
+      }
+    }),
     linkage: {
       invoicePayment: Boolean(invoicePayment),
       pendingInvoicePaymentSuggestion: invoicePaymentSuggestions.length > 0,
@@ -206,6 +231,29 @@ export function transactionFilter(userId: string, input: TransactionFilters): Pr
   }
 }
 
+/**
+ * Line-level category/project scope (SDD §3.9): a transaction matches when any
+ * of its ledger lines matches — split lines by their own category/project, the
+ * parent when the row is unsplit. Used by `summarize_transactions` so filtered
+ * totals agree with the statements, accountant export and pivot.
+ */
+export function ledgerLineScopeWhere(input: { categoryId?: string | null; projectId?: string | null }): Prisma.TransactionWhereInput[] {
+  const conditions: Prisma.TransactionWhereInput[] = []
+  if (input.categoryId !== undefined) {
+    conditions.push({ OR: [
+      { splits: { some: { categoryId: input.categoryId } } },
+      { splits: { none: {} }, categoryId: input.categoryId },
+    ] })
+  }
+  if (input.projectId !== undefined) {
+    conditions.push({ OR: [
+      { splits: { some: { workspaceId: input.projectId } } },
+      { splits: { none: {} }, workspaceId: input.projectId },
+    ] })
+  }
+  return conditions
+}
+
 async function transactionData(userId: string, input: Partial<TransactionInput>) {
   const { date, amount, categoryId, payeeId, ...rest } = input
   await requireCategory(userId, categoryId)
@@ -236,6 +284,13 @@ export async function createTransaction(userId: string, input: TransactionInput 
 
 export async function updateTransaction(userId: string, transactionId: string, fields: Partial<TransactionInput>) {
   const data = await transactionData(userId, fields)
+  // Splits are canonical for category and amount: a category or amount change
+  // must go through the split editor (409 HAS_SPLITS, SDD §3.9).
+  if (fields.categoryId !== undefined || fields.amount !== undefined) {
+    if (await prisma.transactionSplit.count({ where: { transactionId } }) > 0) {
+      throw new SplitServiceError('This transaction has splits; edit its category or amount through the split editor instead.', 409, HAS_SPLITS)
+    }
+  }
   return serializeTransaction(userId, await prisma.transaction.update({
     // Enforce write eligibility in the update itself, not only in a pre-check.
     where: { id: transactionId, AND: editableTransactionWhere(userId) }, data, select: transactionSelect,

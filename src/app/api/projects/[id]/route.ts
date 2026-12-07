@@ -135,6 +135,13 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
     if (!existing) return notFound('Project not found')
     if (existing.isDefault) return badRequest('Cannot delete the default overhead workspace')
 
+    // Split lines reference their project with FK Restrict; refuse with a
+    // friendly message instead of surfacing a foreign-key error (SDD §2.2).
+    const splitCount = await prisma.transactionSplit.count({ where: { workspaceId: id, userId } })
+    if (splitCount > 0) {
+      return badRequest('Cannot delete project: it is used by transaction splits')
+    }
+
     await prisma.workspace.delete({ where: { id } })
     return ok({ deleted: true })
   } catch (error) {

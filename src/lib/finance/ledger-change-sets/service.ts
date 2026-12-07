@@ -19,6 +19,7 @@ const reviewSelect = {
   account: { select: { userId: true, name: true, currency: true } },
   categoryRef: { select: { userId: true, name: true } },
   workspace: { select: { userId: true, name: true, type: true, accountingRole: true } },
+  splits: { select: { id: true }, take: 1 },
 } satisfies Prisma.TransactionSelect
 type ReviewTransaction = Prisma.TransactionGetPayload<{ select: typeof reviewSelect }>
 type Action = 'apply' | 'discard'
@@ -68,6 +69,11 @@ async function resolveRows(db: Prisma.TransactionClient, userId: string, ids: st
     const row = byId.get(id)
     if (!row || row.account.userId !== userId || (row.categoryId !== null && row.categoryRef?.userId !== userId)
       || (row.workspaceId !== null && row.workspace?.userId !== userId)) throw notFound()
+    // Split rows carry their category and project on the lines; a change set
+    // must not write the cleared parent (SDD §3.9, 409 HAS_SPLITS).
+    if (row.splits.length > 0) {
+      throw new LedgerChangeSetError(409, 'This transaction has splits; edit its category or project through the split editor instead.')
+    }
     return row
   })
 }

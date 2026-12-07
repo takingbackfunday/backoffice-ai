@@ -1,8 +1,10 @@
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest } from '@/lib/api-response'
+import { ok, badRequest, conflict } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
+import { hasSplitsRefusal } from '@/lib/ledger/splits'
+import { transactionHasSplits } from '@/lib/ledger/splits-service'
 
 const ParamsSchema = z.object({ id: z.string() })
 
@@ -26,6 +28,15 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
       where: { id: params.id, account: { userId } },
     })
     if (!existing) return badRequest('Transaction not found')
+
+    // Splits are canonical for category, project and amount: other writers
+    // must refuse with 409 HAS_SPLITS (SDD §3.9).
+    const touchesLedgerShape = body.category !== undefined || body.categoryId !== undefined ||
+      body.workspaceId !== undefined || body.amount !== undefined
+    if (touchesLedgerShape && await transactionHasSplits(prisma, params.id)) {
+      const refusal = hasSplitsRefusal(true)!
+      return conflict(refusal.message, { meta: { code: refusal.code } })
+    }
 
     if (body.categoryId) {
       const cat = await prisma.category.findFirst({ where: { id: body.categoryId, userId } })

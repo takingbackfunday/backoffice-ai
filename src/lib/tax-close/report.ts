@@ -66,6 +66,26 @@ export type TaxCloseReport = {
 
 const toTreatment = (value: string): AllocationTreatment => value.toLowerCase() as AllocationTreatment
 
+/**
+ * A set covers its source when it is split-aware (every line carries a
+ * splitId) and every split line is covered exactly — or when it is a legacy
+ * transaction-level set that sums to the parent (SDD §3.9).
+ */
+function allocationCoversSource(
+  lines: readonly { amount: unknown; splitId: string | null }[],
+  tx: { cents: Cents; splits: readonly { id: string; amount: unknown }[] },
+): boolean {
+  if (lines.length === 0) return false
+  const cents = (value: unknown) => centsFromDecimal(value as Parameters<typeof centsFromDecimal>[0])
+  if (!lines.every(line => line.splitId != null)) {
+    return lines.reduce((sum, line) => sum + cents(line.amount), 0) === tx.cents
+  }
+  if (tx.splits.length === 0) return false
+  const covered = new Map<string, Cents>()
+  for (const line of lines) covered.set(line.splitId!, (covered.get(line.splitId!) ?? 0) + cents(line.amount))
+  return covered.size === tx.splits.length && tx.splits.every(split => covered.get(split.id) === cents(split.amount))
+}
+
 export async function buildTaxCloseReport(userId: string, closeId: string): Promise<TaxCloseReport> {
   return (await loadReport(userId, closeId, prisma)).report
 }
@@ -141,6 +161,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
       where: closeTransactionScope(userId, close),
       orderBy: { id: 'asc' },
       select: { id: true, amount: true, accountId: true, date: true, updatedAt: true, category: true, categoryId: true, workspaceId: true,
+        splitRevision: true, splits: { select: { id: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true } },
         categoryRef: { select: { name: true, userId: true } }, account: { select: { currency: true, type: true } } },
     }),
     loadDepositEvents(db, userId),
@@ -178,7 +199,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
       rejectedAllocations.set(tx.id, STALE_ALLOCATION_REASON)
       return false
     }
-    if (set.lines.length === 0 || set.lines.reduce((sum, line) => sum + centsFromDecimal(line.amount), 0) !== tx.cents) {
+    if (!allocationCoversSource(set.lines, tx)) {
       rejectedAllocations.set(tx.id, 'allocation no longer sums to the source row')
       return false
     }

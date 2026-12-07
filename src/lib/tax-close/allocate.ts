@@ -29,6 +29,8 @@ export type AllocationLineInput = {
   tenantRef?: string | null
   depositRef?: string | null
   evidenceRef?: string | null
+  /** The split line this portion allocates (Phase 2, SDD §3.9). */
+  splitId?: string | null
 }
 
 export type AllocationSourceInput = {

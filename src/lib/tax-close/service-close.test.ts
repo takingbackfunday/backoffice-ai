@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   timingCreateMany: vi.fn(),
   txFindMany: vi.fn(),
   txFindFirst: vi.fn(),
+  splitFindMany: vi.fn(),
   setFindMany: vi.fn(),
   snapshotFindMany: vi.fn(),
   movementFindMany: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock('@/lib/prisma', () => ({
     workspace: { findFirst: mocks.workspaceFindFirst },
     statementPeriod: { findFirst: mocks.periodFindFirst },
     transaction: { findMany: mocks.txFindMany, findFirst: mocks.txFindFirst },
+    transactionSplit: { findMany: mocks.splitFindMany },
     allocationSet: { findMany: mocks.setFindMany },
     closeSnapshot: { findMany: mocks.snapshotFindMany },
     movementMatch: { findMany: mocks.movementFindMany, create: mocks.movementCreate },
@@ -66,6 +68,7 @@ beforeEach(() => {
     amount: money(where.id === 'tx-in' ? '500.00' : '-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
   }))
   mocks.movementFindMany.mockResolvedValue([])
+  mocks.splitFindMany.mockResolvedValue([])
   mocks.movementCreate.mockResolvedValue({
     id: 'match-1', closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
     matchedAmount: money('500.00'), remainderAmount: money('0.00'),
@@ -160,7 +163,7 @@ describe('upsertStatementPeriod', () => {
 describe('listCloseTransactions', () => {
   it('joins active allocation sets onto in-scope transactions', async () => {
     mocks.txFindMany.mockResolvedValue([
-      { id: 'tx-1', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 15)), amount: money('2940.00'), description: 'Rent + deposit', account: { name: 'Checking', currency: 'USD' } },
+      { id: 'tx-1', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 15)), amount: money('2940.00'), description: 'Rent + deposit', splitRevision: 0, splits: [], account: { name: 'Checking', currency: 'USD' } },
     ])
     mocks.setFindMany.mockResolvedValue([
       {

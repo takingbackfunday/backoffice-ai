@@ -18,7 +18,7 @@ export async function loadWarningRows(db: Prisma.TransactionClient, userId: stri
     where: { account: { userId }, ...(accountIds && { accountId: { in: accountIds } }), date: {
       gte: start, lt: through ? new Date(Math.min(end.getTime(), through.getTime() + 86_400_000)) : end,
     } },
-    select: { id: true, accountId: true, date: true, updatedAt: true, amount: true, description: true, workspaceId: true,
+    select: { id: true, accountId: true, date: true, updatedAt: true, amount: true, description: true, workspaceId: true, splitRevision: true,
       account: { select: { currency: true } }, workspace: { select: { id: true, userId: true, type: true, accountingRole: true } },
       payee: { select: { id: true, userId: true } }, categoryRef: { select: { id: true, userId: true, name: true, statementRole: true,
         group: { select: { userId: true, name: true, taxType: true } } } } },
@@ -42,6 +42,7 @@ export async function loadWarningRows(db: Prisma.TransactionClient, userId: stri
     const project = row.workspace?.userId === userId ? row.workspace : undefined
     return { transactionId: row.id, accountId: row.accountId, date: row.date.toISOString().slice(0, 10), updatedAt: row.updatedAt.toISOString(),
       amountCents: centsFromDecimal(row.amount), currency: row.account.currency, description: row.description, workspaceId: row.workspaceId,
+      splitRevision: row.splitRevision,
       project, personalProject: isPersonal(project), matchedMovement: matched.has(row.id),
       payeeId: row.payee?.userId === userId ? row.payee.id : null,
       category: cat ? { id: cat.id, name: cat.name, groupName: cat.group.name, groupTaxType: cat.group.taxType, statementRole: cat.statementRole } : null,

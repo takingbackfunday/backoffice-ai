@@ -40,14 +40,23 @@ const categoryGroup = z.object({
 })
 const category = z.object({ id: text, name: text, groupId: text, sortOrder: z.number().int(), statementRole: text.nullable() })
 const payee = z.object({ id: text, name: text, defaultCategoryId: text.nullable() })
+const splitLine = z.object({
+  id: text, lineId: text, amount: money, categoryId: text.nullable(),
+  projectId: text.nullable(), projectName: text.nullable(), debtId: text.nullable(),
+  sortOrder: z.number().int(), notes: text.nullable(),
+})
 const transaction = z.object({
   id: text, date: day, amount: money, description: text,
   categoryId: text.nullable(), category: text.nullable(), accountId: text, payeeId: text.nullable(),
   notes: text.nullable(), tags: z.array(text), currency: text,
   projectId: text.nullable(), projectName: text.nullable(),
+  splits: z.array(splitLine),
   linkage: z.object({
     invoicePayment: z.boolean(), pendingInvoicePaymentSuggestion: z.boolean(), bill: z.boolean(),
   }),
+})
+const transactionSplitsState = z.object({
+  transactionId: text, splitRevision: z.number().int(), currency: text, amount: money, splits: z.array(splitLine),
 })
 const currencyTotal = z.object({
   currency: text, inflow: money, outflow: money, net: money, count: z.number().int(),
@@ -368,6 +377,8 @@ export const toolTitles: Record<string, string> = {
   list_transactions: 'List transactions',
   create_transaction: 'Create transaction',
   update_transaction: 'Update transaction',
+  get_transaction_splits: 'Get transaction splits',
+  set_transaction_splits: 'Set transaction splits',
   summarize_transactions: 'Summarize transactions',
   preview_categorization_rule: 'Preview categorization rule',
   preview_finance_export: 'Preview accountant export',
@@ -462,6 +473,8 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_categories: page(category),
   list_payees: page(payee),
   list_transactions: page(transaction),
+  get_transaction_splits: transactionSplitsState,
+  set_transaction_splits: transactionSplitsState,
   summarize_transactions: z.object({ dateFrom: day, dateTo: day, currencies: z.array(currencyTotal) }),
   preview_categorization_rule: z.object({
     scope: ruleScope, evaluatedCount: z.number().int(), matchCount: z.number().int(),
