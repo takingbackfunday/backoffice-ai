@@ -49,7 +49,7 @@ Decisions made while completing the checkpoint:
 
 - **DELETE semantics, natural-key idempotency, all-or-nothing split batches, legacy-allocation suppression in classification, digest-format decisions** are the part-1 pinned decisions above (recorded here per the roadmap's report requirement; no change after review).
 - **CI "Validate raw SQL" step now applies `docs/sql/ledger-line-view.sql`** after `prisma db push` — the pivot raw SQL reads the view and `pnpm validate:sql` fails without it (local sweep: 23 queries OK with the view).
-- **DDL rehearsal (roadmap exit criterion).** The criterion asks for a temp Neon branch. No Neon MCP was available in this session either (the environment exposes no MCP servers). The full DDL was rehearsed on a disposable local PostgreSQL 17 instead: fresh `prisma db push` (additive schema), all three idempotent `docs/sql` scripts applied, and the triggers exercised by the new suite (lock trigger, Σ trigger, view parity). **The temp-Neon-branch rehearsal is still required before H2.**
+- **DDL rehearsal (roadmap exit criterion).** The criterion asks for a temp Neon branch. No Neon MCP was available during the completion sweep; the DDL was rehearsed on a disposable local PostgreSQL 17 instead. In session #7 prep the Neon MCP became available again (read-only production check: 78 tables, no `TransactionSplit`/`LedgerLine`, branch ready), the exact delta script `docs/sql/phase-two-prod-expand.sql` was generated with `prisma migrate diff`, and the revised rehearsal passed: v329-equivalent schema → expand script → `migrate diff` **empty** vs the HEAD datamodel; guards + view applied; the splits suite **9/9** on the evolved schema; table/view/triggers confirmed. **The temp-Neon-branch rehearsal and the H2 apply are the first steps of the execution handover and still require the owner per step.**
 - **The `allocation-batches-postgres`/`phase-one.postgres` suite requires `docs/sql/period-lock-guard.sql` installed after db push** (it fails with its own explicit "guard is not installed" error otherwise). It is not a CI step; the local sweep applied the guard first.
 - Payee category cascades: **no cascade exists at HEAD** (payees only store `defaultCategoryId`) — nothing to wire, as noted in the mid-checkpoint handover.
 
@@ -66,6 +66,7 @@ Decisions made while completing the checkpoint:
 | Raw SQL | `pnpm validate:sql` (view applied) | 23 raw queries OK |
 | Disposable PG — statement goldens | `pnpm test:financial-statements-postgres` | 16 passed (incl. new stored legacy 2026.1 byte-identity) |
 | Disposable PG — splits | `pnpm test:splits-postgres` | 9 passed (CAS/replay/unsplit, lock guard + trigger, foreign 404, Σ trigger, view byte-identity, cross-surface parity, stored statements + tax-close goldens) |
+| DDL rehearsal (session #7 prep) | v329 schema → `docs/sql/phase-two-prod-expand.sql` → `prisma migrate diff` vs HEAD → guards/view → splits suite | **empty diff** (end-state equivalence); 9/9 suite green on the evolved schema |
 | Disposable PG — ledger change sets | `pnpm test:ledger-postgres` | 31 passed |
 | Disposable PG — obligations | `pnpm test:obligations-postgres` | 5 passed |
 | Disposable PG — allocation batches + phase one | `pnpm test:allocation-batches-postgres` (guard applied) | 14 passed |
@@ -83,7 +84,7 @@ Commit order this session: `572e776` (MCP docs/parity + refusal mapping + schema
 
 ## Open items / handoff
 
-1. **H2 (owner):** rehearse the additive DDL on a **temp Neon branch** (no Neon MCP was available here — the local rehearsal above is the recorded deviation), then apply it to production with the owner's step confirmation; reapply the three idempotent `docs/sql` scripts after the push.
+1. **H2 (owner):** rehearse the additive DDL on a **temp Neon branch**, then apply it to production with the owner's step confirmation; reapply the three idempotent `docs/sql` scripts immediately after the DDL. The prepared delta and the exact Neon MCP runbook live in [`handover-2026-12-07-deploy-execution.md`](./handover-2026-12-07-deploy-execution.md) (`docs/sql/phase-two-prod-expand.sql`).
 2. **H4 (owner):** deploy (push `main` → CI + Fly) and enable `LEDGER_SPLITS_ENABLED` for the owner; reconnect MCP clients afterwards (catalog gains two tools; a first reconnect can time out — retry). H5 review on real data follows.
 3. **Follow-up observation:** tax-warning evaluation remains transaction-level (registered `exempt` in the inventory); line-level warning parity is outside the §3.9 inventory and could be revisited in a later checkpoint.
 4. Checkpoint C (debt payment splits) is next in the recommended sequence; it builds on the split service, the bulk-batch pattern and this suite's fixtures.
