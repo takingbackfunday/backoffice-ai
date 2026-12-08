@@ -270,9 +270,9 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 |---|---|---|---|
 | A — Ledger lines & splits core | ✅ complete — schema in tree only (not pushed) | [report](./checkpoint-a-phase-two-report.md); commits `725f61c`, `33f4d32` | 2026-12-07 |
 | B — Splits everywhere | ✅ complete locally — all gates green; DDL rehearsed on disposable local PG (no Neon MCP — temp-branch rehearsal still required at H2); flag off, nothing pushed | [report](./checkpoint-b-phase-two-report.md); commits `2e339a0`, `45a748d`, `572e776`, `1ec669c`, `a8617b2`, `397d328` | 2026-12-07 |
-| C — Debt payment splits | ☐ pending | | |
+| C — Debt payment splits | ◐ in progress — pure core landed 2026-12-08 (`src/lib/debts/payment-splits.ts`: anchored windows, declining-balance shares scaled to window interest, odd-payment flag/excess-as-principal, 1098 true-up, owner fixed splits; 12 tests); `DebtPaymentRule` + `Debt.interest1098` schema in tree only (not prod); service/proposals/routes/MCP + batch-host design pending; needs H1c/H3 debt data | | 2026-12-08 |
 | D — Direct bills & email-in | ☐ pending | | |
-| E — 1099 readiness | ☐ pending | | |
+| E — 1099 readiness | ◐ in progress — pure core landed 2026-12-08 (`src/lib/tax-1099/`: thresholds, candidate/network/status compute, CSV export; 16 tests); Vendor tax fields + `Payee.vendorId` schema in tree only (not prod; Neon credential rotation due before first TIN); routes/UI/MCP pending; `TAX_1099_ENABLED` allow-list scoping TBD at design; needs H1a/H1b/H3 data for real review | | 2026-12-08 |
 | F — Hardening & enablement | ☐ pending | | |
 
 | Human gate | Status | Date |
