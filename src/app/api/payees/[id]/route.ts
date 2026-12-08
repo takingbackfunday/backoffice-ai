@@ -9,6 +9,8 @@ const UpdatePayeeSchema = z.object({
   defaultCategoryId: z.string().nullable().optional(),
   // 1099 vendor link (Checkpoint E); null unlinks.
   vendorId: z.string().nullable().optional(),
+  // Per-payee 1099 payment-method override (Checkpoint E gap close); null = infer.
+  networkDisposition: z.enum(['REPORTABLE', 'NETWORK']).nullable().optional(),
 })
 
 export async function PATCH(

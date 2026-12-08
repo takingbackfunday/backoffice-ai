@@ -58,10 +58,22 @@ model CategoryGroup {
   @@index([userId])
 }
 
+// Per-payee 1099 payment-method override (Checkpoint E gap close; tree
+// only — prod DDL pending H2 confirmation). Mirrors the pure-core
+// NetworkDisposition in src/lib/tax-1099/compute.ts; null means "infer
+// from account type / memo patterns".
+enum PayeeNetworkDisposition {
+  REPORTABLE
+  NETWORK
+}
+
 model Category {
   id              String               @id @default(cuid())
   userId          String
   name            String
+  // Owner-tagged 1099 candidate category (Checkpoint E gap close; tree
+  // only — prod DDL pending H2 confirmation).
+  is1099Trackable Boolean              @default(false)
   groupId         String
   group           CategoryGroup        @relation(fields: [groupId], references: [id], onDelete: Cascade)
   sortOrder       Int                  @default(0)
@@ -85,6 +97,8 @@ model Payee {
   defaultCategory   Category?            @relation(fields: [defaultCategoryId], references: [id])
   // Checkpoint E (tree only — prod DDL pending H2 confirmation): vendor link for 1099 resolution.
   vendorId          String?
+  // Per-payee 1099 payment-method override; null = infer. Tree only (H2 pending).
+  networkDisposition PayeeNetworkDisposition?
   vendor            Vendor?              @relation(fields: [vendorId], references: [id], onDelete: SetNull)
   transactions      Transaction[]
   rules             CategorizationRule[]

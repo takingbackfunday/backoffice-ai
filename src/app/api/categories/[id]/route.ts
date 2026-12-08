@@ -10,6 +10,8 @@ const UpdateCategorySchema = z.object({
   name: z.string().min(1).optional(),
   groupId: z.string().optional(),
   sortOrder: z.number().int().optional(),
+  // Owner-tagged 1099 candidate category (Checkpoint E gap close).
+  is1099Trackable: z.boolean().optional(),
   expectedLockedRowCount: z.number().int().nonnegative().optional(),
   statementRole: z.enum([
     'TRANSFER', 'CARD_PAYMENT', 'OWNER_DRAW', 'OWNER_CONTRIBUTION', 'LOAN_PROCEEDS',

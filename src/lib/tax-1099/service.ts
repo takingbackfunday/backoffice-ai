@@ -12,9 +12,10 @@
  * readiness and its last 4 for display until it is replaced by a sealed
  * value (the multi-step plaintext retirement of SDD §2.4 is a later step).
  *
- * Deferred (no storage in this checkpoint): owner-tagged categories and
- * per-payee network overrides — the compute core accepts both inputs, the
- * service passes empty defaults until a tagging column is approved.
+ * Owner-tagged categories (`Category.is1099Trackable`) and per-payee
+ * network overrides (`Payee.networkDisposition`) are loaded from the
+ * schema columns added in the gap-close step (tree only until its H2
+ * prod step is confirmed).
  */
 import { prisma } from '@/lib/prisma'
 import { NotFoundError } from '@/lib/not-found-error'
@@ -23,6 +24,7 @@ import { loadLedgerLines, type LedgerLineSource } from '@/lib/ledger/ledger-line
 import { centsFromDecimal } from '@/lib/tax-close/types'
 import {
   compute1099Readiness,
+  type NetworkDisposition,
   type Tax1099Report,
   type Tax1099VendorInput,
   type TaxClassification,
@@ -165,13 +167,13 @@ export async function loadTax1099Report(userId: string, taxYear: number): Promis
       ? Promise.resolve([])
       : prisma.category.findMany({
           where: { id: { in: categoryIds }, userId },
-          select: { id: true, statementRole: true, group: { select: { name: true } } },
+          select: { id: true, statementRole: true, is1099Trackable: true, group: { select: { name: true } } },
         }),
     payeeIds.length === 0
       ? Promise.resolve([])
       : prisma.payee.findMany({
           where: { id: { in: payeeIds }, userId },
-          select: { id: true, name: true, vendorId: true },
+          select: { id: true, name: true, vendorId: true, networkDisposition: true },
         }),
     workspaceIds.length === 0
       ? Promise.resolve([])
@@ -219,6 +221,12 @@ export async function loadTax1099Report(userId: string, taxYear: number): Promis
         workspaceIsPersonal: line.workspaceId ? personalWorkspaceIds.has(line.workspaceId) : false,
       }
     }),
+    ownerTaggedCategoryIds: new Set(categoryRows.filter((c) => c.is1099Trackable).map((c) => c.id)),
+    networkOverridesByPayeeId: Object.fromEntries(
+      payeeRows
+        .filter((p) => p.networkDisposition !== null)
+        .map((p) => [p.id, p.networkDisposition as NetworkDisposition]),
+    ),
   })
 
   return { report, scopeSource, accountIds }

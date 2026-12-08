@@ -10,7 +10,8 @@
  * per-line categories), tax-close account scope vs ALL_ACCOUNTS fallback,
  * card-network exclusion, unlinked-payee review, personal-workspace and
  * wrong-year exclusion, payee→vendor linking, tax-profile updates, TIN
- * seal/last-4 handling, and owner isolation on every surface.
+ * seal/last-4 handling, owner-tagged categories + per-payee network
+ * overrides, and owner isolation on every surface.
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -175,6 +176,31 @@ it('applies tax-profile updates and seals TINs with last-4 display only', async 
   const serialized = serializeVendorForApp({ id: f.vendor.id, taxId: '12-3456789', taxIdCipher: 'cipher-text' })
   expect(serialized).not.toHaveProperty('taxId')
   expect(serialized).not.toHaveProperty('taxIdCipher')
+})
+
+it('honours owner-tagged categories and per-payee network overrides', async () => {
+  const group = await db.categoryGroup.create({ data: { userId: f.userId, name: `1099 tagged ${f.token}`, taxType: 'expense', scheduleRef: 'C' } })
+  const taggedCat = await db.category.create({ data: { userId: f.userId, groupId: group.id, name: 'Contract labor', is1099Trackable: true } })
+  await db.transaction.create({
+    data: {
+      accountId: f.checking.id, date: day('2026-08-15'), amount: '-700.00', description: 'Contract labor',
+      categoryId: taggedCat.id, workspaceId: f.property.id, payeeId: f.payeeLinked.id,
+      duplicateHash: `dup-${f.token}-tagged`, rawData: {},
+    },
+  })
+
+  const tagged = await loadTax1099Report(f.userId, 2026)
+  expect(tagged.report.rows.find((r) => r.vendorId === f.vendor.id)?.totalCents).toBe(440_000)
+
+  await db.payee.update({ where: { id: f.payeeLinked.id }, data: { networkDisposition: 'NETWORK' } })
+  const excluded = await loadTax1099Report(f.userId, 2026)
+  expect(excluded.report.rows.find((r) => r.vendorId === f.vendor.id)).toMatchObject({ totalCents: 0, excludedNetworkCents: 440_000 })
+  expect(excluded.report.totals.candidateCents).toBe(300_000)
+
+  await db.payee.update({ where: { id: f.payeeLinked.id }, data: { networkDisposition: 'REPORTABLE' } })
+  await db.taxClose.delete({ where: { id: f.close.id } })
+  const rescued = await loadTax1099Report(f.userId, 2026)
+  expect(rescued.report.rows.find((r) => r.vendorId === f.vendor.id)).toMatchObject({ totalCents: 540_000, excludedNetworkCents: 0 })
 })
 
 it('isolates owners: a foreign user sees an empty report', async () => {

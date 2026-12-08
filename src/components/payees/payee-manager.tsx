@@ -6,6 +6,7 @@ import type { CategoryGroup } from '@/components/rules/rule-editor'
 interface PayeeWithDetails {
   id: string
   name: string
+  networkDisposition?: 'REPORTABLE' | 'NETWORK' | null
   defaultCategoryId: string | null
   defaultCategory: {
     id: string
@@ -77,6 +78,22 @@ export function PayeeManager({
     }
   }
 
+  async function setNetworkDisposition(payeeId: string, value: 'REPORTABLE' | 'NETWORK' | null) {
+    const res = await fetch(`/api/payees/${payeeId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ networkDisposition: value }),
+    })
+    const j = await res.json()
+    if (res.ok && !j.error) {
+      setPayees((prev) => prev.map((p) =>
+        p.id === payeeId ? { ...p, networkDisposition: j.data.networkDisposition ?? null } : p
+      ))
+    } else {
+      setError(j.error ?? 'Failed to update 1099 payment method')
+    }
+  }
+
   async function deletePayee(id: string) {
     setDeletingId(id)
     const res = await fetch(`/api/payees/${id}`, { method: 'DELETE' })
@@ -107,6 +124,7 @@ export function PayeeManager({
               <tr>
                 <th className="px-3 py-1 text-left font-medium">Payee name</th>
                 <th className="px-3 py-1 text-left font-medium">Default category</th>
+                <th className="px-3 py-1 text-left font-medium">1099 payment</th>
                 <th className="px-3 py-1 text-center font-medium w-28">Transactions</th>
                 <th className="px-3 py-1 w-16" />
               </tr>
@@ -154,6 +172,20 @@ export function PayeeManager({
                           ))}
                         </optgroup>
                       ))}
+                    </select>
+                  </td>
+
+                  <td className="px-3 py-0.5">
+                    <select
+                      value={payee.networkDisposition ?? ''}
+                      onChange={(e) => setNetworkDisposition(payee.id, (e.target.value || null) as 'REPORTABLE' | 'NETWORK' | null)}
+                      className="rounded border px-2 py-0.5 text-xs w-full max-w-xs"
+                      aria-label="1099 payment method"
+                      title="Override how this payee's payments count for 1099s; Auto infers from account/memo"
+                    >
+                      <option value="">Auto</option>
+                      <option value="REPORTABLE">Reportable (Zelle/ACH/check/cash)</option>
+                      <option value="NETWORK">Card / network</option>
                     </select>
                   </td>
 

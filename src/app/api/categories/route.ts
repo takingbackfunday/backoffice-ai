@@ -8,6 +8,7 @@ const CreateCategorySchema = z.object({
   name: z.string().min(1),
   groupId: z.string().min(1),
   sortOrder: z.number().int().optional(),
+  is1099Trackable: z.boolean().optional(),
 })
 
 export async function POST(request: Request) {

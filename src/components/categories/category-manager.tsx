@@ -7,6 +7,7 @@ interface Category {
   name: string
   groupId: string
   sortOrder: number
+  is1099Trackable?: boolean
   _count: { transactions: number }
 }
 
@@ -149,6 +150,15 @@ export function CategoryManager({ initialGroups, enableTaxType = false }: { init
     setRenamingId(null)
   }
 
+  async function toggle1099Category(id: string, checked: boolean) {
+    if (await patchTaxonomy(`/api/categories/${id}`, { is1099Trackable: checked })) {
+      setGroups((prev) => prev.map((g) => ({
+        ...g,
+        categories: g.categories.map((c) => c.id === id ? { ...c, is1099Trackable: checked } : c),
+      })))
+    }
+  }
+
   async function deleteGroup(id: string) {
     setDeletingId(id)
     const res = await fetch(`/api/category-groups/${id}`, { method: 'DELETE' })
@@ -263,6 +273,16 @@ export function CategoryManager({ initialGroups, enableTaxType = false }: { init
                   <span className="text-[10px] text-muted-foreground tabular-nums">
                     {cat._count.transactions}
                   </span>
+
+                  <label className="flex items-center gap-0.5 text-[10px] text-muted-foreground" title="Owner-tagged 1099 candidate category">
+                    <input
+                      type="checkbox"
+                      checked={!!cat.is1099Trackable}
+                      onChange={(e) => toggle1099Category(cat.id, e.target.checked)}
+                      aria-label={`1099 candidate ${cat.name}`}
+                    />
+                    1099
+                  </label>
 
                   <button
                     onClick={() => deleteCategory(cat.id)}
