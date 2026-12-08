@@ -40,6 +40,12 @@ import {
   preview1099ReadinessSchema, preview1099ReadinessTool,
   updateVendorTaxProfileSchema, updateVendorTaxProfileTool,
 } from './tax1099-data'
+import {
+  getDebtPaymentSplitBatchSchema, getDebtPaymentSplitBatchTool,
+  previewDebtPaymentSplitsSchema, previewDebtPaymentSplitsTool,
+  proposeDebtPaymentSplitsSchema, proposeDebtPaymentSplitsTool,
+  resolveDebtPaymentSplitBatchSchema, resolveDebtPaymentSplitBatchTool,
+} from './debt-splits-data'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
 import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
@@ -403,6 +409,16 @@ export function registerFinanceTools(server: McpServer) {
       getTransactionSplitsSchema, false, getTransactionSplitsTool)
     tool('set_transaction_splits', 'Owner-stated ledger split: replace one owned transaction’s split lines in a single write. 2–50 non-zero lines must sum to the transaction amount exactly (mixed signs allowed); one line unsplits when it equals the transaction amount. Pass expectedSplitRevision from get_transaction_splits; a stale revision conflicts and writes nothing. Category and project edits to split parents go through this tool.',
       setTransactionSplitsSchema, true, setTransactionSplitsTool)
+    tool('preview_debt_payment_splits', 'Preview statement-driven principal/interest splits for one owned debt from its payment rule and dated lender balances. Read only: never invents a balance, and refuses windows that do not reconcile. Requires the debt payment rule to exist (app/API).',
+      previewDebtPaymentSplitsSchema, false, previewDebtPaymentSplitsTool)
+    tool('propose_debt_payment_splits', 'Save a debt payment-split proposal for browser approval (or MCP resolution when enabled). This writes only a proposal; no ledger rows change until it is applied. Present the relative review path so the owner can approve it there. Requires finance:write.',
+      proposeDebtPaymentSplitsSchema, true, proposeDebtPaymentSplitsTool)
+    if (mcpDirectApprovalEnabled()) {
+      tool('get_debt_payment_split_batch', 'Inspect one owned debt payment-split batch, including its reviewVersion and staleness status. Use reviewVersion with resolve_debt_payment_split_batch.',
+        getDebtPaymentSplitBatchSchema, false, getDebtPaymentSplitBatchTool)
+      tool('resolve_debt_payment_split_batch', 'Apply or discard one owned debt payment-split batch using its reviewVersion from get_debt_payment_split_batch. Confirm with the owner before resolving; browser review remains available at reviewPath.',
+        resolveDebtPaymentSplitBatchSchema, true, resolveDebtPaymentSplitBatchTool)
+    }
   }
 
   if (tax1099Enabled()) {

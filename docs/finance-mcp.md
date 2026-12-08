@@ -145,6 +145,14 @@ set_transaction_splits({
 })
 ```
 
+### Debt payment splits (opt-in, with ledger splits)
+
+These tools require `LEDGER_SPLITS_ENABLED=1`; the writes additionally require `finance:write`. They preview and propose statement-driven principal/interest splits for one owned debt from its payment rule and dated lender balances — the preview never invents a balance and refuses windows that do not reconcile, and a matched payment mentioning a lease refuses the preview (leases are not debt).
+
+- `preview_debt_payment_splits({ debtId })` is read-only. It returns the anchored window (principal paid `P`, payments `S`, interest `I = S − P`), per-payment principal/interest amounts with flags (for example `EXTRA_OR_ODD_PAYMENT`), any 1098 true-up, and totals as fixed-2 strings.
+- `propose_debt_payment_splits({ requestId, debtId, excessAsPrincipal? })` saves a stored proposal and returns its receipt (`summary` with `reviewPath`). It writes no ledger rows. Present the relative review path so the owner can approve it in Backoffice.
+- `get_debt_payment_split_batch({ batchId })` and `resolve_debt_payment_split_batch({ batchId, reviewVersion, action })` require `MCP_DIRECT_APPROVAL_ENABLED=1` (besides the splits flag): inspect the sealed proposal with its staleness status, then apply or discard it with the review version. Confirm with the owner before resolving; browser review remains available. Applying writes each payment's split lines through the shared split core with per-payment revision CAS, all-or-nothing.
+
 ## 1099 readiness (opt-in)
 
 These tools are **off by default** and require `TAX_1099_ENABLED=1`; the two writes additionally require `finance:write`. The report is readiness only — "potentially reportable; the preparer determines" — and the agent never files, sends, or shares anything. Card/network payments are excluded into `excludedNetworkCents`; Zelle, ACH, checks and cash stay reportable.

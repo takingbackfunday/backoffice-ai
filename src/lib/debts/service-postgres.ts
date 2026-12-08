@@ -1,0 +1,191 @@
+/**
+ * Debt payment splits — disposable Postgres suite (Checkpoint C).
+ *
+ * Only included by `vitest.debt-splits-postgres.config.ts`. Covers: payment
+ * rule CRUD + owner isolation, anchored preview from real anchor/payment
+ * rows, lease-memo refusal, propose → review → resolve apply through the
+ * shared split core (principal lines carry the debtId), stale rejection
+ * writing nothing, request-id replay, and discard.
+ */
+import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import pg from 'pg'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/prisma', async () => {
+  const { PrismaPg } = await import('@prisma/adapter-pg')
+  const { PrismaClient } = await import('@/generated/prisma/client')
+  return { prisma: new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DEBT_SPLITS_TEST_DATABASE_URL! }) }) }
+})
+
+import { prisma as db } from '@/lib/prisma'
+import { getTransactionSplits } from '@/lib/ledger/splits-service'
+import { deletePaymentRule, getPaymentRule, previewForDebt, upsertPaymentRule } from './service'
+import { debtSplitBatchStore } from './batch-server'
+import { DebtSplitError } from './policy'
+
+const SQL_FILES = ['period-lock-guard.sql', 'ledger-line-view.sql', 'split-sum-guard.sql']
+const day = (value: string) => new Date(`${value}T00:00:00.000Z`)
+
+beforeAll(async () => {
+  const client = new pg.Client({ connectionString: process.env.DEBT_SPLITS_TEST_DATABASE_URL! })
+  await client.connect()
+  try {
+    for (const file of SQL_FILES) {
+      await client.query(readFileSync(new URL(`../../../docs/sql/${file}`, import.meta.url), 'utf8'))
+    }
+  } finally {
+    await client.end()
+  }
+})
+
+async function seed() {
+  const token = randomUUID()
+  const userId = `debt-owner-${token}`
+  const foreign = `debt-other-${token}`
+  const institution = await db.institutionSchema.create({ data: { name: `Debt bank ${token}`, country: 'US', csvMapping: {} } })
+  const account = await db.account.create({ data: { userId, institutionSchemaId: institution.id, name: 'Checking', type: 'CHECKING', currency: 'USD' } })
+  const property = await db.workspace.create({ data: { userId, name: 'Maple', slug: `maple-${token}`, type: 'PROPERTY' } })
+  const principalGroup = await db.categoryGroup.create({ data: { userId, name: 'Debt payments', taxType: 'expense', scheduleRef: 'E' } })
+  const interestGroup = await db.categoryGroup.create({ data: { userId, name: 'Mortgage interest', taxType: 'expense', scheduleRef: 'E' } })
+  const principalCat = await db.category.create({ data: { userId, groupId: principalGroup.id, name: 'Loan principal', statementRole: 'LOAN_PRINCIPAL' } })
+  const interestCat = await db.category.create({ data: { userId, groupId: interestGroup.id, name: 'Mortgage interest' } })
+  const foreignCat = await db.category.create({
+    data: {
+      userId: foreign,
+      groupId: (await db.categoryGroup.create({ data: { userId: foreign, name: 'Foreign' } })).id,
+      name: 'Foreign',
+    },
+  })
+  const debt = await db.debt.create({
+    data: { userId, workspaceId: property.id, creditor: 'First Bank', kind: 'VEHICLE', interestRatePct: '6.125', monthlyPayment: '1000.00' },
+  })
+  await db.debtBalance.createMany({
+    data: [
+      { debtId: debt.id, date: day('2026-01-01'), balance: '120000.00' },
+      { debtId: debt.id, date: day('2026-04-01'), balance: '118831.55' },
+    ],
+  })
+  const pay = (suffix: string, date: string, description = 'Vehicle loan payment') => db.transaction.create({
+    data: {
+      accountId: account.id, date: day(date), amount: '-1000.00', description,
+      categoryId: principalCat.id, workspaceId: property.id,
+      duplicateHash: `dup-${token}-${suffix}`, rawData: {},
+    },
+  })
+  const payments = [
+    await pay('p1', '2026-01-15'),
+    await pay('p2', '2026-02-15'),
+    await pay('p3', '2026-03-15'),
+  ]
+  return { token, userId, foreign, account, property, principalCat, interestCat, foreignCat, debt, payments }
+}
+
+let f: Awaited<ReturnType<typeof seed>>
+beforeEach(async () => {
+  f = await seed()
+})
+afterEach(() => vi.unstubAllEnvs())
+afterAll(() => db.$disconnect())
+
+function ruleInput() {
+  return {
+    matchAccountId: f.account.id,
+    scheduledPaymentCents: 100_000,
+    principalCategoryId: f.principalCat.id,
+    interestCategoryId: f.interestCat.id,
+    workspaceId: f.property.id,
+  }
+}
+
+it('upserts, reads and deletes the payment rule with owner isolation', async () => {
+  const created = await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  expect(created).toMatchObject({ debtId: f.debt.id, scheduledPayment: '1000.00', isActive: true })
+  expect(await getPaymentRule(f.userId, f.debt.id)).toMatchObject({ id: created.id })
+
+  await expect(getPaymentRule(f.foreign, f.debt.id)).rejects.toMatchObject({ status: 404 })
+  await expect(upsertPaymentRule(f.userId, f.debt.id, { ...ruleInput(), principalCategoryId: f.foreignCat.id }))
+    .rejects.toMatchObject({ status: 404 })
+  await expect(upsertPaymentRule(f.userId, f.debt.id, {
+    scheduledPaymentCents: 100_000,
+    principalCategoryId: f.principalCat.id,
+    interestCategoryId: f.interestCat.id,
+  })).rejects.toMatchObject({ status: 400 })
+
+  await deletePaymentRule(f.userId, f.debt.id)
+  expect(await getPaymentRule(f.userId, f.debt.id)).toBeNull()
+})
+
+it('previews anchored principal/interest from DB anchors and payments', async () => {
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  const { preview } = await previewForDebt(db, f.userId, f.debt.id)
+  expect(preview.mode).toBe('ANCHORED')
+  expect(preview.window).toMatchObject({ principalCents: 116_845, paymentsCents: 300_000, interestCents: 183_155 })
+  expect(preview.payments.map((p) => p.interestCents)).toEqual([61_250, 61_052, 60_853])
+  expect(preview.payments.map((p) => p.principalCents)).toEqual([38_750, 38_948, 39_147])
+})
+
+it('refuses the preview when a matched payment mentions a lease', async () => {
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  await db.transaction.create({
+    data: {
+      accountId: f.account.id, date: day('2026-02-20'), amount: '-500.00', description: 'Equipment lease payment',
+      duplicateHash: `dup-${f.token}-lease`, rawData: {},
+    },
+  })
+  await expect(previewForDebt(db, f.userId, f.debt.id)).rejects.toThrow(/lease/i)
+})
+
+it('proposes, reviews and applies splits through the shared split core', async () => {
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  const requestId = randomUUID()
+  const receipt = await debtSplitBatchStore.propose(f.userId, { requestId, debtId: f.debt.id })
+  expect(receipt).toMatchObject({ status: 'pending', debtId: f.debt.id, selectedCount: 3, changedCount: 3 })
+
+  // Idempotent replay: same request id returns the same batch.
+  const replay = await debtSplitBatchStore.propose(f.userId, { requestId, debtId: f.debt.id })
+  expect(replay.id).toBe(receipt.id)
+
+  const review = await debtSplitBatchStore.review(f.userId, receipt.id)
+  expect(review.isStale).toBe(false)
+  expect(review.payload.rows).toHaveLength(3)
+
+  const applied = await debtSplitBatchStore.resolve(f.userId, receipt.id, review.reviewVersion, 'apply')
+  expect(applied.status).toBe('applied')
+
+  const state = await getTransactionSplits(f.userId, f.payments[0].id)
+  expect(state.splitRevision).toBe(1)
+  expect(state.splits).toEqual([
+    expect.objectContaining({ amountCents: -38_750, categoryId: f.principalCat.id, debtId: f.debt.id }),
+    expect.objectContaining({ amountCents: -61_250, categoryId: f.interestCat.id, debtId: null }),
+  ])
+  // Parent cleared while split (shared split semantics).
+  expect(state.splits.length).toBe(2)
+})
+
+it('rejects a stale batch on resolve and writes nothing', async () => {
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  const receipt = await debtSplitBatchStore.propose(f.userId, { requestId: randomUUID(), debtId: f.debt.id })
+  const review = await debtSplitBatchStore.review(f.userId, receipt.id)
+
+  await db.transaction.update({ where: { id: f.payments[0].id }, data: { amount: '-1001.00' } })
+
+  const staleReview = await debtSplitBatchStore.review(f.userId, receipt.id)
+  expect(staleReview.isStale).toBe(true)
+  await expect(debtSplitBatchStore.resolve(f.userId, receipt.id, review.reviewVersion, 'apply'))
+    .rejects.toMatchObject({ status: 409 })
+  const state = await getTransactionSplits(f.userId, f.payments[0].id)
+  expect(state).toMatchObject({ splitRevision: 0, splits: [] })
+  expect(await debtSplitBatchStore.status(f.userId, receipt.id)).toMatchObject({ status: 'pending' })
+})
+
+it('discards without writing, and hides foreign batches', async () => {
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  const receipt = await debtSplitBatchStore.propose(f.userId, { requestId: randomUUID(), debtId: f.debt.id })
+  const review = await debtSplitBatchStore.review(f.userId, receipt.id)
+  const discarded = await debtSplitBatchStore.resolve(f.userId, receipt.id, review.reviewVersion, 'discard')
+  expect(discarded.status).toBe('discarded')
+  expect(await getTransactionSplits(f.userId, f.payments[0].id)).toMatchObject({ splits: [] })
+  await expect(debtSplitBatchStore.review(f.foreign, receipt.id)).rejects.toBeInstanceOf(DebtSplitError)
+  await expect(debtSplitBatchStore.review(f.foreign, receipt.id)).rejects.toMatchObject({ status: 404 })
+})

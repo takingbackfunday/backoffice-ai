@@ -1,0 +1,224 @@
+/**
+ * Debt payment-split service (Checkpoint C): payment-rule CRUD and the
+ * statement-driven preview. The preview matches outflows by the rule's
+ * account/payee/description matchers against editable, unsplit transactions
+ * and runs the pure core from `payment-splits.ts` over the debt's lender
+ * balance anchors — it never invents a balance, and a matched payment whose
+ * memo mentions a lease refuses the whole preview (leases are not debt).
+ */
+import type { Debt, DebtPaymentRule, Prisma } from '@/generated/prisma/client'
+import { prisma } from '@/lib/prisma'
+import { editableTransactionWhere } from '@/lib/mcp/finance-scope'
+import { centsFromDecimal, type Cents } from '@/lib/tax-close/types'
+import {
+  previewDebtPaymentSplits,
+  rateMilliPctFromPct,
+  DebtPaymentSplitError,
+  type DebtPaymentSplitPreview,
+} from './payment-splits'
+import { DebtSplitError, debtNotFound, DEBT_SPLIT_MAX_ROWS } from './policy'
+
+export type DebtPaymentRuleInput = {
+  matchAccountId?: string | null
+  matchPayeeId?: string | null
+  matchDescription?: string | null
+  scheduledPaymentCents: Cents
+  principalCategoryId: string
+  interestCategoryId: string
+  workspaceId?: string | null
+  isActive?: boolean
+}
+
+type Db = Prisma.TransactionClient
+
+export function serializePaymentRule(rule: DebtPaymentRule) {
+  return {
+    id: rule.id,
+    debtId: rule.debtId,
+    matchAccountId: rule.matchAccountId,
+    matchPayeeId: rule.matchPayeeId,
+    matchDescription: rule.matchDescription,
+    scheduledPayment: rule.scheduledPayment.toFixed(2),
+    principalCategoryId: rule.principalCategoryId,
+    interestCategoryId: rule.interestCategoryId,
+    workspaceId: rule.workspaceId,
+    isActive: rule.isActive,
+    createdAt: rule.createdAt.toISOString(),
+    updatedAt: rule.updatedAt.toISOString(),
+  }
+}
+
+async function requireOwnedDebt(db: Db, userId: string, debtId: string): Promise<Debt> {
+  const debt = await db.debt.findFirst({ where: { id: debtId, userId } })
+  if (!debt) throw debtNotFound()
+  return debt
+}
+
+const leaseLike = (value: string | null | undefined) => /\blease\b/i.test(value ?? '')
+
+/** Create or replace the payment rule for one owned debt. */
+export async function upsertPaymentRule(userId: string, debtId: string, input: DebtPaymentRuleInput) {
+  const debt = await requireOwnedDebt(prisma, userId, debtId)
+  if (leaseLike(debt.creditor) || leaseLike(debt.collateral)) {
+    throw new DebtSplitError(409, 'This looks like a lease, not debt. Leases are excluded from debt payment splits.')
+  }
+  const matchDescription = input.matchDescription?.trim() ? input.matchDescription.trim() : null
+  if (!input.matchAccountId && !input.matchPayeeId && !matchDescription) {
+    throw new DebtSplitError(400, 'Provide at least one matcher: account, payee, or description.')
+  }
+  const [account, payee, principalCategory, interestCategory, workspace] = await Promise.all([
+    input.matchAccountId
+      ? prisma.account.findFirst({ where: { id: input.matchAccountId, userId }, select: { id: true } })
+      : null,
+    input.matchPayeeId
+      ? prisma.payee.findFirst({ where: { id: input.matchPayeeId, userId }, select: { id: true } })
+      : null,
+    prisma.category.findFirst({ where: { id: input.principalCategoryId, userId }, select: { id: true } }),
+    prisma.category.findFirst({ where: { id: input.interestCategoryId, userId }, select: { id: true } }),
+    input.workspaceId
+      ? prisma.workspace.findFirst({ where: { id: input.workspaceId, userId }, select: { id: true } })
+      : null,
+  ])
+  if (
+    (input.matchAccountId && !account) ||
+    (input.matchPayeeId && !payee) ||
+    !principalCategory ||
+    !interestCategory ||
+    (input.workspaceId && !workspace)
+  ) {
+    throw debtNotFound()
+  }
+  const data = {
+    userId,
+    matchAccountId: input.matchAccountId ?? null,
+    matchPayeeId: input.matchPayeeId ?? null,
+    matchDescription,
+    scheduledPayment: (input.scheduledPaymentCents / 100).toFixed(2),
+    principalCategoryId: input.principalCategoryId,
+    interestCategoryId: input.interestCategoryId,
+    workspaceId: input.workspaceId ?? null,
+    isActive: input.isActive ?? true,
+  }
+  const rule = await prisma.debtPaymentRule.upsert({
+    where: { debtId },
+    create: { debtId, ...data },
+    update: data,
+  })
+  return serializePaymentRule(rule)
+}
+
+export async function getPaymentRule(userId: string, debtId: string) {
+  await requireOwnedDebt(prisma, userId, debtId)
+  const rule = await prisma.debtPaymentRule.findFirst({ where: { debtId, userId } })
+  return rule ? serializePaymentRule(rule) : null
+}
+
+export async function deletePaymentRule(userId: string, debtId: string) {
+  await requireOwnedDebt(prisma, userId, debtId)
+  await prisma.debtPaymentRule.deleteMany({ where: { debtId, userId } })
+  return { deleted: true }
+}
+
+const matchedInclude = {
+  include: { account: { select: { name: true, currency: true } } },
+} satisfies Prisma.TransactionFindManyArgs
+
+export type MatchedPaymentRow = Prisma.TransactionGetPayload<typeof matchedInclude>
+
+export type DebtPreviewContext = {
+  debt: Debt
+  rule: DebtPaymentRule
+  preview: DebtPaymentSplitPreview
+  excessAsPrincipal: boolean
+}
+
+function interest1098ForYear(debt: Debt, taxYear: number): Cents | null {
+  const entries = debt.interest1098
+  if (!Array.isArray(entries)) return null
+  for (const entry of entries) {
+    if (entry && typeof entry === 'object') {
+      const record = entry as Record<string, unknown>
+      if (record.taxYear === taxYear && typeof record.interestCents === 'number' && Number.isSafeInteger(record.interestCents)) {
+        return record.interestCents
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Load the debt + rule + anchors, match eligible payments, and run the pure
+ * preview. Callable inside a caller transaction (batch propose/resolve).
+ */
+export async function previewForDebt(
+  db: Db,
+  userId: string,
+  debtId: string,
+  options: { excessAsPrincipal?: boolean } = {},
+): Promise<DebtPreviewContext & { matched: MatchedPaymentRow[] }> {
+  const debt = await requireOwnedDebt(db, userId, debtId)
+  const rule = await db.debtPaymentRule.findFirst({ where: { debtId, userId } })
+  if (!rule) throw new DebtSplitError(409, 'This debt has no payment rule. Create one before previewing splits.')
+  if (!rule.isActive) throw new DebtSplitError(409, 'This debt payment rule is inactive.')
+  if (debt.interestRatePct === null) {
+    throw new DebtSplitError(409, 'This debt has no interest rate. Set interestRatePct before previewing splits.')
+  }
+  const excessAsPrincipal = options.excessAsPrincipal ?? true
+
+  const anchors = await db.debtBalance.findMany({
+    where: { debtId },
+    orderBy: [{ date: 'asc' }],
+    select: { date: true, balance: true },
+  })
+
+  const matched = await db.transaction.findMany({
+    where: {
+      amount: { lt: 0 },
+      account: { userId },
+      AND: [editableTransactionWhere(userId), { splits: { none: {} } }],
+      ...(rule.matchAccountId ? { accountId: rule.matchAccountId } : {}),
+      ...(rule.matchPayeeId ? { payeeId: rule.matchPayeeId } : {}),
+      ...(rule.matchDescription
+        ? { description: { contains: rule.matchDescription, mode: 'insensitive' as const } }
+        : {}),
+    },
+    ...matchedInclude,
+    orderBy: [{ date: 'asc' }, { id: 'asc' }],
+  })
+
+  if (matched.some((tx) => leaseLike(tx.description))) {
+    throw new DebtSplitError(
+      409,
+      'A matched payment mentions a lease. Leases are not debt — refine the rule matchers or the payment memo.',
+    )
+  }
+  if (matched.length > DEBT_SPLIT_MAX_ROWS) {
+    throw new DebtSplitError(400, `Too many matched payments (${matched.length}). Refine the rule matchers to a single anchor window.`)
+  }
+
+  let preview: DebtPaymentSplitPreview
+  try {
+    preview = previewDebtPaymentSplits({
+      scheduledPaymentCents: centsFromDecimal(rule.scheduledPayment),
+      rateMilliPct: rateMilliPctFromPct(debt.interestRatePct.toString()),
+      anchors: anchors.map((anchor) => ({
+        date: anchor.date.toISOString().slice(0, 10),
+        balanceCents: centsFromDecimal(anchor.balance),
+      })),
+      payments: matched.map((tx) => ({
+        transactionId: tx.id,
+        date: tx.date.toISOString().slice(0, 10),
+        amountCents: centsFromDecimal(tx.amount),
+      })),
+      interest1098Cents: matched.length
+        ? interest1098ForYear(debt, Number(matched[matched.length - 1].date.toISOString().slice(0, 4)))
+        : null,
+      excessAsPrincipal,
+    })
+  } catch (error) {
+    if (error instanceof DebtPaymentSplitError) throw new DebtSplitError(409, error.message)
+    throw error
+  }
+
+  return { debt, rule, preview, matched, excessAsPrincipal }
+}

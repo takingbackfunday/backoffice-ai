@@ -283,6 +283,24 @@ export async function setTransactionSplits(userId: string, transactionId: string
 }
 
 /**
+ * Same write core inside a caller-owned transaction (Checkpoint C batch
+ * apply): the batch claim and every payment's split commit or roll back
+ * together. CAS, lock, ownership and Σ checks are identical.
+ */
+export async function setTransactionSplitsInTx(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  transactionId: string,
+  input: SplitWriteInput,
+): Promise<TransactionSplitsState> {
+  try {
+    return await writeSplits(tx, userId, transactionId, input)
+  } catch (error) {
+    return mapWriteError(error)
+  }
+}
+
+/**
  * `DELETE /api/transactions/[id]/splits` — unsplit the transaction. The write
  * never removes the last line: the surviving line (named via `keepLineId`, or
  * the only line when there is exactly one) is promoted to the parent and must

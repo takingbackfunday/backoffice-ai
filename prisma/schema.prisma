@@ -1948,6 +1948,47 @@ model DebtPaymentRule {
   @@index([userId])
 }
 
+// Checkpoint C (tree only — prod DDL pending H2 confirmation): stored
+// debt-split proposal modeled on AllocationBatch (fingerprint/CAS via
+// reviewVersion, expiry/purge, request-id replay barrier).
+enum DebtSplitBatchState {
+  PENDING
+  APPLIED
+  DISCARDED
+}
+
+model DebtSplitBatch {
+  id               String              @id @default(uuid()) @db.Uuid
+  userId           String
+  debtId           String
+  requestId        String              @db.Uuid
+  requestHash      String
+  payloadVersion   Int
+  reviewVersion    String
+  payload          Json
+  selectedCount    Int
+  changedCount     Int
+  state            DebtSplitBatchState @default(PENDING)
+  createdAt        DateTime            @default(now())
+  expiresAt        DateTime
+  purgeAt          DateTime
+  resolvedAt       DateTime?
+  resolvedByUserId String?
+
+  @@unique([userId, requestId])
+  @@index([debtId, createdAt])
+  @@index([userId, createdAt])
+  @@index([purgeAt, id])
+}
+
+// Replay barrier left after retiring a batch snapshot. No payload or ledger FK.
+model RetiredDebtSplitBatchRequest {
+  userId    String
+  requestId String @db.Uuid
+
+  @@id([userId, requestId])
+}
+
 enum BalanceItemKind {
   FIXED_ASSET_COST
   IMPROVEMENTS

@@ -792,9 +792,9 @@ describe('finance MCP', () => {
 
       vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
       const on = await tools()
-      expect(on).toHaveLength(25)
+      expect(on).toHaveLength(27)
       expect(on.map(tool => tool.name).filter(name => name.includes('split')).sort())
-        .toEqual(['get_transaction_splits', 'set_transaction_splits'])
+        .toEqual(['get_transaction_splits', 'preview_debt_payment_splits', 'propose_debt_payment_splits', 'set_transaction_splits'])
       expect(on.find(tool => tool.name === 'get_transaction_splits')).toMatchObject({
         title: 'Get transaction splits', annotations: { readOnlyHint: true, destructiveHint: false },
       })

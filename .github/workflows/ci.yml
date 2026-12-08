@@ -112,6 +112,16 @@ jobs:
           pnpm prisma db push
           pnpm test:tax1099-postgres
 
+      # Same disposable-PG pattern as the splits suite (own database).
+      - name: Verify debt payment splits on disposable PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_debt_splits_test
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_debt_splits_test
+          DEBT_SPLITS_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_debt_splits_test
+        run: |
+          pnpm prisma db push
+          pnpm test:debt-splits-postgres
+
       - name: Build
         env:
           DATABASE_URL: postgresql://x:x@localhost/x

@@ -79,6 +79,42 @@ const tax1099Preview = z.object({
   rows: z.array(tax1099Row),
   totals: z.object({ candidate: money, excludedNetwork: money, atOrAboveThreshold: money, ready: money }),
 })
+const debtSplitPreviewLine = z.object({
+  transactionId: text, date: day, amount: money, principal: money, interest: money, flags: z.array(text),
+})
+const debtSplitPreview = z.object({
+  debtId: text, debtLabel: text, mode: z.enum(['ANCHORED', 'FIXED']),
+  window: z.object({
+    anchorFromDate: text, anchorToDate: text, openingBalance: money, closingBalance: money,
+    principal: money, payments: money, interest: money,
+  }).nullable(),
+  payments: z.array(debtSplitPreviewLine),
+  trueUp: z.object({ interest1098: money, adjustment: money, appliedToTransactionId: text }).nullable(),
+  totals: z.object({ principal: money, interest: money, payments: money }),
+})
+const debtSplitBatchSummary = z.object({
+  id: text, debtId: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
+  selectedCount: z.number().int(), changedCount: z.number().int(), reviewPath: text,
+  expiresAt: text, resolvedAt: text.nullable(),
+})
+const debtSplitBatchReview = z.object({
+  summary: debtSplitBatchSummary, reviewVersion: text, isStale: z.boolean(), debtLabel: text,
+  meta: z.object({
+    mode: z.enum(['ANCHORED', 'FIXED']), scheduledPaymentCents: z.number().int(), rateMilliPct: z.number().int(),
+    anchorFromDate: text.nullable(), anchorToDate: text.nullable(),
+    openingBalanceCents: z.number().int().nullable(), closingBalanceCents: z.number().int().nullable(),
+    windowPrincipalCents: z.number().int().nullable(), windowInterestCents: z.number().int().nullable(),
+    interest1098Cents: z.number().int().nullable(), trueUpAdjustmentCents: z.number().int().nullable(),
+    excessAsPrincipal: z.boolean(),
+  }),
+  rows: z.array(z.object({
+    transactionId: text, date: day, amount: money, description: text, odd: z.boolean(),
+    lines: z.array(z.object({
+      kind: z.enum(['PRINCIPAL', 'INTEREST']), amount: money,
+      categoryName: text.nullable(), projectName: text.nullable(),
+    })),
+  })),
+})
 const payeeVendorLink = z.object({ payeeId: text, vendorId: text.nullable() })
 const vendorTaxProfile = z.object({
   id: text, name: text, taxClassification: z.enum(TAX_CLASSIFICATION_VALUES),
@@ -406,6 +442,10 @@ export const toolTitles: Record<string, string> = {
   update_transaction: 'Update transaction',
   get_transaction_splits: 'Get transaction splits',
   set_transaction_splits: 'Set transaction splits',
+  preview_debt_payment_splits: 'Preview debt payment splits',
+  propose_debt_payment_splits: 'Propose debt payment splits',
+  get_debt_payment_split_batch: 'Get debt payment split batch',
+  resolve_debt_payment_split_batch: 'Resolve debt payment split batch',
   preview_1099_readiness: 'Preview 1099 readiness',
   link_payee_to_vendor: 'Link payee to vendor',
   update_vendor_tax_profile: 'Update vendor tax profile',
@@ -505,6 +545,10 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_transactions: page(transaction),
   get_transaction_splits: transactionSplitsState,
   set_transaction_splits: transactionSplitsState,
+  preview_debt_payment_splits: debtSplitPreview,
+  propose_debt_payment_splits: debtSplitBatchSummary,
+  get_debt_payment_split_batch: debtSplitBatchReview,
+  resolve_debt_payment_split_batch: debtSplitBatchSummary,
   preview_1099_readiness: tax1099Preview,
   link_payee_to_vendor: payeeVendorLink,
   update_vendor_tax_profile: vendorTaxProfile,
