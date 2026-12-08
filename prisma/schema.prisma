@@ -83,6 +83,9 @@ model Payee {
   name              String
   defaultCategoryId String?
   defaultCategory   Category?            @relation(fields: [defaultCategoryId], references: [id])
+  // Checkpoint E (tree only — prod DDL pending H2 confirmation): vendor link for 1099 resolution.
+  vendorId          String?
+  vendor            Vendor?              @relation(fields: [vendorId], references: [id], onDelete: SetNull)
   transactions      Transaction[]
   rules             CategorizationRule[]
   ruleSuggestions   RuleSuggestion[]
@@ -1235,6 +1238,20 @@ enum ReceiptStatus {
 
 // ── Vendor / Work Order / Bill (outbound money flow) ─────────────────────────
 
+enum VendorTaxClassification {
+  INDIVIDUAL_SOLE_PROP
+  LLC_SINGLE_MEMBER
+  LLC_PARTNERSHIP
+  LLC_S_CORP
+  LLC_C_CORP
+  PARTNERSHIP
+  S_CORP
+  C_CORP
+  TAX_EXEMPT
+  GOVERNMENT
+  UNKNOWN
+}
+
 model Vendor {
   id         String           @id @default(cuid())
   userId     String
@@ -1244,9 +1261,17 @@ model Vendor {
   taxId      String?
   specialty  String?
   notes      String?
-  documents  VendorDocument[]
-  workOrders WorkOrder[]
-  bills      Bill[]
+  // Checkpoint E (tree only — prod DDL pending H2 confirmation; rotate the
+  // Neon credential before the first TIN is stored in taxIdCipher).
+  taxClassification VendorTaxClassification @default(UNKNOWN)
+  isAttorney        Boolean                 @default(false)
+  is1099Trackable   Boolean                 @default(true)
+  mailingAddress    String?
+  taxIdCipher       String?
+  payees            Payee[]
+  documents         VendorDocument[]
+  workOrders        WorkOrder[]
+  bills             Bill[]
   createdAt  DateTime         @default(now())
   updatedAt  DateTime         @updatedAt
 
@@ -1879,6 +1904,10 @@ model Debt {
   collateral      String?
   status          DebtStatus    @default(CURRENT)
   toBeRefinanced  Boolean       @default(false)
+  // Checkpoint C (tree only — prod DDL pending H2 confirmation):
+  // [{ taxYear, interestCents, evidence }], owner-entered.
+  interest1098    Json          @default("[]")
+  paymentRule     DebtPaymentRule?
   balances        DebtBalance[]
   splits          TransactionSplit[]
   createdAt       DateTime      @default(now())
@@ -1896,6 +1925,27 @@ model DebtBalance {
   evidence String?
 
   @@unique([debtId, date])
+}
+
+// Checkpoint C (tree only — prod DDL pending H2 confirmation; SDD §3.10).
+// Matching/categories are enforced owner-scoped by the service layer.
+model DebtPaymentRule {
+  id                  String   @id @default(cuid())
+  userId              String
+  debtId              String   @unique
+  debt                Debt     @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  matchAccountId      String?
+  matchPayeeId        String?
+  matchDescription    String?
+  scheduledPayment    Decimal  @db.Decimal(14, 2)
+  principalCategoryId String
+  interestCategoryId  String
+  workspaceId         String?  @map("projectId")
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([userId])
 }
 
 enum BalanceItemKind {
