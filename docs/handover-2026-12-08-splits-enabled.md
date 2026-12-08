@@ -2,6 +2,7 @@
 
 **Date:** 2026-12-08 (end of session #9) · **Repo:** `~/backoffice-ai` (takingbackfunday/backoffice-ai) · **Audience:** the next agent session
 **One-liner:** `LEDGER_SPLITS_ENABLED=1` is live — **global scope, owner-accepted** (production is multi-tenant; this flag has no allow-list). Totals verified unchanged; the splits track now awaits its **H5 review on real data** (0 splits written so far). Next build is Checkpoint C or E — owner's call (E protects the 2027-01-15 1099 window).
+**Update (2026-12-08, session #10):** H5 executed via MCP on one real transaction — pass on the MCP/backend path (create/edit/CAS-reject/unsplit; totals unchanged); browser drawer paths unexercised (owner accepted MCP tie-out in lieu of UI eyeball); UI-unsplit dead-end logged as finding F1. Record: [`h5-splits-review-2026-12-08.md`](./h5-splits-review-2026-12-08.md). Test transaction left unsplit at revision 3.
 
 ## State at handoff (verified 2026-12-08)
 

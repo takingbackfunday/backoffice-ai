@@ -281,4 +281,4 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 | H2 — Schema step confirmations | ◐ partial — Phase 2 expand + guards/view applied 2026-12-07 (session #8); D/E migration steps pending | 2026-12-07 |
 | H3 — Data track complete | ☐ pending | |
 | H4 — Deploy approved + flags enabled per track | ◐ partial — v330/v331 deployed 2026-12-07; `LEDGER_SPLITS_ENABLED=1` (global, owner-accepted; no allow-list) | 2026-12-07 |
-| H5 — Per-track pilot reviews / sign-off | ◐ ready — splits review checklist in `handover-2026-12-08-splits-enabled.md`; 0 splits written yet | 2026-12-08 |
+| H5 — Per-track pilot reviews / sign-off | ◐ MCP path pass — splits create/edit/CAS-reject/unsplit verified on real data 2026-12-08 (totals unchanged); browser drawer Save/Remove + owner UI eyeball not exercised (owner accepted MCP tie-out); UI-unsplit finding F1 logged — see [H5 record](./h5-splits-review-2026-12-08.md) | 2026-12-08 |
