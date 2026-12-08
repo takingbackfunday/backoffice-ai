@@ -145,6 +145,20 @@ set_transaction_splits({
 })
 ```
 
+## 1099 readiness (opt-in)
+
+These tools are **off by default** and require `TAX_1099_ENABLED=1`; the two writes additionally require `finance:write`. The report is readiness only — "potentially reportable; the preparer determines" — and the agent never files, sends, or shares anything. Card/network payments are excluded into `excludedNetworkCents`; Zelle, ACH, checks and cash stay reportable.
+
+- `preview_1099_readiness({ taxYear })` is read-only. It returns `{ taxYear, threshold, disclaimer, scopeSource, accountCount, rows, totals }` — each row has `vendorId`/`payeeId`/`label`, a `status` (`READY`, `MISSING_W9`, `MISSING_TIN`, `MISSING_ADDRESS`, `UNKNOWN_CLASSIFICATION`, `BELOW_THRESHOLD`, `EXEMPT`, `UNLINKED_PAYEE_REVIEW`), fixed-2 `total` and `excludedNetwork` amounts, line counts, and `tinStatus` (`PRESENT` | `MISSING` | null for unlinked rows). It never includes TIN digits, addresses, document names or URLs. A year whose threshold is not published (2027+) is refused.
+- `link_payee_to_vendor({ payeeId, vendorId })` is owner-stated: link one owned payee to one owned vendor (`null` unlinks) so candidates resolve to that vendor. Missing or foreign ids return a not-found error.
+- `update_vendor_tax_profile({ vendorId, taxClassification?, isAttorney?, is1099Trackable?, mailingAddress? })` is owner-stated: update one owned vendor's tax profile. There is deliberately no TIN field — TIN entry is app-only; at most `tinStatus` comes back.
+
+```text
+preview_1099_readiness({ taxYear: 2026 })
+link_payee_to_vendor({ payeeId: "payee_id", vendorId: "vendor_id" })
+update_vendor_tax_profile({ vendorId: "vendor_id", taxClassification: "LLC_SINGLE_MEMBER", mailingAddress: "123 Main St" })
+```
+
 ## Accountant export
 
 `preview_finance_export` is read-only. It requires `dateFrom` and `dateTo` as ISO days, 1–50 **distinct owned** `accountIds`, and an optional `projectId` (a string for one owned project, `null` for physically unassigned rows, or omitted for both). There is no implicit all-accounts export. The range must be nonreversed and at most 366 calendar days inclusive. Any unresolved account or project fails the entire request. The response is JSON text with `{ scope, generatedAt, rowCount, currencies, coverage, warnings, downloadPath }`; it never includes ledger rows or descriptions.

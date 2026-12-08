@@ -3,6 +3,7 @@ import { redirect, notFound } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { PageShell } from '@/components/layout/page-shell'
 import { VendorDetail } from '@/components/vendors/vendor-detail'
+import { serializeVendorForApp } from '@/lib/tax-1099/service'
 
 interface PageParams { params: Promise<{ vendorId: string }> }
 
@@ -42,7 +43,7 @@ export default async function VendorDetailPage({ params }: PageParams) {
         { label: vendor.name },
       ]}
     >
-      <VendorDetail vendor={JSON.parse(JSON.stringify(vendor))} />
+      <VendorDetail vendor={JSON.parse(JSON.stringify(serializeVendorForApp(vendor)))} />
     </PageShell>
   )
 }

@@ -16,6 +16,15 @@ describe('secret box', () => {
     expect(() => open(parts.join('.'))).toThrow()
   })
 
+  it('isolates purposes: a vendor-tin ciphertext cannot be opened without its purpose', () => {
+    const sealed = seal('12-3456789', 'vendor-tin')
+    expect(open(sealed, 'vendor-tin')).toBe('12-3456789')
+    expect(() => open(sealed)).toThrow()
+    expect(() => open(sealed, 'inbound-alias')).toThrow()
+    // Legacy default-purpose values still round-trip unchanged.
+    expect(open(seal('legacy'))).toBe('legacy')
+  })
+
   it('requires the encryption secret', () => {
     vi.stubEnv('ENCRYPTION_SECRET', '')
     expect(() => seal('secret')).toThrow('ENCRYPTION_SECRET is required')

@@ -102,6 +102,16 @@ jobs:
           pnpm prisma db push
           pnpm test:splits-postgres
 
+      # Same disposable-PG pattern as the splits suite (own database).
+      - name: Verify 1099 readiness service on disposable PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_tax1099_test
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_tax1099_test
+          TAX1099_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_tax1099_test
+        run: |
+          pnpm prisma db push
+          pnpm test:tax1099-postgres
+
       - name: Build
         env:
           DATABASE_URL: postgresql://x:x@localhost/x

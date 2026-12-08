@@ -8,6 +8,7 @@ import { toDisplay, money } from '@/lib/money'
 import { WORK_ORDER_STATUS_LABELS, WORK_ORDER_STATUS_COLORS, BILL_STATUS_LABELS, BILL_STATUS_COLORS, VENDOR_DOCUMENT_TYPE_LABELS } from '@/types'
 import { useUploadThing } from '@/lib/uploadthing-client'
 import { usePageContext } from '@/components/chat/page-context-provider'
+import { VendorTaxFields } from './vendor-tax-fields'
 
 interface Transaction { id: string; date: string; amount: string | number; description: string }
 interface Bill {
@@ -28,8 +29,10 @@ interface VendorDoc {
   id: string; fileType: string; fileName: string; fileUrl: string; expiresAt: string | null; notes: string | null
 }
 interface Vendor {
-  id: string; name: string; email: string | null; phone: string | null; taxId: string | null
+  id: string; name: string; email: string | null; phone: string | null
   specialty: string | null; notes: string | null
+  taxClassification: string; isAttorney: boolean; is1099Trackable: boolean
+  mailingAddress: string | null; tinLast4: string | null; tinStatus: 'PRESENT' | 'MISSING'
   documents: VendorDoc[]
   workOrders: WorkOrder[]
 }
@@ -41,7 +44,10 @@ export function VendorDetail({ vendor: initial }: { vendor: Vendor }) {
   const [vendor, setVendor] = useState<Vendor>(initial)
   usePageContext({ entityType: 'vendor', entityId: vendor.id, entityName: vendor.name })
   const [editMode, setEditMode] = useState(false)
-  const [form, setForm] = useState({ name: initial.name, email: initial.email ?? '', phone: initial.phone ?? '', taxId: initial.taxId ?? '', specialty: initial.specialty ?? '', notes: initial.notes ?? '' })
+  const [form, setForm] = useState({ name: initial.name, email: initial.email ?? '', phone: initial.phone ?? '', specialty: initial.specialty ?? '', notes: initial.notes ?? '', taxClassification: initial.taxClassification ?? 'UNKNOWN', mailingAddress: initial.mailingAddress ?? '' })
+  const [tin, setTin] = useState('')
+  const [isAttorney, setIsAttorney] = useState(initial.isAttorney ?? false)
+  const [is1099Trackable, setIs1099Trackable] = useState(initial.is1099Trackable ?? true)
   const [saving, setSaving] = useState(false)
   const [showDocForm, setShowDocForm] = useState(false)
   const [docForm, setDocForm] = useState({ fileType: 'W9' as string, notes: '', expiresAt: '' })
@@ -57,11 +63,12 @@ export function VendorDetail({ vendor: initial }: { vendor: Vendor }) {
       const res = await fetch(`/api/vendors/${vendor.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, isAttorney, is1099Trackable, ...(tin.trim() ? { tin: tin.trim() } : {}) }),
       })
       if (res.ok) {
         const json = await res.json()
         setVendor(prev => ({ ...prev, ...json.data }))
+        setTin('')
         setEditMode(false)
       }
     } finally {
@@ -138,7 +145,7 @@ export function VendorDetail({ vendor: initial }: { vendor: Vendor }) {
               { key: 'specialty', label: 'Specialty', placeholder: 'Plumbing, Audio Mixing…' },
               { key: 'email', label: 'Email', placeholder: '' },
               { key: 'phone', label: 'Phone', placeholder: '' },
-              { key: 'taxId', label: 'Tax ID / EIN', placeholder: '' },
+              { key: 'mailingAddress', label: 'Mailing address', placeholder: '' },
             ].map(({ key, label, placeholder }) => (
               <div key={key}>
                 <label className="text-xs text-muted-foreground">{label}</label>
@@ -151,6 +158,17 @@ export function VendorDetail({ vendor: initial }: { vendor: Vendor }) {
               </div>
             ))}
           </div>
+          <VendorTaxFields
+            taxClassification={form.taxClassification}
+            onTaxClassificationChange={(value) => setForm(prev => ({ ...prev, taxClassification: value }))}
+            tin={tin}
+            onTinChange={setTin}
+            tinLast4={vendor.tinLast4}
+            isAttorney={isAttorney}
+            onAttorneyChange={setIsAttorney}
+            is1099Trackable={is1099Trackable}
+            onTrackableChange={setIs1099Trackable}
+          />
           <div>
             <label className="text-xs text-muted-foreground">Notes</label>
             <textarea
@@ -177,7 +195,8 @@ export function VendorDetail({ vendor: initial }: { vendor: Vendor }) {
         <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
           {vendor.email && <span className="text-muted-foreground">Email: <span className="text-foreground">{vendor.email}</span></span>}
           {vendor.phone && <span className="text-muted-foreground">Phone: <span className="text-foreground">{vendor.phone}</span></span>}
-          {vendor.taxId && <span className="text-muted-foreground">Tax ID: <span className="text-foreground">{vendor.taxId}</span></span>}
+          {vendor.tinLast4 && <span className="text-muted-foreground">TIN: <span className="text-foreground">••••{vendor.tinLast4}</span></span>}
+          {vendor.taxClassification && vendor.taxClassification !== 'UNKNOWN' && <span className="text-muted-foreground">Tax: <span className="text-foreground">{vendor.taxClassification}</span></span>}
         </div>
       )}
 

@@ -7,6 +7,8 @@ import { logger } from '@/lib/log'
 const UpdatePayeeSchema = z.object({
   name: z.string().min(1).optional(),
   defaultCategoryId: z.string().nullable().optional(),
+  // 1099 vendor link (Checkpoint E); null unlinks.
+  vendorId: z.string().nullable().optional(),
 })
 
 export async function PATCH(
@@ -29,6 +31,12 @@ export async function PATCH(
     if (parsed.data.defaultCategoryId) {
       const cat = await prisma.category.findFirst({ where: { id: parsed.data.defaultCategoryId, userId } })
       if (!cat) return badRequest('Category not found or does not belong to you')
+    }
+
+    // Verify vendorId belongs to this user (null unlinks)
+    if (parsed.data.vendorId) {
+      const vendor = await prisma.vendor.findFirst({ where: { id: parsed.data.vendorId, userId } })
+      if (!vendor) return badRequest('Vendor not found or does not belong to you')
     }
 
     const payee = await prisma.payee.update({

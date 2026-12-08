@@ -102,6 +102,7 @@ export function Sidebar() {
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [businessType, setBusinessType] = useState<string | null>(null)
   const [statementsEnabled, setStatementsEnabled] = useState(false)
+  const [tax1099EnabledState, setTax1099EnabledState] = useState(false)
 
   useEffect(() => {
     const stored = localStorage.getItem('sidebar-collapsed')
@@ -120,9 +121,22 @@ export function Sidebar() {
       .catch(() => {})
   }, [])
 
-  const financeItems = useMemo(() => statementsEnabled
-    ? [...FINANCE_ITEMS, { href: '/financial-statements', label: 'Financial statements', icon: '📑' }]
-    : FINANCE_ITEMS, [statementsEnabled])
+  // Same server-authoritative pattern for the 1099 readiness page (Checkpoint E).
+  useEffect(() => {
+    fetch('/api/finance/tax-1099/enabled')
+      .then(r => r.json())
+      .then(json => {
+        if (json?.data?.enabled === true) setTax1099EnabledState(true)
+      })
+      .catch(() => {})
+  }, [])
+
+  const financeItems = useMemo(() => {
+    const items = [...FINANCE_ITEMS]
+    if (statementsEnabled) items.push({ href: '/financial-statements', label: 'Financial statements', icon: '📑' })
+    if (tax1099EnabledState) items.push({ href: '/tax-1099', label: 'Tax 1099', icon: '📄' })
+    return items
+  }, [statementsEnabled, tax1099EnabledState])
 
   useEffect(() => {
     const stored = localStorage.getItem('businessType')

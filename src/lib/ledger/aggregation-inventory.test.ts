@@ -55,6 +55,7 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'lib/tax-close/display-labels.ts': { classification: 'exempt', reason: 'id-to-label lookup only' },
   'lib/tax-close/report.ts': { classification: 'migrated', reason: 'report covers split-aware sets per split line' },
   'lib/tax-close/service.ts': { classification: 'migrated', reason: 'close transaction list returns splits; period and movement sums rely on Σ invariance' },
+  'lib/tax-1099/service.ts': { classification: 'migrated', reason: '1099 candidates aggregate expanded ledger lines; split lines carry their own category/project' },
   'lib/tax-warnings/service.ts': { classification: 'exempt', reason: 'guardrail scan only, no totals; line-level warning parity is outside the §3.9 inventory' },
   'lib/widgets/data-fetcher.ts': { classification: 'migrated', reason: 'line-aware widget data' },
 }

@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma'
 import { ok } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
 import { requireVendor } from '@/lib/authz'
+import { serializeVendorForApp, updateVendorTin } from '@/lib/tax-1099/service'
+import { TAX_CLASSIFICATION_VALUES } from '@/lib/tax-1099/compute'
 
 const ParamsSchema = z.object({ vendorId: z.string() })
 
@@ -10,7 +12,14 @@ const UpdateVendorSchema = z.object({
   name: z.string().min(1).optional(),
   email: z.string().email().optional().or(z.literal('')),
   phone: z.string().optional(),
+  // Legacy field name; a non-empty value is sealed as the vendor TIN.
   taxId: z.string().optional(),
+  // App-only TIN entry: non-empty seals, null clears, omitted keeps.
+  tin: z.string().nullable().optional(),
+  taxClassification: z.enum(TAX_CLASSIFICATION_VALUES).optional(),
+  isAttorney: z.boolean().optional(),
+  is1099Trackable: z.boolean().optional(),
+  mailingAddress: z.string().nullable().optional(),
   specialty: z.string().optional(),
   notes: z.string().optional(),
 })
@@ -37,7 +46,7 @@ export const GET = authedRoute<{ vendorId: string }>({
         },
       },
     })
-    return ok(vendor)
+    return ok(vendor ? serializeVendorForApp(vendor) : vendor)
   },
 })
 
@@ -52,12 +61,22 @@ export const PATCH = authedRoute<{ vendorId: string }, z.infer<typeof UpdateVend
         ...(body.name !== undefined && { name: body.name }),
         ...(body.email !== undefined && { email: body.email || null }),
         ...(body.phone !== undefined && { phone: body.phone || null }),
-        ...(body.taxId !== undefined && { taxId: body.taxId || null }),
+        ...(body.taxClassification !== undefined && { taxClassification: body.taxClassification }),
+        ...(body.isAttorney !== undefined && { isAttorney: body.isAttorney }),
+        ...(body.is1099Trackable !== undefined && { is1099Trackable: body.is1099Trackable }),
+        ...(body.mailingAddress !== undefined && {
+          mailingAddress: body.mailingAddress?.trim() ? body.mailingAddress.trim() : null,
+        }),
         ...(body.specialty !== undefined && { specialty: body.specialty || null }),
         ...(body.notes !== undefined && { notes: body.notes || null }),
       },
     })
-    return ok(updated)
+    // TIN is handled separately (sealed); a legacy non-empty taxId seals too.
+    const tinValue = body.tin !== undefined ? body.tin : body.taxId?.trim() ? body.taxId : undefined
+    const finalVendor = tinValue !== undefined
+      ? await updateVendorTin(userId, params.vendorId, tinValue)
+      : serializeVendorForApp(updated)
+    return ok(finalVendor)
   },
 })
 

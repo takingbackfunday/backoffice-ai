@@ -20,7 +20,21 @@ import { meetsThreshold, thresholdCentsForYear } from './thresholds'
 export const TAX_1099_DISCLAIMER =
   'Potentially reportable — reporting applies only to payments made in the course of a trade or business; the preparer determines.'
 
-/** Mirrors the planned `VendorTaxClassification` enum (SDD §2.2). */
+export const TAX_CLASSIFICATION_VALUES = [
+  'INDIVIDUAL_SOLE_PROP',
+  'LLC_SINGLE_MEMBER',
+  'LLC_PARTNERSHIP',
+  'LLC_S_CORP',
+  'LLC_C_CORP',
+  'PARTNERSHIP',
+  'S_CORP',
+  'C_CORP',
+  'TAX_EXEMPT',
+  'GOVERNMENT',
+  'UNKNOWN',
+] as const
+
+/** Mirrors the `VendorTaxClassification` enum (SDD §2.2). */
 export type TaxClassification =
   | 'INDIVIDUAL_SOLE_PROP'
   | 'LLC_SINGLE_MEMBER'

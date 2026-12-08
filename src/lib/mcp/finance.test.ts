@@ -169,6 +169,7 @@ describe('finance MCP', () => {
     vi.stubEnv('DEPOSIT_LIFECYCLE_ENABLED', undefined)
     vi.stubEnv('PERIOD_LOCKS_ENABLED', undefined)
     vi.stubEnv('LEDGER_SPLITS_ENABLED', undefined)
+    vi.stubEnv('TAX_1099_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ, FINANCE_WRITE)
@@ -1835,6 +1836,33 @@ describe('finance MCP', () => {
     }))
     expect(body).not.toHaveProperty('rows')
     expect(result.result.content[0].text).not.toContain('Private description')
+  })
+
+  describe('1099 readiness', () => {
+    it('is absent unless the flag is exactly 1 and then adds exactly the three tools', async () => {
+      type Listed = { name: string; title?: string; outputSchema?: unknown; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }
+      const tools = async () => (await rpcBody(await rpc('tools/list'))).result.tools as Listed[]
+      vi.stubEnv('TAX_1099_ENABLED', undefined)
+      const off = await tools()
+      expect(off).toHaveLength(23)
+      expect(off.map(tool => tool.name)).not.toContain('preview_1099_readiness')
+
+      vi.stubEnv('TAX_1099_ENABLED', '1')
+      const on = await tools()
+      expect(on).toHaveLength(26)
+      expect(on.map(tool => tool.name).filter(name => name.includes('1099') || name.includes('payee_to_vendor') || name.includes('tax_profile')).sort())
+        .toEqual(['link_payee_to_vendor', 'preview_1099_readiness', 'update_vendor_tax_profile'])
+      expect(on.find(tool => tool.name === 'preview_1099_readiness')).toMatchObject({
+        title: 'Preview 1099 readiness', annotations: { readOnlyHint: true, destructiveHint: false },
+      })
+      expect(on.find(tool => tool.name === 'link_payee_to_vendor')).toMatchObject({
+        title: 'Link payee to vendor', annotations: { readOnlyHint: false, destructiveHint: true },
+      })
+      expect(on.find(tool => tool.name === 'preview_1099_readiness')?.outputSchema).toBeDefined()
+
+      vi.stubEnv('TAX_1099_ENABLED', 'true')
+      expect((await tools()).map(tool => tool.name)).toHaveLength(23)
+    })
   })
 
   describe('obligations and evidence reads', () => {

@@ -34,6 +34,12 @@ import {
 } from './ledger-splits-data'
 import { SplitServiceError } from '@/lib/ledger/splits-service'
 import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
+import { tax1099Enabled } from '@/lib/tax-1099/config'
+import {
+  linkPayeeToVendorSchema, linkPayeeToVendorTool,
+  preview1099ReadinessSchema, preview1099ReadinessTool,
+  updateVendorTaxProfileSchema, updateVendorTaxProfileTool,
+} from './tax1099-data'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
 import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
@@ -397,6 +403,15 @@ export function registerFinanceTools(server: McpServer) {
       getTransactionSplitsSchema, false, getTransactionSplitsTool)
     tool('set_transaction_splits', 'Owner-stated ledger split: replace one owned transaction’s split lines in a single write. 2–50 non-zero lines must sum to the transaction amount exactly (mixed signs allowed); one line unsplits when it equals the transaction amount. Pass expectedSplitRevision from get_transaction_splits; a stale revision conflicts and writes nothing. Category and project edits to split parents go through this tool.',
       setTransactionSplitsSchema, true, setTransactionSplitsTool)
+  }
+
+  if (tax1099Enabled()) {
+    tool('preview_1099_readiness', 'Preview 1099-NEC readiness for one tax year: candidate totals, readiness statuses and TIN presence per vendor (or unlinked payee). Potentially reportable only — the preparer determines; never includes TIN digits, addresses, document names or URLs. Read-only.',
+      preview1099ReadinessSchema, false, preview1099ReadinessTool)
+    tool('link_payee_to_vendor', 'Owner-stated: link one owned payee to one owned vendor (or pass null to unlink) so 1099 candidates resolve to that vendor. Requires finance:write.',
+      linkPayeeToVendorSchema, true, linkPayeeToVendorTool)
+    tool('update_vendor_tax_profile', 'Owner-stated: update one owned vendor’s 1099 tax profile (classification, attorney flag, trackable flag, mailing address). There is deliberately no TIN field — TIN entry is app-only. Requires finance:write.',
+      updateVendorTaxProfileSchema, true, updateVendorTaxProfileTool)
   }
 
   if (changeSetOrigin()) {

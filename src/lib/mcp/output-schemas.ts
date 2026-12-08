@@ -7,6 +7,7 @@ import { roleBatchPreviewOutput } from '@/lib/financial-statements/role-batch'
 import { depositRollforwardOutput } from '@/lib/deposits/service'
 import { periodLockStatusOutput } from '@/lib/period-locks/status'
 import { getTaxIntakeOutput, saveTaxIntakeOutput } from './tax-intake-policy'
+import { TAX_CLASSIFICATION_VALUES } from '@/lib/tax-1099/compute'
 
 const text = z.string()
 const money = z.string()
@@ -64,6 +65,25 @@ const transaction = z.object({
 })
 const transactionSplitsState = z.object({
   transactionId: text, splitRevision: z.number().int(), currency: text, amount: money, splits: z.array(splitStateLine),
+})
+// 1099 preview: totals + statuses + tinStatus only — no digits/addresses/URLs.
+const tax1099Row = z.object({
+  key: text, vendorId: text.nullable(), payeeId: text.nullable(), label: text.nullable(),
+  status: z.enum(['READY', 'MISSING_W9', 'MISSING_TIN', 'MISSING_ADDRESS', 'UNKNOWN_CLASSIFICATION', 'BELOW_THRESHOLD', 'EXEMPT', 'UNLINKED_PAYEE_REVIEW']),
+  total: money, excludedNetwork: money, tinStatus: z.enum(['PRESENT', 'MISSING']).nullable(),
+  candidateLines: z.number().int(), excludedLines: z.number().int(),
+})
+const tax1099Preview = z.object({
+  taxYear: z.number().int(), threshold: money, disclaimer: text,
+  scopeSource: z.enum(['TAX_CLOSE', 'ALL_ACCOUNTS']), accountCount: z.number().int(),
+  rows: z.array(tax1099Row),
+  totals: z.object({ candidate: money, excludedNetwork: money, atOrAboveThreshold: money, ready: money }),
+})
+const payeeVendorLink = z.object({ payeeId: text, vendorId: text.nullable() })
+const vendorTaxProfile = z.object({
+  id: text, name: text, taxClassification: z.enum(TAX_CLASSIFICATION_VALUES),
+  isAttorney: z.boolean(), is1099Trackable: z.boolean(), mailingAddress: text.nullable(),
+  tinStatus: z.enum(['PRESENT', 'MISSING']),
 })
 const currencyTotal = z.object({
   currency: text, inflow: money, outflow: money, net: money, count: z.number().int(),
@@ -386,6 +406,9 @@ export const toolTitles: Record<string, string> = {
   update_transaction: 'Update transaction',
   get_transaction_splits: 'Get transaction splits',
   set_transaction_splits: 'Set transaction splits',
+  preview_1099_readiness: 'Preview 1099 readiness',
+  link_payee_to_vendor: 'Link payee to vendor',
+  update_vendor_tax_profile: 'Update vendor tax profile',
   summarize_transactions: 'Summarize transactions',
   preview_categorization_rule: 'Preview categorization rule',
   preview_finance_export: 'Preview accountant export',
@@ -482,6 +505,9 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_transactions: page(transaction),
   get_transaction_splits: transactionSplitsState,
   set_transaction_splits: transactionSplitsState,
+  preview_1099_readiness: tax1099Preview,
+  link_payee_to_vendor: payeeVendorLink,
+  update_vendor_tax_profile: vendorTaxProfile,
   summarize_transactions: z.object({ dateFrom: day, dateTo: day, currencies: z.array(currencyTotal) }),
   preview_categorization_rule: z.object({
     scope: ruleScope, evaluatedCount: z.number().int(), matchCount: z.number().int(),
