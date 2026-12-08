@@ -1,6 +1,6 @@
 # HANDOVER — Deploy execution: apply Phase 2 DDL, then push v330 (owner-gated)
 
-**Date:** 2026-12-07 (session #7 prep) · **Repo:** `~/backoffice-ai` (takingbackfunday/backoffice-ai) · **Status of this document:** **executed 2026-12-07 (session #8)** — the record of what ran is in the Execution record below. Only step 6 (flag enablement) remains, as a separate owner decision.
+**Date:** 2026-12-07 (session #7 prep) · **Repo:** `~/backoffice-ai` (takingbackfunday/backoffice-ai) · **Status of this document:** **executed 2026-12-07 (session #8)** — the record of what ran is in the Execution record below. **Step 6 (flag enablement) executed 2026-12-07 (session #9)** — splits live; global scope, owner-accepted; see [`handover-2026-12-08-splits-enabled.md`](./handover-2026-12-08-splits-enabled.md).
 
 This handover prepares the owner-requested deployment of the current unpushed work (Checkpoint B). It exists because the owner wants to close the drift between local `main` and `origin/main`, and because there is a **hard ordering constraint**: the production database must get the Phase 2 additive DDL **before** `main` is pushed (pushing deploys v330 via GitHub Actions).
 
@@ -137,7 +137,9 @@ If CI fails: **do not re-run the DDL** (it is already applied and harmless); fix
 - MCP: reconnect the client (a first reconnect can time out — retry) and confirm the catalog is still **23 tools** (flag off).
 - Optional spot-check with the owner: totals in statements/export unchanged vs before the deploy (gate 5: flags off → totals unchanged; no split rows exist yet).
 
-### 6. Flag enablement — separate decision, not part of this runbook
+### 6. Flag enablement — **executed 2026-12-07 (session #9)**
+
+Owner-approved and executed: machine rolled healthy, `printenv` verified, totals unchanged, catalog at 25 tools. **Scope note:** the flag is global (no allow-list) — enablement went to all tenants of the multi-tenant production app; owner accepted this (decision on record). H5 review pending. The original instruction follows.
 
 When the owner decides to use splits (H4 per track, H5 review follows):
 

@@ -278,7 +278,7 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 | Human gate | Status | Date |
 |---|---|---|
 | H1 — Owner inputs & decisions | ◐ partial — 2026-12-07: H1d/e/g recorded; H1a–c, H1f await owner records | 2026-12-07 |
-| H2 — Schema step confirmations | ☐ pending | |
+| H2 — Schema step confirmations | ◐ partial — Phase 2 expand + guards/view applied 2026-12-07 (session #8); D/E migration steps pending | 2026-12-07 |
 | H3 — Data track complete | ☐ pending | |
-| H4 — Deploy approved + flags enabled per track | ☐ pending | |
-| H5 — Per-track pilot reviews / sign-off | ☐ pending | |
+| H4 — Deploy approved + flags enabled per track | ◐ partial — v330/v331 deployed 2026-12-07; `LEDGER_SPLITS_ENABLED=1` (global, owner-accepted; no allow-list) | 2026-12-07 |
+| H5 — Per-track pilot reviews / sign-off | ◐ ready — splits review checklist in `handover-2026-12-08-splits-enabled.md`; 0 splits written yet | 2026-12-08 |

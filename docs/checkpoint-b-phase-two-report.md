@@ -1,7 +1,7 @@
 # Checkpoint B report — Splits everywhere (Phase 2)
 
 **Date:** 2026-12-07 · **Core commits:** `2e339a0` (service/routes/MCP/tax close/refusals), `45a748d` (statements/widgets/pivot/export/agent tools), `bf4d6e7` (mid-checkpoint handover); **completion commits:** `572e776` (MCP docs/parity), `1ec669c` (UI drawer), `a8617b2` (disposable-Postgres suite + CI), `397d328` (gate-3 inventory + remaining readers), `0784a99` (lint baseline) · **Runtime:** Node 20.20.2
-**Status:** complete locally; **deployed to production as v330 on 2026-12-07 (session #8)** — see the addendum at the end. `LEDGER_SPLITS_ENABLED` is still unset everywhere (splits dark).
+**Status:** complete locally; **deployed to production as v330 on 2026-12-07 (session #8)**; **`LEDGER_SPLITS_ENABLED=1` enabled 2026-12-07 (session #9) — global, owner-accepted; H5 pending** — see the addendum at the end.
 
 This is Checkpoint B of [`roadmap-accounting-depth-phase-two.md`](./roadmap-accounting-depth-phase-two.md) §3: one ledger-line truth for every surface, split edits guarded, allocations referencing split lines. The mid-checkpoint record is [`handover-2026-12-07-checkpoint-b.md`](./handover-2026-12-07-checkpoint-b.md); this report closes its remaining items 1–5.
 
@@ -96,4 +96,5 @@ Checkpoint B is live as **v330** (`da77be2`); `LEDGER_SPLITS_ENABLED` remains un
 - **H2:** temp-Neon-branch rehearsal on real data passed (expand 15/15; verification `t / t / 1 / 1 / 0 / 0`); production DDL applied (expand + the three idempotent scripts in order) with the same verification.
 - **Pre-push discovery:** one pre-existing NaN-amount row (`d705184e…`, 2022-06-29) would have made the v330 pivot fail for its owner. Fixed by a NaN guard in `ledger-line-view.sql` (NULL `amountCents`, row stays visible) + a disposable-PG regression test — `pnpm test:splits-postgres` is now **10/10**. The row was repaired via MCP `update_transaction` (owner-chosen provisional value; totals shifted exactly 300.00).
 - **H4:** pushed `da77be2`; CI green (4m20s incl. `validate:sql` with the view and all four PG suites); Fly **v330** deployed. Smoke: health ok; totals unchanged (`-5,430,162¢`); app reads ok; MCP clients need one reconnect after the `list_transactions` output-schema widen.
-- **Still open:** H5 on real data begins when the flag is enabled (separate owner decision); the tax-warning observation and Checkpoint C stand as above.
+- **Still open:** H5 on real data — checklist in [`handover-2026-12-08-splits-enabled.md`](./handover-2026-12-08-splits-enabled.md); the tax-warning observation and Checkpoint C stand as above.
+- **Session #9 (2026-12-07/08):** the flag was enabled — **global scope, owner-accepted** (production is multi-tenant; this flag has no allow-list) — splits live; totals verified unchanged (net `-23,232.08` / count `5,100`); catalog at 25 tools. H5 review pending.

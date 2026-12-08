@@ -2,6 +2,7 @@
 
 **Date:** 2026-12-07 (written at the end of session #8) · **Repo:** `~/backoffice-ai` (takingbackfunday/backoffice-ai) · **Audience:** the next agent session
 **One-liner:** the Phase 2 deploy is done (v330 live, splits feature dark). What remains is owner-gated: pushing the session docs, enabling `LEDGER_SPLITS_ENABLED`, and the H5 review; Checkpoint C is next in the build sequence.
+**Superseded (2026-12-08, session #9):** owner-gated items 1–2 executed — v331 pushed (CI + deploy green) and `LEDGER_SPLITS_ENABLED=1` (global; owner-accepted). H5 review pending. Next-session entry point: [`handover-2026-12-08-splits-enabled.md`](./handover-2026-12-08-splits-enabled.md).
 
 ## State at handoff (verified end of session #8)
 
