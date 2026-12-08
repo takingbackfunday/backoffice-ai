@@ -36,6 +36,8 @@ In `src/components/transactions/split-drawer.tsx`:
 
 The server/API and MCP support a 1-line unsplit (used successfully in step 5 above), so splits are reversible — just not through the browser drawer. **Recommended fix:** allow the drawer to save a single line as an unsplit (promoting its category/project), or otherwise route the UI flow to the 1-line path. Until fixed, browser-created splits should be treated as MCP-reversible only.
 
+**Fix implemented locally 2026-12-08 (session #10, unpushed):** UI-only change in `split-drawer.tsx` / `split-line-row.tsx` — line-delete floor 2 → 1, Save accepts 1 line when a split exists (the existing Σ check still requires that line to equal the parent amount; a 1-line save on an unsplit row is refused), success notice distinguishes "Split removed", and the Remove-split guidance now points at the reachable flow. No server/schema change (the 1-line PUT path was already implemented and real-data verified via MCP above). Verified locally: ESLint clean, `splits.test.ts` + `ledger-lines.test.ts` green (28 tests), production build green. **Not yet deployed** — browser-path verification on real data still pending a deploy (owner-gated push) and a drawer unsplit exercised in the browser.
+
 ## State after review
 
 - Test transaction unsplit; `splitRevision` retained at 3; no test split lines remain.
