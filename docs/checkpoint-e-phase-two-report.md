@@ -18,7 +18,7 @@
 - **Never-candidate groups beat owner-tagged categories** (SDD "never" list is absolute); excluded statement roles likewise.
 - **`CAPITAL_PURCHASE` to an unlinked payee** lands in `UNLINKED_PAYEE_REVIEW` (trackability unconfirmable until linked) rather than being dropped.
 - **Legacy plaintext `Vendor.taxId`** counts as TIN-present (and supplies last-4) until replaced by a sealed value; the plaintext retirement (SDD §2.4) remains a separate multi-step later. New writes never store plaintext.
-- **Owner-tagged categories + per-payee network overrides:** storage landed locally after the initial deploy (`Category.is1099Trackable`, `Payee.networkDisposition` enum, service loader wired, category toggle + payee payment-method UI); prod DDL still pending its own H2 confirmation step. Contract-labor categories become candidates via tagging once that step applies.
+- **Owner-tagged categories + per-payee network overrides:** landed after the initial deploy (`Category.is1099Trackable`, `Payee.networkDisposition` enum, service loader wired, category toggle + payee payment-method UI). H2 prod step applied 2026-12-08 (owner-confirmed exact SQL, migration `f62a2ded-4e66-4fc4-9f5c-2bee46d70005`, guards reapplied, owner totals unchanged); contract-labor categories become candidates via tagging.
 - Seeded group alias `Commissions & fees` is treated as a service group alongside `Commissions`.
 
 ## H2 execution (2026-12-08, owner-confirmed exact step)
@@ -40,4 +40,4 @@ Prod DDL via Neon MCP on project `steep-frost-95906057`: `prepare_database_migra
 - H1a: 2026 import (through December) — the 2027-01-15 gate needs the report usable on TY2026 books.
 - H1b: payee→vendor links (MCP or UI), vendor classifications, W-9/TIN/address collection (TIN entry app-only, after credential rotation).
 - Owner enables `TAX_1099_ENABLED=1` (H4), then H5 review with the preparer ("potentially reportable" only; owner files externally).
-- Follow-ups: H2 prod step for the tagging/override columns (code landed locally); plaintext `taxId` retirement (§2.4 multi-step).
+- Follow-ups: plaintext `taxId` retirement (§2.4 multi-step).
