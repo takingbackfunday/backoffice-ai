@@ -88,7 +88,7 @@ export function SplitLineRow({
           onClick={onRemove}
           disabled={!canRemove}
           aria-label={`Remove line ${index + 1}`}
-          title={canRemove ? 'Remove this line' : 'A split needs at least two lines'}
+          title={canRemove ? 'Remove this line' : 'At least one line is required'}
           className="shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-destructive disabled:opacity-30"
         >
           ✕

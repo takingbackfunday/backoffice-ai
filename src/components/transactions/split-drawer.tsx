@@ -141,7 +141,7 @@ export function SplitDrawer({
   }
 
   function removeLine(key: string) {
-    setLines((prev) => (prev.length <= 2 ? prev : prev.filter((line) => line.key !== key)))
+    setLines((prev) => (prev.length <= 1 ? prev : prev.filter((line) => line.key !== key)))
   }
 
   /** Map a server refusal to the right banner: conflict needs a reload prompt. */
@@ -170,8 +170,12 @@ export function SplitDrawer({
       setError('Fix the highlighted lines first.')
       return
     }
-    if (validated.length < 2 || validated.length > 50) {
-      setError('A split has between 2 and 50 lines.')
+    if (validated.length < 1 || validated.length > 50) {
+      setError('A split has between 1 and 50 lines.')
+      return
+    }
+    if (validated.length === 1 && state.splits.length === 0) {
+      setError('Add a second line to create a split; a single line only removes an existing split.')
       return
     }
     const total = cents.reduce((sum, value) => sum + value, 0)
@@ -205,7 +209,7 @@ export function SplitDrawer({
       setLines(draftFromState(data))
       setSurvivorId(data.splits.length === 1 ? data.splits[0].id : null)
       setConflict(false)
-      setNotice('Split saved.')
+      setNotice(data.splits.length === 0 ? 'Split removed — the line now carries the transaction’s category and project.' : 'Split saved.')
       onSaved()
     } catch {
       setError('Failed to save split lines.')
@@ -222,7 +226,7 @@ export function SplitDrawer({
       return
     }
     if (survivor.amountCents !== state.amountCents) {
-      setError(`The surviving line must equal the transaction amount (${centsToString(state.amountCents)} ${state.currency}); this line is ${centsToString(survivor.amountCents)}. Save a matching single line first.`)
+      setError(`The surviving line must equal the transaction amount (${centsToString(state.amountCents)} ${state.currency}); this line is ${centsToString(survivor.amountCents)}. Reduce to a single line equal to the amount and save to remove the split.`)
       return
     }
     setRemoving(true)
@@ -300,7 +304,7 @@ export function SplitDrawer({
                     debts={debts}
                     onChange={(patch) => patchLine(line.key, patch)}
                     onRemove={() => removeLine(line.key)}
-                    canRemove={lines.length > 2}
+                    canRemove={lines.length > 1}
                   />
                 ))}
               </div>
@@ -337,7 +341,7 @@ export function SplitDrawer({
                 >
                   Reset
                 </button>
-                <p className="ml-auto text-[10px] text-muted-foreground">2–50 non-zero lines, mixed signs allowed. Saving clears the transaction&apos;s own category and project.</p>
+                <p className="ml-auto text-[10px] text-muted-foreground">2–50 non-zero lines, mixed signs allowed — or a single line equal to the amount to remove the split. Saving a split clears the transaction&apos;s own category and project.</p>
               </div>
 
               {state.splits.length > 0 && (
@@ -363,7 +367,7 @@ export function SplitDrawer({
                     </select>
                   )}
                   {survivor && survivor.amountCents !== state.amountCents && (
-                    <p className="text-[11px] text-amber-700">This line is {centsToString(survivor.amountCents)}; it must equal {centsToString(state.amountCents)} to be promoted. Save a matching single line first.</p>
+                    <p className="text-[11px] text-amber-700">This line is {centsToString(survivor.amountCents)}; it must equal {centsToString(state.amountCents)} to be promoted. Reduce to a single line equal to the amount and save to remove the split.</p>
                   )}
                   <button
                     type="button"
