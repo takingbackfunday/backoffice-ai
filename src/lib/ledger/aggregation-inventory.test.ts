@@ -44,7 +44,6 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'lib/attribution/service.ts': { classification: 'exempt', reason: 'suggestion scan only; change sets and property changes refuse split rows' },
   'lib/bank-import/sessions.ts': { classification: 'amount/time-only', reason: 'raw MAX(date) import watermark; Σ invariant' },
   'lib/debts/service.ts': { classification: 'migrated', reason: 'matches unsplit outflows for debt-split preview; already-split rows are excluded and amounts feed the split core' },
-  'lib/debts/split-batches.ts': { classification: 'migrated', reason: 'batch verify re-runs the preview per payment; writes go through the tx-scoped split core' },
   'lib/finance/ledger-change-sets/service.ts': { classification: 'exempt', reason: 'writer; split rows are refused' },
   'lib/financial-statements/load.ts': { classification: 'migrated', reason: 'split expansion lives here' },
   'lib/financial-statements/role-batch.ts': { classification: 'migrated', reason: 'locked-impact counts split lines by category' },
