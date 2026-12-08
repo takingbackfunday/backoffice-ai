@@ -14,12 +14,24 @@ import { previewForDebt } from '@/lib/debts/service'
 import { prisma } from '@/lib/prisma'
 import { id } from './finance-data'
 
-export const previewDebtPaymentSplitsSchema = z.strictObject({ debtId: id })
+const fixedSplitsField = z.array(z.strictObject({
+  transactionId: id,
+  principalCents: z.number().int().min(0).max(1_000_000_000_000),
+  interestCents: z.number().int().min(0).max(1_000_000_000_000),
+})).min(1).max(200).optional()
+  .describe('Owner-entered fixed splits (positive magnitude cents per payment, must sum to each payment). When supplied the preview/proposal runs in FIXED mode instead of anchored.')
+
+export const previewDebtPaymentSplitsSchema = z.strictObject({
+  debtId: id,
+  excessAsPrincipal: z.boolean().optional(),
+  fixedSplits: fixedSplitsField,
+})
 
 export const proposeDebtPaymentSplitsSchema = z.strictObject({
   requestId: z.uuid().describe('Caller-generated UUID. Reuse for retries of this exact request.'),
   debtId: id,
   excessAsPrincipal: z.boolean().optional(),
+  fixedSplits: fixedSplitsField,
 })
 
 export const getDebtPaymentSplitBatchSchema = z.strictObject({ batchId: z.uuid() })
@@ -34,7 +46,10 @@ export async function previewDebtPaymentSplitsTool(
   userId: string,
   input: z.output<typeof previewDebtPaymentSplitsSchema>,
 ) {
-  const { debt, preview } = await previewForDebt(prisma, userId, input.debtId)
+  const { debt, preview } = await previewForDebt(prisma, userId, input.debtId, {
+    excessAsPrincipal: input.excessAsPrincipal,
+    fixedSplits: input.fixedSplits,
+  })
   return {
     debtId: debt.id,
     debtLabel: debt.creditor,

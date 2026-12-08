@@ -129,6 +129,7 @@ const _data: any[] = [
       "Enter dated balance anchors with evidence and clear roll-forward breaks",
       "Classify unclassified activity with statement roles",
       "Enter the debt schedule, fixed assets and other balance items",
+      "Set a debt payment rule and propose principal/interest splits (anchored or owner-entered fixed) for browser review",
       "Review the income statement, balance sheet and equity tie",
       "Compare prior YTD and full-year profit and loss and record variance notes",
       "Freeze a draft snapshot and issue the package owner-side"
@@ -140,6 +141,7 @@ const _data: any[] = [
       "AccountBalanceAnchor",
       "Debt",
       "DebtBalance",
+      "DebtPaymentRule",
       "BalanceItem",
       "Transaction",
       "Account",
@@ -149,7 +151,8 @@ const _data: any[] = [
       "Project",
       "StatementPeriod",
       "SecurityDepositEvent",
-      "PeriodLock"
+      "PeriodLock",
+      "Payee"
     ],
     "writes": [
       "FinancialStatementSet",
@@ -157,6 +160,8 @@ const _data: any[] = [
       "AccountBalanceAnchor",
       "Debt",
       "DebtBalance",
+      "DebtPaymentRule",
+      "DebtSplitBatch",
       "BalanceItem",
       "Category",
       "PeriodLock"
@@ -1685,6 +1690,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "browser": [
     2,
+    5,
     50
   ],
   "data": [
@@ -2073,6 +2079,46 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     26,
     40
   ],
+  "payment": [
+    5,
+    11,
+    12,
+    13,
+    39,
+    41,
+    47,
+    52
+  ],
+  "rule": [
+    5,
+    48
+  ],
+  "propose": [
+    5
+  ],
+  "principal": [
+    5,
+    47
+  ],
+  "interest": [
+    5,
+    47
+  ],
+  "splits": [
+    5,
+    45
+  ],
+  "anchored": [
+    5
+  ],
+  "owner": [
+    5,
+    44,
+    46
+  ],
+  "entered": [
+    5
+  ],
   "sheet": [
     5,
     6
@@ -2138,11 +2184,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "snapshot": [
     5,
     39
-  ],
-  "owner": [
-    5,
-    44,
-    46
   ],
   "side": [
     5
@@ -2658,15 +2699,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     24,
     25,
     26
-  ],
-  "payment": [
-    11,
-    12,
-    13,
-    39,
-    41,
-    47,
-    52
   ],
   "instructions": [
     11,
@@ -3888,9 +3920,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "reconciliation": [
     45
   ],
-  "splits": [
-    45
-  ],
   "frozen": [
     45
   ],
@@ -3934,12 +3963,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     46,
     47
   ],
-  "principal": [
-    47
-  ],
-  "interest": [
-    47
-  ],
   "proposed": [
     47
   ],
@@ -3965,9 +3988,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     48
   ],
   "unwanted": [
-    48
-  ],
-  "rule": [
     48
   ],
   "edited": [

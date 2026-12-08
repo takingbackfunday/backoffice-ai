@@ -15,6 +15,7 @@ import {
   rateMilliPctFromPct,
   DebtPaymentSplitError,
   type DebtPaymentSplitPreview,
+  type FixedPaymentSplitInput,
 } from './payment-splits'
 import { DebtSplitError, debtNotFound, DEBT_SPLIT_MAX_ROWS } from './policy'
 
@@ -130,6 +131,8 @@ export type DebtPreviewContext = {
   rule: DebtPaymentRule
   preview: DebtPaymentSplitPreview
   excessAsPrincipal: boolean
+  /** Normalized owner-entered fixed splits, when the preview ran in FIXED mode. */
+  fixedSplits?: FixedPaymentSplitInput[]
 }
 
 function interest1098ForYear(debt: Debt, taxYear: number): Cents | null {
@@ -146,31 +149,8 @@ function interest1098ForYear(debt: Debt, taxYear: number): Cents | null {
   return null
 }
 
-/**
- * Load the debt + rule + anchors, match eligible payments, and run the pure
- * preview. Callable inside a caller transaction (batch propose/resolve).
- */
-export async function previewForDebt(
-  db: Db,
-  userId: string,
-  debtId: string,
-  options: { excessAsPrincipal?: boolean } = {},
-): Promise<DebtPreviewContext & { matched: MatchedPaymentRow[] }> {
-  const debt = await requireOwnedDebt(db, userId, debtId)
-  const rule = await db.debtPaymentRule.findFirst({ where: { debtId, userId } })
-  if (!rule) throw new DebtSplitError(409, 'This debt has no payment rule. Create one before previewing splits.')
-  if (!rule.isActive) throw new DebtSplitError(409, 'This debt payment rule is inactive.')
-  if (debt.interestRatePct === null) {
-    throw new DebtSplitError(409, 'This debt has no interest rate. Set interestRatePct before previewing splits.')
-  }
-  const excessAsPrincipal = options.excessAsPrincipal ?? true
-
-  const anchors = await db.debtBalance.findMany({
-    where: { debtId },
-    orderBy: [{ date: 'asc' }],
-    select: { date: true, balance: true },
-  })
-
+/** Match eligible (editable, unsplit, outflow) payments for a rule; lease memos and overflow refuse. */
+async function matchPayments(db: Db, userId: string, rule: DebtPaymentRule): Promise<MatchedPaymentRow[]> {
   const matched = await db.transaction.findMany({
     where: {
       amount: { lt: 0 },
@@ -195,16 +175,62 @@ export async function previewForDebt(
   if (matched.length > DEBT_SPLIT_MAX_ROWS) {
     throw new DebtSplitError(400, `Too many matched payments (${matched.length}). Refine the rule matchers to a single anchor window.`)
   }
+  return matched
+}
+
+/** Matched payments for one owned debt's rule, without running the preview (fixed-split entry UI). */
+export async function listMatchedDebtPayments(db: Db, userId: string, debtId: string) {
+  const debt = await requireOwnedDebt(db, userId, debtId)
+  const rule = await db.debtPaymentRule.findFirst({ where: { debtId, userId } })
+  if (!rule) throw new DebtSplitError(409, 'This debt has no payment rule. Create one before previewing splits.')
+  if (!rule.isActive) throw new DebtSplitError(409, 'This debt payment rule is inactive.')
+  const matched = await matchPayments(db, userId, rule)
+  return { debt, rule, matched }
+}
+
+/**
+ * Load the debt + rule + anchors, match eligible payments, and run the pure
+ * preview. Callable inside a caller transaction (batch propose/resolve).
+ * When `fixedSplits` are supplied the preview runs in owner-entered FIXED
+ * mode (anchors and interest rate are not consulted); otherwise it runs
+ * anchored from the debt's lender balance anchors.
+ */
+export async function previewForDebt(
+  db: Db,
+  userId: string,
+  debtId: string,
+  options: { excessAsPrincipal?: boolean; fixedSplits?: readonly FixedPaymentSplitInput[] } = {},
+): Promise<DebtPreviewContext & { matched: MatchedPaymentRow[] }> {
+  const debt = await requireOwnedDebt(db, userId, debtId)
+  const rule = await db.debtPaymentRule.findFirst({ where: { debtId, userId } })
+  if (!rule) throw new DebtSplitError(409, 'This debt has no payment rule. Create one before previewing splits.')
+  if (!rule.isActive) throw new DebtSplitError(409, 'This debt payment rule is inactive.')
+  const fixedSplits = options.fixedSplits && options.fixedSplits.length > 0 ? options.fixedSplits : undefined
+  if (!fixedSplits && debt.interestRatePct === null) {
+    throw new DebtSplitError(409, 'This debt has no interest rate. Set interestRatePct before previewing splits.')
+  }
+  const excessAsPrincipal = options.excessAsPrincipal ?? true
+
+  const anchors = fixedSplits
+    ? []
+    : await db.debtBalance.findMany({
+        where: { debtId },
+        orderBy: [{ date: 'asc' }],
+        select: { date: true, balance: true },
+      })
+
+  const matched = await matchPayments(db, userId, rule)
 
   let preview: DebtPaymentSplitPreview
   try {
     preview = previewDebtPaymentSplits({
       scheduledPaymentCents: centsFromDecimal(rule.scheduledPayment),
-      rateMilliPct: rateMilliPctFromPct(debt.interestRatePct.toString()),
+      rateMilliPct: debt.interestRatePct === null ? 0 : rateMilliPctFromPct(debt.interestRatePct.toString()),
       anchors: anchors.map((anchor) => ({
         date: anchor.date.toISOString().slice(0, 10),
         balanceCents: centsFromDecimal(anchor.balance),
       })),
+      fixedSplits,
       payments: matched.map((tx) => ({
         transactionId: tx.id,
         date: tx.date.toISOString().slice(0, 10),
@@ -220,5 +246,8 @@ export async function previewForDebt(
     throw error
   }
 
-  return { debt, rule, preview, matched, excessAsPrincipal }
+  return {
+    debt, rule, preview, matched, excessAsPrincipal,
+    ...(fixedSplits ? { fixedSplits: fixedSplits.map((f) => ({ transactionId: f.transactionId, principalCents: f.principalCents, interestCents: f.interestCents })) } : {}),
+  }
 }

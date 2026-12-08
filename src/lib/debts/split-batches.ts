@@ -21,18 +21,26 @@ import { hashCanonical } from '@/lib/tax-close/snapshot'
 import { isSerializationConflict } from '@/lib/db-conflicts'
 import { setTransactionSplitsInTx } from '@/lib/ledger/splits-service'
 import { centsFromDecimal } from '@/lib/tax-close/types'
-import { rateMilliPctFromPct } from './payment-splits'
+import { rateMilliPctFromPct, type FixedPaymentSplitInput } from './payment-splits'
 import {
-  DEBT_SPLIT_LIFETIME_MS, DEBT_SPLIT_VERSION, DebtSplitError, batchNotFound, debtSplitBatchId,
+  DEBT_SPLIT_LIFETIME_MS, DEBT_SPLIT_MAX_ROWS, DEBT_SPLIT_VERSION, DebtSplitError, batchNotFound, debtSplitBatchId,
   readDebtSplitPayload, sealDebtSplitPayload, staleBatch,
   type DebtSplitPayload, type DebtSplitRow,
 } from './policy'
 import { previewForDebt, type DebtPreviewContext, type MatchedPaymentRow } from './service'
 
+export const debtSplitFixedSplitInput = z.strictObject({
+  transactionId: z.string().min(1).max(128),
+  principalCents: z.number().int().min(0).max(1_000_000_000_000),
+  interestCents: z.number().int().min(0).max(1_000_000_000_000),
+})
+
 export const debtSplitProposalInput = z.strictObject({
   requestId: z.uuid().describe('Caller-generated UUID. Reuse for retries of this exact request.'),
   debtId: z.string().min(1).max(128),
   excessAsPrincipal: z.boolean().optional(),
+  /** Owner-entered fixed splits: runs the proposal in FIXED mode (no anchors/rate consulted). */
+  fixedSplits: z.array(debtSplitFixedSplitInput).min(1).max(DEBT_SPLIT_MAX_ROWS).optional(),
 })
 export type DebtSplitProposalInput = z.output<typeof debtSplitProposalInput>
 
@@ -152,9 +160,32 @@ async function buildPayload(
       interest1098Cents: preview.trueUp?.interest1098Cents ?? null,
       trueUpAdjustmentCents: preview.trueUp?.adjustmentCents ?? null,
       excessAsPrincipal: context.excessAsPrincipal,
+      ...(context.fixedSplits ? { fixedSplits: context.fixedSplits } : {}),
     },
     rows,
   }
+}
+
+/**
+ * Owner-entered fixed splits for recompute: the sealed meta copy when
+ * present, else derived from the stored (post-true-up) lines with the
+ * true-up adjustment reversed on the last row.
+ */
+function fixedSplitsForPayload(payload: DebtSplitPayload): FixedPaymentSplitInput[] | undefined {
+  if (payload.meta.fixedSplits) return payload.meta.fixedSplits
+  if (payload.meta.mode !== 'FIXED') return undefined
+  const adjustment = payload.meta.trueUpAdjustmentCents ?? 0
+  const trueUpRowId = [...payload.rows].sort((a, b) => a.date.localeCompare(b.date) || a.transactionId.localeCompare(b.transactionId)).at(-1)?.transactionId
+  return payload.rows.map((row) => {
+    const principal = -row.lines.filter((l) => l.kind === 'PRINCIPAL').reduce((sum, l) => sum + l.amountCents, 0)
+    const interest = -row.lines.filter((l) => l.kind === 'INTEREST').reduce((sum, l) => sum + l.amountCents, 0)
+    const isLast = row.transactionId === trueUpRowId
+    return {
+      transactionId: row.transactionId,
+      principalCents: principal + (isLast ? adjustment : 0),
+      interestCents: interest - (isLast ? adjustment : 0),
+    }
+  })
 }
 
 /** Recompute the preview in-tx and require it to reproduce the payload exactly. */
@@ -165,7 +196,10 @@ async function verifiedLines(
 ): Promise<Map<string, DebtSplitRow>> {
   let context: Awaited<ReturnType<typeof previewForDebt>>
   try {
-    context = await previewForDebt(tx, userId, payload.debtId, { excessAsPrincipal: payload.meta.excessAsPrincipal })
+    context = await previewForDebt(tx, userId, payload.debtId, {
+      excessAsPrincipal: payload.meta.excessAsPrincipal,
+      fixedSplits: fixedSplitsForPayload(payload),
+    })
   } catch (error) {
     if (error instanceof DebtSplitError) throw staleBatch()
     throw error
@@ -191,7 +225,7 @@ export function debtSplitBatches() {
   async function propose(userId: string, input: DebtSplitProposalInput) {
     const parsed = debtSplitProposalInput.safeParse(input)
     if (!parsed.success) throw new DebtSplitError(400, 'Provide a request ID and a debt ID.')
-    const { debtId, excessAsPrincipal } = parsed.data
+    const { debtId, excessAsPrincipal, fixedSplits } = parsed.data
     const requestId = parsed.data.requestId.toLowerCase()
     const where = { userId_requestId: { userId, requestId } }
 
@@ -216,10 +250,11 @@ export function debtSplitBatches() {
     try {
       return await atomic(async (tx) => {
         const now = new Date()
-        const context = await previewForDebt(tx, userId, debtId, { excessAsPrincipal })
+        const context = await previewForDebt(tx, userId, debtId, { excessAsPrincipal, fixedSplits })
         const requestHash = hashCanonical({
           debtId,
           excessAsPrincipal: context.excessAsPrincipal,
+          fixedSplits: (fixedSplits ?? []).map((f) => `${f.transactionId}|${f.principalCents}|${f.interestCents}`).sort(),
           lines: canonicalLines(context.preview.lines),
         })
         const existing = await existingRequest(tx, requestHash)
@@ -258,10 +293,11 @@ export function debtSplitBatches() {
       if (code(error) === 'P2002') {
         // Concurrent identical request won the race; return its receipt.
         return atomic(async (tx) => {
-          const context = await previewForDebt(tx, userId, debtId, { excessAsPrincipal })
+          const context = await previewForDebt(tx, userId, debtId, { excessAsPrincipal, fixedSplits })
           const requestHash = hashCanonical({
             debtId,
             excessAsPrincipal: context.excessAsPrincipal,
+            fixedSplits: (fixedSplits ?? []).map((f) => `${f.transactionId}|${f.principalCents}|${f.interestCents}`).sort(),
             lines: canonicalLines(context.preview.lines),
           })
           const existing = await tx.debtSplitBatch.findUnique({ where })

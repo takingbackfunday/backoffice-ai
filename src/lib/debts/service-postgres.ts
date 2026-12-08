@@ -179,6 +179,43 @@ it('rejects a stale batch on resolve and writes nothing', async () => {
   expect(await debtSplitBatchStore.status(f.userId, receipt.id)).toMatchObject({ status: 'pending' })
 })
 
+it('proposes owner-entered fixed splits in FIXED mode and applies them', async () => {
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  const fixedSplits = f.payments.map((p, i) => ({
+    transactionId: p.id,
+    principalCents: 90_000 - i * 100,
+    interestCents: 10_000 + i * 100,
+  }))
+  const receipt = await debtSplitBatchStore.propose(f.userId, { requestId: randomUUID(), debtId: f.debt.id, fixedSplits })
+  const review = await debtSplitBatchStore.review(f.userId, receipt.id)
+  expect(review.isStale).toBe(false)
+  expect(review.payload.meta.mode).toBe('FIXED')
+  expect(review.payload.meta.fixedSplits).toEqual(fixedSplits)
+
+  const applied = await debtSplitBatchStore.resolve(f.userId, receipt.id, review.reviewVersion, 'apply')
+  expect(applied.status).toBe('applied')
+  const state = await getTransactionSplits(f.userId, f.payments[1].id)
+  expect(state.splits).toEqual([
+    expect.objectContaining({ amountCents: -89_900, categoryId: f.principalCat.id, debtId: f.debt.id }),
+    expect.objectContaining({ amountCents: -10_100, categoryId: f.interestCat.id, debtId: null }),
+  ])
+})
+
+it('refuses fixed splits that do not sum to the payment, and works with no rate or anchors', async () => {
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  const bad = f.payments.map((p) => ({ transactionId: p.id, principalCents: 90_000, interestCents: 9_999 }))
+  await expect(debtSplitBatchStore.propose(f.userId, { requestId: randomUUID(), debtId: f.debt.id, fixedSplits: bad }))
+    .rejects.toThrow(/must sum to the payment amount exactly/)
+
+  await db.debtBalance.deleteMany({ where: { debtId: f.debt.id } })
+  await db.debt.update({ where: { id: f.debt.id }, data: { interestRatePct: null } })
+  const good = f.payments.map((p) => ({ transactionId: p.id, principalCents: 80_000, interestCents: 20_000 }))
+  const { preview } = await previewForDebt(db, f.userId, f.debt.id, { fixedSplits: good })
+  expect(preview.mode).toBe('FIXED')
+  expect(preview.totals).toMatchObject({ principalCents: 240_000, interestCents: 60_000 })
+  await expect(previewForDebt(db, f.userId, f.debt.id)).rejects.toThrow(/interest rate/)
+})
+
 it('discards without writing, and hides foreign batches', async () => {
   await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
   const receipt = await debtSplitBatchStore.propose(f.userId, { requestId: randomUUID(), debtId: f.debt.id })

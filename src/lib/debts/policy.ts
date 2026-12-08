@@ -85,6 +85,13 @@ export const debtSplitPayload = z.strictObject({
     interest1098Cents: z.number().int().nullable(),
     trueUpAdjustmentCents: z.number().int().nullable(),
     excessAsPrincipal: z.boolean(),
+    // Owner-entered fixed splits (present only in FIXED-mode batches);
+    // stored so review/resolve recompute the identical preview.
+    fixedSplits: z.array(z.strictObject({
+      transactionId: z.string().min(1).max(128),
+      principalCents: z.number().int().min(0).max(1_000_000_000_000),
+      interestCents: z.number().int().min(0).max(1_000_000_000_000),
+    })).min(1).max(DEBT_SPLIT_MAX_ROWS).optional(),
   }),
   rows: z.array(debtSplitRow).min(1).max(DEBT_SPLIT_MAX_ROWS),
 })

@@ -5,6 +5,7 @@ import type { StatementSetHandle } from './hooks/use-statement-set'
 import type { StatementAccountOption, StatementWorkspaceOption } from './statements-rail'
 import { BlockerList } from './blocker-list'
 import { DebtForm } from './debt-form'
+import { DebtPaymentRulePanel } from './debt-payment-rule-panel'
 import { BalanceItemForm } from './balance-item-form'
 import { ApiError, formatCents, parseMoneyToCents, statementsApi } from './fmt'
 
@@ -163,6 +164,12 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
         </div>
         <p className="text-xs text-muted-foreground">Schedule total: {formatCents(sheet.scheduleTotalCents)} (debts + cards).</p>
       </div>
+
+      <DebtPaymentRulePanel
+        debts={sheet.debts.filter(row => !row.isCard).map(row => ({ debtId: row.debtId, label: row.creditor }))}
+        accounts={accounts}
+        workspaces={workspaces}
+      />
 
       <div className="space-y-2">
         <h3 className="text-sm font-semibold">Deposits held</h3>
