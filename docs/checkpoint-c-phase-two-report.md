@@ -1,6 +1,6 @@
 # Checkpoint C — Debt payment splits: report (in progress)
 
-**Status:** Core + service + routes + MCP + review page landed locally 2026-12-08 (sessions #10, **unpushed**). Remaining: H2 prod step for the `DebtSplitBatch` table, payment-rule panel UI on the debts surface, owner-entered fixed-split entry, and the attended real-debt round-trip once H1c statements exist (H5). Writes ride `LEDGER_SPLITS_ENABLED` (already on).
+**Status:** Core + service + routes + MCP + review page landed locally 2026-12-08 (sessions #10). H2 prod step applied 2026-12-08 (owner-confirmed exact SQL; migration `83d8b9c9-589b-4eb9-b6be-c8e5747e0d5b`, 7 additive statements rehearsed on a temp branch first; guards reapplied period-lock → ledger-view → split-sum; owner totals unchanged 5,100 / -23,232.08), then stack pushed/deployed. Remaining: payment-rule panel UI on the debts surface, owner-entered fixed-split entry, and the attended real-debt round-trip once H1c statements exist (H5). Writes ride `LEDGER_SPLITS_ENABLED` (already on).
 
 ## Design decision: batch host
 
@@ -30,11 +30,11 @@ Verification is recompute-based: review/resolve re-run the preview from live DB 
 - Pure core: 12 tests (6.125% declining balance, scaling, odd/excess, true-up, fixed mode, refusals).
 - Disposable PG (`test:debt-splits-postgres`, 6 tests, green locally; CI step added): rule CRUD/isolation, anchored preview `[61250, 61052, 60853]` interest on the canonical fixture, lease refusal, propose→replay→review→apply (lines carry `debtId` on principal, parent cleared), stale-after-edit writes nothing, discard + foreign-batch 404.
 - MCP suite: splits exposure now 27 tools (debt preview/propose join under the splits flag); parity inventory updated for the review page.
-- Lint clean; production build green. **`DebtSplitBatch` table is tree-only** — this stack must not push/deploy until the H2 table step is confirmed and applied (the E+C schema step earlier covered only the rule/1098 columns).
+- Lint clean; production build green. **H2 applied 2026-12-08** before push: `DebtSplitBatchState` enum + `DebtSplitBatch` + `RetiredDebtSplitBatchRequest` tables (no FKs, mirroring `AllocationBatch`), guards reapplied, prod columns/indexes verified, owner totals byte-identical post-DDL.
 
 ## Remaining (exit criteria left)
 
-- H2: prod `DebtSplitBatch` + `RetiredDebtSplitBatchRequest` DDL (additive, per-step confirmation), then push/deploy.
+- ~~H2: prod `DebtSplitBatch` + `RetiredDebtSplitBatchRequest` DDL~~ — done 2026-12-08 (see Evidence).
 - UI: payment-rule panel on the debts surface (financial-statements assets/debts step).
 - Owner fixed-split entry (no-anchor path) API/UI.
 - H1c: dated vehicle-loan statements/balances + 1098 entries → attended propose→approve→read-back on the real debt (H5), incl. browser panel.

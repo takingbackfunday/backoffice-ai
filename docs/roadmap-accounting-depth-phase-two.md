@@ -270,7 +270,7 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 |---|---|---|---|
 | A — Ledger lines & splits core | ✅ complete — schema in tree only (not pushed) | [report](./checkpoint-a-phase-two-report.md); commits `725f61c`, `33f4d32` | 2026-12-07 |
 | B — Splits everywhere | ✅ complete locally — all gates green; DDL rehearsed on disposable local PG (no Neon MCP — temp-branch rehearsal still required at H2); flag off, nothing pushed | [report](./checkpoint-b-phase-two-report.md); commits `2e339a0`, `45a748d`, `572e776`, `1ec669c`, `a8617b2`, `397d328` | 2026-12-07 |
-| C — Debt payment splits | ◐ in progress — pure core + rule service + `DebtSplitBatch` store (allocation-batch pattern, design in report) + routes + review page + MCP tools landed locally 2026-12-08 (unpushed; PG suite 6 green); `DebtSplitBatch` table tree-only pending H2; UI panel + fixed-split entry + H1c real-debt round-trip pending | [report](./checkpoint-c-phase-two-report.md) | 2026-12-08 |
+| C — Debt payment splits | ◐ in progress — pure core + rule service + `DebtSplitBatch` store (allocation-batch pattern, design in report) + routes + review page + MCP tools landed locally 2026-12-08 (PG suite 6 green); H2 prod DDL applied 2026-12-08 (migration `83d8b9c9…`, guards reapplied, totals unchanged), stack pushed/deployed same day; UI panel + fixed-split entry + H1c real-debt round-trip pending | [report](./checkpoint-c-phase-two-report.md) | 2026-12-08 |
 | D — Direct bills & email-in | ☐ pending | | |
 | E — 1099 readiness | ◐ stack deployed flag-off 2026-12-08 (v333) — pure core + service + routes + `/tax-1099` UI + MCP tools + sealed TINs; prod schema applied via H2 (see report); `TAX_1099_ENABLED` bare boolean default off (owner-confirmed); real-data H5 pending H1a/H1b | [report](./checkpoint-e-phase-two-report.md) | 2026-12-08 |
 | F — Hardening & enablement | ☐ pending | | |
@@ -278,7 +278,7 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 | Human gate | Status | Date |
 |---|---|---|
 | H1 — Owner inputs & decisions | ◐ partial — 2026-12-07: H1d/e/g recorded; H1a–c, H1f await owner records | 2026-12-07 |
-| H2 — Schema step confirmations | ◐ partial — Phase 2 expand + guards/view applied 2026-12-07 (session #8); E+C additive schema applied 2026-12-08 via Neon MCP (prepare→rehearse→complete, guards reapplied); D steps (`Bill.userId` multi-step) pending | 2026-12-08 |
+| H2 — Schema step confirmations | ◐ partial — Phase 2 expand + guards/view applied 2026-12-07 (session #8); E+C additive schema applied 2026-12-08 via Neon MCP (prepare→rehearse→complete, guards reapplied); `DebtSplitBatch` table applied 2026-12-08 (migration `83d8b9c9…`, guards reapplied, totals unchanged); D steps (`Bill.userId` multi-step) pending | 2026-12-08 |
 | H3 — Data track complete | ☐ pending | |
 | H4 — Deploy approved + flags enabled per track | ◐ partial — v330/v331 deployed 2026-12-07; `LEDGER_SPLITS_ENABLED=1` (global, owner-accepted; no allow-list); v332 (F1 fix) + v333 (E stack, flag off) deployed 2026-12-08 | 2026-12-08 |
 | H5 — Per-track pilot reviews / sign-off | ◐ MCP path pass — splits create/edit/CAS-reject/unsplit verified on real data 2026-12-08 (totals unchanged); browser drawer Save/Remove + owner UI eyeball not exercised (owner accepted MCP tie-out); UI-unsplit finding F1 fixed locally 2026-12-08 (unpushed; browser verification pending deploy) — see [H5 record](./h5-splits-review-2026-12-08.md) | 2026-12-08 |
