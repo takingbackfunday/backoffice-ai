@@ -48,6 +48,13 @@ The hard dates remain downstream gates, not current tasks: **1099 report usable 
 
 Roadmap tracker + Checkpoint E report still contain superseded lines (e.g. "flag off", F1 fix "unpushed" — actually deployed v332; `TAX_1099_ENABLED=1` live since 2026-12-08). The 2026-12-09 focus boxes in PRD/SDD/roadmap and this handover are the current intent where they conflict with those older lines.
 
+## Session outcome (2026-12-09, build-readiness session)
+
+- **Owner decisions recorded:** Track D pulled into container scope (above); docs reframing committed locally as `06661bd` (not pushed — pushing `main` deploys, still needs explicit approval).
+- **Fixture/gate sweep (baseline at `06425ae`, local disposable PG 17):** lint 0 errors; unit 1363 green; splits 10 / tax1099 6 / debt-splits 8 / obligations 5 / ledger 31 / property 17 / statements 16 green; allocation+phase-one 13/14 (sole failure: local PDF byte-equality artifact, pre-existing). Local-note: `psql`/`pg_isready` over TCP are very slow in this sandbox (minutes); Node `pg` and Unix-socket `psql` are instant — use the socket for admin, TCP only for Node suites.
+- **Checkpoint D built tree-only** (direct bills D1 + email-in D2, flag off, no prod DDL): see `docs/checkpoint-d-phase-two-report.md`. New suites: obligations 6 green, inbound 8 green; full unit 1373 green; build + `validate:sql` green. One real bug caught by fixtures: address tokens must not be lowercased (local-part case preserved).
+- **Still owed:** H2 prod DDL for D (owner approval per step), H1 Resend receiving/MX + webhook secret, browser passes (splits drawer, debt panel, 1099 tagging, D1 modal, D2 panel), arrival runbook per material type, then real-data entry/H5/F when Dad's material arrives (~1 week). Nothing pushed; prod untouched (health `ok`, totals unchanged).
+
 ## References
 
 - PRD/SDD current-focus boxes (top of each file) · `docs/roadmap-accounting-depth-phase-two.md` (checkpoints A–F, gates H1–H5, §6 intake checklist for arrival)
