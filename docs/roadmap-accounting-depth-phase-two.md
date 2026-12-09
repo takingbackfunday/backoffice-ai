@@ -8,6 +8,8 @@ This roadmap slices Phase 2 into **six engineering checkpoints (A–F)** and **f
 
 **Current state (2026-12-06):** Phase 1 is shipped (v329); Phase 2 is greenfield on top of it — no splits model, bills still require a work order, there is no inbound parsing, no 1099 report, and the three Phase 2 flags do not exist in code yet.
 
+**Current focus (2026-12-09, owner correction — supersedes the "next = owner data" sequencing in §6 and the tracker below): the goal right now is development, not adding Dad's real data.** His 2026 records/documents arrive in about a week. Until then: **no** prod import of real 2026 transactions, payee→vendor links, W-9/TIN details or debt statement balances as the next task. The immediate build goal is a **container ready for whatever arrives** — intake/preview/validation paths proven on synthetic fixtures, ambiguous material landing in visible worklists (never silently written), and the splits/debt/1099 panels browser-verified. On arrival the sequence is staged intake → preview → owner review → apply → H5; the 2027-01-15 / 2027-02-01 dates stay hard downstream gates, not a reason to enter unreviewed data early. Rotation-before-TIN and all approval gates are unchanged. Track D was pulled into container scope by owner decision 2026-12-09 (supersedes the 2026-12-08 deferral; recorded in the 2026-12-09 handover) — build/prove on fixtures now, prod schema steps and flag enablement still need their own per-step approvals.
+
 This plan does not by itself authorize any migration, deploy, or flag change — every schema step, deploy and flag enablement below records the explicit owner approval it needs.
 
 ## 1. Standing rules
@@ -199,7 +201,9 @@ This plan does not by itself authorize any migration, deploy, or flag change —
 | **H4** | Deploy approval: push `main` → CI + Fly; enable flags one track at a time once that track's gates are green. Neon credential rotation completed before the first TIN entry (H3 — can precede the 1099 checkpoint) | When a track's checkpoints are complete | Explicit approval |
 | **H5** | Per-track pilot reviews / sign-off: splits parity spot-check on real data; debt-proposal round-trip; email-in safety review (unverified senders, dedupe, limits); 1099 report reviewed with the preparer ("potentially reportable" only; the owner files externally — the app never files) | After the track is enabled for the owner (H4) and before relying on it; findings can pause the track | Review / sign off |
 
-## 6. Data track (owner + agent; parallel)
+## 6. Data track (owner + agent; starts on arrival)
+
+**Sequencing note (2026-12-09):** this track is **deferred until Dad's material arrives (about a week)** — see "Current focus" at the top. Until then the work is container readiness (fixtures, preview/quarantine paths, browser verification, arrival runbook), **not** production data entry. This section is retained unchanged as the intake checklist to execute on arrival.
 
 | Item | Detail | Needed by |
 |---|---|---|
@@ -279,6 +283,6 @@ CI slots new disposable-Postgres steps beside the existing `test:ledger-postgres
 |---|---|---|
 | H1 — Owner inputs & decisions | ◐ partial — 2026-12-07: H1d/e/g recorded; H1a–c, H1f await owner records | 2026-12-07 |
 | H2 — Schema step confirmations | ◐ partial — Phase 2 expand + guards/view applied 2026-12-07 (session #8); E+C additive schema applied 2026-12-08 via Neon MCP (prepare→rehearse→complete, guards reapplied); `DebtSplitBatch` table applied 2026-12-08 (migration `83d8b9c9…`, guards reapplied, totals unchanged); D steps (`Bill.userId` multi-step) pending | 2026-12-08 |
-| H3 — Data track complete | ☐ pending | |
+| H3 — Data track complete | ☐ pending — **deferred by owner choice (2026-12-09) until Dad's material arrives (~1 week)**; current tranche is container readiness, not data entry (see "Current focus" + §6 note) | |
 | H4 — Deploy approved + flags enabled per track | ◐ partial — v330/v331 deployed 2026-12-07; `LEDGER_SPLITS_ENABLED=1` (global, owner-accepted; no allow-list); v332 (F1 fix) + v333 (E stack, flag off) deployed 2026-12-08 | 2026-12-08 |
 | H5 — Per-track pilot reviews / sign-off | ◐ MCP path pass — splits create/edit/CAS-reject/unsplit verified on real data 2026-12-08 (totals unchanged); browser drawer Save/Remove + owner UI eyeball not exercised (owner accepted MCP tie-out); UI-unsplit finding F1 fixed locally 2026-12-08 (unpushed; browser verification pending deploy) — see [H5 record](./h5-splits-review-2026-12-08.md) | 2026-12-08 |

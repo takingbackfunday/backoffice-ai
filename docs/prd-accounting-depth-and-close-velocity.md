@@ -4,6 +4,13 @@
 
 Requirement IDs (R1.1 …) are local to this PRD. Sibling requirements are cited with their prefix, e.g. FS-R8 or TC-R4.
 
+> **Current focus (2026-12-09, owner correction — supersedes the data-entry sequencing in §5/§8 for the immediate work; requirements and acceptance criteria are unchanged): the goal right now is development, not adding the owner's real data.**
+>
+> - The owner (Dad) will supply the 2026 records and documents in about a week. Until that material arrives, importing real 2026 transactions into production, linking payees to vendors, collecting W-9/TIN details and entering debt statement balances are **not** the next tasks.
+> - The immediate goal is to have the **container ready** for whatever arrives, in whatever shape it arrives: every intake path the material will use (bank CSV/Excel/PDF import, debt statements → anchors or fixed splits, vendor/W-9 details → 1099 classification and status worklists) must be proven on synthetic and edge-case fixtures, preview-first, with anything ambiguous or unmatched landing in a visible worklist — never guessed or written silently.
+> - When the material arrives, work proceeds in stages: **staged intake → preview → owner review → apply → H5 review**. Real-data H5 sign-off and relying on the 1099 report remain post-arrival gates. The 2027-01-15 / 2027-02-01 dates remain hard downstream gates, not a reason to enter unreviewed data early.
+> - Unchanged safety gates: rotate the Neon credential **before** the first real TIN is stored; TIN entry stays app-only (last-4 display; MCP sees status only); no prod DDL, push, deploy or flag change without explicit owner approval. Track D (direct bills + email-in) was **pulled into container scope by owner decision 2026-12-09** (supersedes the 2026-12-08 deferral); its prod schema steps and flag enablement still need their own per-step approvals.
+
 ---
 
 ## 1. Problem
@@ -171,6 +178,8 @@ Every capability obeys the three-tier contract from TC-PRD §5 and FS-PRD §6, p
 | **Deferred** | R1.5, R6.3 (escrow), R7.3 (capture page), R8.2 (W-9 portal) | — | — |
 
 R8.1 is date-bound. If Phase 2 can't ship by Jan 15, 2027, ship R8.1 on its own: it's read-only and depends only on the 2026 import and payee→vendor links.
+
+**Current sequencing (2026-12-09):** Phase 0/§8 data readiness is **deferred until the owner's material arrives (about a week)**. The deliverable before arrival is container readiness (top-of-file focus box): intake, preview and worklist paths proven on synthetic fixtures so the incoming records/documents can be staged, reviewed and applied without improvisation. Arrival then starts the staged sequence — intake → preview → owner review → apply → H5 — and the Jan 15 / Feb 1, 2027 dates apply from that point as downstream gates.
 
 **Phase 2 execution plan:** [roadmap](./roadmap-accounting-depth-phase-two.md) — checkpoints A–F, human gates H1–H5, the 1099 window and the data track (proposed 2026-12-06; approved for execution 2026-12-07).
 

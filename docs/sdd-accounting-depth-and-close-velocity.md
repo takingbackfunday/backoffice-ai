@@ -4,6 +4,8 @@
 
 This document specifies the data model, pure computation modules, service contracts, API routes, UI surfaces, MCP tools and release gates for PRD Phases 1–3. It extends the existing `tax-close` and `financial-statements` engines. For approvals it reuses the change-set and property-change patterns ([C2 SDD](./sdd-mcp-ledger-change-sets.md), [property reassignment SDD](./sdd-mcp-transaction-property-reassignment.md)) rather than adding parallel machinery.
 
+**Current focus (2026-12-09, owner correction): development/container readiness, not real-data entry.** The owner's 2026 records and documents arrive in about a week; until then no real 2026 import, payee→vendor linking, W-9/TIN capture or debt-statement entry into production is the next task. The build goal for the current tranche is a container that is ready for whatever arrives: intake paths proven on synthetic/edge fixtures, preview-first writes, ambiguous material quarantined into visible worklists, and the owner-facing panels browser-verified. Requirements, schemas and release gates below are unchanged; §6 gains a container-readiness exit for this tranche, and real-data H5/reliance remain post-arrival gates. The Neon credential rotation (§7) still precedes the first real TIN. Track D was pulled into container scope by owner decision 2026-12-09 (supersedes the 2026-12-08 deferral); its prod schema steps and flag enablement still need their own per-step approvals.
+
 ---
 
 ## 1. Architecture
@@ -998,6 +1000,8 @@ Batch approval is browser-session only (owner decision, 2026-11-30). *Amendment 
 ## 6. Release gates
 
 Each phase must pass **all** of its gates before its flag is enabled for the owner.
+
+**Container-readiness exit (current Phase 2 build tranche, 2026-12-09):** before the owner's real material arrives, the tranche is done when — on synthetic/edge fixtures only — (a) every intake path it will use (bank CSV/Excel/PDF import incl. structure detection and locked-row skip-and-report; debt statements → anchored preview or owner-entered fixed splits; vendor/W-9 details → classification and status worklists) completes preview-first with totals unchanged on dry runs; (b) ambiguous, duplicate or unmatched material lands in visible exception/worklist surfaces with counts and dollars, never in silent writes; (c) the owner-facing panels (splits drawer, debt payment-rule panel, 1099 tagging/payee-rule controls) pass browser round-trips; and (d) the arrival runbook (staged intake → preview → owner review → apply → H5, per material type) is recorded in the handover. Container readiness is **not** reliance: real-data H5 sign-off, preparer review and any filing use remain post-arrival gates, as are the §7 rotation-before-TIN rule and all per-step owner approvals for prod DDL/push/deploy.
 
 1. **Pure-core invariants** (Vitest + property tests):
    - Split expansion preserves `Σ buckets === grossActivityCents`, and `Σ split lines === parent`.
