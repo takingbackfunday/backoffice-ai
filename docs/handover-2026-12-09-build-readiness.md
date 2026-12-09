@@ -55,6 +55,13 @@ Roadmap tracker + Checkpoint E report still contain superseded lines (e.g. "flag
 - **Checkpoint D built tree-only** (direct bills D1 + email-in D2, flag off, no prod DDL): see `docs/checkpoint-d-phase-two-report.md`. New suites: obligations 6 green, inbound 8 green; full unit 1373 green; build + `validate:sql` green. One real bug caught by fixtures: address tokens must not be lowercased (local-part case preserved).
 - **Still owed:** H2 prod DDL for D (owner approval per step), H1 Resend receiving/MX + webhook secret, browser passes (splits drawer, debt panel, 1099 tagging, D1 modal, D2 panel), arrival runbook per material type, then real-data entry/H5/F when Dad's material arrives (~1 week). Nothing pushed; prod untouched (health `ok`, totals unchanged).
 
+## Continuation session outcome (2026-12-09, later — supersedes the "nothing pushed" line above)
+
+- **Owner decisions:** approved push of the 3 local commits; D2 H1 deferred (fixtures only, flag stays off); browser passes next.
+- **Push:** `06425ae..10e6a3f` to `origin/main`; CI `48270648466` success (incl. new inbound suite), Deploy `48270648676` success, health `ok`, totals unchanged.
+- **Incident + fix:** the deploy landed D code before H2 DDL → proven `P2022` (`Bill.userId`, `Receipt.source` missing) on full-row bill/receipt reads, reproduced on a disposable old-schema PG. Owner approved H2; `docs/sql/checkpoint-d-prod-expand.sql` (21 statements) rehearsed on temp branch `br-falling-band-alb0a1br`, applied as migration `f919c1e9-8202-4328-bb42-bb13a8e8be63`, verified in `information_schema`; guards reapplied (period-lock → ledger-view → split-sum; view parity 16,422 = 16,422); owner totals byte-identical (`-23,232.08 / 5,100`). Prod DDL state for D now matches code; D2 still inert (flag off).
+- **Next:** browser passes (splits drawer, debt panel, 1099 tagging/payee-rule, D1 bill modal — D2 panel fixture/preview only while H1 deferred), then arrival runbook. See `docs/checkpoint-d-phase-two-report.md` Evidence.
+
 ## References
 
 - PRD/SDD current-focus boxes (top of each file) · `docs/roadmap-accounting-depth-phase-two.md` (checkpoints A–F, gates H1–H5, §6 intake checklist for arrival)
