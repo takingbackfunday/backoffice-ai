@@ -174,10 +174,19 @@ const invoice = z.object({
 const bill = z.object({
   id: text, billNumber: text.nullable(),
   status: z.enum(['RECEIVED', 'APPROVED', 'PAID', 'VOID']),
-  workOrderId: text, projectId: text, vendorId: text, vendorName: text,
+  source: z.enum(['WORK_ORDER', 'MANUAL', 'EMAIL']),
+  workOrderId: text.nullable(), projectId: text.nullable(), vendorId: text, vendorName: text,
   amount: money, currency: z.null(), currencyKnown: z.literal(false),
   issueDate: day, dueDate: day.nullable(), paidDate: day.nullable(), overdue: z.boolean(),
   transaction: linkedId,
+})
+const directBill = z.object({
+  id: text, billNumber: text.nullable(),
+  status: z.enum(['RECEIVED', 'APPROVED', 'PAID', 'VOID']),
+  source: z.enum(['WORK_ORDER', 'MANUAL', 'EMAIL']),
+  workOrderId: text.nullable(), projectId: text.nullable(),
+  vendorId: text, vendorName: text, amount: money,
+  issueDate: day, dueDate: day.nullable(), paidDate: day.nullable(), notes: text.nullable(),
 })
 const workOrder = z.object({
   id: text, projectId: text, vendorId: text.nullable(), vendorName: text.nullable(),
@@ -188,6 +197,7 @@ const workOrder = z.object({
 const receipt = z.object({
   id: text,
   status: z.enum(['PROCESSING', 'NEEDS_REVIEW', 'READY', 'INVOICED', 'FAILED']),
+  source: z.enum(['UPLOAD', 'EMAIL', 'CAPTURE']),
   createdAt: timestamp, sizeKb: z.number(), mimeType: text, ocrPresent: z.boolean(),
   transaction: linkedId, invoice: linkedId, projectId: text.nullable(),
 })
@@ -462,6 +472,7 @@ export const toolTitles: Record<string, string> = {
   discard_transaction_property_change: 'Discard transaction property change',
   list_invoices: 'List invoices',
   list_bills: 'List bills',
+  create_direct_bill: 'Create direct bill',
   list_work_orders: 'List work orders',
   list_receipts: 'List receipts',
   list_jobs: 'List jobs',
@@ -570,6 +581,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
   }),
   list_invoices: page(invoice).extend(warnings),
   list_bills: page(bill).extend(warnings),
+  create_direct_bill: directBill,
   list_work_orders: page(workOrder).extend(warnings),
   list_receipts: page(receipt).extend(warnings),
   list_jobs: page(job),

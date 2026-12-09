@@ -18,13 +18,19 @@ export default async function VendorsPage() {
     orderBy: { name: 'asc' },
   })
 
+  const projects = await prisma.workspace.findMany({
+    where: { userId, isActive: true },
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+  })
+
   return (
     <div className="flex min-h-screen">
       <Sidebar />
       <div className="flex flex-1 flex-col">
         <Header title="Vendors" />
         <main className="flex-1 p-6" role="main">
-          <VendorList vendors={JSON.parse(JSON.stringify(vendors))} />
+          <VendorList vendors={JSON.parse(JSON.stringify(vendors))} projects={projects} />
         </main>
       </div>
     </div>

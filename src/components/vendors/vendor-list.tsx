@@ -4,6 +4,7 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { Plus, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { DirectBillModal } from './direct-bill-modal'
 
 interface VendorDoc { id: string; fileType: string; fileName: string }
 interface Vendor {
@@ -16,11 +17,13 @@ interface Vendor {
   _count: { workOrders: number; bills: number }
 }
 
-interface Props { vendors: Vendor[] }
+interface ProjectOption { id: string; name: string }
+interface Props { vendors: Vendor[]; projects?: ProjectOption[] }
 
-export function VendorList({ vendors: initial }: Props) {
+export function VendorList({ vendors: initial, projects = [] }: Props) {
   const [vendors, setVendors] = useState<Vendor[]>(initial)
   const [showForm, setShowForm] = useState(false)
+  const [billVendor, setBillVendor] = useState<Vendor | null>(null)
   const [saving, setSaving] = useState(false)
   const [form, setForm] = useState({ name: '', email: '', phone: '', specialty: '', notes: '' })
 
@@ -139,6 +142,7 @@ export function VendorList({ vendors: initial }: Props) {
                 <th className="text-right px-3 py-2 font-medium">Jobs</th>
                 <th className="text-right px-3 py-2 font-medium">Bills</th>
                 <th className="text-right px-3 py-2 font-medium">Docs</th>
+                <th className="px-3 py-2" />
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -156,11 +160,34 @@ export function VendorList({ vendors: initial }: Props) {
                   <td className={cn('px-3 py-2 text-right tabular-nums', v.documents.length > 0 ? 'text-foreground' : 'text-muted-foreground')}>
                     {v.documents.length}
                   </td>
+                  <td className="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => setBillVendor(v)}
+                      className="text-xs font-medium text-primary hover:underline"
+                    >
+                      + Bill
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+
+      {billVendor && (
+        <DirectBillModal
+          vendorId={billVendor.id}
+          vendorName={billVendor.name}
+          projects={projects}
+          onClose={() => setBillVendor(null)}
+          onCreated={() => setVendors(prev => prev.map(v =>
+            v.id === billVendor.id
+              ? { ...v, _count: { ...v._count, bills: v._count.bills + 1 } }
+              : v,
+          ))}
+        />
       )}
     </div>
   )

@@ -247,18 +247,21 @@ set_close_review_stage({ closeId: "close_id", stage: "scope", reviewed: true, re
 delete_tax_close({ closeId: "close_id", force: false })
 ```
 
-## Obligations and evidence (opt-in, read-only)
+## Obligations and evidence (opt-in)
 
-These four tools are **off by default** and require `MCP_OBLIGATIONS_READS_ENABLED=1`. They are read-only, use the existing `finance:read` scope, and deny tenant users. They never add obligation amounts to bank totals, never infer reconciliation, and never return files, OCR text, thumbnails, hashes, document URLs, line items, notes, or contact details. Each list returns `{ items, nextPage, warnings }`.
+These tools are **off by default** and require `MCP_OBLIGATIONS_READS_ENABLED=1`. The four reads use the existing `finance:read` scope and deny tenant users. They never add obligation amounts to bank totals, never infer reconciliation, and never return files, OCR text, thumbnails, hashes, document URLs, line items, notes, or contact details. Each list returns `{ items, nextPage, warnings }`.
 
 | Tool | Returns |
 | --- | --- |
 | `list_invoices` | `id`, `invoiceNumber`, stored `status`, `issueDate`, `dueDate`, `currency`, `total`, `paid`, `outstanding`, `overdue`, an ownership-scoped `party` (`type`/`id`/display `name`), and owned `projectId` |
-| `list_bills` | `id`, `billNumber`, `status`, `amount`, dates, owned `workOrderId`/`projectId`, `vendorId`, vendor name, `overdue`, and a `transaction` link state |
+| `list_bills` | `id`, `billNumber`, `status`, `source` (`WORK_ORDER`, `MANUAL` or `EMAIL`), `amount`, dates, owned `workOrderId`/`projectId` (either may be `null` for direct bills), `vendorId`, vendor name, `overdue`, and a `transaction` link state |
+| `create_direct_bill` | The created bill summary. Requires `finance:write`; see below |
 | `list_work_orders` | `id`, `status`, owned `projectId`, `vendorId`, vendor name, `agreedCost`, schedule/completion dates, `createdAt` |
-| `list_receipts` | `id`, `status`, `createdAt`, `sizeKb`, `mimeType`, `ocrPresent` boolean, owned link IDs, and link state |
+| `list_receipts` | `id`, `status`, `source` (`UPLOAD`, `EMAIL` or `CAPTURE`), `createdAt`, `sizeKb`, `mimeType`, `ocrPresent` boolean, owned link IDs, and link state |
 
-Ownership is enforced per record. Invoice ownership is the union of the client, lease, tenant and applicant paths; when more than one path is present, **every** present path must resolve to the caller, otherwise the record is excluded. Bills require the parent work order, its project and the vendor to be owned. Receipts are owner-scoped; a linked transaction or invoice from another owner is reported as `{"state":"unavailable","id":null}` instead of exposing its ID.
+`create_direct_bill({ vendorId, projectId, billNumber?, amount, issueDate, dueDate?, notes? })` creates a direct bill (payable evidence) for one owned vendor and project, with no work order. `amount` is a positive decimal string and the bill starts as `RECEIVED` with `source: "MANUAL"`. Bills never enter the P&L, tax close or cash flow. Missing or foreign vendor/project IDs return `Record not found.`
+
+Ownership is enforced per record. Invoice ownership is the union of the client, lease, tenant and applicant paths; when more than one path is present, **every** present path must resolve to the caller, otherwise the record is excluded. Work-order bills require the parent work order, its project and the vendor to be owned; direct bills require an owned project and vendor. Receipts are owner-scoped; a linked transaction or invoice from another owner is reported as `{"state":"unavailable","id":null}` instead of exposing its ID.
 
 `total` sums non-forgiven line items (`quantity × unitPrice`) and `paid` sums non-voided payments, using the same helper as the invoice screen. `outstanding = total − paid`; a `VOID` invoice reports `0.00` outstanding and is never overdue. An obligation is `overdue` only when it is past its due date (a record due today is not overdue) and still open. Bills and work orders have **no stored currency**, so they return `currency: null` and `currencyKnown: false` with a warning; their amounts must not be summed as a currency total. There is no aggregate, aging bucket, FX conversion, or portfolio total.
 
@@ -270,7 +273,7 @@ list_receipts({ status: ["NEEDS_REVIEW", "READY"], hasOcr: true })
 
 Invoice filters are `status`, `issueFrom`/`issueTo`, `dueFrom`/`dueTo`, `currency`, and `projectId`. Bills add `workOrderId`, `vendorId`, `paid`, and `overdueOnly`. Work orders use `status`, `projectId`, `vendorId`, and schedule/completion ranges. Receipts use `status`, `createdFrom`/`createdTo`, `hasOcr`, `transactionLinked`, and `invoiceLinked`. All use the standard `page`/`limit`; date ranges are inclusive UTC days and at most 366 days. A missing or foreign filter ID returns `Record not found.` rather than an empty list. See the [read-only obligations SDD](sdd-mcp-obligations-reads.md) for the full contract, PII allowlist, and tests.
 
-This release does **not** cover every Finance screen. Receipt file access, upload/attach and OCR-review workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, the interactive dashboard and drag-and-drop pivot builder (the accountant export ships fixed pivot tabs, not a live pivot UI), deletes, project creation, and invoice/bill creation or edits are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
+This release does **not** cover every Finance screen. Receipt file access, upload/attach and OCR-review workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, the interactive dashboard and drag-and-drop pivot builder (the accountant export ships fixed pivot tabs, not a live pivot UI), deletes, project creation, and invoice creation or bill creation beyond `create_direct_bill` (work-order bills, bill edits and deletes stay in the app) are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
 
 ## Client delivery reads (opt-in, read-only)
 

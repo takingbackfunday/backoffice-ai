@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeEach, expect, it, vi } from 'vitest'
 import { prisma as db } from '@/lib/prisma'
 import {
-  billListSchema, invoiceListSchema, listBills, listInvoices, listReceipts, listWorkOrders,
-  receiptListSchema, workOrderListSchema,
+  billListSchema, createDirectBill, createDirectBillSchema, deleteDirectBill, invoiceListSchema,
+  listBills, listInvoices, listReceipts, listWorkOrders,
+  receiptListSchema, updateDirectBill, updateDirectBillSchema, workOrderListSchema,
 } from './obligations-data'
 
 // Only included by the opt-in config, which validates the explicit URL. Using
@@ -141,21 +142,26 @@ async function seed() {
   const woForeign = await workOrder({ userId: foreign, workspaceId: foreignProject.id, vendorId: foreignVendor.id, title: 'Foreign order' })
 
   const bill = (data: {
-    workOrderId: string; vendorId: string; number: string; amount: string; issueDate: string
+    userId: string; workOrderId: string | null; workspaceId?: string | null; source?: 'WORK_ORDER' | 'MANUAL' | 'EMAIL'
+    vendorId: string; number: string; amount: string; issueDate: string
     dueDate: string | null; status?: BillStatusValue; paidDate?: string; transactionId?: string
   }) => db.bill.create({ data: {
-    workOrderId: data.workOrderId, vendorId: data.vendorId, billNumber: data.number, amount: data.amount,
+    userId: data.userId, workOrderId: data.workOrderId, workspaceId: data.workspaceId ?? null,
+    source: data.source ?? (data.workOrderId ? 'WORK_ORDER' : 'MANUAL'),
+    vendorId: data.vendorId, billNumber: data.number, amount: data.amount,
     issueDate: new Date(`${data.issueDate}T00:00:00Z`),
     dueDate: data.dueDate ? new Date(`${data.dueDate}T00:00:00Z`) : null,
     status: data.status ?? 'RECEIVED',
     paidDate: data.paidDate ? new Date(`${data.paidDate}T00:00:00Z`) : null,
     transactionId: data.transactionId ?? null,
   } })
-  const billOpen = await bill({ workOrderId: woOwner.id, vendorId: ownerVendor.id, number: `B-OPEN-${token}`, amount: '480.00', issueDate: '2026-11-02', dueDate: '2026-11-10', transactionId: txOwnerId })
-  const billPaid = await bill({ workOrderId: woOwner.id, vendorId: ownerVendor.id, number: `B-PAID-${token}`, amount: '50.00', issueDate: '2026-11-01', dueDate: '2026-11-01', status: 'PAID', paidDate: '2026-11-02', transactionId: txForeignId })
-  const billNoTx = await bill({ workOrderId: woOwner.id, vendorId: ownerVendor.id, number: `B-NOTX-${token}`, amount: '20.00', issueDate: '2026-11-03', dueDate: '2026-12-01', status: 'APPROVED' })
-  const billForeignVendor = await bill({ workOrderId: woForeignVendor.id, vendorId: foreignVendor.id, number: `B-FV-${token}`, amount: '10.00', issueDate: '2026-11-01', dueDate: '2026-11-10' })
-  const billForeignWorkspace = await bill({ workOrderId: woForeignWorkspace.id, vendorId: ownerVendor.id, number: `B-FW-${token}`, amount: '10.00', issueDate: '2026-11-01', dueDate: '2026-11-10' })
+  const billOpen = await bill({ userId: owner, workOrderId: woOwner.id, workspaceId: ownerProject.id, vendorId: ownerVendor.id, number: `B-OPEN-${token}`, amount: '480.00', issueDate: '2026-11-02', dueDate: '2026-11-10', transactionId: txOwnerId })
+  const billPaid = await bill({ userId: owner, workOrderId: woOwner.id, workspaceId: ownerProject.id, vendorId: ownerVendor.id, number: `B-PAID-${token}`, amount: '50.00', issueDate: '2026-11-01', dueDate: '2026-11-01', status: 'PAID', paidDate: '2026-11-02', transactionId: txForeignId })
+  const billNoTx = await bill({ userId: owner, workOrderId: woOwner.id, workspaceId: ownerProject.id, vendorId: ownerVendor.id, number: `B-NOTX-${token}`, amount: '20.00', issueDate: '2026-11-03', dueDate: '2026-12-01', status: 'APPROVED' })
+  const billForeignVendor = await bill({ userId: owner, workOrderId: woForeignVendor.id, workspaceId: ownerProject.id, vendorId: foreignVendor.id, number: `B-FV-${token}`, amount: '10.00', issueDate: '2026-11-01', dueDate: '2026-11-10' })
+  const billForeignWorkspace = await bill({ userId: owner, workOrderId: woForeignWorkspace.id, workspaceId: foreignProject.id, vendorId: ownerVendor.id, number: `B-FW-${token}`, amount: '10.00', issueDate: '2026-11-01', dueDate: '2026-11-10' })
+  const billDirect = await bill({ userId: owner, workOrderId: null, workspaceId: ownerProject.id, vendorId: ownerVendor.id, number: `B-DIRECT-${token}`, amount: '75.00', issueDate: '2026-11-05', dueDate: '2026-11-20' })
+  const billDirectForeignWorkspace = await bill({ userId: owner, workOrderId: null, workspaceId: foreignProject.id, vendorId: ownerVendor.id, number: `B-DIRECT-FW-${token}`, amount: '10.00', issueDate: '2026-11-05', dueDate: '2026-11-20' })
 
   const receipt = (data: {
     userId: string; transactionId: string; workspaceId: string; status: 'PROCESSING' | 'READY'
@@ -176,7 +182,7 @@ async function seed() {
     clientInvoice, leaseInvoice, tenantInvoice, applicantInvoice, voidInvoice, forgivenInvoice,
     conflictTenant, conflictLease, conflictApplicant, foreignInvoice,
     ownerVendor, foreignVendor, woOwner, woNoVendor, woForeignVendor, woForeignWorkspace, woForeign,
-    billOpen, billPaid, billNoTx, billForeignVendor, billForeignWorkspace,
+    billOpen, billPaid, billNoTx, billForeignVendor, billForeignWorkspace, billDirect, billDirectForeignWorkspace,
     receiptOwner, receiptRedacted, receiptForeign,
   }
 }
@@ -241,27 +247,60 @@ it('rejects foreign filter targets and invalid date bounds before returning rows
 it('lists only bills whose work order, project and vendor are owned, and applies overdueOnly correctly', async () => {
   const all = await listBills(f.owner, billListSchema.parse({ asOf: '2026-11-27' }))
   expect(all.items.map(item => item.id).sort()).toEqual([
-    f.billOpen.id, f.billPaid.id, f.billNoTx.id,
+    f.billOpen.id, f.billPaid.id, f.billNoTx.id, f.billDirect.id,
   ].sort())
   const byId = new Map(all.items.map(item => [item.id, item]))
   expect(byId.get(f.billOpen.id)).toMatchObject({
-    amount: '480.00', currency: null, currencyKnown: false, overdue: true,
+    amount: '480.00', currency: null, currencyKnown: false, overdue: true, source: 'WORK_ORDER',
     vendorName: 'Owner Vendor', transaction: { state: 'owned', id: f.txOwnerId },
   })
   expect(byId.get(f.billPaid.id)).toMatchObject({
     overdue: false, transaction: { state: 'unavailable', id: null },
   })
   expect(byId.get(f.billNoTx.id)).toMatchObject({ overdue: false, transaction: { state: 'none', id: null } })
+  expect(byId.get(f.billDirect.id)).toMatchObject({
+    amount: '75.00', source: 'MANUAL', workOrderId: null, projectId: f.ownerProject.id,
+    vendorId: f.ownerVendor.id, overdue: true, transaction: { state: 'none', id: null },
+  })
   expect(all.items.map(item => item.id)).not.toContain(f.billForeignVendor.id)
   expect(all.items.map(item => item.id)).not.toContain(f.billForeignWorkspace.id)
+  expect(all.items.map(item => item.id)).not.toContain(f.billDirectForeignWorkspace.id)
   expect(all.warnings).toEqual(['Bill currency is not recorded; amounts are unaggregated.'])
 
   // Real SQL regression: open, past-due bills only. Previously this predicate was inverted.
   const overdue = await listBills(f.owner, billListSchema.parse({ asOf: '2026-11-27', overdueOnly: true }))
-  expect(overdue.items.map(item => item.id)).toEqual([f.billOpen.id])
+  expect(overdue.items.map(item => item.id)).toEqual([f.billOpen.id, f.billDirect.id])
 
   const paid = await listBills(f.owner, billListSchema.parse({ asOf: '2026-11-27', paid: true }))
   expect(paid.items.map(item => item.id)).toEqual([f.billPaid.id])
+})
+
+it('creates a direct bill only for an owned vendor and project, and refuses foreign targets', async () => {
+  const created = await createDirectBill(f.owner, createDirectBillSchema.parse({
+    vendorId: f.ownerVendor.id, projectId: f.ownerProject.id,
+    billNumber: 'B-CREATED-1', amount: '123.45', issueDate: '2026-11-21', dueDate: '2026-12-05',
+  }))
+  expect(created).toMatchObject({
+    status: 'RECEIVED', source: 'MANUAL', workOrderId: null, projectId: f.ownerProject.id,
+    vendorId: f.ownerVendor.id, amount: '123.45', issueDate: '2026-11-21', dueDate: '2026-12-05', paidDate: null,
+  })
+
+  await expect(createDirectBill(f.owner, createDirectBillSchema.parse({
+    vendorId: f.foreignVendor.id, projectId: f.ownerProject.id, amount: '10.00', issueDate: '2026-11-21',
+  }))).rejects.toThrow('Record not found.')
+  await expect(createDirectBill(f.owner, createDirectBillSchema.parse({
+    vendorId: f.ownerVendor.id, projectId: f.foreignProject.id, amount: '10.00', issueDate: '2026-11-21',
+  }))).rejects.toThrow('Record not found.')
+  await expect(createDirectBill(f.owner, createDirectBillSchema.parse({
+    vendorId: f.ownerVendor.id, projectId: f.ownerProject.id, amount: '0.00', issueDate: '2026-11-21',
+  }))).rejects.toThrow('Bill amount must be positive.')
+
+  const updated = await updateDirectBill(f.owner, created.id, updateDirectBillSchema.parse({ status: 'APPROVED', notes: 'checked' }))
+  expect(updated).toMatchObject({ id: created.id, status: 'APPROVED', notes: 'checked' })
+  await expect(updateDirectBill(f.foreign, created.id, updateDirectBillSchema.parse({ status: 'VOID' })))
+    .rejects.toThrow('Record not found.')
+  await expect(deleteDirectBill(f.foreign, created.id)).rejects.toThrow('Record not found.')
+  await expect(deleteDirectBill(f.owner, created.id)).resolves.toMatchObject({ id: created.id, deleted: true })
 })
 
 it('lists only work orders with an owned project and an owned-or-null vendor, without free text', async () => {

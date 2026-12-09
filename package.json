@@ -24,6 +24,7 @@
     "test:splits-postgres": "vitest run --config vitest.splits-postgres.config.ts",
     "test:tax1099-postgres": "vitest run --config vitest.tax1099-postgres.config.ts",
     "test:debt-splits-postgres": "vitest run --config vitest.debt-splits-postgres.config.ts",
+    "test:inbound-postgres": "vitest run --config vitest.inbound-postgres.config.ts",
     "ledger:retention": "tsx scripts/ledger-change-set-retention.ts",
     "test:watch": "vitest",
     "test:tz": "TZ=America/Los_Angeles vitest run src/lib/excel.test.ts src/lib/csv-processor.test.ts src/lib/csv-structure.test.ts src/lib/date-format.test.ts src/lib/dedup.test.ts && TZ=Pacific/Auckland vitest run src/lib/excel.test.ts src/lib/csv-processor.test.ts src/lib/csv-structure.test.ts src/lib/date-format.test.ts src/lib/dedup.test.ts",

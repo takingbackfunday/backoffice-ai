@@ -3,6 +3,8 @@ import { redirect } from 'next/navigation'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { ReceiptsPageClient } from '@/components/receipts/receipts-page-client'
+import { EmailInPanel } from '@/components/receipts/email-in-panel'
+import { inboundReceiptsEnabled } from '@/lib/inbound-receipts/config'
 import { prisma } from '@/lib/prisma'
 
 export const metadata = { title: 'Receipts — Backoffice AI' }
@@ -30,6 +32,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps) {
         <Header title="Receipts" />
         <main className="flex-1" role="main">
           <ReceiptsPageClient workspaces={workspaces} initialWorkspaceId={workspaceId} initialShowUpload={upload === '1'} />
+          {inboundReceiptsEnabled() && <EmailInPanel />}
         </main>
       </div>
     </div>

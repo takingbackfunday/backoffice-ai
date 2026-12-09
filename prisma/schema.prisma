@@ -414,6 +414,7 @@ model Workspace {
   timeEntries         TimeEntry[]
   receipts            Receipt[]
   workOrders          WorkOrder[]
+  bills               Bill[]
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
 
@@ -1224,6 +1225,11 @@ model Receipt {
   workspaceId     String?
   workspace       Workspace?       @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   status          ReceiptStatus    @default(PROCESSING)
+  // Checkpoint D (tree only — prod DDL pending H2 confirmation)
+  source          ReceiptSource    @default(UPLOAD)
+  inboundEmailId  String?
+  inboundEmail    InboundEmail?    @relation(fields: [inboundEmailId], references: [id], onDelete: SetNull)
+  originalFileKey String?
   thumbnailUrl    String?
   ocrMarkdown     String?
   extractedData   Json?
@@ -1248,6 +1254,60 @@ enum ReceiptStatus {
   READY        // confirmed, billable (replaces COMPLETED)
   INVOICED     // attached to an InvoiceLineItem
   FAILED       // OCR pipeline error
+}
+
+enum ReceiptSource {
+  UPLOAD
+  EMAIL
+  CAPTURE
+}
+
+// ── Email-in receipts (Checkpoint D2; tree only — prod DDL pending H2) ──────
+
+model InboundReceiptAlias {
+  id                 String    @id @default(cuid())
+  userId             String    @unique
+  tokenHash          String    @unique // SHA-256 of the token; the lookup key
+  tokenCipher        String              // seal('inbound-alias', token), so the app can redisplay the address
+  previousTokenHash  String?   @unique   // still accepted until previousValidUntil after a rotation
+  previousValidUntil DateTime?
+  enabled            Boolean   @default(true)
+  lastUsedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+}
+
+enum InboundEmailStatus {
+  RECEIVED
+  PROCESSING
+  DONE
+  IGNORED
+  FAILED
+}
+
+enum SenderTrust {
+  OWNER_VERIFIED
+  UNVERIFIED
+}
+
+model InboundEmail {
+  id              String             @id @default(cuid())
+  userId          String
+  providerEmailId String             @unique // Resend email_id; dedupes webhook retries
+  receivedAt      DateTime
+  fromAddress     String
+  subject         String? // truncated to 200 chars
+  senderTrust     SenderTrust
+  status          InboundEmailStatus @default(RECEIVED)
+  ignoredReason   String?
+  attachmentCount Int                @default(0)
+  receiptCount    Int                @default(0)
+  lastError       String?
+  receipts        Receipt[]
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  @@index([userId, receivedAt])
 }
 
 // ── Vendor / Work Order / Bill (outbound money flow) ─────────────────────────
@@ -1353,10 +1413,22 @@ enum WorkOrderStatus {
   CANCELLED
 }
 
+enum BillSource {
+  WORK_ORDER
+  MANUAL
+  EMAIL
+}
+
 model Bill {
   id            String       @id @default(cuid())
-  workOrderId   String
-  workOrder     WorkOrder    @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  // Checkpoint D1 (tree only — prod DDL multi-step pending H2 confirmation:
+  // add nullable → backfill from work order → required; relax workOrderId)
+  userId        String
+  workOrderId   String?
+  workOrder     WorkOrder?   @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  workspaceId   String?      @map("projectId")
+  workspace     Workspace?   @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  source        BillSource   @default(WORK_ORDER)
   vendorId      String
   vendor        Vendor       @relation(fields: [vendorId], references: [id])
   billNumber    String?
@@ -1375,6 +1447,8 @@ model Bill {
 
   @@index([workOrderId])
   @@index([vendorId])
+  @@index([userId, status])
+  @@index([workspaceId])
 }
 
 enum BillStatus {

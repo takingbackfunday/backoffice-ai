@@ -1885,9 +1885,10 @@ describe('finance MCP', () => {
     })
 
     const billRow = (overrides: Record<string, unknown> = {}) => ({
-      id: 'bill-1', billNumber: 'B-19', status: 'RECEIVED', amount: money('480.00'),
+      id: 'bill-1', billNumber: 'B-19', status: 'RECEIVED', source: 'WORK_ORDER', amount: money('480.00'),
       issueDate: new Date('2026-11-02T00:00:00Z'), dueDate: new Date('2026-11-10T00:00:00Z'), paidDate: null,
-      workOrder: { id: 'wo-1', workspaceId: 'project-1' },
+      workOrderId: 'wo-1', workOrder: { id: 'wo-1', workspaceId: 'project-1' },
+      workspace: { id: 'project-1', userId },
       vendor: { id: 'ven-1', name: 'Northwind' },
       transaction: { id: 'tx-1', account: { userId } },
       ...overrides,
@@ -1972,7 +1973,7 @@ describe('finance MCP', () => {
       const result = await rpcBodyForTool('list_bills', { asOf: '2026-11-27', overdueOnly: true })
       const body = JSON.parse(result.result.content[0].text)
       expect(body.items[0]).toEqual({
-        id: 'bill-1', billNumber: 'B-19', status: 'RECEIVED', workOrderId: 'wo-1', projectId: 'project-1',
+        id: 'bill-1', billNumber: 'B-19', status: 'RECEIVED', source: 'WORK_ORDER', workOrderId: 'wo-1', projectId: 'project-1',
         vendorId: 'ven-1', vendorName: 'Northwind', amount: '480.00', currency: null, currencyKnown: false,
         issueDate: '2026-11-02', dueDate: '2026-11-10', paidDate: null, overdue: true,
         transaction: { state: 'owned', id: 'tx-1' },
@@ -2008,10 +2009,10 @@ describe('finance MCP', () => {
     it('lists receipt metadata without loading OCR text and redacts foreign links', async () => {
       mocks.listReceipts
         .mockResolvedValueOnce([
-          { id: 'rcpt-1', status: 'READY', createdAt: new Date('2026-11-20T14:05:00Z'), originalSizeKb: 812,
+          { id: 'rcpt-1', status: 'READY', source: 'UPLOAD', createdAt: new Date('2026-11-20T14:05:00Z'), originalSizeKb: 812,
             mimeType: 'image/jpeg', transaction: { id: 'tx-1', account: { userId } },
             workspace: { id: 'project-1', userId }, invoiceLineItem: { invoiceId: 'inv-1' } },
-          { id: 'rcpt-2', status: 'PROCESSING', createdAt: new Date('2026-11-21T14:05:00Z'), originalSizeKb: 100,
+          { id: 'rcpt-2', status: 'PROCESSING', source: 'EMAIL', createdAt: new Date('2026-11-21T14:05:00Z'), originalSizeKb: 100,
             mimeType: 'application/pdf', transaction: { id: 'foreign-tx', account: { userId: 'other' } },
             workspace: { id: 'foreign-project', userId: 'other' }, invoiceLineItem: { invoiceId: 'foreign-inv' } },
         ])
@@ -2021,7 +2022,7 @@ describe('finance MCP', () => {
       const result = await rpcBodyForTool('list_receipts', {})
       const body = JSON.parse(result.result.content[0].text)
       expect(body.items[0]).toEqual({
-        id: 'rcpt-1', status: 'READY', createdAt: '2026-11-20T14:05:00.000Z', sizeKb: 812,
+        id: 'rcpt-1', status: 'READY', source: 'UPLOAD', createdAt: '2026-11-20T14:05:00.000Z', sizeKb: 812,
         mimeType: 'image/jpeg', ocrPresent: true,
         transaction: { state: 'owned', id: 'tx-1' }, invoice: { state: 'owned', id: 'inv-1' }, projectId: 'project-1',
       })

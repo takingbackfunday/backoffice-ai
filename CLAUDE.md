@@ -94,6 +94,8 @@ Required in `.env.local`:
 - `BANK_IMPORT_FAKEBANK=1`, `BANK_IMPORT_FAKEBANK_URL` — local fake-bank E2E only
 - `RESEND_API_KEY` — transactional email; optional, skipped gracefully if absent
 - `RESEND_FROM` — sender address (defaults to `Backoffice <noreply@backoffice.cv>`)
+- `INBOUND_RECEIPTS_ENABLED=1` — enables email-in receipts (Checkpoint D2): forwarding alias, Resend receiving webhook + processing job, inbox panel. Default off; webhook refuses deliveries and alias/inbox APIs 404 while off
+- `RESEND_INBOUND_WEBHOOK_SECRET` — Svix signing secret for `POST /api/webhooks/inbound-receipt` (Resend receiving); required when `INBOUND_RECEIPTS_ENABLED=1`
 - `NEXT_PUBLIC_APP_URL` — public base URL for email links (defaults to `https://backoffice.cv`)
 - `AGENT_DAILY_TOKEN_CAP` — per-user daily AI token budget (default: 500,000). Tracked via `AgentUsage` model; agents return a friendly 429-style error when exceeded.
 - `TAVILY_API_KEY` — web search for the audacious quote generator and omni agent. Get one at https://tavily.com (free tier: 1000 req/mo).

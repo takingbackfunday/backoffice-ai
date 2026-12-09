@@ -143,7 +143,7 @@ it('rejects a voided invoice payment, a dismissed suggestion, and a void bill', 
   await db.invoicePaymentSuggestion.create({ data: { invoiceId: invoice.id, userId: f.foreign, transactionId: f.b, confidence: 'high', reasoning: 'test', status: 'DISMISSED' } })
   const vendor = await db.vendor.create({ data: { userId: f.userId, name: 'Vendor' } })
   const workOrder = await db.workOrder.create({ data: { userId: f.userId, workspaceId: f.rockbluff.id, vendorId: vendor.id, title: 'Work order' } })
-  await db.bill.create({ data: { workOrderId: workOrder.id, vendorId: vendor.id, amount: '20.00', issueDate: date, transactionId: f.c, status: 'VOID' } })
+  await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, workspaceId: f.rockbluff.id, vendorId: vendor.id, amount: '20.00', issueDate: date, transactionId: f.c, status: 'VOID' } })
   for (const id of [f.a, f.b, f.c]) await expect(preview(previewArgs(id, f.rockbluff.id))).rejects.toMatchObject({ status: 404 })
 })
 

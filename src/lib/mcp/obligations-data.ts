@@ -2,7 +2,7 @@ import type { Prisma } from '@/generated/prisma/client'
 import { computeInvoiceTotals, money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod/v4'
-import { currencyCode, FinanceInputError, id, paged, pagination } from './finance-data'
+import { currencyCode, FinanceInputError, id, paged, pagination, signedAmount } from './finance-data'
 
 /**
  * Opt-in read-only obligations and evidence. Default off; the whole MCP
@@ -75,7 +75,17 @@ export function invoiceStrictOwnerWhere(userId: string): Prisma.InvoiceWhereInpu
 }
 
 export function billOwnerWhere(userId: string): Prisma.BillWhereInput {
-  return { workOrder: { userId, workspace: { userId } }, vendor: { userId } }
+  // SDD §3.11: work-order bills must resolve through an owned work order;
+  // direct bills (no work order) must resolve through an owned workspace.
+  // The vendor must always be owned.
+  return {
+    userId,
+    vendor: { userId },
+    OR: [
+      { workOrderId: null, workspace: { userId } },
+      { workOrder: { userId, workspace: { userId } } },
+    ],
+  }
 }
 
 export function workOrderOwnerWhere(userId: string): Prisma.WorkOrderWhereInput {
@@ -168,7 +178,9 @@ export async function listInvoices(userId: string, input: z.infer<typeof invoice
 
 const billSelect = {
   id: true, billNumber: true, status: true, amount: true, issueDate: true, dueDate: true, paidDate: true,
+  source: true, workOrderId: true,
   workOrder: { select: { id: true, workspaceId: true } },
+  workspace: { select: { id: true, userId: true } },
   vendor: { select: { id: true, name: true } },
   transaction: { select: { id: true, account: { select: { userId: true } } } },
 } satisfies Prisma.BillSelect
@@ -228,8 +240,9 @@ export async function listBills(userId: string, input: z.infer<typeof billListSc
     id: row.id,
     billNumber: row.billNumber,
     status: row.status,
-    workOrderId: row.workOrder.id,
-    projectId: row.workOrder.workspaceId,
+    source: row.source,
+    workOrderId: row.workOrderId,
+    projectId: row.workspace?.userId === userId ? row.workspace.id : row.workOrder?.workspaceId ?? null,
     vendorId: row.vendor.id,
     vendorName: row.vendor.name,
     amount: money(row.amount).toFixed(2),
@@ -242,6 +255,103 @@ export async function listBills(userId: string, input: z.infer<typeof billListSc
     transaction: linkState(userId, row.transaction),
   }))
   return { ...result, items, warnings: items.length ? ['Bill currency is not recorded; amounts are unaggregated.'] : [] }
+}
+
+// ── Direct bills (Checkpoint D1; SDD §3.11) ────────────────────────────────
+// Bills are evidence/payables only: they never enter the P&L, tax close or
+// cash flow. A direct bill has no work order and must name an owned project.
+
+export const createDirectBillSchema = z.strictObject({
+  vendorId: id,
+  projectId: id,
+  billNumber: z.string().trim().min(1).max(100).nullable().optional(),
+  amount: signedAmount,
+  issueDate: z.iso.date(),
+  dueDate: z.iso.date().nullable().optional(),
+  notes: z.string().max(4000).nullable().optional(),
+})
+
+const billSummarySelect = {
+  id: true, billNumber: true, status: true, source: true, amount: true,
+  issueDate: true, dueDate: true, paidDate: true, notes: true,
+  workOrderId: true, workspaceId: true, vendorId: true,
+  vendor: { select: { id: true, name: true } },
+} satisfies Prisma.BillSelect
+
+function serializeBillSummary(row: Prisma.BillGetPayload<{ select: typeof billSummarySelect }>) {
+  return {
+    id: row.id,
+    billNumber: row.billNumber,
+    status: row.status,
+    source: row.source,
+    workOrderId: row.workOrderId,
+    projectId: row.workspaceId,
+    vendorId: row.vendor.id,
+    vendorName: row.vendor.name,
+    amount: money(row.amount).toFixed(2),
+    issueDate: day(row.issueDate),
+    dueDate: row.dueDate ? day(row.dueDate) : null,
+    paidDate: row.paidDate ? day(row.paidDate) : null,
+    notes: row.notes,
+  }
+}
+
+export async function createDirectBill(userId: string, input: z.infer<typeof createDirectBillSchema>) {
+  await requireVendor(userId, input.vendorId)
+  await requireProject(userId, input.projectId)
+  if (!money(input.amount).gt(0)) throw new FinanceInputError('Bill amount must be positive.')
+  const bill = await prisma.bill.create({
+    data: {
+      userId,
+      vendorId: input.vendorId,
+      workspaceId: input.projectId,
+      source: 'MANUAL',
+      billNumber: input.billNumber ?? null,
+      amount: input.amount,
+      issueDate: startOf(input.issueDate),
+      dueDate: input.dueDate ? startOf(input.dueDate) : null,
+      notes: input.notes ?? null,
+    },
+    select: billSummarySelect,
+  })
+  return serializeBillSummary(bill)
+}
+
+export const updateDirectBillSchema = z.strictObject({
+  billNumber: z.string().trim().min(1).max(100).nullable().optional(),
+  amount: signedAmount.optional(),
+  issueDate: z.iso.date().optional(),
+  dueDate: z.iso.date().nullable().optional(),
+  status: z.enum(['RECEIVED', 'APPROVED', 'PAID', 'VOID']).optional(),
+  paidDate: z.iso.date().nullable().optional(),
+  notes: z.string().max(4000).nullable().optional(),
+})
+
+export async function updateDirectBill(userId: string, billId: string, input: z.infer<typeof updateDirectBillSchema>) {
+  const existing = await prisma.bill.findFirst({ where: { AND: [billOwnerWhere(userId), { id: billId }] }, select: { id: true } })
+  if (!existing) throw new FinanceInputError('Record not found.')
+  if (input.amount !== undefined && !money(input.amount).gt(0)) throw new FinanceInputError('Bill amount must be positive.')
+  const bill = await prisma.bill.update({
+    where: { id: billId },
+    data: {
+      ...(input.billNumber !== undefined && { billNumber: input.billNumber }),
+      ...(input.amount !== undefined && { amount: input.amount }),
+      ...(input.issueDate !== undefined && { issueDate: startOf(input.issueDate) }),
+      ...(input.dueDate !== undefined && { dueDate: input.dueDate ? startOf(input.dueDate) : null }),
+      ...(input.status !== undefined && { status: input.status }),
+      ...(input.paidDate !== undefined && { paidDate: input.paidDate ? startOf(input.paidDate) : null }),
+      ...(input.notes !== undefined && { notes: input.notes }),
+    },
+    select: billSummarySelect,
+  })
+  return serializeBillSummary(bill)
+}
+
+export async function deleteDirectBill(userId: string, billId: string) {
+  const existing = await prisma.bill.findFirst({ where: { AND: [billOwnerWhere(userId), { id: billId }] }, select: { id: true } })
+  if (!existing) throw new FinanceInputError('Record not found.')
+  await prisma.bill.delete({ where: { id: billId } })
+  return { id: billId, deleted: true }
 }
 
 const workOrderSelect = {
@@ -297,7 +407,7 @@ export async function listWorkOrders(userId: string, input: z.infer<typeof workO
 }
 
 const receiptSelect = {
-  id: true, status: true, createdAt: true, originalSizeKb: true, mimeType: true,
+  id: true, status: true, source: true, createdAt: true, originalSizeKb: true, mimeType: true,
   transaction: { select: { id: true, account: { select: { userId: true } } } },
   workspace: { select: { id: true, userId: true } },
   invoiceLineItem: { select: { invoiceId: true } },
@@ -347,6 +457,7 @@ export async function listReceipts(userId: string, input: z.infer<typeof receipt
   const items = result.items.map(row => ({
     id: row.id,
     status: row.status,
+    source: row.source,
     createdAt: row.createdAt.toISOString(),
     sizeKb: row.originalSizeKb,
     mimeType: row.mimeType,

@@ -114,7 +114,7 @@ it('rejects bill-linked rows at v2 staging and rejects invoice links added befor
   const { args } = await attributionFixture()
   const vendor = await db.vendor.create({ data: { userId: f.userId, name: 'Vendor' } })
   const workOrder = await db.workOrder.create({ data: { userId: f.userId, workspaceId: f.target.id, vendorId: vendor.id, title: 'Work order' } })
-  const bill = await db.bill.create({ data: { workOrderId: workOrder.id, vendorId: vendor.id, amount: '12.34', issueDate: date, transactionId: f.a } })
+  const bill = await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, workspaceId: f.target.id, vendorId: vendor.id, amount: '12.34', issueDate: date, transactionId: f.a } })
   await expect(sets.proposeAttribution(f.userId, args)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('linked') })
   expect(await db.ledgerChangeSet.count({ where: { userId: f.userId } })).toBe(0)
   await db.bill.update({ where: { id: bill.id }, data: { transactionId: null } })
@@ -254,7 +254,7 @@ it('rejects a voided invoice payment, a dismissed suggestion, and a void bill, e
   await db.invoicePaymentSuggestion.create({ data: { invoiceId, userId: f.foreign, transactionId: f.b, confidence: 'high', reasoning: 'test', status: 'DISMISSED' } })
   const vendor = await db.vendor.create({ data: { userId: f.userId, name: 'Vendor' } })
   const workOrder = await db.workOrder.create({ data: { userId: f.userId, workspaceId: f.target.id, vendorId: vendor.id, title: 'Work order' } })
-  await db.bill.create({ data: { workOrderId: workOrder.id, vendorId: vendor.id, amount: '4.20', issueDate: date, transactionId: f.c, status: 'VOID' } })
+  await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, workspaceId: f.target.id, vendorId: vendor.id, amount: '4.20', issueDate: date, transactionId: f.c, status: 'VOID' } })
   for (const id of [f.a, f.b, f.c]) await expect(propose(input(undefined, [id]))).rejects.toMatchObject({ status: 404, message: 'Record not found.' })
 })
 

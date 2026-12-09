@@ -1,4 +1,4 @@
-import { openrouterChat, openrouterImageChat } from '@/lib/llm/openrouter'
+import { openrouterChat, openrouterImageChat, openrouterPdfChat } from '@/lib/llm/openrouter'
 
 export interface ReceiptLineItem {
   name: string
@@ -112,6 +112,22 @@ export async function extractReceiptDataFromImage(
     model: RECEIPT_MODEL,
     maxTokens: 4096,
     responseFormat: { type: 'json_object' },
+  })
+
+  return parseReceiptData(content)
+}
+
+/**
+ * Extract receipt data from a PDF data URI via OpenRouter's file-parser
+ * (mistral-ocr engine), for email-in PDF attachments. The receipt system
+ * prompt governs the JSON shape; `openrouterPdfChat` supplies the transport.
+ */
+export async function extractReceiptDataFromPdf(
+  pdfDataUri: string
+): Promise<ExtractedReceiptData> {
+  const { content } = await openrouterPdfChat(SYSTEM_PROMPT, pdfDataUri, {
+    model: RECEIPT_MODEL,
+    maxTokens: 4096,
   })
 
   return parseReceiptData(content)

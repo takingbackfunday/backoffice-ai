@@ -31,7 +31,9 @@ export async function POST(request: Request, { params }: RouteParams) {
     if (!vendor) return badRequest('Vendor not found')
     const bill = await prisma.bill.create({
       data: {
+        userId,
         workOrderId: woId,
+        workspaceId: workOrder.workspaceId,
         vendorId: parsed.data.vendorId,
         billNumber: parsed.data.billNumber ?? null,
         amount: parsed.data.amount,

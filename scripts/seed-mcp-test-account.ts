@@ -84,7 +84,8 @@ async function main() {
     status: 'ASSIGNED', scheduledDate: day('2026-11-10'),
   } })
   const ownerBill = await db.bill.create({ data: {
-    workOrderId: ownerWorkOrder.id, vendorId: ownerVendor.id, billNumber: `BILL-${token}`,
+    userId: owner, workOrderId: ownerWorkOrder.id, workspaceId: ownerPropertyProject.id,
+    vendorId: ownerVendor.id, billNumber: `BILL-${token}`,
     amount: '300.00', issueDate: day('2026-11-11'), dueDate: day('2026-11-25'), status: 'RECEIVED',
   } })
   const ownerInvoice = await db.invoice.create({ data: {

@@ -3,13 +3,15 @@ import { prisma } from '@/lib/prisma'
 import { runRulesAgentInBackground } from '@/lib/agent/run-rules-agent'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
+import { processInboundEmail } from '@/lib/inbound-receipts/service'
 
-export type JobType = 'rules-agent' | 'invoice-matching' | 'receipt-matching'
+export type JobType = 'rules-agent' | 'invoice-matching' | 'receipt-matching' | 'inbound-receipt'
 
 export type JobPayload = {
   'rules-agent': { userId: string }
   'invoice-matching': { userId: string; importedIds: string[] }
   'receipt-matching': { userId: string; importedIds: string[] }
+  'inbound-receipt': { userId: string; inboundEmailId: string }
 }
 
 const MAX_ATTEMPTS = 3
@@ -112,6 +114,11 @@ async function executeJob(job: {
         const userId = payload.userId as string
         const importedIds = payload.importedIds as string[]
         await matchReceiptTransactions(userId, importedIds)
+        break
+      }
+      case 'inbound-receipt': {
+        const inboundEmailId = payload.inboundEmailId as string
+        await processInboundEmail(inboundEmailId)
         break
       }
       default:

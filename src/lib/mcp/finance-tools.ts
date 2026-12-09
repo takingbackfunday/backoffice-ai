@@ -86,7 +86,7 @@ import {
   taxCloseEnabled,
 } from './tax-close-data'
 import {
-  billListSchema, invoiceListSchema, listBills, listInvoices, listReceipts, listWorkOrders,
+  billListSchema, createDirectBill, createDirectBillSchema, invoiceListSchema, listBills, listInvoices, listReceipts, listWorkOrders,
   obligationsReadsEnabled, receiptListSchema, workOrderListSchema,
 } from './obligations-data'
 import {
@@ -587,6 +587,8 @@ export function registerFinanceTools(server: McpServer) {
       invoiceListSchema, false, listInvoices)
     tool('list_bills', 'List owned bills with status, amounts and dates. Returns a linked bank transaction ID only when that transaction is owned. Bill currency is not recorded, so amounts are unaggregated and are not a currency total.',
       billListSchema, false, listBills)
+    tool('create_direct_bill', 'Create a direct bill (payable evidence) for one owned vendor and project, without a work order. Amount is a positive decimal string; the bill starts as RECEIVED. Bills never enter the P&L, tax close or cash flow. Requires finance:write.',
+      createDirectBillSchema, true, createDirectBill)
     tool('list_work_orders', 'List owned work orders with status, vendor ID and name, agreed cost and schedule dates. Returns no description or document links.',
       workOrderListSchema, false, listWorkOrders)
     tool('list_receipts', 'List owned receipt metadata. Reports OCR presence as a boolean only; never returns OCR text, extracted fields, hashes, thumbnails or file URLs. Linked transaction and invoice IDs are returned only when owned.',
