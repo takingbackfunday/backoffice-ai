@@ -65,7 +65,7 @@ export function FromTransactionsModal({ projectId, projectName, onClose, onAddIt
   const handleAddToInvoice = useCallback(async () => {
     const selected = getSelectedTransactions()
     if (selected.length === 0) {
-      setAddError('No selected transactions to add — select at least one expense first.')
+      setAddError('No selected transactions to add — select at least one transaction first.')
       return
     }
     if (currencyCheck.blocked) {
@@ -100,7 +100,7 @@ export function FromTransactionsModal({ projectId, projectName, onClose, onAddIt
     }
   }, [getSelectedTransactions, currencyCheck, pendingTagIds, applyPendingTags, markupPercent, onAddItems, projectId, onClose])
 
-  const hasActiveFilters = !!(searchInput.trim() || dateFrom || dateTo || accountId || categoryId || amountMode === 'all')
+  const hasActiveFilters = !!(searchInput.trim() || dateFrom || dateTo || accountId || categoryId || amountMode === 'expenses')
   const clearFilters = useCallback(() => {
     setSearchInput('')
     setSearch('')
@@ -108,7 +108,7 @@ export function FromTransactionsModal({ projectId, projectName, onClose, onAddIt
     setDateTo('')
     setAccountId('')
     setCategoryId('')
-    setAmountMode('expenses')
+    setAmountMode('all')
   }, [setSearch, setDateFrom, setDateTo, setAccountId, setCategoryId, setAmountMode])
 
   const displayError = addError ?? error
@@ -121,13 +121,13 @@ export function FromTransactionsModal({ projectId, projectName, onClose, onAddIt
       <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col">
         <DialogHeader>
           <DialogTitle className="flex items-center justify-between">
-            <span>Add expenses from transactions</span>
+            <span>Add from transactions</span>
             <button type="button" onClick={onClose} aria-label="Close" className="text-muted-foreground hover:text-foreground transition-colors">
               <X className="h-4 w-4" />
             </button>
           </DialogTitle>
           <DialogDescription>
-            Pick expense transactions to convert into invoice line items{projectName ? ` for ${projectName}` : ''}.
+            Pick transactions to convert into invoice line items{projectName ? ` for ${projectName}` : ''} — amounts are shown signed and billed as positive amounts.
             Tagging is applied when you click “Add to invoice”.
           </DialogDescription>
         </DialogHeader>
@@ -160,13 +160,13 @@ export function FromTransactionsModal({ projectId, projectName, onClose, onAddIt
             {categoryOptions.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
           <div className="flex items-center gap-1" role="group" aria-label="Amount filter">
-            <button type="button" onClick={() => setAmountMode('expenses')}
-              className={`text-xs px-2 py-1 rounded-lg border ${amountMode === 'expenses' ? 'bg-primary text-primary-foreground border-primary' : 'bg-muted/50 text-muted-foreground border-transparent'}`}>
-              Expenses only
-            </button>
             <button type="button" onClick={() => setAmountMode('all')}
               className={`text-xs px-2 py-1 rounded-lg border ${amountMode === 'all' ? 'bg-primary text-primary-foreground border-primary' : 'bg-muted/50 text-muted-foreground border-transparent'}`}>
               All amounts
+            </button>
+            <button type="button" onClick={() => setAmountMode('expenses')}
+              className={`text-xs px-2 py-1 rounded-lg border ${amountMode === 'expenses' ? 'bg-primary text-primary-foreground border-primary' : 'bg-muted/50 text-muted-foreground border-transparent'}`}>
+              Expenses only
             </button>
           </div>
         </div>
@@ -201,15 +201,15 @@ export function FromTransactionsModal({ projectId, projectName, onClose, onAddIt
             <div className="flex flex-col items-center justify-center h-32 text-center px-4">
               {tab === 'project' && !hasActiveFilters ? (
                 <>
-                  <p className="text-sm font-medium text-muted-foreground">No expenses tagged to {projectName || 'this project'} yet</p>
-                  <p className="text-xs text-muted-foreground mt-1">Tag expenses under “All transactions”, or pick untagged ones there — tagging happens on Add.</p>
+                  <p className="text-sm font-medium text-muted-foreground">No transactions tagged to {projectName || 'this project'} yet</p>
+                  <p className="text-xs text-muted-foreground mt-1">Tag transactions under “All transactions”, or pick untagged ones there — tagging happens on Add.</p>
                   <button type="button" onClick={() => setTab('all')} className="mt-3 text-xs px-3 py-1.5 rounded-lg bg-primary text-primary-foreground font-medium hover:bg-primary/90">
                     Browse all transactions
                   </button>
                 </>
               ) : (
                 <>
-                  <p className="text-sm font-medium text-muted-foreground">No expenses found</p>
+                  <p className="text-sm font-medium text-muted-foreground">No transactions found</p>
                   <p className="text-xs text-muted-foreground mt-1">Try switching tabs, changing the amount filter, or clearing the search.</p>
                   <button type="button" onClick={clearFilters} className="mt-3 text-xs px-3 py-1.5 rounded-lg border hover:bg-muted">
                     Clear search &amp; filters

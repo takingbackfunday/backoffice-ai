@@ -150,14 +150,14 @@ export function checkCurrencies(txs: TxForPicker[], invoiceCurrency?: string | n
     return {
       currencies,
       blocked: true,
-      warning: `Selected expenses use multiple currencies (${currencies.join(', ')}). Deselect some — totals can’t be mixed without conversion.`,
+      warning: `Selected transactions use multiple currencies (${currencies.join(', ')}). Deselect some — totals can’t be mixed without conversion.`,
     }
   }
   if (invoiceCurrency && currencies.length === 1 && currencies[0] !== invoiceCurrency.toUpperCase()) {
     return {
       currencies,
       blocked: false,
-      warning: `These expenses are in ${currencies[0]} but the invoice currency is ${invoiceCurrency.toUpperCase()}. Amounts will be copied as-is — change the invoice currency if that’s wrong.`,
+      warning: `These transactions are in ${currencies[0]} but the invoice currency is ${invoiceCurrency.toUpperCase()}. Amounts will be copied as-is — change the invoice currency if that’s wrong.`,
     }
   }
   return { currencies, warning: null, blocked: false }

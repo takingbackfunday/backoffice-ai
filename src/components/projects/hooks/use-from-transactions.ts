@@ -31,7 +31,7 @@ const PAGE_SIZE = 50
 export function useFromTransactions({ projectId }: UseFromTransactionsProps) {
   const [tab, setTabState] = useState<'project' | 'all'>('project')
   const [search, setSearchState] = useState('')
-  const [amountMode, setAmountModeState] = useState<AmountMode>('expenses')
+  const [amountMode, setAmountModeState] = useState<AmountMode>('all')
   const [dateFrom, setDateFromState] = useState('')
   const [dateTo, setDateToState] = useState('')
   const [accountId, setAccountIdState] = useState('')

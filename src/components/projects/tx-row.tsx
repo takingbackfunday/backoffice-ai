@@ -26,7 +26,7 @@ export function TxRow({ tx, projectId, selected, tagging, pendingTag, showTagBut
   const isTaggedToProject = !!split || tx.workspace?.id === projectId
   const isSplitUnassigned = tx.splits.length > 0 && !split && tx.workspace?.id !== projectId
   const badgeLabel = workspaceBadgeLabel(tx)
-  const amount = toDisplay(money(displayAmountString(tx, projectId)).abs())
+  const amount = toDisplay(money(displayAmountString(tx, projectId)))
   const fmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: tx.account.currency ?? 'USD' })
   const categoryName = split?.category?.name ?? tx.categoryRef?.name ?? tx.category
 
