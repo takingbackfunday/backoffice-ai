@@ -52,3 +52,5 @@ The server/API and MCP support a 1-line unsplit (used successfully in step 5 abo
 - Push the accumulated docs (`4683d16` + this record) as v332, or bundle with the next code push — explicit approval required.
 - Schedule the F1 UI fix (or accept MCP-only reversal) before relying on browser unsplit.
 - Allow-list scoping decision for D/E flags at design time; H1a–c/f records still pending.
+
+**Supersession (2026-12-10):** the F1 fix above shipped in v332 (deployed 2026-12-08) — the "unpushed / not yet deployed" notes earlier in this record are superseded. The MCP splits round-trip was re-verified on real data 2026-12-10 (create rev 4 → single-line unsplit rev 5, parent category/project restored, owner totals and TY2025 1099 preview unchanged; see `docs/mcp-pass-record-2026-12-10.md`). Browser drawer Save/Remove has still not been exercised in the browser; per-track H5 on Dad's real data rides the arrival runbook (`docs/arrival-runbook.md`).
