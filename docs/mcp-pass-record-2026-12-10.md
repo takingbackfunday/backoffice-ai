@@ -117,3 +117,19 @@ Still open after deploy: exercising the vendor round-trip needs an owned
 vendor (arrival/H1) — `list_vendors` returns `[]` for the owner until then,
 which is itself the correct MCP-visible result. This follow-up made no prod
 writes; the catalog change lands only on deploy.
+
+### Deploy verification (owner-approved push, 2026-12-10)
+
+- Pushed `8c0e34b..17b6ac1`. CI `48570874483` success; Deploy `48570874414`
+  success; `GET /api/health` ok.
+- Verified live through tools already in the session catalog:
+  `list_categories` now returns `is1099Trackable` (false sample),
+  `list_payees` now returns `vendorId` and `networkDisposition` (null
+  samples), owner totals unchanged (-23,232.08 / 5,100).
+- `list_vendors` / `get_vendor` are deployed server-side (same
+  `TAX_1099_ENABLED=1` registration block as `preview_1099_readiness`) but
+  were **not** visible in the agent session's MCP catalog — the client's
+  tools/list is stale and no in-session reconnect is available. Owner
+  reconnect/restart of the MCP client is required to pick them up (retry
+  once if the first reconnect times out). Expected first result once
+  reconnected: `list_vendors` → `[]` for the owner (0 vendors).
