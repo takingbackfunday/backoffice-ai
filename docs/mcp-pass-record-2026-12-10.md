@@ -133,3 +133,7 @@ writes; the catalog change lands only on deploy.
   reconnect/restart of the MCP client is required to pick them up (retry
   once if the first reconnect times out). Expected first result once
   reconnected: `list_vendors` → `[]` for the owner (0 vendors).
+- **Reconnect verified same day:** after the owner reconnected the MCP
+  client, `list_vendors({})` returned `{"items":[],"nextPage":null}` (0
+  owned vendors, as expected) and `get_vendor` on a bogus id returned the
+  generic not-found error with no data exposed. MCP parity is fully live.
