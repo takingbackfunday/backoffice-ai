@@ -114,8 +114,14 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
       stored[index] = { ...stored[index], ...data, date: data.date?.toISOString() ?? stored[index].date }
       return stored[index]
     })
-    mocks.count.mockImplementation(async ({ where }) => where.OR?.[0]?.description?.contains === 'no-match' ? 0 : stored.length)
-    mocks.findMany.mockImplementation(async ({ where }) => where.OR?.[0]?.description?.contains === 'no-match' ? [] : stored)
+    // The transactions API now wraps its OR clauses under AND (split-aware
+    // project filter + global search), so unwrap either shape here.
+    type OrClause = { description?: { contains?: string } }
+    type WhereLike = { OR?: OrClause[]; AND?: Array<{ OR?: OrClause[] }> }
+    const isNoMatchSearch = (where: WhereLike) =>
+      (where.OR ?? where.AND?.find(c => c.OR)?.OR)?.[0]?.description?.contains === 'no-match'
+    mocks.count.mockImplementation(async ({ where }) => isNoMatchSearch(where) ? 0 : stored.length)
+    mocks.findMany.mockImplementation(async ({ where }) => isNoMatchSearch(where) ? [] : stored)
   })
 
   afterEach(async () => {

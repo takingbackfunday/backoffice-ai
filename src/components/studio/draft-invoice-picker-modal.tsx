@@ -17,6 +17,8 @@ interface ClientOption {
   name: string
   slug: string
   company: string | null
+  contactName?: string | null
+  isActive?: boolean
 }
 
 interface Props {
@@ -27,6 +29,7 @@ interface Props {
 export function DraftInvoicePickerModal({ clients, onClose }: Props) {
   const router = useRouter()
   const [selectedClientId, setSelectedClientId] = useState('')
+  const [clientSearch, setClientSearch] = useState('')
   const [showNewClient, setShowNewClient] = useState(false)
   const [newClientName, setNewClientName] = useState('')
   const [newContactName, setNewContactName] = useState('')
@@ -35,6 +38,13 @@ export function DraftInvoicePickerModal({ clients, onClose }: Props) {
   const [clientError, setClientError] = useState<string | null>(null)
 
   const selectedClient = clients.find(c => c.id === selectedClientId) ?? null
+  const q = clientSearch.trim().toLowerCase()
+  const visibleClients = q
+    ? clients.filter(c =>
+        c.name.toLowerCase().includes(q) ||
+        (c.company ?? '').toLowerCase().includes(q) ||
+        (c.contactName ?? '').toLowerCase().includes(q))
+    : clients
 
   async function handleCreateClient() {
     if (!newClientName.trim()) return
@@ -88,7 +98,7 @@ export function DraftInvoicePickerModal({ clients, onClose }: Props) {
         <DialogHeader>
           <DialogTitle className="flex items-center justify-between">
             <span>Draft invoice</span>
-            <button onClick={onClose} className="text-muted-foreground hover:text-foreground transition-colors">
+            <button type="button" onClick={onClose} aria-label="Close" className="text-muted-foreground hover:text-foreground transition-colors">
               <X className="h-4 w-4" />
             </button>
           </DialogTitle>
@@ -102,15 +112,27 @@ export function DraftInvoicePickerModal({ clients, onClose }: Props) {
             <label className="block text-xs font-semibold text-muted-foreground mb-1.5 uppercase tracking-wide">
               Client <span className="text-destructive">*</span>
             </label>
+            <input
+              type="text"
+              value={clientSearch}
+              onChange={e => setClientSearch(e.target.value)}
+              placeholder="Search by project, contact or company…"
+              aria-label="Search clients"
+              className="w-full rounded-lg border bg-background px-3 py-1.5 text-sm mb-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+            />
             <select
               value={selectedClientId}
               onChange={handleSelectChange}
+              aria-label="Client"
               className="w-full rounded-lg border bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
             >
               <option value="">Select a client…</option>
-              {clients.map(c => (
+              {visibleClients.map(c => (
                 <option key={c.id} value={c.id}>
-                  {c.name}{c.company ? ` — ${c.company}` : ''}
+                  {c.name}
+                  {c.contactName ? ` — ${c.contactName}` : ''}
+                  {c.company ? ` · ${c.company}` : ''}
+                  {c.isActive === false ? ' (archived)' : ''}
                 </option>
               ))}
               <option value="__new__">+ New client…</option>

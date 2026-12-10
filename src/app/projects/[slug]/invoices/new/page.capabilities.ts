@@ -12,10 +12,11 @@ export const capability: PageCapability = {
     'Add notes and payment instructions',
     'Save a draft, or create & download the PDF to send via your own email',
     'Link the invoice to a specific job',
+    'Convert expense transactions into line items with “From transactions” (tagging transactions to this project on Add)',
   ],
   deepLinks: {},
-  reads: ['Workspace', 'ClientProfile', 'Job', 'PropertyProfile', 'Unit', 'Lease', 'Tenant', 'UserPreference'],
-  writes: ['Invoice', 'InvoiceLineItem'],
+  reads: ['Workspace', 'ClientProfile', 'Job', 'PropertyProfile', 'Unit', 'Lease', 'Tenant', 'UserPreference', 'Transaction', 'TransactionSplit', 'Account'],
+  writes: ['Invoice', 'InvoiceLineItem', 'Transaction'],
   editorContext: 'invoice',
   relatedRoutes: [
     '/settings#invoice-notes-default',

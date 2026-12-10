@@ -18,8 +18,19 @@ import type {
   PendingMarkSentItem, PendingMarkSentQuoteItem,
 } from '@/components/studio/studio-shared'
 
+interface PickerClientOption {
+  id: string
+  name: string
+  slug: string
+  company: string | null
+  contactName: string | null
+  isActive: boolean
+}
+
 interface Props {
   clients: Client[]
+  /** Invoice-picker clients incl. archived; falls back to `clients` when absent. */
+  pickerClients?: PickerClientOption[]
   flatInvoices: FlatInvoice[]
   flatQuotes: FlatQuote[]
   kpis: Kpis
@@ -29,7 +40,7 @@ interface Props {
   hasOverheadWorkspace?: boolean
 }
 
-export function StudioClient({ clients, flatInvoices, flatQuotes, kpis: initialKpis, pendingSuggestions = 0, recentPaymentsCount = 0, isOnboarding = false, hasOverheadWorkspace = true }: Props) {
+export function StudioClient({ clients, pickerClients, flatInvoices, flatQuotes, kpis: initialKpis, pendingSuggestions = 0, recentPaymentsCount = 0, isOnboarding = false, hasOverheadWorkspace = true }: Props) {
   const router = useRouter()
   const [kpis] = useState(initialKpis)
   const [expandedClient, setExpandedClient] = useState<string | null>(null)
@@ -314,7 +325,7 @@ export function StudioClient({ clients, flatInvoices, flatQuotes, kpis: initialK
 
 
       {showInvoicePicker && (
-        <DraftInvoicePickerModal clients={clients} onClose={() => setShowInvoicePicker(false)} />
+        <DraftInvoicePickerModal clients={pickerClients ?? clients} onClose={() => setShowInvoicePicker(false)} />
       )}
       {showNewClientModal && (
         <NewClientModal

@@ -75,14 +75,50 @@ export default async function NewInvoicePage({ params }: PageParams) {
         <PropertyInvoiceNew
           projectId={project.id}
           projectSlug={slug}
+          projectName={project.name}
           activeLeases={activeLeases}
         />
       </ProjectPageShell>
     )
   }
 
+  /* ── OTHER project — invoices are not supported ───────────────── */
+  if (project.type === 'OTHER') {
+    return (
+      <ProjectPageShell
+        project={project}
+        slug={slug}
+        breadcrumb={[hub, { label: project.name, href: `/projects/${slug}` }, { label: 'Invoices', href: `/projects/${slug}/invoices` }, { label: 'New' }]}
+      >
+        <div className="rounded-xl border bg-muted/30 p-8 text-center max-w-lg">
+          <p className="text-sm font-medium mb-1">Invoices aren’t available for this project</p>
+          <p className="text-xs text-muted-foreground">
+            “{project.name}” is an Other project, so it can’t issue invoices or pull expenses into one.
+            Convert it to a client project, or create the invoice under a client instead.
+          </p>
+        </div>
+      </ProjectPageShell>
+    )
+  }
+
   /* ── CLIENT project ───────────────────────────────────────────── */
-  if (!project.clientProfile) notFound()
+  if (!project.clientProfile) {
+    return (
+      <ProjectPageShell
+        project={project}
+        slug={slug}
+        breadcrumb={[hub, { label: project.name, href: `/projects/${slug}` }, { label: 'Invoices', href: `/projects/${slug}/invoices` }, { label: 'New' }]}
+      >
+        <div className="rounded-xl border bg-muted/30 p-8 text-center max-w-lg">
+          <p className="text-sm font-medium mb-1">This client is missing its client profile</p>
+          <p className="text-xs text-muted-foreground">
+            “{project.name}” exists as a client project but has no client profile, so an invoice can’t be created for it yet.
+            Open the project settings to finish its client details, then try again.
+          </p>
+        </div>
+      </ProjectPageShell>
+    )
+  }
   const cp = project.clientProfile
 
   const [acceptedQuotes, txCount] = await Promise.all([
@@ -91,7 +127,7 @@ export default async function NewInvoicePage({ params }: PageParams) {
       select: { id: true, quoteNumber: true, title: true, totalQuoted: true, currency: true },
       orderBy: { createdAt: 'desc' },
     }),
-    prisma.transaction.count({ where: { account: { userId } } }),
+    prisma.transaction.count({ where: { account: { userId }, amount: { lte: -0.01 } } }),
   ])
 
   return (
@@ -108,6 +144,8 @@ export default async function NewInvoicePage({ params }: PageParams) {
           projectId={project.id}
           projectSlug={slug}
           clientName={cp.contactName ?? project.name}
+          projectName={project.name}
+          currency={invoiceDefaults?.currency ?? cp.currency ?? 'USD'}
           hasTransactions={txCount > 0}
           acceptedQuotes={acceptedQuotes.map(q => ({
             id: q.id,

@@ -4,6 +4,7 @@ import { ok, created, badRequest, unauthorized, notFound, serverError } from '@/
 import { buildDuplicateHash } from '@/lib/dedup'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
+import type { Prisma } from '@/generated/prisma/client'
 
 const SORT_FIELDS = ['date', 'amount', 'description', 'category'] as const
 type SortField = typeof SORT_FIELDS[number]
@@ -43,11 +44,37 @@ export async function GET(request: Request) {
       : 'date'
     const sortDir = searchParams.get('sortDir') === 'asc' ? 'asc' : 'desc'
 
+    // Split rows carry the project on their lines (parent workspaceId is
+    // cleared while split), so a project filter must match either an
+    // unsplit parent row or a split line for that project. The workspace
+    // clause and the global-search clause both use OR, so combine them
+    // under AND instead of letting one key overwrite the other.
+    const workspaceClause = workspaceId ? {
+      OR: [
+        { workspaceId, splits: { none: {} } },
+        { splits: { some: { workspaceId } } },
+      ],
+    } : null
+    const searchClause = search ? {
+      OR: [
+        { description: { contains: search, mode: 'insensitive' as const } },
+        { notes: { contains: search, mode: 'insensitive' as const } },
+        { category: { contains: search, mode: 'insensitive' as const } },
+        { payee: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
+        { account: { name: { contains: search, mode: 'insensitive' as const } } },
+        { categoryRef: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
+        { workspace: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
+        ...(!isNaN(searchAsNumber) ? [{ amount: searchAsNumber }, { amount: -searchAsNumber }] : []),
+      ],
+    } : null
+    const andClauses: Prisma.TransactionWhereInput[] = []
+    if (workspaceClause) andClauses.push(workspaceClause)
+    if (searchClause) andClauses.push(searchClause)
+
     const where = {
       account: { userId, ...(accountName ? { name: accountName } : {}) },
       ...(accountId ? { accountId } : {}),
-      // workspaceId from column filter takes precedence over query param
-      ...(workspaceId ? { workspaceId } : {}),
+      ...(andClauses.length ? { AND: andClauses } : {}),
       ...(dateFrom || dateTo ? {
         date: {
           ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
@@ -59,18 +86,6 @@ export async function GET(request: Request) {
       ...(payeeName ? { payee: { is: { name: { contains: payeeName, mode: 'insensitive' as const } } } } : {}),
       ...(categoryId ? { categoryId } : {}),
       ...(categoryGroupId ? { categoryRef: { is: { groupId: categoryGroupId } } } : {}),
-      ...(search ? {
-        OR: [
-          { description: { contains: search, mode: 'insensitive' as const } },
-          { notes: { contains: search, mode: 'insensitive' as const } },
-          { category: { contains: search, mode: 'insensitive' as const } },
-          { payee: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
-          { account: { name: { contains: search, mode: 'insensitive' as const } } },
-          { categoryRef: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
-          { workspace: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
-          ...(!isNaN(searchAsNumber) ? [{ amount: searchAsNumber }, { amount: -searchAsNumber }] : []),
-        ],
-      } : {}),
       ...(amountMin !== undefined && !isNaN(amountMin) ? { amount: { gte: amountMin } } : {}),
       ...(amountMax !== undefined && !isNaN(amountMax) ? {
         amount: {

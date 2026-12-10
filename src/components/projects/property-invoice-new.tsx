@@ -2,7 +2,9 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Plus, Trash2 } from 'lucide-react'
+import { Layers, Plus, Trash2 } from 'lucide-react'
+import { FromTransactionsModal } from './from-transactions-modal'
+import type { LineItemInput } from './hooks/use-invoice-form'
 
 interface ActiveLease {
   leaseId: string
@@ -20,6 +22,7 @@ interface LineItem {
   quantity: string
   unitPrice: string
   chargeType: string
+  transactionId?: string | null
 }
 
 const CHARGE_TYPES = [
@@ -44,10 +47,12 @@ function defaultDueDate() {
 export function PropertyInvoiceNew({
   projectId,
   projectSlug,
+  projectName,
   activeLeases,
 }: {
   projectId: string
   projectSlug: string
+  projectName?: string
   activeLeases: ActiveLease[]
 }) {
   const router = useRouter()
@@ -70,6 +75,7 @@ export function PropertyInvoiceNew({
   })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [showFromTransactions, setShowFromTransactions] = useState(false)
 
   const selectedLease = activeLeases.find(l => l.leaseId === selectedLeaseId)
 
@@ -96,6 +102,24 @@ export function PropertyInvoiceNew({
 
   function removeLineItem(id: string) {
     setLineItems(prev => prev.filter(i => i.id !== id))
+  }
+
+  function addFromTransactions(items: LineItemInput[]) {
+    const mapped: LineItem[] = items.map(i => ({
+      id: i.id,
+      description: i.description,
+      quantity: i.quantity,
+      unitPrice: i.unitPrice,
+      chargeType: /mainten/i.test(i.description) ? 'MAINTENANCE' : 'OTHER',
+      transactionId: i.transactionId ?? null,
+    }))
+    setLineItems(prev => {
+      const seen = new Set(prev.map(p => p.transactionId).filter(Boolean) as string[])
+      const fresh = mapped.filter(m => !m.transactionId || !seen.has(m.transactionId))
+      const hasReal = prev.some(i => i.description.trim())
+      return hasReal ? [...prev, ...fresh] : fresh
+    })
+    setShowFromTransactions(false)
   }
 
   function updateLineItem(id: string, key: keyof LineItem, value: string) {
@@ -188,7 +212,17 @@ export function PropertyInvoiceNew({
 
       {/* Line items */}
       <div className="rounded-xl border bg-card p-5 space-y-3">
-        <h3 className="text-sm font-semibold">Charges</h3>
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold">Charges</h3>
+          <button
+            type="button"
+            onClick={() => setShowFromTransactions(true)}
+            className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg border border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100 transition-colors"
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            From transactions
+          </button>
+        </div>
         <div className="space-y-2">
           {lineItems.map(item => (
             <div key={item.id} className="grid grid-cols-[1fr_80px_100px_100px_32px] gap-2 items-center">
@@ -279,6 +313,15 @@ export function PropertyInvoiceNew({
         </button>
       </div>
 
+      {showFromTransactions && (
+        <FromTransactionsModal
+          projectId={projectId}
+          projectName={projectName ?? 'this property'}
+          invoiceCurrency={currency}
+          onAddItems={addFromTransactions}
+          onClose={() => setShowFromTransactions(false)}
+        />
+      )}
     </div>
   )
 }

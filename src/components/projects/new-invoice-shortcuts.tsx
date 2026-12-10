@@ -17,11 +17,14 @@ interface Props {
   projectId: string
   projectSlug: string
   clientName: string
+  /** Project display name for badges; defaults to clientName for older callers. */
+  projectName?: string
+  currency?: string
   acceptedQuotes: AcceptedQuote[]
   hasTransactions?: boolean
 }
 
-export function NewInvoiceShortcuts({ projectId, projectSlug, clientName, acceptedQuotes, hasTransactions = true }: Props) {
+export function NewInvoiceShortcuts({ projectId, projectSlug, clientName, projectName, currency, acceptedQuotes, hasTransactions = true }: Props) {
   const router = useRouter()
   const [selectedQuoteId, setSelectedQuoteId] = useState('')
   const [quoteDueDate, setQuoteDueDate] = useState(() => {
@@ -177,7 +180,8 @@ export function NewInvoiceShortcuts({ projectId, projectSlug, clientName, accept
       {showFromTransactions && (
         <FromTransactionsModal
           projectId={projectId}
-          projectName={clientName}
+          projectName={projectName ?? clientName}
+          invoiceCurrency={currency}
           onClose={() => setShowFromTransactions(false)}
         />
       )}

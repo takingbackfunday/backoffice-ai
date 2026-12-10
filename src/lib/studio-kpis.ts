@@ -250,6 +250,51 @@ export async function fetchClientCardSummaries(userId: string): Promise<ClientCa
   }))
 }
 
+export interface InvoicePickerClient {
+  id: string
+  name: string
+  slug: string
+  company: string | null
+  contactName: string | null
+  isActive: boolean
+}
+
+/**
+ * Clients for the draft-invoice picker. Unlike the KPI cards above, this
+ * deliberately includes inactive (archived) CLIENT projects so they don’t
+ * silently disappear from invoice creation; the picker labels them.
+ */
+export async function fetchInvoicePickerClients(userId: string): Promise<InvoicePickerClient[]> {
+  const rows = await prisma.$queryRaw<{
+    workspace_id: string
+    workspace_name: string
+    workspace_slug: string
+    company: string | null
+    contact_name: string | null
+    is_active: boolean
+  }[]>`
+    SELECT
+      w."id" AS workspace_id,
+      w."name" AS workspace_name,
+      w."slug" AS workspace_slug,
+      cp."company",
+      cp."contactName" AS contact_name,
+      w."isActive" AS is_active
+    FROM "ClientProfile" cp
+    JOIN "Project" w ON w."id" = cp."projectId"
+    WHERE w."userId" = ${userId} AND w."type" = 'CLIENT'
+    ORDER BY w."isActive" DESC, w."name" ASC
+  `
+  return rows.map(r => ({
+    id: r.workspace_id,
+    name: r.workspace_name,
+    slug: r.workspace_slug,
+    company: r.company,
+    contactName: r.contact_name,
+    isActive: r.is_active,
+  }))
+}
+
 /* ------------------------------------------------------------------ */
 /*  Lightweight quotes — for notices                                    */
 /* ------------------------------------------------------------------ */

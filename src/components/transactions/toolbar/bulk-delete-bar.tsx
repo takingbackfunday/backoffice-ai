@@ -11,6 +11,7 @@ export function BulkDeleteBar({
   onSetSelectMode,
   onSetAddingRow,
   addingRow,
+  onCreateInvoice,
 }: {
   selectMode: boolean
   selectedIds: Set<string>
@@ -22,6 +23,7 @@ export function BulkDeleteBar({
   onSetSelectMode: (v: boolean) => void
   onSetAddingRow: (v: boolean) => void
   addingRow: boolean
+  onCreateInvoice?: () => void
 }) {
   return (
     <div className="flex items-center gap-px rounded-lg border border-black/10 bg-black/[0.03] p-0.5">
@@ -45,6 +47,17 @@ export function BulkDeleteBar({
           <div className="flex items-center gap-1 pl-0.5">
             {selectedIds.size > 0 && (
               <span className="text-xs text-muted-foreground px-1">{selectedIds.size} selected</span>
+            )}
+            {onCreateInvoice && (
+              <button
+                type="button"
+                onClick={onCreateInvoice}
+                disabled={selectedIds.size === 0}
+                className="rounded-md px-2.5 py-1.5 text-xs font-medium border border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100 disabled:opacity-50 transition-colors"
+                data-testid="bulk-create-invoice-btn"
+              >
+                Create invoice
+              </button>
             )}
             <button
               onClick={onConfirmBulkDelete}

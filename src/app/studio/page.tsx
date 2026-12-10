@@ -4,7 +4,7 @@ import { prisma } from '@/lib/prisma'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { StudioClient } from '@/components/studio/studio-client'
-import { fetchStudioKpis, fetchClientCardSummaries, fetchLightweightInvoices, fetchLightweightQuotes } from '@/lib/studio-kpis'
+import { fetchStudioKpis, fetchClientCardSummaries, fetchLightweightInvoices, fetchLightweightQuotes, fetchInvoicePickerClients } from '@/lib/studio-kpis'
 
 interface PageProps {
   searchParams: Promise<{ onboarding?: string }>
@@ -21,9 +21,10 @@ export default async function StudioPage({ searchParams }: PageProps) {
 
   // Parallel fetch: KPIs, card summaries, lightweight invoices, and quotes via SQL
   // Plus auxiliary data (preferences, suggestions, etc.)
-  const [kpis, cardSummaries, flatInvoices, flatQuotes, overheadWorkspace, pendingSuggestions, recentPaymentsCount] = await Promise.all([
+  const [kpis, cardSummaries, pickerClients, flatInvoices, flatQuotes, overheadWorkspace, pendingSuggestions, recentPaymentsCount] = await Promise.all([
     fetchStudioKpis(userId),
     fetchClientCardSummaries(userId),
+    fetchInvoicePickerClients(userId),
     fetchLightweightInvoices(userId),
     fetchLightweightQuotes(userId),
     prisma.workspace.findFirst({ where: { userId, isDefault: true }, select: { id: true } }),
@@ -101,6 +102,7 @@ export default async function StudioPage({ searchParams }: PageProps) {
           </div>
           <StudioClient
             clients={clients}
+            pickerClients={pickerClients}
             flatInvoices={flatInvoices}
             flatQuotes={flatQuotes}
             kpis={kpis}

@@ -5,6 +5,9 @@ import { useChatStore } from '@/stores/chat-store'
 import type { EditorAction } from '@/lib/agent/page-context'
 import { usePageContext } from '@/components/chat/page-context-provider'
 import type { PaymentMethods } from '@/lib/pdf/invoice-pdf'
+import { calcSubtotal, calcTaxAmount, dedupeLineItems, parseDecimalValue } from './invoice-math'
+
+export { calcSubtotal, calcTaxAmount } from './invoice-math'
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                               */
@@ -17,6 +20,8 @@ export interface LineItemInput {
   qtyUnit: string
   unitPrice: string
   isTaxLine: boolean
+  /** Source transaction (or `txId:splitId`) when created from transactions; not persisted. */
+  transactionId?: string | null
 }
 
 export interface InvoiceState {
@@ -125,17 +130,7 @@ export function defaultDueDate(paymentTermDays: number): string {
   return d.toISOString().split('T')[0]
 }
 
-export function calcSubtotal(items: LineItemInput[]): number {
-  return items
-    .filter(i => !i.isTaxLine && i.description.trim())
-    .reduce((s, i) => s + (parseFloat(i.quantity) || 0) * (parseFloat(i.unitPrice) || 0), 0)
-}
-
-export function calcTaxAmount(state: InvoiceState, subtotal: number): number {
-  if (!state.taxEnabled) return 0
-  const rate = parseFloat(state.taxRate) || 0
-  return state.taxMode === 'percent' ? subtotal * (rate / 100) : rate
-}
+/* calcSubtotal / calcTaxAmount live in ./invoice-math (Decimal-based, pure). */
 
 export const CURRENCIES = ['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'NZD', 'CHF', 'JPY', 'SGD', 'HKD']
 
@@ -180,9 +175,11 @@ function reducer(state: InvoiceState, action: InvoiceAction): InvoiceState {
       return { ...state, notes: action.value, aiSuggestedNotes: action.aiSuggested ?? false }
     case 'ADD_LINE_ITEMS': {
       const hasRealItems = state.lineItems.some(i => i.description.trim())
+      const fresh = dedupeLineItems(state.lineItems, action.items)
+      if (fresh.length === 0) return state
       return {
         ...state,
-        lineItems: hasRealItems ? [...state.lineItems, ...action.items] : action.items,
+        lineItems: hasRealItems ? [...state.lineItems, ...fresh] : fresh,
       }
     }
     default:
@@ -377,7 +374,13 @@ export function useInvoiceForm(props: InvoiceEditorProps) {
       if (!pending) return
       sessionStorage.removeItem('invoice-from-transactions')
       try {
-        const items = JSON.parse(pending) as LineItemInput[]
+        const parsed = JSON.parse(pending) as
+          | LineItemInput[]
+          | { projectId?: string; items?: LineItemInput[] }
+        const items = Array.isArray(parsed) ? parsed : parsed?.items
+        const stampedProjectId = Array.isArray(parsed) ? undefined : parsed?.projectId
+        // Stale payloads stamped for another project must not leak onto this invoice.
+        if (stampedProjectId && stampedProjectId !== projectId) return
         if (Array.isArray(items) && items.length > 0) {
           trackedDispatch({ type: 'ADD_LINE_ITEMS', items })
         }
@@ -402,7 +405,7 @@ export function useInvoiceForm(props: InvoiceEditorProps) {
     return {
       lineItems: state.lineItems
         .filter(i => i.description.trim())
-        .map(i => ({ description: i.description, quantity: parseFloat(i.quantity) || 1, unitPrice: parseFloat(i.unitPrice) || 0 })),
+        .map(i => ({ description: i.description, quantity: parseDecimalValue(i.quantity).toNumber() || 1, unitPrice: parseDecimalValue(i.unitPrice).toNumber() })),
       tax: state.taxEnabled ? { label: state.taxLabel, amount: taxAmount } : null,
       dueDate: state.dueDate,
       issueDate: state.issueDate,
@@ -478,9 +481,9 @@ export function useInvoiceForm(props: InvoiceEditorProps) {
       .filter(i => i.description.trim())
       .map(i => ({
         description: i.description.trim(),
-        quantity: parseFloat(i.quantity) || 1,
+        quantity: parseDecimalValue(i.quantity).toNumber() || 1,
         qtyUnit: i.qtyUnit.trim() || undefined,
-        unitPrice: parseFloat(i.unitPrice) || 0,
+        unitPrice: parseDecimalValue(i.unitPrice).toNumber(),
         isTaxLine: false,
       }))
     if (state.taxEnabled && taxAmount > 0) {

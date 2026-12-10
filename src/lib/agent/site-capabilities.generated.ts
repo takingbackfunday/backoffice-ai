@@ -369,7 +369,8 @@ const _data: any[] = [
       "Set the invoice currency",
       "Add notes and payment instructions",
       "Save a draft, or create & download the PDF to send via your own email",
-      "Link the invoice to a specific job"
+      "Link the invoice to a specific job",
+      "Convert expense transactions into line items with “From transactions” (tagging transactions to this project on Add)"
     ],
     "deepLinks": {},
     "reads": [
@@ -380,11 +381,15 @@ const _data: any[] = [
       "Unit",
       "Lease",
       "Tenant",
-      "UserPreference"
+      "UserPreference",
+      "Transaction",
+      "TransactionSplit",
+      "Account"
     ],
     "writes": [
       "Invoice",
-      "InvoiceLineItem"
+      "InvoiceLineItem",
+      "Transaction"
     ],
     "editorContext": "invoice",
     "relatedRoutes": [
@@ -1615,6 +1620,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     1,
     5,
     7,
+    13,
     19,
     21,
     22,
@@ -1660,6 +1666,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     3,
     8,
     10,
+    13,
     38,
     44,
     46,
@@ -1673,6 +1680,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     2,
     3,
     12,
+    13,
     17,
     40,
     48,
@@ -1897,7 +1905,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "expense": [
     4,
-    10
+    10,
+    13
   ],
   "period": [
     4,
@@ -2572,6 +2581,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "this": [
     10,
+    13,
     14,
     15,
     16,
@@ -2892,6 +2902,17 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     46,
     47,
     49
+  ],
+  "convert": [
+    13,
+    26
+  ],
+  "into": [
+    13,
+    48
+  ],
+  "tagging": [
+    13
   ],
   "overdue": [
     14,
@@ -3408,9 +3429,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     26,
     28,
     43
-  ],
-  "convert": [
-    26
   ],
   "previous": [
     26
@@ -3979,9 +3997,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     48
   ],
   "bulk": [
-    48
-  ],
-  "into": [
     48
   ],
   "duplicate": [

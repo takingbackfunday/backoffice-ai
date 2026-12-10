@@ -141,6 +141,12 @@ export function LineItemsTable({
           return (
             <div key={item.id} className="grid grid-cols-[minmax(120px,1fr)_140px_110px_100px_32px] border-t px-3 py-1.5 items-start hover:bg-muted/10 group">
               <textarea
+                ref={el => {
+                  if (el) {
+                    el.style.height = 'auto'
+                    el.style.height = `${el.scrollHeight}px`
+                  }
+                }}
                 value={item.description}
                 rows={1}
                 onChange={e => {

@@ -8,6 +8,7 @@ import { TransactionModals } from './toolbar/transaction-modals'
 import { useTransactionData } from './hooks/use-transaction-data'
 import { useInlineEdit } from './hooks/use-inline-edit'
 import { useBulkSelect } from './hooks/use-bulk-select'
+import { useBulkCreateInvoice } from './hooks/use-bulk-create-invoice'
 import { useNlSearch } from './hooks/use-nl-search'
 import { TransactionTableHead } from './headers/transaction-table-head'
 import { TransactionRow } from './rows/transaction-row'
@@ -51,6 +52,11 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
     localRows: data.localRows,
     setLocalRows: data.setLocalRows as React.Dispatch<React.SetStateAction<{ id: string }[]>>,
     setTotal: data.setTotal,
+  })
+
+  const bulkCreate = useBulkCreateInvoice({
+    localRows: data.localRows as unknown as Array<Record<string, unknown> & { id: string }>,
+    selectedIds: bulk.selectedIds, projects, onExitSelectMode: bulk.exitSelectMode,
   })
 
   // Inline edit
@@ -198,6 +204,7 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
           onSetSelectMode={bulk.setSelectMode}
           onSetAddingRow={setAddingRow}
           addingRow={addingRow}
+          onCreateInvoice={bulkCreate.openPicker}
         />
 
         {/* Rules group */}
@@ -372,28 +379,17 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
         </div>
       )}
 
+      {bulkCreate.picker}
+
       {/* Modals */}
-      <TransactionModals
-        showNewRuleModal={showNewRuleModal}
-        setShowNewRuleModal={setShowNewRuleModal}
-        showAgentModal={showAgentModal}
-        setShowAgentModal={setShowAgentModal}
-        projects={projects}
-        payees={payees}
-        accounts={accounts}
-        categoryGroups={categoryGroups}
-        onApplyComplete={handleApplyComplete}
-      />
+      <TransactionModals showNewRuleModal={showNewRuleModal} setShowNewRuleModal={setShowNewRuleModal}
+        showAgentModal={showAgentModal} setShowAgentModal={setShowAgentModal} projects={projects}
+        payees={payees} accounts={accounts} categoryGroups={categoryGroups} onApplyComplete={handleApplyComplete} />
 
       {/* Split drawer — only rendered when the flag is on and a row is chosen */}
       {splitsEnabled && splitDrawerRow && (
-        <SplitDrawer
-          row={splitDrawerRow}
-          projects={projects}
-          categoryGroups={categoryGroups}
-          onClose={() => setSplitDrawerRow(null)}
-          onSaved={data.refetch}
-        />
+        <SplitDrawer row={splitDrawerRow} projects={projects} categoryGroups={categoryGroups}
+          onClose={() => setSplitDrawerRow(null)} onSaved={data.refetch} />
       )}
     </div>
   )
