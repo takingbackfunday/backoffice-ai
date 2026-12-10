@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   proposeChangeSet: vi.fn(), getChangeSet: vi.fn(), reviewChangeSet: vi.fn(), resolveChangeSet: vi.fn(),
   previewPropertyChange: vi.fn(), reviewPropertyChange: vi.fn(), applyPropertyChange: vi.fn(), resolvePropertyChange: vi.fn(),
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
+  listVendors: vi.fn(), updatePayee: vi.fn(), listPayees: vi.fn(),
   listReceipts: vi.fn(), listInvoiceLineItems: vi.fn(),
   listJobs: vi.fn(), findJob: vi.fn(), listTimeEntries: vi.fn(), listQuotes: vi.fn(), findQuote: vi.fn(),
   taxCloseFindMany: vi.fn(), taxCloseFindFirst: vi.fn(), taxCloseDeleteMany: vi.fn(),
@@ -46,7 +47,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   $queryRaw: async () => [{ acquired: 1 }],
   periodLock: { findUnique: async () => null },
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount },
-  payee: { findFirst: mocks.findPayee },
+  payee: { findFirst: mocks.findPayee, findMany: mocks.listPayees, update: mocks.updatePayee },
   category: { findFirst: mocks.findCategory, findMany: mocks.findCategories, update: mocks.updateCategory },
   categoryGroup: { findFirst: mocks.findGroup }, transaction: {
     create: mocks.createTransaction, update: mocks.updateTransaction, findFirst: mocks.findTransaction,
@@ -62,7 +63,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   invoice: { findMany: mocks.listInvoices },
   bill: { findMany: mocks.listBills },
   workOrder: { findMany: mocks.listWorkOrders, findFirst: mocks.findWorkOrder },
-  vendor: { findFirst: mocks.findVendor },
+  vendor: { findFirst: mocks.findVendor, findMany: mocks.listVendors },
   receipt: { findMany: mocks.listReceipts },
   invoiceLineItem: { findMany: mocks.listInvoiceLineItems },
   job: { findMany: mocks.listJobs, findFirst: mocks.findJob },
@@ -1839,7 +1840,7 @@ describe('finance MCP', () => {
   })
 
   describe('1099 readiness', () => {
-    it('is absent unless the flag is exactly 1 and then adds exactly the three tools', async () => {
+    it('is absent unless the flag is exactly 1 and then adds exactly the five tools', async () => {
       type Listed = { name: string; title?: string; outputSchema?: unknown; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }
       const tools = async () => (await rpcBody(await rpc('tools/list'))).result.tools as Listed[]
       vi.stubEnv('TAX_1099_ENABLED', undefined)
@@ -1849,9 +1850,9 @@ describe('finance MCP', () => {
 
       vi.stubEnv('TAX_1099_ENABLED', '1')
       const on = await tools()
-      expect(on).toHaveLength(26)
-      expect(on.map(tool => tool.name).filter(name => name.includes('1099') || name.includes('payee_to_vendor') || name.includes('tax_profile')).sort())
-        .toEqual(['link_payee_to_vendor', 'preview_1099_readiness', 'update_vendor_tax_profile'])
+      expect(on).toHaveLength(28)
+      expect(on.map(tool => tool.name).filter(name => name.includes('1099') || name.includes('payee_to_vendor') || name.includes('tax_profile') || name === 'list_vendors' || name === 'get_vendor').sort())
+        .toEqual(['get_vendor', 'link_payee_to_vendor', 'list_vendors', 'preview_1099_readiness', 'update_vendor_tax_profile'])
       expect(on.find(tool => tool.name === 'preview_1099_readiness')).toMatchObject({
         title: 'Preview 1099 readiness', annotations: { readOnlyHint: true, destructiveHint: false },
       })
@@ -1859,9 +1860,115 @@ describe('finance MCP', () => {
         title: 'Link payee to vendor', annotations: { readOnlyHint: false, destructiveHint: true },
       })
       expect(on.find(tool => tool.name === 'preview_1099_readiness')?.outputSchema).toBeDefined()
+      expect(on.find(tool => tool.name === 'list_vendors')).toMatchObject({
+        title: 'List vendors', annotations: { readOnlyHint: true, destructiveHint: false },
+      })
+      expect(on.find(tool => tool.name === 'get_vendor')).toMatchObject({
+        title: 'Get vendor', annotations: { readOnlyHint: true, destructiveHint: false },
+      })
+      expect(on.find(tool => tool.name === 'list_vendors')?.outputSchema).toBeDefined()
+      expect(on.find(tool => tool.name === 'get_vendor')?.outputSchema).toBeDefined()
 
       vi.stubEnv('TAX_1099_ENABLED', 'true')
       expect((await tools()).map(tool => tool.name)).toHaveLength(23)
+    })
+
+    it('toggles a category 1099 tag through update_category and returns it in list_categories', async () => {
+      const { prisma } = await import('@/lib/prisma')
+      mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+      grant(FINANCE_READ, FINANCE_WRITE)
+      mocks.updateCategory.mockResolvedValue({
+        id: 'cat-1', name: 'Repairs', groupId: 'group-1', sortOrder: 0, statementRole: null, is1099Trackable: true,
+      })
+      const reply = await rpcBodyForTool('update_category', { id: 'cat-1', changes: { is1099Trackable: true } })
+      expect(reply.result.isError).not.toBe(true)
+      expect(mocks.updateCategory).toHaveBeenCalledWith({
+        where: { id: 'cat-1', userId },
+        data: { is1099Trackable: true },
+        select: expect.objectContaining({ is1099Trackable: true }),
+      })
+      expect(JSON.parse(reply.result.content[0].text)).toMatchObject({ is1099Trackable: true })
+
+      mocks.updateCategory.mockClear()
+      const invalid = await rpcBodyForTool('update_category', { id: 'cat-1', changes: { is1099Trackable: 'yes' } })
+      expect(invalid.result.isError).toBe(true)
+      expect(mocks.updateCategory).not.toHaveBeenCalled()
+
+      mocks.findCategories.mockResolvedValue([{
+        id: 'cat-1', name: 'Repairs', groupId: 'group-1', sortOrder: 0, statementRole: null, is1099Trackable: true,
+      }])
+      const listedReply = await rpcBodyForTool('list_categories', {})
+      expect(listedReply.result.structuredContent.items).toEqual([
+        expect.objectContaining({ is1099Trackable: true }),
+      ])
+    })
+
+    it('sets and clears a payee network disposition and returns vendor link fields', async () => {
+      grant(FINANCE_READ, FINANCE_WRITE)
+      mocks.updatePayee.mockResolvedValue({
+        id: 'payee-1', name: 'Acme', defaultCategoryId: null, vendorId: 'ven-1', networkDisposition: 'NETWORK',
+      })
+      const reply = await rpcBodyForTool('update_payee', { id: 'payee-1', changes: { networkDisposition: 'NETWORK' } })
+      expect(reply.result.isError).not.toBe(true)
+      expect(mocks.updatePayee).toHaveBeenCalledWith({
+        where: { id: 'payee-1', userId },
+        data: { networkDisposition: 'NETWORK' },
+        select: expect.objectContaining({ vendorId: true, networkDisposition: true }),
+      })
+      expect(JSON.parse(reply.result.content[0].text)).toMatchObject({ networkDisposition: 'NETWORK', vendorId: 'ven-1' })
+
+      mocks.updatePayee.mockResolvedValue({
+        id: 'payee-1', name: 'Acme', defaultCategoryId: null, vendorId: 'ven-1', networkDisposition: null,
+      })
+      const cleared = await rpcBodyForTool('update_payee', { id: 'payee-1', changes: { networkDisposition: null } })
+      expect(JSON.parse(cleared.result.content[0].text)).toMatchObject({ networkDisposition: null })
+
+      mocks.updatePayee.mockClear()
+      const invalid = await rpcBodyForTool('update_payee', { id: 'payee-1', changes: { networkDisposition: 'CARD' } })
+      expect(invalid.result.isError).toBe(true)
+      expect(mocks.updatePayee).not.toHaveBeenCalled()
+
+      mocks.listPayees.mockResolvedValue([{
+        id: 'payee-1', name: 'Acme', defaultCategoryId: null, vendorId: 'ven-1', networkDisposition: 'NETWORK',
+      }])
+      const listedReply = await rpcBodyForTool('list_payees', {})
+      expect(listedReply.result.structuredContent.items).toEqual([
+        expect.objectContaining({ vendorId: 'ven-1', networkDisposition: 'NETWORK' }),
+      ])
+    })
+
+    it('lists vendors with TIN presence only and reads one vendor tax profile', async () => {
+      vi.stubEnv('TAX_1099_ENABLED', '1')
+      grant(FINANCE_READ)
+      const row = {
+        id: 'ven-1', name: 'Acme LLC', taxClassification: 'LLC_SINGLE_MEMBER', isAttorney: false,
+        is1099Trackable: true, mailingAddress: '1 Main St', taxIdCipher: 'sealed-value', taxId: null,
+      }
+      mocks.listVendors.mockResolvedValue([row])
+      const listedReply = await rpcBodyForTool('list_vendors', {})
+      expect(listedReply.result.isError).not.toBe(true)
+      expect(mocks.listVendors).toHaveBeenCalledWith(expect.objectContaining({
+        where: { userId }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      }))
+      expect(listedReply.result.structuredContent.items).toEqual([{
+        id: 'ven-1', name: 'Acme LLC', taxClassification: 'LLC_SINGLE_MEMBER',
+        isAttorney: false, is1099Trackable: true, tinStatus: 'PRESENT',
+      }])
+      expect(listedReply.result.content[0].text).not.toContain('sealed-value')
+      expect(listedReply.result.content[0].text).not.toContain('1 Main St')
+
+      mocks.findVendor.mockResolvedValue(row)
+      const got = await rpcBodyForTool('get_vendor', { vendorId: 'ven-1' })
+      expect(got.result.isError).not.toBe(true)
+      expect(JSON.parse(got.result.content[0].text)).toMatchObject({
+        id: 'ven-1', mailingAddress: '1 Main St', tinStatus: 'PRESENT',
+      })
+      expect(got.result.content[0].text).not.toContain('sealed-value')
+      expect(got.result.structuredContent).toMatchObject({ mailingAddress: '1 Main St', tinStatus: 'PRESENT' })
+
+      mocks.findVendor.mockResolvedValue(null)
+      const missing = await rpcBodyForTool('get_vendor', { vendorId: 'ven-foreign' })
+      expect(missing.result.isError).toBe(true)
     })
   })
 

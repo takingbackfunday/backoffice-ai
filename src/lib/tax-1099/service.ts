@@ -239,6 +239,70 @@ export type VendorTaxProfileFields = {
   mailingAddress?: string | null
 }
 
+type VendorTaxRow = {
+  id: string
+  name: string
+  taxClassification: string
+  isAttorney: boolean
+  is1099Trackable: boolean
+  mailingAddress: string | null
+} & VendorTinFields
+
+/** Discovery shape for vendor lists: TIN presence only, never digits or the mailing address. */
+export function vendorTaxSummary(row: VendorTaxRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    taxClassification: row.taxClassification as TaxClassification,
+    isAttorney: row.isAttorney,
+    is1099Trackable: row.is1099Trackable,
+    tinStatus: tinStatusOf(row),
+  }
+}
+
+const vendorTaxSelect = {
+  id: true,
+  name: true,
+  taxClassification: true,
+  isAttorney: true,
+  is1099Trackable: true,
+  mailingAddress: true,
+  taxIdCipher: true,
+  taxId: true,
+} as const
+
+/** List owned vendors for MCP discovery, ordered by name. No TIN digits or addresses. */
+export async function listVendorTaxProfiles(
+  userId: string,
+  window: { skip: number; take: number },
+) {
+  const rows = await prisma.vendor.findMany({
+    where: { userId },
+    select: vendorTaxSelect,
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    ...window,
+  })
+  return rows.map(vendorTaxSummary)
+}
+
+/** Read one owned vendor's tax profile; mirrors `updateVendorTaxProfile` without writing. */
+export async function getVendorTaxProfile(
+  userId: string,
+  vendorId: string,
+): Promise<{
+  id: string
+  name: string
+  taxClassification: TaxClassification
+  isAttorney: boolean
+  is1099Trackable: boolean
+  mailingAddress: string | null
+  tinStatus: 'PRESENT' | 'MISSING'
+}> {
+  const row = await prisma.vendor.findFirst({ where: { id: vendorId, userId }, select: vendorTaxSelect })
+  if (!row) throw new NotFoundError('Vendor not found')
+  return { ...vendorTaxSummary(row), mailingAddress: row.mailingAddress }
+}
+
 /** Link (or unlink, with null) an owned payee to an owned vendor. */
 export async function linkPayeeToVendor(
   userId: string,

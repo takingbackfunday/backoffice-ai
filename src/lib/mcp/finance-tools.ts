@@ -36,7 +36,9 @@ import { SplitServiceError } from '@/lib/ledger/splits-service'
 import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
 import { tax1099Enabled } from '@/lib/tax-1099/config'
 import {
+  getVendorSchema, getVendorTool,
   linkPayeeToVendorSchema, linkPayeeToVendorTool,
+  listVendorsSchema, listVendorsTool,
   preview1099ReadinessSchema, preview1099ReadinessTool,
   updateVendorTaxProfileSchema, updateVendorTaxProfileTool,
 } from './tax1099-data'
@@ -113,8 +115,11 @@ const statementRole = z.enum([
   'LOAN_PRINCIPAL', 'DEPOSIT_HELD', 'DEPOSIT_RETURNED', 'CAPITAL_PURCHASE',
 ]).nullable().optional()
 const categoryFields = { name, groupId: id, sortOrder: groupFields.sortOrder }
-const categoryUpdateFields = { ...categoryFields, statementRole }
-const payeeFields = { name, defaultCategoryId: id.nullable().optional() }
+const categoryUpdateFields = { ...categoryFields, statementRole, is1099Trackable: z.boolean().optional() }
+const payeeFields = {
+  name, defaultCategoryId: id.nullable().optional(),
+  networkDisposition: z.enum(['REPORTABLE', 'NETWORK']).nullable().optional(),
+}
 const accountingRole = z.enum(['STANDARD', 'SHARED_OVERHEAD', 'PERSONAL', 'UNATTRIBUTED'])
 const projectUpdateFields = { name, isActive: z.boolean(), accountingRole }
 const reviewVersionDigest = z.string().regex(/^[0-9a-f]{64}$/)
@@ -369,9 +374,9 @@ export function registerFinanceTools(server: McpServer) {
     await requireGroup(userId, input.groupId)
     return prisma.category.create({ data: { ...input, userId }, select: categorySelect })
   })
-  edit('update_category', 'Rename, reorder or move a finance category, or set its statement role for the financial statements flow. Pass null to clear it.', categoryUpdateFields, async (userId, { id, changes }) => {
+  edit('update_category', 'Rename, reorder or move a finance category, set its statement role for the financial statements flow, or toggle its 1099-trackable tag. Pass null to clear the statement role.', categoryUpdateFields, async (userId, { id, changes }) => {
     await requireGroup(userId, changes.groupId)
-    if (changes.statementRole === undefined && changes.groupId === undefined && changes.name === undefined) {
+    if (changes.statementRole === undefined && changes.is1099Trackable === undefined && changes.groupId === undefined && changes.name === undefined) {
       return prisma.category.update({ where: { id, userId }, data: changes, select: categorySelect })
     }
     return prisma.$transaction(async tx => {
@@ -386,7 +391,7 @@ export function registerFinanceTools(server: McpServer) {
     await requireCategory(userId, input.defaultCategoryId)
     return prisma.payee.create({ data: { ...input, userId }, select: payeeSelect })
   })
-  edit('update_payee', 'Rename a payee or change its default category. Pass null to clear it.', payeeFields, async (userId, { id, changes }) => {
+  edit('update_payee', 'Rename a payee, change its default category, or set its 1099 payment-method disposition (REPORTABLE or NETWORK). Pass null to clear the default category or the disposition (null disposition means infer from the payment rail). Link a vendor with link_payee_to_vendor.', payeeFields, async (userId, { id, changes }) => {
     await requireCategory(userId, changes.defaultCategoryId)
     return prisma.payee.update({ where: { id, userId }, data: changes, select: payeeSelect })
   })
@@ -428,6 +433,10 @@ export function registerFinanceTools(server: McpServer) {
       linkPayeeToVendorSchema, true, linkPayeeToVendorTool)
     tool('update_vendor_tax_profile', 'Owner-stated: update one owned vendor’s 1099 tax profile (classification, attorney flag, trackable flag, mailing address). There is deliberately no TIN field — TIN entry is app-only. Requires finance:write.',
       updateVendorTaxProfileSchema, true, updateVendorTaxProfileTool)
+    tool('list_vendors', 'List your vendors with their 1099 tax classification, attorney and trackable flags, and TIN presence (PRESENT | MISSING). Never returns TIN digits or mailing addresses. Read-only.',
+      listVendorsSchema, false, listVendorsTool)
+    tool('get_vendor', 'Read one owned vendor’s 1099 tax profile, including mailing address and TIN presence. Never returns TIN digits. Missing or foreign IDs return a not-found error. Read-only.',
+      getVendorSchema, false, getVendorTool)
   }
 
   if (changeSetOrigin()) {

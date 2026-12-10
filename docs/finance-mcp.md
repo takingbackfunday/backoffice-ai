@@ -18,9 +18,9 @@ All tools are always published, including writes. A read-only token calling a wr
 | Ledger splits (opt-in; off by default) | Read one transaction's split lines and its `splitRevision` | Replace one transaction's split lines in a single write; a single line equal to the transaction amount unsplits |
 | Ledger change sets (opt-in; off by default) | Check the status of one owned proposal | Propose bulk category/project edits; only the signed-in owner can apply them in Backoffice |
 | Single-transaction property change (opt-in; off by default) | — | Preview one project set/clear; apply only by its preview ID after owner approval in the MCP conversation (elicitation) or in Backoffice |
-| Categories and groups | List categories and category groups | Create and edit both |
+| Categories and groups | List categories and category groups | Create and edit both, including a category's 1099-trackable tag |
 | Categorization rules | Preview one proposed condition against a bounded set of ledger rows | None; no saved-rule management or rule apply |
-| Payees | List payees | Create and edit payees and their default categories |
+| Payees | List payees | Create and edit payees, their default categories and 1099 payment-method disposition |
 | Invoices (opt-in; off by default) | List owned invoice summaries with line-item total, non-voided payments, outstanding balance and an overdue flag | None |
 | Bills and work orders (opt-in; off by default) | List owned bills and work orders with status, amounts, dates, vendor and owned bank-transaction link | None |
 | Receipts (opt-in; off by default) | List owned receipt metadata and OCR presence only | None |
@@ -160,9 +160,14 @@ These tools are **off by default** and require `TAX_1099_ENABLED=1`; the two wri
 - `preview_1099_readiness({ taxYear })` is read-only. It returns `{ taxYear, threshold, disclaimer, scopeSource, accountCount, rows, totals }` — each row has `vendorId`/`payeeId`/`label`, a `status` (`READY`, `MISSING_W9`, `MISSING_TIN`, `MISSING_ADDRESS`, `UNKNOWN_CLASSIFICATION`, `BELOW_THRESHOLD`, `EXEMPT`, `UNLINKED_PAYEE_REVIEW`), fixed-2 `total` and `excludedNetwork` amounts, line counts, and `tinStatus` (`PRESENT` | `MISSING` | null for unlinked rows). It never includes TIN digits, addresses, document names or URLs. A year whose threshold is not published (2027+) is refused.
 - `link_payee_to_vendor({ payeeId, vendorId })` is owner-stated: link one owned payee to one owned vendor (`null` unlinks) so candidates resolve to that vendor. Missing or foreign ids return a not-found error.
 - `update_vendor_tax_profile({ vendorId, taxClassification?, isAttorney?, is1099Trackable?, mailingAddress? })` is owner-stated: update one owned vendor's tax profile. There is deliberately no TIN field — TIN entry is app-only; at most `tinStatus` comes back.
+- `list_vendors({ page?, limit? })` is read-only: owned vendors ordered by name with `taxClassification`, `isAttorney`, `is1099Trackable` and `tinStatus` (`PRESENT` | `MISSING`) — never TIN digits or mailing addresses. Use it to resolve a `vendorId` before linking a payee, updating a tax profile, or creating a direct bill.
+- `get_vendor({ vendorId })` is read-only: one owned vendor's full tax profile (the `update_vendor_tax_profile` response shape, including `mailingAddress`). Missing or foreign ids return a not-found error.
+- The always-on catalog carries the tags: `list_categories` returns `is1099Trackable` per category and `update_category` can toggle it (creating a category leaves the default `false`); `list_payees` returns `vendorId` and `networkDisposition` per payee, and `update_payee`/`create_payee` can set `networkDisposition` to `REPORTABLE` or `NETWORK` (`null` clears it back to inferring from the payment rail). Linking or unlinking a vendor stays with `link_payee_to_vendor`.
 
 ```text
 preview_1099_readiness({ taxYear: 2026 })
+list_vendors({})
+get_vendor({ vendorId: "vendor_id" })
 link_payee_to_vendor({ payeeId: "payee_id", vendorId: "vendor_id" })
 update_vendor_tax_profile({ vendorId: "vendor_id", taxClassification: "LLC_SINGLE_MEMBER", mailingAddress: "123 Main St" })
 ```

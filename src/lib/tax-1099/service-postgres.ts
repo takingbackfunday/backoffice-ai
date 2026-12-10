@@ -28,7 +28,9 @@ import { prisma as db } from '@/lib/prisma'
 import { seal } from '@/lib/bank-import/secret-box'
 import { setTransactionSplits } from '@/lib/ledger/splits-service'
 import {
+  getVendorTaxProfile,
   linkPayeeToVendor,
+  listVendorTaxProfiles,
   loadTax1099Report,
   serializeVendorForApp,
   tinLast4Of,
@@ -176,6 +178,24 @@ it('applies tax-profile updates and seals TINs with last-4 display only', async 
   const serialized = serializeVendorForApp({ id: f.vendor.id, taxId: '12-3456789', taxIdCipher: 'cipher-text' })
   expect(serialized).not.toHaveProperty('taxId')
   expect(serialized).not.toHaveProperty('taxIdCipher')
+})
+
+it('lists and reads vendor tax profiles with TIN presence only, isolating owners', async () => {
+  const listed = await listVendorTaxProfiles(f.userId, { skip: 0, take: 10 })
+  expect(listed).toEqual([expect.objectContaining({
+    id: f.vendor.id, name: 'Acme Repairs', taxClassification: 'LLC_SINGLE_MEMBER',
+    is1099Trackable: true, tinStatus: 'PRESENT',
+  })])
+  expect(listed[0]).not.toHaveProperty('mailingAddress')
+  expect(JSON.stringify(listed)).not.toContain('3456789')
+  expect(JSON.stringify(listed)).not.toContain('1 Main St')
+
+  const profile = await getVendorTaxProfile(f.userId, f.vendor.id)
+  expect(profile).toMatchObject({ id: f.vendor.id, mailingAddress: '1 Main St', tinStatus: 'PRESENT' })
+  expect(JSON.stringify(profile)).not.toContain('3456789')
+
+  expect(await listVendorTaxProfiles(f.foreign, { skip: 0, take: 10 })).toEqual([])
+  await expect(getVendorTaxProfile(f.foreign, f.vendor.id)).rejects.toThrow(/Vendor not found/)
 })
 
 it('honours owner-tagged categories and per-payee network overrides', async () => {

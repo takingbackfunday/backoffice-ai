@@ -1,26 +1,35 @@
 /**
- * MCP 1099 tools (SDD §3.13.8, §5) — `preview_1099_readiness` (read),
- * `link_payee_to_vendor` and `update_vendor_tax_profile` (owner-stated
- * writes). Registered only when `TAX_1099_ENABLED=1`, so the catalog is
- * unchanged while the track is dark.
+ * MCP 1099 tools (SDD §3.13.8, §5) — `preview_1099_readiness`,
+ * `list_vendors` and `get_vendor` (reads), `link_payee_to_vendor` and
+ * `update_vendor_tax_profile` (owner-stated writes). Registered only when
+ * `TAX_1099_ENABLED=1`, so the catalog is unchanged while the track is dark.
  *
- * The preview returns totals and statuses only: `tinStatus` is
- * PRESENT | MISSING — never TIN digits, addresses, document names or URLs.
- * `update_vendor_tax_profile` has no TIN field by construction; TIN entry
- * stays app-only.
+ * The preview and vendor reads return totals, statuses and TIN presence
+ * only: `tinStatus` is PRESENT | MISSING — never TIN digits, document
+ * names or URLs. `list_vendors` also omits mailing addresses; `get_vendor`
+ * mirrors the `update_vendor_tax_profile` response. `update_vendor_tax_profile`
+ * has no TIN field by construction; TIN entry stays app-only.
  */
 import { z } from 'zod/v4'
 import { centsToString } from '@/lib/tax-close/types'
 import { TAX_CLASSIFICATION_VALUES } from '@/lib/tax-1099/compute'
 import {
+  getVendorTaxProfile,
   linkPayeeToVendor,
+  listVendorTaxProfiles,
   loadTax1099Report,
   updateVendorTaxProfile,
 } from '@/lib/tax-1099/service'
-import { id } from './finance-data'
+import { id, paged, pagination } from './finance-data'
 
 export const preview1099ReadinessSchema = z.strictObject({
   taxYear: z.number().int().min(2000).max(2100),
+})
+
+export const listVendorsSchema = z.strictObject(pagination)
+
+export const getVendorSchema = z.strictObject({
+  vendorId: id,
 })
 
 export const linkPayeeToVendorSchema = z.strictObject({
@@ -66,6 +75,20 @@ export async function preview1099ReadinessTool(
       ready: centsToString(report.totals.readyCents),
     },
   }
+}
+
+export async function listVendorsTool(
+  userId: string,
+  input: z.output<typeof listVendorsSchema>,
+) {
+  return paged(input, window => listVendorTaxProfiles(userId, window))
+}
+
+export async function getVendorTool(
+  userId: string,
+  input: z.output<typeof getVendorSchema>,
+) {
+  return getVendorTaxProfile(userId, input.vendorId)
 }
 
 export async function linkPayeeToVendorTool(

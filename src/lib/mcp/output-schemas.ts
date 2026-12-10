@@ -39,8 +39,11 @@ const project = z.object({
 const categoryGroup = z.object({
   id: text, name: text, sortOrder: z.number().int(), scheduleRef: text.nullable(), taxType: text.nullable(),
 })
-const category = z.object({ id: text, name: text, groupId: text, sortOrder: z.number().int(), statementRole: text.nullable() })
-const payee = z.object({ id: text, name: text, defaultCategoryId: text.nullable() })
+const category = z.object({ id: text, name: text, groupId: text, sortOrder: z.number().int(), statementRole: text.nullable(), is1099Trackable: z.boolean() })
+const payee = z.object({
+  id: text, name: text, defaultCategoryId: text.nullable(), vendorId: text.nullable(),
+  networkDisposition: z.enum(['REPORTABLE', 'NETWORK']).nullable(),
+})
 const splitLine = z.object({
   id: text, lineId: text, amount: money, categoryId: text.nullable(),
   projectId: text.nullable(), projectName: text.nullable(), debtId: text.nullable(),
@@ -119,6 +122,11 @@ const payeeVendorLink = z.object({ payeeId: text, vendorId: text.nullable() })
 const vendorTaxProfile = z.object({
   id: text, name: text, taxClassification: z.enum(TAX_CLASSIFICATION_VALUES),
   isAttorney: z.boolean(), is1099Trackable: z.boolean(), mailingAddress: text.nullable(),
+  tinStatus: z.enum(['PRESENT', 'MISSING']),
+})
+const vendorSummary = z.object({
+  id: text, name: text, taxClassification: z.enum(TAX_CLASSIFICATION_VALUES),
+  isAttorney: z.boolean(), is1099Trackable: z.boolean(),
   tinStatus: z.enum(['PRESENT', 'MISSING']),
 })
 const currencyTotal = z.object({
@@ -459,6 +467,8 @@ export const toolTitles: Record<string, string> = {
   preview_1099_readiness: 'Preview 1099 readiness',
   link_payee_to_vendor: 'Link payee to vendor',
   update_vendor_tax_profile: 'Update vendor tax profile',
+  list_vendors: 'List vendors',
+  get_vendor: 'Get vendor',
   summarize_transactions: 'Summarize transactions',
   preview_categorization_rule: 'Preview categorization rule',
   preview_finance_export: 'Preview accountant export',
@@ -563,6 +573,8 @@ export const toolOutputs: Record<string, z.ZodType> = {
   preview_1099_readiness: tax1099Preview,
   link_payee_to_vendor: payeeVendorLink,
   update_vendor_tax_profile: vendorTaxProfile,
+  list_vendors: page(vendorSummary),
+  get_vendor: vendorTaxProfile,
   summarize_transactions: z.object({ dateFrom: day, dateTo: day, currencies: z.array(currencyTotal) }),
   preview_categorization_rule: z.object({
     scope: ruleScope, evaluatedCount: z.number().int(), matchCount: z.number().int(),

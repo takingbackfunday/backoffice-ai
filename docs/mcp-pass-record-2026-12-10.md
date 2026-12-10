@@ -85,3 +85,35 @@ parity work (Checkpoint F candidate).
 - No TIN entered or read (MCP exposes `tinStatus` only; rotation gate
   unchanged and still ahead of the first real TIN).
 - No push/deploy/DDL. This record is committed locally only.
+
+## Follow-up implemented locally same day (2026-12-10)
+
+Owner approved closing the MCP gaps above. Implemented locally on `main`
+(not pushed; deploy needs the usual explicit go):
+
+- `list_categories` returns `is1099Trackable`; `update_category` toggles it
+  (create leaves the default `false`; the toggle routes through the
+  locked-impact confirmation like name/group/statement-role changes).
+- `list_payees` returns `vendorId` + `networkDisposition`;
+  `create_payee` / `update_payee` set `networkDisposition`
+  (`REPORTABLE`/`NETWORK`, null clears). Vendor linking stays on the
+  dedicated, ownership-validating `link_payee_to_vendor` rather than being
+  duplicated on `update_payee`.
+- New read-only `list_vendors` / `get_vendor` behind `TAX_1099_ENABLED=1`
+  (same gate as the other vendor-tax tools): list returns
+  classification/attorney/trackable + `tinStatus` only (no addresses, never
+  TIN digits); `get_vendor` mirrors the update response including mailing
+  address. Foreign vendor → not found; another owner's vendors never list.
+
+Verification: `finance.test.ts` 106 passed (updated 1099 catalog is
+28 tools with the flag / 23 without; new category, payee and vendor cases),
+full unit suite 118 files / 1,394 passed, `test:tz` passed,
+`tsc --noEmit` clean, eslint clean on changed files, disposable-Postgres
+`test:tax1099-postgres` 7 passed (including a new list/get owner-isolation
+test). Parity docs updated (`docs/finance-mcp.md`,
+`docs/mcp-product-parity.md`).
+
+Still open after deploy: exercising the vendor round-trip needs an owned
+vendor (arrival/H1) — `list_vendors` returns `[]` for the owner until then,
+which is itself the correct MCP-visible result. This follow-up made no prod
+writes; the catalog change lands only on deploy.
