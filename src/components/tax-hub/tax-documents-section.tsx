@@ -25,7 +25,7 @@ function expiryBadge(expiresAt: string | null) {
 }
 
 export function TaxDocumentsSection({ data }: { data: TaxHubData }) {
-  const { taxYear, closes, accountsById, importBatches, bills, receipts, receiptCount, vendors, financialSets, isTax1099Enabled } = data
+  const { taxYear, closes, accountsById, importBatches, bills, receipts, receiptCount, vendors, financialSets, isTax1099Enabled, report1099 } = data
   const recordedPeriods = closes.flatMap((close) =>
     close.periods
       .filter((period) => period.sourceEvidence && period.sourceEvidence.trim().length > 0)
@@ -156,7 +156,7 @@ export function TaxDocumentsSection({ data }: { data: TaxHubData }) {
           <p className="text-muted-foreground">
             Upload new vendor documents from the <Link className="underline" href="/vendors">vendor page</Link>.
           </p>
-          {isTax1099Enabled && (
+          {isTax1099Enabled && !report1099?.error && (
             <p>
               <a className="underline" href={`/api/finance/tax-1099/export?year=${taxYear}`}>Download 1099 CSV ({taxYear})</a>
             </p>

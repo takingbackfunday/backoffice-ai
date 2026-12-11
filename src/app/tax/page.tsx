@@ -39,13 +39,21 @@ export default async function TaxHubPage({
               </p>
             </div>
             <div className="flex items-center gap-2 text-sm">
-              <Link href={`/tax?year=${year - 1}`} className="rounded border border-black/15 px-2 py-1 text-xs hover:bg-muted/40">
-                ← {year - 1}
-              </Link>
+              {year - 1 >= 2000 ? (
+                <Link href={`/tax?year=${year - 1}`} className="rounded border border-black/15 px-2 py-1 text-xs hover:bg-muted/40">
+                  ← {year - 1}
+                </Link>
+              ) : (
+                <span className="rounded border border-black/15 px-2 py-1 text-xs text-muted-foreground/50" aria-disabled="true">← {year - 1}</span>
+              )}
               <span className="text-xs text-muted-foreground">{year}</span>
-              <Link href={`/tax?year=${year + 1}`} className="rounded border border-black/15 px-2 py-1 text-xs hover:bg-muted/40">
-                {year + 1} →
-              </Link>
+              {year + 1 <= 2100 ? (
+                <Link href={`/tax?year=${year + 1}`} className="rounded border border-black/15 px-2 py-1 text-xs hover:bg-muted/40">
+                  {year + 1} →
+                </Link>
+              ) : (
+                <span className="rounded border border-black/15 px-2 py-1 text-xs text-muted-foreground/50" aria-disabled="true">{year + 1} →</span>
+              )}
             </div>
           </div>
 

@@ -877,8 +877,8 @@ Statement-driven and integer-cent, and it never invents a balance:
 4. **Vendor resolution:** `Bill.vendorId` when the line pays a bill, else `Payee.vendorId`. Unlinked payees whose candidate totals are at or above the threshold → `UNLINKED_PAYEE_REVIEW`.
 5. **Exemptions:** C and S corporations (including LLCs taxed as corporations), tax-exempt organizations and government entities → `EXEMPT`, except `isAttorney` vendors, which are always listed.
 6. **Thresholds** (`thresholds.ts`):
-   - 2025 → 60,000¢; 2026 → 200,000¢.
-   - 2027 onward → inflation-adjusted, entered when published. Until then the report refuses, with "threshold not published".
+   - 2025 → 60,000¢; 2026 → 200,000¢; 2027 → 210,000¢ ($2,100, IRS Rev. Proc. 2026-35 §.52, verified 2026-12-11 against the IRS-published PDF).
+   - 2028 onward → inflation-adjusted, entered only when published. Until then the report refuses, with "threshold not published".
    - The rule is "or more", so the comparison is `≥`.
 7. **Statuses:** `READY`, `MISSING_W9`, `MISSING_TIN`, `MISSING_ADDRESS`, `UNKNOWN_CLASSIFICATION`, `BELOW_THRESHOLD`, `EXEMPT`. The report header says: "Potentially reportable — reporting applies only to payments made in the course of a trade or business; the preparer determines."
 8. **Outputs:**
@@ -1013,7 +1013,7 @@ Each phase must pass **all** of its gates before its flag is enabled for the own
    - Proration gives `Σ = T` for arbitrary integer weights, negative and prime totals, time weighting and ties.
    - Depreciation never exceeds basis, `LAND` never depreciates, and posted months can't overlap.
    - Mileage rates are looked up by trip date, including 2026-06-30 → 72.5¢ and 2026-07-01 → 76¢.
-   - 1099: credit-card, debit-card and payment-app exclusions; goods are never candidates; attorney and corporation rules; boundaries at 599.99/600.00 (2025) and 1,999.99/2,000.00 (2026).
+   - 1099: credit-card, debit-card and payment-app exclusions; goods are never candidates; attorney and corporation rules; boundaries at 599.99/600.00 (2025), 1,999.99/2,000.00 (2026) and 2,099.99/2,100.00 (2027, Rev. Proc. 2026-35 §.52).
    - Debt splits: integer math at 6.125%; scaling hits the anchor-derived interest exactly; odd payments are flagged.
    - Guardrails: fixtures for every rule, plus false-positive fixtures (utility "Gas", "DEPOSITO").
 2. **Real-database tests** (disposable Postgres, with `docs/sql` applied after `db push`):

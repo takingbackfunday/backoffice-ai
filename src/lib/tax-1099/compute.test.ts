@@ -37,18 +37,21 @@ const line = (overrides: Partial<Tax1099LineInput> = {}): Tax1099LineInput => ({
 })
 
 describe('thresholds (§3.13.6)', () => {
-  it('2025 → $600 and 2026 → $2,000, compared with ≥', () => {
+  it('2025 → $600, 2026 → $2,000 and 2027 → $2,100 (Rev. Proc. 2026-35 §.52), compared with ≥', () => {
     expect(thresholdCentsForYear(2025)).toBe(60_000)
     expect(thresholdCentsForYear(2026)).toBe(200_000)
+    expect(thresholdCentsForYear(2027)).toBe(210_000)
     expect(meetsThreshold(59_999, 60_000)).toBe(false) // $599.99
     expect(meetsThreshold(60_000, 60_000)).toBe(true) // $600.00
     expect(meetsThreshold(199_999, 200_000)).toBe(false) // $1,999.99
     expect(meetsThreshold(200_000, 200_000)).toBe(true) // $2,000.00
+    expect(meetsThreshold(209_999, 210_000)).toBe(false) // $2,099.99
+    expect(meetsThreshold(210_000, 210_000)).toBe(true) // $2,100.00
   })
 
   it('refuses unpublished years instead of guessing', () => {
-    expect(() => thresholdCentsForYear(2027)).toThrow(/not published/)
-    expect(() => compute1099Readiness({ taxYear: 2027, lines: [], vendors: [] })).toThrow(/not published/)
+    expect(() => thresholdCentsForYear(2028)).toThrow(/not published/)
+    expect(() => compute1099Readiness({ taxYear: 2028, lines: [], vendors: [] })).toThrow(/not published/)
   })
 })
 

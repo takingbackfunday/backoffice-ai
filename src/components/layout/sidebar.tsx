@@ -28,8 +28,9 @@ const IMPORT_ITEMS = [
 function NavLink({ href, label, icon, indent = false, collapsed, pathname, pending, setPending }: {
   href: string; label: string; icon: string; indent?: boolean; collapsed: boolean; pathname: string; pending: string | null; setPending: (href: string) => void
 }) {
-  const isTaxRoute = pathname === '/tax' || pathname.startsWith('/tax-close') || pathname.startsWith('/tax-1099') || pathname.startsWith('/financial-statements')
-  const isActive = href === '/tax' ? isTaxRoute : href === '/projects' ? pathname === href || pathname.startsWith('/projects/') : pathname === href
+  const currentPath = pathname ?? ''
+  const isTaxRoute = currentPath === '/tax' || currentPath.startsWith('/tax-close') || currentPath.startsWith('/tax-1099') || currentPath.startsWith('/financial-statements')
+  const isActive = href === '/tax' ? isTaxRoute : href === '/projects' ? currentPath === href || currentPath.startsWith('/projects/') : currentPath === href
   const isPending = pending === href && !isActive
   return (
     <li>
@@ -95,7 +96,7 @@ function AccordionToggle({ label, icon, isOpen, onToggle, isChildActive, indent 
 }
 
 export function Sidebar() {
-  const pathname = usePathname()
+  const pathname = usePathname() ?? ''
   const [pending, setPending] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState(false)
   const [financeOpen, setFinanceOpen] = useState(true)
