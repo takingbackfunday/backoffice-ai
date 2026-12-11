@@ -18,6 +18,7 @@ import type { Prisma } from '@/generated/prisma/client'
 import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSourceInput, AllocationTreatment, validateAllocationSet } from './allocate'
 import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
+import { triageCloseScope, type TaxCloseScopeTriage } from './scope-triage'
 import { centsFromDecimal, Cents } from './types'
 
 export class TaxCloseServiceError extends Error {
@@ -392,6 +393,71 @@ export async function listTaxCloses(userId: string): Promise<TaxCloseSummary[]> 
   }))
 }
 
+const TRIAGE_ROW_CAP = 20_000
+
+/** Read-only pre-close scope triage (MX-R2.1): partition owned accounts by TY activity. */
+export async function triageTaxCloseScope(userId: string, taxYear: number): Promise<TaxCloseScopeTriage> {
+  if (!Number.isInteger(taxYear) || taxYear < 2000 || taxYear > 2100) {
+    throw new TaxCloseServiceError('taxYear must be a four-digit year.', 400)
+  }
+  const from = new Date(Date.UTC(taxYear, 0, 1))
+  const to = new Date(Date.UTC(taxYear + 1, 0, 1))
+  const [accounts, transactions, workspaces, closes] = await Promise.all([
+    prisma.account.findMany({
+      where: { userId }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      select: { id: true, name: true, type: true, currency: true },
+    }),
+    prisma.transaction.findMany({
+      where: { account: { userId }, date: { gte: from, lt: to } },
+      select: { accountId: true, workspaceId: true, date: true, amount: true },
+      orderBy: [{ date: 'asc' }, { id: 'asc' }], take: TRIAGE_ROW_CAP + 1,
+    }),
+    prisma.workspace.findMany({
+      where: { userId }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      select: { id: true, name: true, type: true, isActive: true, accountingRole: true },
+    }),
+    prisma.taxClose.findMany({
+      where: { userId, taxYear }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      select: { id: true, status: true, workspaceId: true, filingOwner: true, accountIds: true },
+    }),
+  ])
+  if (transactions.length > TRIAGE_ROW_CAP) {
+    throw new TaxCloseServiceError('This tax year exceeds the supported review size; no partial triage was returned.', 400)
+  }
+  const byAccount = new Map<string, { rowCount: number; inflow: number; outflow: number; dates: string[] }>()
+  const rowsByWorkspace = new Map<string, number>()
+  for (const tx of transactions) {
+    const cents = centsFromDecimal(tx.amount)
+    const agg = byAccount.get(tx.accountId) ?? { rowCount: 0, inflow: 0, outflow: 0, dates: [] }
+    agg.rowCount += 1
+    if (cents >= 0) agg.inflow += cents
+    else agg.outflow += Math.abs(cents)
+    agg.dates.push(toIsoDate(tx.date))
+    byAccount.set(tx.accountId, agg)
+    if (tx.workspaceId) rowsByWorkspace.set(tx.workspaceId, (rowsByWorkspace.get(tx.workspaceId) ?? 0) + 1)
+  }
+  return triageCloseScope(
+    accounts.map(account => {
+      const agg = byAccount.get(account.id)
+      return {
+        accountId: account.id, name: account.name, type: account.type, currency: account.currency,
+        rowCount: agg?.rowCount ?? 0, totalInflowCents: agg?.inflow ?? 0, totalOutflowCents: agg?.outflow ?? 0,
+        firstDate: agg?.dates[0] ?? null, lastDate: agg?.dates[agg.dates.length - 1] ?? null,
+        sampleDates: agg?.dates ?? [],
+      }
+    }),
+    workspaces.map(workspace => ({
+      workspaceId: workspace.id, name: workspace.name, type: workspace.type, isActive: workspace.isActive,
+      accountingRole: workspace.accountingRole, rowCount: rowsByWorkspace.get(workspace.id) ?? 0,
+    })),
+    closes.map(close => ({
+      closeId: close.id, status: close.status, workspaceId: close.workspaceId,
+      filingOwner: close.filingOwner, accountIds: close.accountIds,
+    })),
+    taxYear,
+  )
+}
+
 export type CreateTaxCloseInput = {
   taxYear: number
   workspaceId?: string | null
@@ -668,25 +734,67 @@ export type CloseTransactionRow = {
   allocation: { version: number; revision: number; lines: AllocationLineInput[] } | null
 }
 
-/** In-scope transactions for the splits screen, with their active allocation. */
-export async function listCloseTransactions(userId: string, closeId: string, limit = 500): Promise<CloseTransactionRow[]> {
+export type CloseTransactionPage = {
+  items: CloseTransactionRow[]
+  count: number
+  totalCount: number
+  limit: number
+  offset: number
+  nextOffset: number | null
+  truncated: boolean
+}
+
+/**
+ * In-scope transactions for the splits screen, with their active allocation.
+ * `allocationState: 'unresolved'` is the DB-level approximation "no active set
+ * and no matched movement" — the authoritative unresolved view is
+ * `list_close_unresolved_items` (backed by the report).
+ */
+export async function listCloseTransactions(userId: string, closeId: string,
+  options: { limit?: number; offset?: number; allocationState?: 'all' | 'allocated' | 'unresolved' } = {},
+): Promise<CloseTransactionPage> {
+  const limit = options.limit ?? 100
+  const offset = options.offset ?? 0
+  const allocationState = options.allocationState ?? 'all'
   const close = await requireClose(userId, closeId)
   const from = new Date(Date.UTC(close.taxYear, 0, 1))
   const to = new Date(Date.UTC(close.taxYear + 1, 0, 1))
-  const [transactions, sets] = await Promise.all([
+  const setsPromise = prisma.allocationSet.findMany({
+    where: { closeId, userId, isActive: true }, include: { lines: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } },
+  })
+  let idFilter: { in: string[] } | { notIn: string[] } | undefined
+  if (allocationState === 'allocated') {
+    const sets = await setsPromise
+    idFilter = { in: [...new Set(sets.map(set => set.transactionId))] }
+  } else if (allocationState === 'unresolved') {
+    const [sets, movements] = await Promise.all([
+      setsPromise,
+      prisma.movementMatch.findMany({ where: { closeId, userId }, select: { fromTransactionId: true, toTransactionId: true } }),
+    ])
+    idFilter = { notIn: [...new Set([
+      ...sets.map(set => set.transactionId),
+      ...movements.flatMap(match => [match.fromTransactionId, match.toTransactionId]),
+    ])] }
+  }
+  const where = {
+    accountId: { in: close.accountIds }, account: { userId }, date: { gte: from, lt: to },
+    ...(idFilter ? { id: idFilter } : {}),
+  }
+  const [transactions, totalCount] = await Promise.all([
     prisma.transaction.findMany({
-      where: { accountId: { in: close.accountIds }, account: { userId }, date: { gte: from, lt: to } },
+      where,
       select: { id: true, accountId: true, date: true, amount: true, description: true, splitRevision: true,
         splits: { select: { id: true, amount: true, categoryId: true, workspaceId: true, debtId: true, sortOrder: true, notes: true },
           orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
         account: { select: { name: true, currency: true } } },
-      orderBy: { date: 'desc' },
-      take: limit,
+      orderBy: [{ date: 'desc' }, { id: 'desc' }],
+      skip: offset, take: limit,
     }),
-    prisma.allocationSet.findMany({ where: { closeId, userId, isActive: true }, include: { lines: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] } } }),
+    prisma.transaction.count({ where }),
   ])
+  const sets = await setsPromise
   const setByTx = new Map(sets.map(set => [set.transactionId, set]))
-  return transactions.map(tx => {
+  const items = transactions.map(tx => {
     const set = setByTx.get(tx.id)
     return {
       id: tx.id,
@@ -725,14 +833,28 @@ export async function listCloseTransactions(userId: string, closeId: string, lim
         : null,
     }
   })
+  const nextOffset = offset + items.length < totalCount ? offset + limit : null
+  return { items, count: items.length, totalCount, limit, offset, nextOffset, truncated: nextOffset !== null }
 }
 
 /**
  * Proposal-only movement scan over in-scope transactions. Persists nothing —
  * writing a `MovementMatch` is a separate step after human review.
  */
-export async function proposeCloseMovements(userId: string, closeId: string, windowDays = 5): Promise<MovementMatchResult> {
+export type ProposeCloseMovementsResult = MovementMatchResult & { alreadyMatchedPairCount: number }
+
+export async function proposeCloseMovements(
+  userId: string,
+  closeId: string,
+  windowDays = 5,
+  options?: { includeMatched?: boolean },
+): Promise<ProposeCloseMovementsResult> {
   const close = await requireClose(userId, closeId)
+  const existingMatches = await prisma.movementMatch.findMany({
+    where: { closeId, userId },
+    select: { fromTransactionId: true, toTransactionId: true },
+  })
+  const claimed = new Set(existingMatches.flatMap(match => [match.fromTransactionId, match.toTransactionId]))
   const transactions = await prisma.transaction.findMany({
     where: closeTransactionScope(userId, close),
     select: { id: true, accountId: true, date: true, amount: true, account: { select: { type: true, currency: true } } },
@@ -746,7 +868,8 @@ export async function proposeCloseMovements(userId: string, closeId: string, win
     amountCents: centsFromDecimal(tx.amount),
     kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
   }))
-  return proposeMovementMatches(legs, { windowDays })
+  const eligibleLegs = options?.includeMatched ? legs : legs.filter(leg => !claimed.has(leg.transactionId))
+  return { ...proposeMovementMatches(eligibleLegs, { windowDays }), alreadyMatchedPairCount: existingMatches.length }
 }
 
 export type ApplyMovementMatchInput = {

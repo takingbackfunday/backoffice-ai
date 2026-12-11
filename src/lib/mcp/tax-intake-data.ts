@@ -4,14 +4,14 @@ import { prisma } from '@/lib/prisma'
 import { FinanceInputError } from './finance-data'
 import {
   type getTaxIntakeSchema, type getTaxIntakeOutput, type saveTaxIntakeSchema, type saveTaxIntakeOutput,
-  intakeProfileSchema, intakeQuestions,
+  detectIntakeFollowUpClues, intakeProfileSchema, intakeQuestions,
 } from './tax-intake-policy'
 
 export function taxIntakeEnabled() {
   return process.env.MCP_TAX_INTAKE_ENABLED === '1'
 }
 
-const SAMPLE_LIMIT = 25
+const SAMPLE_LIMIT = 100
 const profileSelect = { taxYear: true, revision: true, answers: true, updatedAt: true } as const
 
 function serializeProfile(row: { taxYear: number; revision: string; answers: unknown; updatedAt: Date } | null) {
@@ -32,20 +32,22 @@ export async function getTaxIntake(userId: string, { taxYear }: z.output<typeof 
     prisma.workspace.findMany({
       where: { userId }, take: SAMPLE_LIMIT + 1, orderBy: [{ isActive: 'desc' }, { name: 'asc' }, { id: 'asc' }],
       select: {
-        id: true, name: true, type: true, isActive: true,
+        id: true, name: true, type: true, isActive: true, accountingRole: true,
         propertyProfile: { select: { city: true, state: true, country: true } },
         _count: { select: { transactions: { where: { date, account: { userId } } } } },
       },
     }),
   ])
   const profile = serializeProfile(saved)
+  const observations: z.output<typeof getTaxIntakeOutput>['observations'] = {
+    dateFrom, dateTo, accountsTruncated: accounts.length > SAMPLE_LIMIT, projectsTruncated: projects.length > SAMPLE_LIMIT,
+    accounts: accounts.slice(0, SAMPLE_LIMIT).map(({ _count, ...account }) => ({ ...account, ledgerRows: _count.transactions })),
+    projects: projects.slice(0, SAMPLE_LIMIT).map(({ _count, propertyProfile, ...project }) => ({ ...project, propertyLocation: propertyProfile, ledgerRows: _count.transactions })),
+  }
   return {
     taxYear, profile, ...intakeQuestions(profile, serializeProfile(previous)),
-    observations: {
-      dateFrom, dateTo, accountsTruncated: accounts.length > SAMPLE_LIMIT, projectsTruncated: projects.length > SAMPLE_LIMIT,
-      accounts: accounts.slice(0, SAMPLE_LIMIT).map(({ _count, ...account }) => ({ ...account, ledgerRows: _count.transactions })),
-      projects: projects.slice(0, SAMPLE_LIMIT).map(({ _count, propertyProfile, ...project }) => ({ ...project, propertyLocation: propertyProfile, ledgerRows: _count.transactions })),
-    },
+    observations,
+    suggestedFollowUps: detectIntakeFollowUpClues(observations),
     guidance: [
       'Summarize useful bookkeeping clues as hypotheses, then ask the next questions in small batches. Track answers and skips in the conversation even without memory. Ask what changed before reusing prior-year suggestions. Surface unresolved items for the preparer.',
       'These are samples of current Backoffice accounts and projects, with calendar-year ledger row counts only. They do not establish filing scope, statement coverage, reconciliation, tax residence, nexus, or any requirement to file. No activity does not imply no obligation. Confirm fiscal periods and off-platform activity separately.',

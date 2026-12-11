@@ -81,7 +81,8 @@ import {
   freezeTaxCloseSchema, freezeTaxCloseTool, getCloseReviewProgressTool, getCloseStatusSchema, getCloseStatusTool,
   getStatementPeriodDetailSchema, getStatementPeriodDetailTool, getTaxCloseWorkflowSchema, getTaxCloseWorkflowTool,
   listCloseSnapshotsSchema, listCloseSnapshotsTool, listCloseTransactionsSchema, listCloseTransactionsTool,
-  listTaxClosesSchema, listTaxClosesTool,
+  listCloseUnresolvedItemsSchema, listCloseUnresolvedItemsTool,
+  listTaxClosesSchema, listTaxClosesTool, triageTaxCloseScopeSchema, triageTaxCloseScopeTool,
   previewAllocationSchema, previewAllocationTool, previewTaxCloseSchema, previewTaxCloseTool,
   proposeCloseMovementsSchema, proposeCloseMovementsTool,
   setCloseReviewStageSchema, setCloseReviewStageTool,
@@ -321,8 +322,8 @@ export function registerFinanceTools(server: McpServer) {
   if (closeVelocityEnabled()) {
     tool('suggest_property_attribution', 'Preview likely property assignments for a calendar year from memo and prior payee evidence. Returns bounded suggestions and exceptions with exact total counts. These are unverified; the tool writes nothing.',
       attributionPreviewInput, false, previewPropertyAttribution)
-    tool('list_tax_warnings', 'Read paginated bookkeeping warnings for an owned calendar year. Findings are clues for owner or preparer review, not filing determinations. They do not block, reclassify, or change transactions.',
-      taxWarningsInput, false, listTaxWarnings)
+    tool('list_tax_warnings', 'Read paginated bookkeeping warnings for an owned calendar year. By default warnings are grouped by code with dollar-materiality tiers (HIGH/MEDIUM/DE_MINIMIS), ranked by absolute dollars; pass grouped:false for the legacy flat rows, and code to drill into one group. Findings are clues for owner or preparer review, not filing determinations. They do not block, reclassify, or change transactions.',
+      taxWarningsInput, false, (userId, input) => listTaxWarnings(userId, { ...input, grouped: input.grouped ?? true }))
     if (taxCloseEnabled()) {
       tool('preview_bulk_allocation', 'Preview candidate close allocations grouped by treatment, property and category, with signed offsets and exceptions kept separate. Read only: does not save or apply allocations and does not establish filing ownership.',
         bulkAllocationPreviewInput, false, previewBulkAllocation)
@@ -467,6 +468,7 @@ export function registerFinanceTools(server: McpServer) {
           intentId,
           expiresAt: current.summary.expiresAt,
           reviewPath: current.summary.reviewPath,
+          appUrl: current.summary.appUrl,
           before: current.payload.before, after: current.payload.after,
           transactionId: current.payload.transactionId,
           accountLabel: current.payload.accountName, date: current.payload.date.slice(0, 10),
@@ -641,8 +643,12 @@ export function registerFinanceTools(server: McpServer) {
       previewTaxCloseSchema, false, previewTaxCloseTool)
     tool('get_tax_close_workflow', 'One guided view for a rental tax-close handoff: saved checklist progress, live per-stage blockers, readiness, unresolved and unreconciled counts, and the prioritized next actions. Saved stage completion never suppresses a live blocker. Read-only.',
       getTaxCloseWorkflowSchema, false, getTaxCloseWorkflowTool)
-    tool('list_close_transactions', 'List in-scope transactions for one owned close with their active allocation split (if any), newest first. Returns at most limit rows (max 500); truncated is true when the result hits the limit.',
+    tool('triage_tax_close_scope', 'Read-only pre-close scope triage for a tax year: partitions owned accounts into active (at least 5 rows), low-activity (1-4 rows, with sample dates) and zero-activity, recommends the active accounts as the close scope, and flags workspace hygiene clues. Clues only — never auto-excludes an account. Writes nothing.',
+      triageTaxCloseScopeSchema, false, triageTaxCloseScopeTool)
+    tool('list_close_transactions', 'List in-scope transactions for one owned close with their active allocation split (if any), newest first, fully paginated with offset/limit/totalCount/nextOffset. allocationState filters to allocated rows or rows with no active set and no matched movement.',
       listCloseTransactionsSchema, false, listCloseTransactionsTool)
+    tool('list_close_unresolved_items', 'Page through every unresolved item of one owned close (the authoritative report view), with totalCount and nextOffset. Use after preview_tax_close, whose embedded unresolvedItems are capped.',
+      listCloseUnresolvedItemsSchema, false, listCloseUnresolvedItemsTool)
     tool('propose_close_movements', 'Propose unique exact opposite-leg movements between different accounts in the same currency. Amount and date alone do not prove a match; review the source evidence before using apply_movement_match. Persists nothing.',
       proposeCloseMovementsSchema, false, proposeCloseMovementsTool)
     tool('list_close_snapshots', 'List frozen snapshots for one owned close, most recent revision first. Use IDs with export_tax_close.',

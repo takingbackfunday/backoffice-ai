@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   timingCreateMany: vi.fn(),
   txFindMany: vi.fn(),
   txFindFirst: vi.fn(),
+  txCount: vi.fn(),
   splitFindMany: vi.fn(),
   setFindMany: vi.fn(),
   snapshotFindMany: vi.fn(),
@@ -38,7 +39,7 @@ vi.mock('@/lib/prisma', () => ({
     account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
     workspace: { findFirst: mocks.workspaceFindFirst },
     statementPeriod: { findFirst: mocks.periodFindFirst },
-    transaction: { findMany: mocks.txFindMany, findFirst: mocks.txFindFirst },
+    transaction: { findMany: mocks.txFindMany, findFirst: mocks.txFindFirst, count: mocks.txCount },
     transactionSplit: { findMany: mocks.splitFindMany },
     allocationSet: { findMany: mocks.setFindMany },
     closeSnapshot: { findMany: mocks.snapshotFindMany },
@@ -67,6 +68,7 @@ beforeEach(() => {
     id: where.id, accountId: where.id === 'tx-in' ? 'acct-2' : 'acct-1', account: { type: 'CHECKING', currency: 'USD' },
     amount: money(where.id === 'tx-in' ? '500.00' : '-500.00'), date: new Date(Date.UTC(2025, 0, 10)),
   }))
+  mocks.txCount.mockResolvedValue(1)
   mocks.movementFindMany.mockResolvedValue([])
   mocks.splitFindMany.mockResolvedValue([])
   mocks.movementCreate.mockResolvedValue({
@@ -171,10 +173,37 @@ describe('listCloseTransactions', () => {
         lines: [{ amount: money('2940.00'), treatment: 'REFUNDABLE_DEPOSIT', workspaceId: null, filingOwner: null, tenantRef: null, depositRef: 'dep-1', evidenceRef: null }],
       },
     ])
-    const [row] = await listCloseTransactions('user-1', 'close-1')
+    const page = await listCloseTransactions('user-1', 'close-1')
+    expect(page).toMatchObject({ count: 1, totalCount: 1, limit: 100, offset: 0, nextOffset: null, truncated: false })
+    const [row] = page.items
     expect(row.amountCents).toBe(294_000)
     expect(row.allocation?.revision).toBe(2)
     expect(row.allocation?.lines[0]).toMatchObject({ treatment: 'refundable_deposit', depositRef: 'dep-1' })
+    expect(mocks.txFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ date: 'desc' }, { id: 'desc' }], skip: 0, take: 100,
+    }))
+  })
+
+  it('pages deterministically through every row with no gaps or duplicates', async () => {
+    const rows = Array.from({ length: 1_101 }, (_, index) => ({
+      id: `tx-${String(index).padStart(4, '0')}`, accountId: 'acct-1',
+      date: new Date(Date.UTC(2025, 11, 31) - index * 60_000), amount: money('1.00'), description: 'Row',
+      splitRevision: 0, splits: [], account: { name: 'Checking', currency: 'USD' },
+    }))
+    mocks.txFindMany.mockImplementation(async ({ skip, take }: { skip: number; take: number }) =>
+      rows.slice(skip, skip + take))
+    mocks.txCount.mockResolvedValue(rows.length)
+    mocks.setFindMany.mockResolvedValue([])
+
+    const seen: string[] = []
+    let offset: number | null = 0
+    while (offset !== null) {
+      const page = await listCloseTransactions('user-1', 'close-1', { limit: 250, offset })
+      seen.push(...page.items.map(item => item.id))
+      offset = page.nextOffset
+    }
+    expect(seen).toHaveLength(1_101)
+    expect(new Set(seen).size).toBe(1_101)
   })
 })
 
@@ -197,6 +226,26 @@ describe('proposeCloseMovements', () => {
     ])
     const result = await proposeCloseMovements('user-1', 'close-1')
     expect(result.matches[0]?.kind).toBe('CARD_SETTLEMENT')
+  })
+
+  it('excludes already-matched legs by default and re-includes them with includeMatched', async () => {
+    mocks.txFindMany.mockResolvedValue([
+      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' } },
+      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'SAVINGS', currency: 'USD' } },
+    ])
+    mocks.movementFindMany.mockResolvedValue([{ fromTransactionId: 'tx-out', toTransactionId: 'tx-in' }])
+
+    const byDefault = await proposeCloseMovements('user-1', 'close-1')
+    expect(byDefault.matches).toEqual([])
+    expect(byDefault.unmatchedTransactionIds).toEqual([])
+    expect(byDefault.alreadyMatchedPairCount).toBe(1)
+    expect(mocks.movementFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { closeId: 'close-1', userId: 'user-1' },
+    }))
+
+    const included = await proposeCloseMovements('user-1', 'close-1', 5, { includeMatched: true })
+    expect(included.matches).toHaveLength(1)
+    expect(included.alreadyMatchedPairCount).toBe(1)
   })
 })
 

@@ -4,8 +4,10 @@ import { groupBy } from '@/lib/group-by'
 import { centsFromDecimal } from '@/lib/tax-close/types'
 import { isPersonal, isScheduleUnit } from '@/lib/workspaces/accounting-role'
 import { evaluateWarnings, isDepositHeldCategory, isRentCategory } from './registry'
+import { groupTaxWarnings, type GroupedTaxWarning } from './group'
+import { withAppUrl } from '@/lib/mcp/app-url'
 import type { z } from 'zod/v4'
-import type { scopedTaxWarningsOutput } from './contracts'
+import type { groupedScopedTaxWarningsOutput, scopedTaxWarningsOutput } from './contracts'
 
 const ROW_CAP = 20_000
 export class WarningScanError extends Error {}
@@ -100,11 +102,45 @@ export async function loadScopedTaxWarnings(db: Prisma.TransactionClient, userId
   }
 }
 
-export async function listTaxWarnings(userId: string, { year, limit, offset }: { year: number; limit: number; offset: number }) {
+function withGroupAppUrl(group: GroupedTaxWarning) {
+  const appUrl = withAppUrl(group.deepLink)
+  return appUrl ? { ...group, appUrl } : group
+}
+
+export async function loadGroupedScopedTaxWarnings(db: Prisma.TransactionClient, userId: string, year: number, accountIds: string[],
+  options: { through?: Date; omitLegacy?: boolean; limit?: number } = {}): Promise<z.output<typeof groupedScopedTaxWarningsOutput>> {
+  try {
+    const rows = await loadWarningRows(db, userId, year, accountIds, options.through)
+    const findings = evaluateWarnings({ rows }).filter(warning => !options.omitLegacy || !LEGACY.has(warning.code))
+    const groups = groupTaxWarnings(findings)
+    return {
+      warningCount: findings.length,
+      groupCount: groups.length,
+      groups: groups.slice(0, options.limit ?? 15).map(withGroupAppUrl),
+      deMinimisGroupCount: groups.filter(group => group.materiality === 'DE_MINIMIS').length,
+    }
+  } catch (error) {
+    if (!(error instanceof WarningScanError)) throw error
+    return { warningCount: 0, groupCount: 0, groups: [], deMinimisGroupCount: 0, unavailable: error.message }
+  }
+}
+
+export async function listTaxWarnings(userId: string,
+  { year, limit, offset, grouped, code }: { year: number; limit: number; offset: number; grouped?: boolean; code?: string }) {
   const { prisma } = await import('@/lib/prisma')
   const rows = await prisma.$transaction(tx => loadWarningRows(tx, userId, year), { isolationLevel: 'RepeatableRead', timeout: 15_000 })
-  const warnings = evaluateWarnings({ rows })
-  const page = warnings.slice(offset, offset + limit).map(warning => ({ ...warning,
-    transactionCount: warning.transactionIds.length, transactionIds: warning.transactionIds.slice(0, 100) }))
+  const allWarnings = evaluateWarnings({ rows })
+  const warnings = code ? allWarnings.filter(warning => warning.code === code) : allWarnings
+  if (grouped) {
+    const groups = groupTaxWarnings(warnings)
+    const page = groups.slice(offset, offset + limit).map(withGroupAppUrl)
+    return { year, warningCount: warnings.length, groupCount: groups.length, groups: page,
+      nextOffset: offset + limit < groups.length ? offset + limit : null }
+  }
+  const page = warnings.slice(offset, offset + limit).map(warning => {
+    const appUrl = withAppUrl(warning.deepLink)
+    return { ...warning, ...(appUrl ? { appUrl } : {}),
+      transactionCount: warning.transactionIds.length, transactionIds: warning.transactionIds.slice(0, 100) }
+  })
   return { year, warningCount: warnings.length, warnings: page, nextOffset: offset + limit < warnings.length ? offset + limit : null }
 }

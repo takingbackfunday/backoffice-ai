@@ -12,6 +12,7 @@ import {
   type AttributionGroup, type AttributionProposalInput, type Payload, type ProposalInput, type SnapshotRow, type Targets, type Values,
 } from './policy'
 import { purgeDeadline } from './retention-policy'
+import { withAppUrl } from '@/lib/mcp/app-url'
 
 const reviewSelect = {
   id: true, accountId: true, date: true, amount: true, updatedAt: true, description: true,
@@ -31,6 +32,7 @@ function summary(proposal: LedgerChangeSet, now: Date) {
   return {
     id, status, selectedCount, changedCount, createdAt: createdAt.toISOString(), expiresAt: expiresAt.toISOString(),
     resolvedAt: resolvedAt?.toISOString() ?? null, reviewPath: `/transactions/change-sets/${id}`,
+    appUrl: withAppUrl(`/transactions/change-sets/${id}`),
   } as const
 }
 export type ChangeSetSummary = ReturnType<typeof summary>

@@ -19,6 +19,7 @@ import { fingerprintInputs } from '@/lib/period-locks/drift'
 import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
 import { changePeriodLock } from '@/lib/period-locks/service'
 import { isSerializationConflict } from '@/lib/db-conflicts'
+import { withAppUrl } from '@/lib/mcp/app-url'
 import { readVarianceNotes, type VarianceNote, varianceNotesInput } from './variance-notes'
 import type { z } from 'zod/v4'
 import { isMonthEnd } from './balances'
@@ -80,7 +81,7 @@ export type SnapshotSummary = {
   createdAt: string
 }
 
-export type FrozenStatements = SnapshotSummary & { downloadPath: string }
+export type FrozenStatements = SnapshotSummary & { downloadPath: string; appUrl?: string }
 
 export type IssueAttestation = { name: string; title: string }
 
@@ -450,7 +451,8 @@ export function createFinancialStatementsService(db: Db) {
             createdByUserId: options.createdByUserId ?? userId,
           },
         })
-        return { ...snapshotSummary(created), downloadPath: `${STATEMENTS_EXPORT_PATH}?snapshotId=${created.id}&format=pdf` }
+        const downloadPath = `${STATEMENTS_EXPORT_PATH}?snapshotId=${created.id}&format=pdf`
+        return { ...snapshotSummary(created), downloadPath, appUrl: withAppUrl(downloadPath) }
       })
     } catch (error) {
       if (error instanceof FinancialStatementsError) throw error
@@ -512,7 +514,10 @@ export function createFinancialStatementsService(db: Db) {
         const existing = await txn.financialStatementSnapshot.findFirst({ where: { setId, userId, contentHash, isDraft: false } })
         if (options.lockThrough) await changePeriodLock(txn, userId, { date: summary.asOfDate, source: 'STATEMENT_ISSUE', sourceId: setId,
           reason: 'Owner locked the period when issuing financial statements.' })
-        if (existing) return { ...snapshotSummary(existing), downloadPath: `${STATEMENTS_EXPORT_PATH}?snapshotId=${existing.id}&format=pdf` }
+        if (existing) {
+          const downloadPath = `${STATEMENTS_EXPORT_PATH}?snapshotId=${existing.id}&format=pdf`
+          return { ...snapshotSummary(existing), downloadPath, appUrl: withAppUrl(downloadPath) }
+        }
         const latest = await txn.financialStatementSnapshot.findFirst({ where: { setId, userId }, orderBy: { revision: 'desc' }, select: { revision: true } })
         const signedAt = new Date().toISOString()
         const created = await txn.financialStatementSnapshot.create({
@@ -527,7 +532,8 @@ export function createFinancialStatementsService(db: Db) {
           },
         })
         await txn.financialStatementSet.update({ where: { id: setId }, data: { status: 'ISSUED' } })
-        return { ...snapshotSummary(created), downloadPath: `${STATEMENTS_EXPORT_PATH}?snapshotId=${created.id}&format=pdf` }
+        const downloadPath = `${STATEMENTS_EXPORT_PATH}?snapshotId=${created.id}&format=pdf`
+        return { ...snapshotSummary(created), downloadPath, appUrl: withAppUrl(downloadPath) }
       }, { isolationLevel: 'Serializable', timeout: 15_000 })
     } catch (error) {
       if (error instanceof FinancialStatementsError) throw error

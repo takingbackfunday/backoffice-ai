@@ -7,6 +7,7 @@ import {
   PropertyChangeError, QUOTA, QUOTA_WINDOW_MS, readPayload, sameProject, sealPayload, stale,
   VERSION, type Payload, type PreviewInput, type ProjectSide,
 } from './policy'
+import { withAppUrl } from '@/lib/mcp/app-url'
 
 const reviewSelect = {
   id: true, accountId: true, date: true, amount: true, updatedAt: true, description: true, workspaceId: true,
@@ -30,6 +31,7 @@ function summary(record: PropertyChangeIntent, now: Date) {
     id, status, createdAt: createdAt.toISOString(), expiresAt: expiresAt.toISOString(),
     resolvedAt: resolvedAt?.toISOString() ?? null, approvalChannel: approvalChannel ?? null,
     reviewPath: `/transactions/property-changes/${id}`,
+    appUrl: withAppUrl(`/transactions/property-changes/${id}`),
   } as const
 }
 export type PropertyChangeSummary = ReturnType<typeof summary>
@@ -173,6 +175,7 @@ export function propertyChanges(db: Database, clock: () => Date = () => new Date
       approvalChannel: record.approvalChannel ?? null,
       resolvedAt: (resolvedAt ?? record.resolvedAt)?.toISOString() ?? null,
       reviewPath: `/transactions/property-changes/${record.id}`,
+      appUrl: withAppUrl(`/transactions/property-changes/${record.id}`),
     }
   }
 
@@ -218,6 +221,7 @@ export function propertyChanges(db: Database, clock: () => Date = () => new Date
         accountLabel: payload.accountName, date: payload.date.slice(0, 10), amount: payload.amount, currency: payload.currency,
         sideEffects: payload.sideEffects, closeImpact: payload.closeImpact,
         reviewPath: `/transactions/property-changes/${record.id}`,
+        appUrl: withAppUrl(`/transactions/property-changes/${record.id}`),
       }
     })
   }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
 
-import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, getStatementPeriodDetailSchema, applyMovementMatchSchema } from './tax-close-data'
+import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, listCloseUnresolvedItemsSchema, triageTaxCloseScopeSchema, getStatementPeriodDetailSchema, applyMovementMatchSchema } from './tax-close-data'
 import { TaxCloseReport } from '@/lib/tax-close/report'
 
 const report: TaxCloseReport = {
@@ -86,6 +86,18 @@ describe('close read schemas', () => {
     expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', limit: 501 }).success).toBe(false)
     expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', limit: 0 }).success).toBe(false)
     expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', userId: 'another-user' }).success).toBe(false)
+    expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', offset: 1000, allocationState: 'unresolved' }).success).toBe(true)
+    expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', offset: -1 }).success).toBe(false)
+    expect(listCloseTransactionsSchema.safeParse({ closeId: 'close-1', allocationState: 'stale' }).success).toBe(false)
+  })
+
+  it('bounds triage and unresolved-items reads', () => {
+    expect(triageTaxCloseScopeSchema.safeParse({ taxYear: 2025 }).success).toBe(true)
+    expect(triageTaxCloseScopeSchema.safeParse({ taxYear: 999 }).success).toBe(false)
+    expect(triageTaxCloseScopeSchema.safeParse({ taxYear: 2025, closeId: 'close-1' }).success).toBe(false)
+    expect(listCloseUnresolvedItemsSchema.safeParse({ closeId: 'close-1', limit: 500, offset: 0 }).success).toBe(true)
+    expect(listCloseUnresolvedItemsSchema.safeParse({ closeId: 'close-1', limit: 501 }).success).toBe(false)
+    expect(listCloseUnresolvedItemsSchema.safeParse({ closeId: 'close-1', userId: 'another-user' }).success).toBe(false)
   })
 
   it('bounds proposeCloseMovements windowDays to 1-60', () => {
@@ -93,6 +105,8 @@ describe('close read schemas', () => {
     expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1', windowDays: 60 }).success).toBe(true)
     expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1', windowDays: 61 }).success).toBe(false)
     expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1', windowDays: 0 }).success).toBe(false)
+    expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1', includeMatched: true }).success).toBe(true)
+    expect(proposeCloseMovementsSchema.safeParse({ closeId: 'close-1', includeMatched: 'yes' }).success).toBe(false)
   })
 
   it('accepts only closeId/periodId for snapshot and period reads', () => {

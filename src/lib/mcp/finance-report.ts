@@ -3,6 +3,7 @@ import { z } from 'zod/v4'
 import type { Prisma } from '@/generated/prisma/client'
 import { money, toDisplay, type Money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
+import { withAppUrl } from './app-url'
 import {
   FinanceInputError, financeTransactionWhere, id, resolveLedgerCategory, transactionListSelect,
 } from './finance-data'
@@ -29,7 +30,7 @@ export class FinanceExportInputError extends FinanceInputError {
 
 export const EXPORT_WARNINGS = [
   'Statement coverage is not verified. This export is not a reconciliation to bank statements.',
-  "Transfers are identified only by a resolved category label of 'Account transfer'. No bank matching, inference, or fuzzy matching is applied.",
+  "Transfers are identified only by a resolved category label, with no bank matching, inference, or fuzzy matching. The legacy 'excludingCategorizedTransfers' rollup excludes only 'Account transfer' rows; 'excludingTransfersAndSettlements' also excludes 'Credit card payment' rows. Neither rollup is bank-matched — use Tax Close for matched movement verification.",
   'Preview and download query current data separately. The workbook may differ if the books change between requests.',
 ]
 
@@ -56,6 +57,7 @@ export type ExportRow = {
   projectName: string | null
   category: ExportCategory
   isTransferCategorized: boolean
+  isTransferOrSettlement: boolean
   invoicePayment: boolean
   pendingInvoicePaymentSuggestion: boolean
   bill: boolean
@@ -76,6 +78,7 @@ export type CurrencyRollup = {
   currency: string
   all: MoneyRollup
   excludingCategorizedTransfers: MoneyRollup
+  excludingTransfersAndSettlements: MoneyRollup
 }
 
 export type CoverageRow = {
@@ -128,6 +131,7 @@ export type FinanceExportDataset = {
   warnings: string[]
   exceptions: { transactionId: string; code: ExportExceptionCode }[]
   downloadPath: string
+  appUrl?: string
 }
 
 export type FinanceExportPreview = Omit<FinanceExportDataset, 'rows' | 'categoryTotals' | 'pivots' | 'exceptions'>
@@ -230,6 +234,19 @@ function isCategorizedTransfer(category: ExportCategory): boolean {
   return category.key !== 'uncategorized' && category.label.trim().toLowerCase() === 'account transfer'
 }
 
+const SETTLEMENT_LABELS = new Set([
+  'account transfer',
+  'credit card payment',
+  'credit card payments',
+  'card payment',
+  'transfer',
+])
+
+export function isTransferOrSettlement(category: ExportCategory): boolean {
+  if (category.key === 'uncategorized') return false
+  return SETTLEMENT_LABELS.has(category.label.trim().toLowerCase())
+}
+
 function totalsFor(rows: ExportRow[], include: (row: ExportRow) => boolean): Totals {
   const totals: Totals = { inflow: money(0), outflow: money(0), count: 0 }
   for (const row of rows) {
@@ -316,6 +333,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
     return lineSources.map(line => {
       const category = categoryFor(line.categorySource, userId)
       const transfer = isCategorizedTransfer(category)
+      const settlement = isTransferOrSettlement(category)
       const exceptions: ExportExceptionCode[] = []
       if (category.key === 'uncategorized') exceptions.push('UNCATEGORIZED')
       if (transfer) exceptions.push('CATEGORIZED_TRANSFER')
@@ -329,6 +347,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
         projectName: line.project?.name ?? null,
         category,
         isTransferCategorized: transfer,
+        isTransferOrSettlement: settlement,
         exceptions,
       }
     })
@@ -340,6 +359,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
       currency,
       all: rollup(totalsFor(exportRows, row => row.currency === currency)),
       excludingCategorizedTransfers: rollup(totalsFor(exportRows, row => row.currency === currency && !row.isTransferCategorized)),
+      excludingTransfersAndSettlements: rollup(totalsFor(exportRows, row => row.currency === currency && !row.isTransferOrSettlement)),
     }))
 
   const categoryKeys = new Map<string, ExportCategory>()
@@ -378,6 +398,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
       .flatMap(row => row.exceptions.map(code => ({ transactionId: row.id, code })))
       .map(exception => [`${exception.transactionId}:${exception.code}`, exception])).values()],
     downloadPath: downloadPathForScope(scope),
+    appUrl: withAppUrl(downloadPathForScope(scope)),
   }
 }
 
@@ -390,6 +411,7 @@ export function previewFinanceExport(dataset: FinanceExportDataset): FinanceExpo
     coverage: dataset.coverage,
     warnings: dataset.warnings,
     downloadPath: dataset.downloadPath,
+    appUrl: dataset.appUrl,
   }
 }
 
@@ -446,6 +468,7 @@ function summarySheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
     for (const [type, value] of [
       ['all', rollupRow.all],
       ['excludingCategorizedTransfers', rollupRow.excludingCategorizedTransfers],
+      ['excludingTransfersAndSettlements', rollupRow.excludingTransfersAndSettlements],
     ] as const) {
       rows.push([
         text(type), text(rollupRow.currency), text(''), text(''),

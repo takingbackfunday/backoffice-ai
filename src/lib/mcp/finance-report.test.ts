@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx'
 import { money } from '@/lib/money'
 import {
   ACCOUNTANT_EXPORT_LIMIT, buildAccountantWorkbook, buildFinanceExport, excelFilename,
-  EXPORT_WARNINGS, FinanceExportInputError, financeExportResult, previewFinanceExport,
+  EXPORT_WARNINGS, FinanceExportInputError, financeExportResult, isTransferOrSettlement, previewFinanceExport,
 } from './finance-report'
 
 const mocks = vi.hoisted(() => ({
@@ -124,11 +124,13 @@ describe('finance report builder', () => {
         currency: 'EUR',
         all: { inflow: '0.00', outflow: '10.00', net: '-10.00', count: 1 },
         excludingCategorizedTransfers: { inflow: '0.00', outflow: '10.00', net: '-10.00', count: 1 },
+        excludingTransfersAndSettlements: { inflow: '0.00', outflow: '10.00', net: '-10.00', count: 1 },
       },
       {
         currency: 'USD',
         all: { inflow: '175.25', outflow: '75.25', net: '100.00', count: 5 },
         excludingCategorizedTransfers: { inflow: '125.25', outflow: '25.25', net: '100.00', count: 3 },
+        excludingTransfersAndSettlements: { inflow: '125.25', outflow: '25.25', net: '100.00', count: 3 },
       },
     ])
     expect(dataset.coverage).toEqual([
@@ -223,6 +225,9 @@ describe('finance report builder', () => {
     }))
     expect(summary).toContainEqual(expect.objectContaining({
       'Rollup type': 'excludingCategorizedTransfers', Currency: 'USD', Inflow: '125.25', Outflow: '25.25', Net: '100.00', Count: 3,
+    }))
+    expect(summary).toContainEqual(expect.objectContaining({
+      'Rollup type': 'excludingTransfersAndSettlements', Currency: 'USD', Inflow: '125.25', Outflow: '25.25', Net: '100.00', Count: 3,
     }))
 
     const coverageRaw = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets.Coverage, { header: 1 })
@@ -394,5 +399,36 @@ describe('finance report builder', () => {
     expect(dataset.rows[0].projectId).toBeNull()
     expect(dataset.rows[0].projectName).toBeNull()
     expect(dataset.exceptions).toEqual([{ transactionId: 'foreign-category', code: 'UNCATEGORIZED' }])
+  })
+
+  it('identifies transfer and card-settlement labels for the additive rollup only', async () => {
+    const category = (label: string, key = 'category:x') => ({
+      key, id: 'x', label, group: '', taxType: null, scheduleRef: null,
+    })
+    expect(isTransferOrSettlement(category(' Credit Card Payment '))).toBe(true)
+    expect(isTransferOrSettlement(category('credit card payments'))).toBe(true)
+    expect(isTransferOrSettlement(category('Account transfer', 'legacy:Account transfer'))).toBe(true)
+    expect(isTransferOrSettlement(category('Sales'))).toBe(false)
+    expect(isTransferOrSettlement(category('Credit card payment', 'uncategorized'))).toBe(false)
+
+    mocks.listTransactions.mockResolvedValue([
+      row({ id: 'sale', amount: money('100.00'), categoryId: sales.id, categoryRef: sales }),
+      row({ id: 'card-payment', amount: money('-73.99'), category: ' Credit Card Payment ' }),
+      row({ id: 'move', amount: money('-10.00'), category: 'Account transfer' }),
+    ])
+    const dataset = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'],
+    })
+    expect(dataset.currencies).toEqual([{
+      currency: 'USD',
+      all: { inflow: '100.00', outflow: '83.99', net: '16.01', count: 3 },
+      excludingCategorizedTransfers: { inflow: '100.00', outflow: '73.99', net: '26.01', count: 2 },
+      excludingTransfersAndSettlements: { inflow: '100.00', outflow: '0.00', net: '100.00', count: 1 },
+    }])
+    expect(dataset.rows.map(entry => [entry.id, entry.isTransferCategorized, entry.isTransferOrSettlement])).toEqual([
+      ['sale', false, false],
+      ['card-payment', false, true],
+      ['move', true, true],
+    ])
   })
 })

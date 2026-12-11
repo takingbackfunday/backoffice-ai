@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => ({
   movementMatchFindMany: vi.fn(),
   readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), reviewAllocationBatch: vi.fn(), resolveAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(), applyRoleBatch: vi.fn(),
   splitFindMany: vi.fn(), splitCount: vi.fn(), splitCreateMany: vi.fn(), splitDeleteMany: vi.fn(),
-  findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(),
+  findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(), countTransactions: vi.fn(),
 }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
 vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch, apply: mocks.applyRoleBatch } }))
@@ -52,6 +52,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   categoryGroup: { findFirst: mocks.findGroup }, transaction: {
     create: mocks.createTransaction, update: mocks.updateTransaction, findFirst: mocks.findTransaction,
     findMany: mocks.listTransactions, groupBy: mocks.groupTransactions, updateMany: mocks.updateManyTransactions,
+    count: mocks.countTransactions,
   },
   transactionSplit: {
     findMany: mocks.splitFindMany, count: mocks.splitCount,
@@ -438,17 +439,18 @@ describe('finance MCP', () => {
     const intake = reply.result.structuredContent
     expect(intake.profile).toMatchObject({ revision, answers: { filing_scope: answer('2025 accountant handoff') } })
     expect(intake.profile.answers.activities).toBeUndefined()
-    expect(intake.nextQuestions.map((q: { dimension: string }) => q.dimension)).toEqual(['activities', 'entities', 'locations'])
+    expect(intake.nextQuestions.map((q: { dimension: string }) => q.dimension)).toEqual(['activities', 'entities'])
+    expect(intake.suggestedFollowUps).toEqual([])
     expect(intake.questions).toEqual(expect.arrayContaining([
       expect.objectContaining({ dimension: 'activities', status: 'unanswered', priorSuggestion: { taxYear: 2024, summary: 'Design consultancy' } }),
       expect.objectContaining({ dimension: 'taxes_and_registrations', priorSuggestion: null }),
       expect.objectContaining({ dimension: 'people_and_payments', status: 'unknown' }),
     ]))
     expect(intake.observations).toMatchObject({
-      dateFrom: '2025-01-01', dateTo: '2025-12-31', accountsTruncated: true, projectsTruncated: false,
+      dateFrom: '2025-01-01', dateTo: '2025-12-31', accountsTruncated: false, projectsTruncated: false,
       projects: [expect.objectContaining({ ledgerRows: 8, propertyLocation: { city: 'Boston', state: 'MA', country: 'US' } })],
     })
-    expect(intake.observations.accounts).toHaveLength(25)
+    expect(intake.observations.accounts).toHaveLength(26)
     const date = { gte: new Date('2025-01-01'), lt: new Date('2026-01-01') }
     expect(mocks.listAccounts).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: otherUser } }))
     expect(mocks.listProjects).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: otherUser }, select: expect.objectContaining({
@@ -605,9 +607,14 @@ describe('finance MCP', () => {
     expect(JSON.stringify(result)).not.toMatch(/Private owner|private memo text/)
     expect(mocks.updateTransaction).not.toHaveBeenCalled()
     const warnings = await rpcBodyForTool('list_tax_warnings', { year: 2026 })
-    expect(warnings.result.structuredContent).toMatchObject({ warningCount: 2, warnings: expect.arrayContaining([
-      expect.objectContaining({ code: 'PROPERTY_TAX_UNATTRIBUTED', transactionIds: ['property-tax-b'] }),
+    expect(warnings.result.structuredContent).toMatchObject({ warningCount: 2, groupCount: 2, groups: expect.arrayContaining([
+      expect.objectContaining({ code: 'PROPERTY_TAX_UNATTRIBUTED', sampleTransactionIds: ['property-tax-b'], transactionCount: 1 }),
     ]) })
+    expect(warnings.result.structuredContent.groups[0].code).toBe('PROPERTY_TAX_TIMING')
+    const flat = await rpcBodyForTool('list_tax_warnings', { year: 2026, grouped: false, code: 'PROPERTY_TAX_UNATTRIBUTED' })
+    expect(flat.result.structuredContent).toMatchObject({ warningCount: 1, warnings: [
+      expect.objectContaining({ code: 'PROPERTY_TAX_UNATTRIBUTED', transactionIds: ['property-tax-b'] }),
+    ] })
   })
 
   it('only exposes allocation proposals behind both flags and requires write scope', async () => {
@@ -1143,15 +1150,28 @@ describe('finance MCP', () => {
       splitRevision: 0, splits: [], account: { name: 'Checking', currency: 'USD', type: 'CHECKING' },
     }])
     mocks.allocationSetFindMany.mockResolvedValue([])
+    mocks.countTransactions.mockResolvedValue(1)
     const txs = await rpcBodyForTool('list_close_transactions', { closeId: 'close-1', limit: 10 })
-    expect(JSON.parse(txs.result.content[0].text)).toMatchObject({ items: [{ id: 'tx-1' }], count: 1, limit: 10, truncated: false })
+    expect(JSON.parse(txs.result.content[0].text)).toMatchObject({
+      items: [{ id: 'tx-1' }], count: 1, totalCount: 1, limit: 10, offset: 0, nextOffset: null, truncated: false,
+    })
 
     mocks.listTransactions.mockResolvedValue([
       { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' } },
       { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'CHECKING', currency: 'USD' } },
     ])
+    mocks.movementMatchFindMany.mockResolvedValue([])
     const moves = await rpcBodyForTool('propose_close_movements', { closeId: 'close-1', windowDays: 5 })
-    expect(JSON.parse(moves.result.content[0].text)).toMatchObject({ matches: [{ kind: 'TRANSFER', matchedCents: 50000 }] })
+    expect(JSON.parse(moves.result.content[0].text)).toMatchObject({
+      matches: [{ kind: 'TRANSFER', matchedCents: 50000 }], alreadyMatchedPairCount: 0,
+    })
+    mocks.movementMatchFindMany.mockResolvedValue([{ fromTransactionId: 'tx-out', toTransactionId: 'tx-in' }])
+    const matchedMoves = await rpcBodyForTool('propose_close_movements', { closeId: 'close-1', windowDays: 5 })
+    expect(JSON.parse(matchedMoves.result.content[0].text)).toMatchObject({ matches: [], alreadyMatchedPairCount: 1 })
+    const includedMoves = await rpcBodyForTool('propose_close_movements', { closeId: 'close-1', windowDays: 5, includeMatched: true })
+    expect(JSON.parse(includedMoves.result.content[0].text)).toMatchObject({
+      matches: [{ kind: 'TRANSFER', matchedCents: 50000 }], alreadyMatchedPairCount: 1,
+    })
 
     mocks.closeSnapshotFindMany.mockResolvedValue([{
       id: 'snap-1', revision: 1, contentHash: 'hash-1', isDraft: true, taxMapVersion: 'v1',
@@ -1168,6 +1188,53 @@ describe('finance MCP', () => {
     mocks.listTransactions.mockResolvedValue([])
     const detail = await rpcBodyForTool('get_statement_period_detail', { periodId: 'period-1' })
     expect(JSON.parse(detail.result.content[0].text)).toMatchObject({ periodId: 'period-1', status: 'unverified' })
+  })
+
+  it('triages close scope by activity and pages every unresolved item', async () => {
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    grant(FINANCE_READ)
+    mocks.listAccounts.mockResolvedValue([
+      { id: 'main', name: 'BOA Business X9114', type: 'CHECKING', currency: 'USD' },
+      { id: 'wf-5074', name: 'WF Credit X5074', type: 'CREDIT_CARD', currency: 'USD' },
+      { id: 'wf-5075', name: 'WF Credit X5075', type: 'CREDIT_CARD', currency: 'USD' },
+      { id: 'wf-5076', name: 'WF Credit X5076', type: 'CREDIT_CARD', currency: 'USD' },
+      { id: 'dormant', name: 'CapOne X2519', type: 'CREDIT_CARD', currency: 'USD' },
+    ])
+    mocks.listTransactions.mockResolvedValue([
+      ...Array.from({ length: 6 }, (_, i) => ({
+        accountId: 'main', workspaceId: null, date: new Date(Date.UTC(2025, i, 15)), amount: money('10.00'),
+      })),
+      { accountId: 'wf-5074', workspaceId: null, date: new Date('2025-03-01'), amount: money('1.00') },
+      { accountId: 'wf-5075', workspaceId: null, date: new Date('2025-03-01'), amount: money('1.00') },
+      { accountId: 'wf-5076', workspaceId: null, date: new Date('2025-03-01'), amount: money('1.00') },
+    ])
+    mocks.listProjects.mockResolvedValue([])
+    mocks.taxCloseFindMany.mockResolvedValue([])
+    const triage = (await rpcBodyForTool('triage_tax_close_scope', { taxYear: 2025 })).result.structuredContent
+    expect(triage.active.map((entry: { accountId: string }) => entry.accountId)).toEqual(['main'])
+    expect(triage.zeroActivity.map((entry: { accountId: string }) => entry.accountId)).toEqual(['dormant'])
+    expect(triage.lowActivity.map((entry: { accountId: string }) => entry.accountId)).toEqual(['wf-5074', 'wf-5075', 'wf-5076'])
+    expect(triage.lowActivity.every((entry: { looksLikeSequentialFixture: boolean }) => entry.looksLikeSequentialFixture)).toBe(true)
+    expect(triage.recommendedAccountIds).toEqual(['main'])
+
+    mocks.taxCloseFindFirst.mockResolvedValue({
+      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null, status: 'DRAFT',
+      accountIds: ['main'], createdAt: new Date(), updatedAt: new Date(),
+    })
+    mocks.statementPeriodFindMany.mockResolvedValue([])
+    mocks.allocationSetFindMany.mockResolvedValue([])
+    mocks.movementMatchFindMany.mockResolvedValue([])
+    const txRow = (id: string) => ({
+      id, accountId: 'main', date: new Date('2025-01-15'), amount: money('10.00'), category: null, categoryId: null,
+      categoryRef: null, workspaceId: null, splitRevision: 0, splits: [], account: { currency: 'USD', type: 'CHECKING' },
+    })
+    mocks.listTransactions.mockResolvedValue([txRow('tx-c'), txRow('tx-a'), txRow('tx-b')])
+    const firstPage = (await rpcBodyForTool('list_close_unresolved_items', { closeId: 'close-1', limit: 2, offset: 0 })).result.structuredContent
+    expect(firstPage).toMatchObject({ count: 2, totalCount: 3, nextOffset: 2, truncated: true })
+    expect(firstPage.items.map((item: { transactionId: string }) => item.transactionId)).toEqual(['tx-a', 'tx-b'])
+    const secondPage = (await rpcBodyForTool('list_close_unresolved_items', { closeId: 'close-1', limit: 2, offset: 2 })).result.structuredContent
+    expect(secondPage).toMatchObject({ count: 1, totalCount: 3, nextOffset: null, truncated: false })
+    expect(secondPage.items.map((item: { transactionId: string }) => item.transactionId)).toEqual(['tx-c'])
   })
 
   it('does not create a transaction with a category outside the owner scope', async () => {

@@ -1,12 +1,13 @@
 import { z } from 'zod/v4'
 import {
   applyAllocation, applyMovementMatch, createTaxClose, deleteTaxClose, getCloseStatus, getStatementPeriodDetail, listCloseSnapshots,
-  listCloseTransactions, listTaxCloses, previewAllocation, proposeCloseMovements, TaxCloseServiceError,
+  listCloseTransactions, listTaxCloses, previewAllocation, proposeCloseMovements, triageTaxCloseScope, TaxCloseServiceError,
 } from '@/lib/tax-close/service'
 import {
-  assessTaxClose, freezeTaxClose, getTaxCloseSnapshot, TaxCloseReport, taxCloseExportPath,
+  assessTaxClose, buildTaxCloseReport, freezeTaxClose, getTaxCloseSnapshot, TaxCloseReport, taxCloseExportPath,
 } from '@/lib/tax-close/report'
 import { id } from './finance-data'
+import { withAppUrl } from './app-url'
 import { summarizeReviewProgress } from '@/lib/tax-close/review-progress'
 import { getReviewProgress, setReviewStage } from '@/lib/tax-close/review-progress-data'
 import { deriveLiveReview } from '@/lib/tax-close/review-live'
@@ -51,9 +52,19 @@ export const applyAllocationSchema = z.strictObject({
 export const previewTaxCloseSchema = z.strictObject({ closeId: id })
 export const listCloseTransactionsSchema = z.strictObject({
   closeId: id, limit: z.number().int().min(1).max(500).optional(),
+  offset: z.number().int().min(0).max(200_000).optional(),
+  allocationState: z.enum(['all', 'allocated', 'unresolved']).optional()
+    .describe("'unresolved' here means no active allocation set and no matched movement; use list_close_unresolved_items for the authoritative report view."),
+})
+export const triageTaxCloseScopeSchema = z.strictObject({
+  taxYear: z.number().int().min(2000).max(2100),
+})
+export const listCloseUnresolvedItemsSchema = z.strictObject({
+  closeId: id, limit: z.number().int().min(1).max(500).optional(), offset: z.number().int().min(0).max(200_000).optional(),
 })
 export const proposeCloseMovementsSchema = z.strictObject({
   closeId: id, windowDays: z.number().int().min(1).max(60).optional(),
+  includeMatched: z.boolean().optional().describe('Defaults to false: legs already in a saved MovementMatch are excluded, matching preview_tax_close.movementReview.'),
 })
 export const listCloseSnapshotsSchema = z.strictObject({ closeId: id })
 export const getStatementPeriodDetailSchema = z.strictObject({ periodId: id })
@@ -117,14 +128,26 @@ export async function setCloseReviewStageTool(userId: string, input: z.infer<typ
 export const deleteTaxCloseTool = (userId: string, input: z.infer<typeof deleteTaxCloseSchema>) =>
   deleteTaxClose(userId, input.closeId, { force: input.force })
 
-export const listCloseTransactionsTool = async (userId: string, input: z.infer<typeof listCloseTransactionsSchema>) => {
-  const limit = input.limit ?? 500
-  const items = await listCloseTransactions(userId, input.closeId, limit)
-  return { items, count: items.length, limit, truncated: items.length === limit }
+export const listCloseTransactionsTool = async (userId: string, input: z.infer<typeof listCloseTransactionsSchema>) =>
+  listCloseTransactions(userId, input.closeId, {
+    limit: input.limit ?? 100, offset: input.offset ?? 0, allocationState: input.allocationState ?? 'all',
+  })
+
+export const triageTaxCloseScopeTool = (userId: string, input: z.infer<typeof triageTaxCloseScopeSchema>) =>
+  triageTaxCloseScope(userId, input.taxYear)
+
+export const listCloseUnresolvedItemsTool = async (userId: string, input: z.infer<typeof listCloseUnresolvedItemsSchema>) => {
+  const limit = input.limit ?? 100
+  const offset = input.offset ?? 0
+  const report = await buildTaxCloseReport(userId, input.closeId)
+  const items = report.unresolvedItems.slice(offset, offset + limit)
+  const totalCount = report.unresolvedItems.length
+  const nextOffset = offset + items.length < totalCount ? offset + limit : null
+  return { items, count: items.length, totalCount, limit, offset, nextOffset, truncated: nextOffset !== null }
 }
 
 export const proposeCloseMovementsTool = (userId: string, input: z.infer<typeof proposeCloseMovementsSchema>) =>
-  proposeCloseMovements(userId, input.closeId, input.windowDays ?? 5)
+  proposeCloseMovements(userId, input.closeId, input.windowDays ?? 5, { includeMatched: input.includeMatched ?? false })
 
 export const listCloseSnapshotsTool = async (userId: string, input: z.infer<typeof listCloseSnapshotsSchema>) => {
   const items = await listCloseSnapshots(userId, input.closeId)
@@ -180,7 +203,7 @@ export async function getTaxCloseWorkflowTool(userId: string, input: z.infer<typ
     getReviewProgress(userId, input.closeId),
     listCloseSnapshots(userId, input.closeId),
   ])
-  const { report, nextActions, priorityStatementAccount, movementReview } = assessment
+  const { report, nextActions, priorityStatementAccount, movementReview, projectedSummary } = assessment
   const saved = summarizeReviewProgress(progress.state)
   const live = deriveLiveReview(liveReviewInput(assessment, snapshots.length))
   const unreconciledPeriods = report.reconciliation.periods.filter(period => period.status !== 'reconciled').length
@@ -202,6 +225,7 @@ export async function getTaxCloseWorkflowTool(userId: string, input: z.infer<typ
     nextActions,
     priorityStatementAccount,
     ...(report.taxWarnings ? { taxWarnings: report.taxWarnings } : {}),
+    ...(projectedSummary ? { projectedSummary } : {}),
     movementReview: {
       proposedCount: movementReview.proposedCount,
       refundLabelConflictCount: movementReview.refundLabelConflictCount,
@@ -219,6 +243,7 @@ export async function freezeTaxCloseTool(userId: string, input: z.infer<typeof f
     taxMapVersion: frozen.taxMapVersion,
     createdAt: frozen.createdAt,
     downloadPath: taxCloseExportPath(frozen.id),
+    appUrl: withAppUrl(taxCloseExportPath(frozen.id)),
   }
 }
 
@@ -232,6 +257,7 @@ export async function exportTaxCloseTool(userId: string, input: z.infer<typeof e
     taxMapVersion: snapshot.taxMapVersion,
     createdAt: snapshot.createdAt.toISOString(),
     downloadPath: taxCloseExportPath(snapshot.id),
+    appUrl: withAppUrl(taxCloseExportPath(snapshot.id)),
     totals: snapshot.totals,
   }
 }

@@ -11,6 +11,7 @@ import { TaxCloseServiceError } from './service'
 import { centsToString } from './types'
 import { assertDatesUnlocked } from '@/lib/period-locks/guard'
 import { isSerializationConflict } from '@/lib/db-conflicts'
+import { withAppUrl } from '@/lib/mcp/app-url'
 
 const MAX_ROWS = 200
 const VERSION = 1
@@ -30,7 +31,7 @@ export const allocationBatchResolution = z.strictObject({ reviewVersion: z.strin
 export const allocationBatchAction = z.enum(['apply', 'discard', 'revert'])
 export const allocationBatchReceipt = z.strictObject({
   id: allocationBatchId, closeId: id, status: z.enum(['pending', 'applied', 'discarded', 'reverted', 'expired']),
-  selectedCount: z.number().int(), exceptionCount: z.number().int(), reviewPath: z.string(),
+  selectedCount: z.number().int(), exceptionCount: z.number().int(), reviewPath: z.string(), appUrl: z.string().optional(),
   expiresAt: z.string(), resolvedAt: z.string().nullable(), revertedAt: z.string().nullable(),
   groups: z.array(z.strictObject({ treatment: z.string(), workspaceId: z.string().nullable(), categoryId: z.string(), currency: z.string(),
     offset: z.boolean(), count: z.number().int(), signedAmount: z.string(), exampleIds: z.array(z.string()) })),
@@ -49,8 +50,9 @@ const seal = (batchId: string, payload: unknown) => hashCanonical([batchId, payl
 function receipt(batch: AllocationBatch, now: Date): z.output<typeof allocationBatchReceipt> {
   const status = batch.state === 'PENDING' ? (now >= batch.expiresAt ? 'expired' : 'pending') :
     batch.state === 'APPLIED' ? 'applied' : batch.state === 'DISCARDED' ? 'discarded' : 'reverted'
+  const reviewPath = `/tax-close/${encodeURIComponent(batch.closeId)}/batches/${batch.id}`
   return { id: batch.id, closeId: batch.closeId, status, selectedCount: batch.selectedCount, exceptionCount: batch.exceptionCount,
-    reviewPath: `/tax-close/${encodeURIComponent(batch.closeId)}/batches/${batch.id}`, expiresAt: batch.expiresAt.toISOString(),
+    reviewPath, appUrl: withAppUrl(reviewPath), expiresAt: batch.expiresAt.toISOString(),
     resolvedAt: batch.resolvedAt?.toISOString() ?? null, revertedAt: batch.revertedAt?.toISOString() ?? null,
     groups: readPayload(batch).groups.map(({ signedCents, ...group }) => ({ ...group, signedAmount: centsToString(signedCents) })) }
 }

@@ -13,6 +13,7 @@ import { centsFromDecimal, centsToString } from './types'
 import { isStaleDerivedAllocation } from './allocation-staleness'
 import { hashCanonical } from './snapshot'
 import { loadDepositEvents } from '@/lib/deposits/service'
+import { buildProjectedSummary, type ProjectedCloseSummary } from './projected-summary'
 
 export const allocationOwnerMap = z.record(id, z.string().trim().min(1).max(200))
   .refine(map => Object.keys(map).length <= 200, 'Too many project owners.')
@@ -97,7 +98,7 @@ type SplitRow = Prisma.TransactionSplitGetPayload<{ select: typeof splitSelect }
 type AllocationSource = Parameters<typeof deriveAllocationBatch>[0]['rows'][number]
 
 export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: string, closeId: string,
-  ownerMap?: Record<string, string>, selection?: ReadonlySet<string>) {
+  ownerMap?: Record<string, string>, selection?: ReadonlySet<string>, filingOwnerOverride?: string | null) {
   const close = await tx.taxClose.findFirst({ where: { userId, id: closeId }, select: {
     workspaceId: true, taxYear: true, accountIds: true, filingOwner: true,
   } })
@@ -170,8 +171,22 @@ export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: s
           pendingRole: splitCategory && !splitCategory.statementRole ? suggestedRoleFor(splitCategory.name) ?? undefined : undefined }
       })
     }),
-    selection, closeWorkspaceId: close.workspaceId, filingOwner: close.filingOwner,
+    selection, closeWorkspaceId: close.workspaceId, filingOwner: filingOwnerOverride ?? close.filingOwner,
     filingOwnersByProject: new Map(Object.entries(ownerMap ?? {})),
   })
   return { ...result, close, activeById, currencyById: new Map(requested.map(row => [row.transactionId, row.currency])) }
+}
+
+/**
+ * Read-only two-pass projection (MX-R2.3). Pass 1 uses the close's real filing
+ * owner; pass 2 supplies a sentinel owner so rows blocked only by a missing
+ * filing owner still project. The sentinel never leaves this function: only
+ * counts and cent totals are returned, never lines or the sentinel name.
+ */
+export async function loadProjectedCloseSummary(userId: string, closeId: string): Promise<ProjectedCloseSummary> {
+  return prisma.$transaction(async tx => {
+    const pass1 = await loadBulkAllocation(tx, userId, closeId)
+    const pass2 = await loadBulkAllocation(tx, userId, closeId, undefined, undefined, '__PROJECTED__')
+    return buildProjectedSummary(pass1, pass2)
+  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
 }

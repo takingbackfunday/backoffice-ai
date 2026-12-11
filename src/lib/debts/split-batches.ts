@@ -28,6 +28,7 @@ import {
   type DebtSplitPayload, type DebtSplitRow,
 } from './policy'
 import { previewForDebt, type DebtPreviewContext, type MatchedPaymentRow } from './service'
+import { withAppUrl } from '@/lib/mcp/app-url'
 
 export const debtSplitFixedSplitInput = z.strictObject({
   transactionId: z.string().min(1).max(128),
@@ -56,6 +57,7 @@ function summary(batch: DebtSplitBatch, now: Date) {
     selectedCount: batch.selectedCount,
     changedCount: batch.changedCount,
     reviewPath: `/transactions/debt-split-batches/${batch.id}`,
+    appUrl: withAppUrl(`/transactions/debt-split-batches/${batch.id}`),
     expiresAt: batch.expiresAt.toISOString(),
     resolvedAt: batch.resolvedAt?.toISOString() ?? null,
   } as const

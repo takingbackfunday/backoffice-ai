@@ -18,6 +18,7 @@ import {
   type AnchorInput, type BalanceItemDto, type DebtDto, type DebtInputDto, type PreviewResult, type StatementSetSummary,
 } from '@/lib/financial-statements/service'
 import { id, signedAmount } from './finance-data'
+import { withAppUrl } from './app-url'
 
 function assertEnabled(userId: string) {
   if (!financialStatementsEnabled(userId)) throw new FinancialStatementsError('Record not found.', 404)
@@ -326,6 +327,7 @@ export async function freezeFinancialStatementsTool(userId: string, input: z.inf
     isDraft: frozen.isDraft,
     createdAt: frozen.createdAt,
     downloadPath: frozen.downloadPath,
+    appUrl: frozen.appUrl ?? withAppUrl(frozen.downloadPath),
   }
 }
 
@@ -337,13 +339,15 @@ export async function exportFinancialStatementsTool(userId: string, input: z.inf
   const statement = asRecord(payload.incomeStatement)
   const sheet = asRecord(payload.balanceSheet)
   const sum = (value: unknown) => (Array.isArray(value) ? value : []).reduce<number>((total, entry) => total + Number(asRecord(entry).amountCents ?? 0), 0)
+  const downloadPath = `${STATEMENTS_EXPORT_PATH}?snapshotId=${encodeURIComponent(snapshot.id)}&format=pdf`
   return {
     snapshotId: snapshot.id,
     revision: snapshot.revision,
     contentHash: snapshot.contentHash,
     isDraft: snapshot.isDraft,
     createdAt: snapshot.createdAt.toISOString(),
-    downloadPath: `${STATEMENTS_EXPORT_PATH}?snapshotId=${encodeURIComponent(snapshot.id)}&format=pdf`,
+    downloadPath,
+    appUrl: withAppUrl(downloadPath),
     totals: {
       revenue: centsToString(sum(statement.revenue)),
       operatingExpenses: centsToString(sum(statement.operatingExpenses)),

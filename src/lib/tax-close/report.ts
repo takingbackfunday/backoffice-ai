@@ -28,7 +28,8 @@ import { isStaleDerivedAllocation, STALE_ALLOCATION_REASON } from './allocation-
 import { loadDepositEvents } from '@/lib/deposits/service'
 import { depositCashConflicts, invalidDepositTransfers, rollDepositForward } from '@/lib/deposits/rollforward'
 import { depositNonCashItems, type NonCashItem } from '@/lib/financial-statements/non-cash'
-import { loadScopedTaxWarnings } from '@/lib/tax-warnings/service'
+import { loadGroupedScopedTaxWarnings } from '@/lib/tax-warnings/service'
+import { loadProjectedCloseSummary } from './bulk-allocation-preview'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import { fingerprintInputs } from '@/lib/period-locks/drift'
 import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
@@ -58,7 +59,7 @@ export type TaxCloseReport = {
   depositBalances: AllocationEffects['depositBalances']
   nonCashAdjustments?: (NonCashItem & { currency: string })[]
   depositUnsubstantiatedCount?: number
-  taxWarnings?: Awaited<ReturnType<typeof loadScopedTaxWarnings>>
+  taxWarnings?: Awaited<ReturnType<typeof loadGroupedScopedTaxWarnings>>
   candidateTaxLines: { rentIncomeCents: Cents; expenseCents: Cents }
   unresolvedItems: UnresolvedItem[]
   allocationVersions: Record<string, number>
@@ -143,10 +144,22 @@ export async function assessTaxClose(userId: string, closeId: string) {
     reason: report.unresolvedItems.length ? `${report.unresolvedItems.length} allocation items are unresolved and excluded from candidate tax lines.` : 'Refundable deposit activity requires separate substantiation.',
     evidence: ['Rent rolls and deposit schedules', 'Property-tax and lender statements', 'Receipts and invoices for material expenses and improvements'], resolution: 'mcp_review' })
 
+  // Read-only projection (MX-R2.3): never enters candidateTaxLines, the bridge,
+  // or any snapshot. On an over-cap scan the preview keeps working without it,
+  // mirroring the grouped-warnings unavailable degradation.
+  let projectedSummary: Awaited<ReturnType<typeof loadProjectedCloseSummary>> | undefined
+  if (report.unresolvedItems.length > 0) {
+    try {
+      projectedSummary = await loadProjectedCloseSummary(userId, closeId)
+    } catch (error) {
+      if (!(error instanceof TaxCloseServiceError)) throw error
+    }
+  }
+
   return { report, nextActions, priorityStatementAccount: statementTargets[0] ?? null, movementReview: {
     proposedCount: proposed.matches.length, refundLabelConflictCount: refundLabelConflicts.length,
     refundLabelConflicts: refundLabelConflicts.slice(0, 10),
-  } }
+  }, ...(projectedSummary ? { projectedSummary } : {}) }
 }
 
 async function loadReport(userId: string, closeId: string, db: Prisma.TransactionClient, includeGuardrails = false) {
@@ -165,7 +178,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
         categoryRef: { select: { name: true, userId: true } }, account: { select: { currency: true, type: true } } },
     }),
     loadDepositEvents(db, userId),
-    includeGuardrails && closeVelocityEnabled() ? loadScopedTaxWarnings(db, userId, close.taxYear, close.accountIds) : undefined,
+    includeGuardrails && closeVelocityEnabled() ? loadGroupedScopedTaxWarnings(db, userId, close.taxYear, close.accountIds) : undefined,
   ])
 
   const ledger = new Map(transactions.map(tx => [tx.id, { ...tx, cents: centsFromDecimal(tx.amount) }]))

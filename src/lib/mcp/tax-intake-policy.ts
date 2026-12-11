@@ -1,18 +1,20 @@
 import { z } from 'zod/v4'
 
 // Ordered by impact on scope. Put evidence requests after the scope questions.
+// Each prompt asks one plain-English question (MX-R3.2); dimension keys and
+// required/carry flags are unchanged so saved profiles stay compatible.
 const dimensions = [
-  { dimension: 'filing_scope', required: true, carry: false, question: 'What are we preparing for this year: an individual return, one or more business or rental filings, or only an accountant handoff? What period does each filing cover (calendar or fiscal year-end)?' },
-  { dimension: 'activities', required: true, carry: true, question: 'What did each business or rental activity actually do to earn income? Which projects and accounts belong to each activity, and which are personal, mixed-use, or out of scope?' },
-  { dimension: 'entities', required: true, carry: true, question: 'Who owned and reported each activity this year (individual, joint owners, entity, or trust)? What legal form and tax classification or elections apply, if known?' },
-  { dimension: 'locations', required: true, carry: true, question: 'For each filer or activity, in which countries, states/provinces, and cities were they resident, registered, or operating? Include property, staff, inventory, or remote sales locations where relevant, plus effective dates for moves.' },
-  { dimension: 'annual_changes', required: false, carry: false, question: 'What changed this year: formation, closure, ownership, locations, elections, business use, or major acquisitions or sales?' },
-  { dimension: 'taxes_and_registrations', required: true, carry: false, question: 'For each filer and location, which national/federal, state/provincial, and local returns or registrations are already known? Consider income, franchise/gross receipts, sales/use or VAT/GST, payroll, and property or lodging taxes. What should the preparer verify?' },
-  { dimension: 'people_and_payments', required: false, carry: false, question: 'Were there employees, contractors, or owner payments? In which jurisdictions, and are payroll and information returns or withholding records available?' },
-  { dimension: 'assets_and_inventory', required: false, carry: false, question: 'Were there rentals, major improvements, asset sales, inventory, or mixed-use assets? Are basis, depreciation, inventory or usage records available?' },
-  { dimension: 'cross_border', required: false, carry: false, question: 'Any foreign residence, operations, owners, income, assets, accounts, currency conversion or tax paid abroad for the preparer to review?' },
-  { dimension: 'books_and_records', required: true, carry: false, question: 'What accounting method and reporting currency does each filer use, if known? What accounts, business activity or off-platform records are missing, and are statements and prior filings available?' },
-  { dimension: 'payments_and_deadlines', required: false, carry: false, question: 'Any known deadlines, extensions, estimated payments, notices, or prior-year carryovers that the preparer should check?' },
+  { dimension: 'filing_scope', required: true, carry: false, question: 'What are we preparing this year — a rental schedule, a separate business return, or a handoff package for your CPA?' },
+  { dimension: 'activities', required: true, carry: true, question: 'What does each business or rental activity do to earn income, and which accounts belong to each one?' },
+  { dimension: 'entities', required: true, carry: true, question: 'Are these properties owned in your personal name, jointly with a spouse, or inside an LLC or trust?' },
+  { dimension: 'locations', required: true, carry: true, question: 'Which states or territories (such as Texas or Puerto Rico) did you live in or own rental properties in this year?' },
+  { dimension: 'annual_changes', required: false, carry: false, question: 'Did anything change this year — a new property, a sale, a move, or a change in who owns what?' },
+  { dimension: 'taxes_and_registrations', required: true, carry: false, question: 'Which tax returns do you already know you file — federal, state, Puerto Rico, or local property tax?' },
+  { dimension: 'people_and_payments', required: false, carry: false, question: 'Did you pay anyone this year — employees, contractors, or yourself — and are payroll or 1099 records available?' },
+  { dimension: 'assets_and_inventory', required: false, carry: false, question: 'Did you buy, sell, or improve any property or equipment this year, and do you have those records handy?' },
+  { dimension: 'cross_border', required: false, carry: false, question: 'Did you live, earn money, or keep accounts outside the United States this year?' },
+  { dimension: 'books_and_records', required: true, carry: false, question: 'Do you keep books on a cash or accrual basis, and are bank statements and prior-year returns available?' },
+  { dimension: 'payments_and_deadlines', required: false, carry: false, question: 'Are there any deadlines, extensions, estimated payments, or IRS notices we should flag for your CPA?' },
 ] as const
 
 const answer = z.discriminatedUnion('status', [
@@ -55,12 +57,14 @@ export const getTaxIntakeOutput = saveTaxIntakeOutput.extend({
     accountsTruncated: z.boolean(),
     projects: z.array(z.strictObject({
       id: z.string(), name: z.string(), type: z.string(), isActive: z.boolean(), ledgerRows: rowCount,
+      accountingRole: z.string().nullable().optional(),
       propertyLocation: z.strictObject({ city: z.string().nullable(), state: z.string().nullable(), country: z.string() }).nullable(),
     })),
     projectsTruncated: z.boolean(),
   }),
   questions: z.array(questionSchema),
   nextQuestions: z.array(questionSchema),
+  suggestedFollowUps: z.array(z.strictObject({ code: z.string(), clue: z.string(), prompt: z.string() })),
   guidance: z.array(z.string()),
 })
 
@@ -75,6 +79,41 @@ export function intakeQuestions(profile: Profile | null, prior: Profile | null) 
     return { dimension, question, requiredForScoping: required, status: current?.status ?? 'unanswered', priorSuggestion }
   })
   // Ask new questions before circling back to known unknowns; keep those visible for handoff.
-  const nextQuestions = questions.filter(q => q.status === 'unanswered').slice(0, 3)
+  // Two at a time keeps the conversation calm (MX-R3.2).
+  const nextQuestions = questions.filter(q => q.status === 'unanswered').slice(0, 2)
   return { questions, nextQuestions }
+}
+
+export type IntakeFollowUp = { code: string; clue: string; prompt: string }
+export type IntakeObservations = z.output<typeof getTaxIntakeOutput>['observations']
+
+// Clue-triggered follow-ups only: a clue never establishes residence, nexus,
+// or a filing duty, and never auto-saves an answer.
+export function detectIntakeFollowUpClues(observations: IntakeObservations): IntakeFollowUp[] {
+  const followUps: IntakeFollowUp[] = []
+  const prPattern = /\b(pr|puerto rico|banco pr|popular|dos marinas)\b/i
+  const prClueNames = [
+    ...observations.accounts.filter(account => prPattern.test(account.name)).map(account => account.name),
+    ...observations.projects.filter(project => prPattern.test(project.name) || project.propertyLocation?.state === 'PR')
+      .map(project => project.name),
+  ]
+  if (prClueNames.length) {
+    followUps.push({
+      code: 'PUERTO_RICO_FOOTPRINT',
+      clue: `Account or project names suggest Puerto Rico activity: ${[...new Set(prClueNames)].join(', ')}.`,
+      prompt: 'Some activity looks Puerto Rico-related. Should your CPA also review Puerto Rico (Hacienda) filing alongside your U.S. federal return?',
+    })
+  }
+  const totalProjectRows = observations.projects.reduce((sum, project) => sum + project.ledgerRows, 0)
+  const unattributed = observations.projects.filter(project =>
+    project.accountingRole === 'UNATTRIBUTED' || project.name.trim().toUpperCase() === 'UNATTRIBUTED')
+  const unattributedRows = unattributed.reduce((sum, project) => sum + project.ledgerRows, 0)
+  if (totalProjectRows > 0 && unattributedRows / totalProjectRows > 0.25) {
+    followUps.push({
+      code: 'HIGH_UNATTRIBUTED_SHARE',
+      clue: `Projects marked UNATTRIBUTED hold ${unattributedRows} of ${totalProjectRows} sampled project rows this year.`,
+      prompt: 'A large share of rows still sits in an unattributed bucket. Would you like help sorting those into the right properties before your CPA sees them?',
+    })
+  }
+  return followUps
 }

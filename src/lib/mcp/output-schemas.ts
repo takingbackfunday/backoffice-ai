@@ -1,6 +1,6 @@
 import { z } from 'zod/v4'
 import { attributionPreviewOutput } from '@/lib/attribution/contracts'
-import { scopedTaxWarningsOutput, taxWarningsOutput } from '@/lib/tax-warnings/contracts'
+import { groupedScopedTaxWarningsOutput, groupedTaxWarningsOutput, scopedTaxWarningsOutput, taxWarningsOutput } from '@/lib/tax-warnings/contracts'
 import { bulkAllocationPreviewOutput } from '@/lib/tax-close/bulk-allocation-preview'
 import { allocationBatchReceipt } from '@/lib/tax-close/allocation-batches'
 import { roleBatchPreviewOutput } from '@/lib/financial-statements/role-batch'
@@ -97,7 +97,7 @@ const debtSplitPreview = z.object({
 })
 const debtSplitBatchSummary = z.object({
   id: text, debtId: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
-  selectedCount: z.number().int(), changedCount: z.number().int(), reviewPath: text,
+  selectedCount: z.number().int(), changedCount: z.number().int(), reviewPath: text, appUrl: text.optional(),
   expiresAt: text, resolvedAt: text.nullable(),
 })
 const debtSplitBatchReview = z.object({
@@ -150,6 +150,7 @@ const exportCurrencies = z.array(z.object({
   currency: text,
   all: currencyTotal.omit({ currency: true }),
   excludingCategorizedTransfers: currencyTotal.omit({ currency: true }),
+  excludingTransfersAndSettlements: currencyTotal.omit({ currency: true }),
 }))
 const exportCategoryTotal = z.object({
   currency: text, key: text, id: text.nullable(), label: text,
@@ -268,6 +269,32 @@ const closeStatus = z.object({
   }),
 })
 const unresolvedItem = z.object({ transactionId: text, amountCents: z.number().int(), reason: text })
+const projectedCloseSummary = z.object({
+  confirmed: z.literal(false), disclaimer: text,
+  projectedRentIncomeCents: z.number().int(), projectedExpenseCents: z.number().int(),
+  projectedExcludedCents: z.number().int(), readyToAllocateNowCount: z.number().int(),
+  unlockableWithFilingOwnerCount: z.number().int(), blockedByUnattributedProjectCount: z.number().int(),
+  blockedByGuardrailCount: z.number().int(),
+})
+const triageAccount = z.object({
+  accountId: text, name: text, type: text, currency: text, rowCount: z.number().int(),
+  totalInflowCents: z.number().int(), totalOutflowCents: z.number().int(),
+  firstDate: day.nullable(), lastDate: day.nullable(), sampleDates: z.array(day),
+  looksLikeSequentialFixture: z.boolean(),
+})
+const scopeTriage = z.object({
+  taxYear: z.number().int(),
+  active: z.array(triageAccount), lowActivity: z.array(triageAccount), zeroActivity: z.array(triageAccount),
+  recommendedAccountIds: z.array(text),
+  existingCloses: z.array(z.object({
+    closeId: text, status: text, workspaceId: text.nullable(), filingOwner: text.nullable(),
+    accountCount: z.number().int(), includedLowActivityAccountIds: z.array(text),
+    includedZeroActivityAccountIds: z.array(text), potentialPrunablePeriods: z.number().int(),
+  })),
+  workspaceClues: z.array(z.object({
+    workspaceId: text, name: text, code: text, ledgerRows: z.number().int(),
+  })),
+})
 const closeSummary = z.object({
   id: text, taxYear: z.number().int(), workspaceId: text.nullable(), filingOwner: text.nullable(),
   accountIds: z.array(text), status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
@@ -388,7 +415,7 @@ const statementsPreview = z.object({
 })
 const statementExport = z.object({
   snapshotId: text, revision: z.number().int(), contentHash: text, isDraft: z.boolean(),
-  createdAt: timestamp, downloadPath: text,
+  createdAt: timestamp, downloadPath: text, appUrl: text.optional(),
   totals: z.object({
     revenue: money, operatingExpenses: money, netIncome: money, totalAssets: money,
     totalLiabilities: money, netAssets: money, debtScheduleTotal: money, unreconciledDifference: money,
@@ -397,7 +424,7 @@ const statementExport = z.object({
 const changeSetSummary = z.object({
   id: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
   selectedCount: z.number().int(), changedCount: z.number().int(),
-  createdAt: timestamp, expiresAt: timestamp, resolvedAt: timestamp.nullable(), reviewPath: text,
+  createdAt: timestamp, expiresAt: timestamp, resolvedAt: timestamp.nullable(), reviewPath: text, appUrl: text.optional(),
 })
 const changeSetValues = z.object({
   categoryId: text.nullable(), legacyCategory: text.nullable(), workspaceId: text.nullable(),
@@ -430,7 +457,7 @@ const allocationBatchReview = z.object({
 const propertyChangeSummary = z.object({
   id: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
   createdAt: timestamp, expiresAt: timestamp, resolvedAt: timestamp.nullable(),
-  approvalChannel: text.nullable(), reviewPath: text,
+  approvalChannel: text.nullable(), reviewPath: text, appUrl: text.optional(),
 })
 const roleBatchApplyOutput = z.object({ appliedCount: z.number().int() })
 
@@ -508,6 +535,8 @@ export const toolTitles: Record<string, string> = {
   list_tax_closes: 'List tax closes',
   create_tax_close: 'Create tax close',
   list_close_transactions: 'List close transactions',
+  triage_tax_close_scope: 'Triage tax close scope',
+  list_close_unresolved_items: 'List close unresolved items',
   propose_close_movements: 'Propose close movements',
   list_close_snapshots: 'List close snapshots',
   get_statement_period_detail: 'Get statement period detail',
@@ -546,7 +575,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
   list_import_batches: page(importBatch),
   list_projects: page(project),
   suggest_property_attribution: attributionPreviewOutput,
-  list_tax_warnings: taxWarningsOutput,
+  list_tax_warnings: z.union([groupedTaxWarningsOutput, taxWarningsOutput]),
   preview_bulk_allocation: bulkAllocationPreviewOutput,
   propose_bulk_allocation: allocationBatchReceipt,
   get_bulk_allocation_batch: allocationBatchReview,
@@ -583,13 +612,13 @@ export const toolOutputs: Record<string, z.ZodType> = {
   preview_finance_export: z.object({
     scope: exportScope, generatedAt: timestamp, rowCount: z.number().int(),
     currencies: exportCurrencies,
-    coverage: z.array(coverage), warnings: z.array(text), downloadPath: text,
+    coverage: z.array(coverage), warnings: z.array(text), downloadPath: text, appUrl: text.optional(),
   }),
   get_finance_export: z.object({
     scope: exportScope, generatedAt: timestamp, rowCount: z.number().int(),
     currencies: exportCurrencies, categoryTotals: z.array(exportCategoryTotal),
     pivots: z.array(exportPivotTable), coverage: z.array(coverage),
-    warnings: z.array(text), exceptions: z.array(exportException), downloadPath: text,
+    warnings: z.array(text), exceptions: z.array(exportException), downloadPath: text, appUrl: text.optional(),
   }),
   list_invoices: page(invoice).extend(warnings),
   list_bills: page(bill).extend(warnings),
@@ -605,10 +634,17 @@ export const toolOutputs: Record<string, z.ZodType> = {
   save_tax_intake: saveTaxIntakeOutput,
   list_tax_closes: page(closeSummary),
   list_close_transactions: z.object({
-    items: z.array(closeTransactionRow), count: z.number().int(), limit: z.number().int(), truncated: z.boolean(),
+    items: z.array(closeTransactionRow), count: z.number().int(), totalCount: z.number().int(),
+    limit: z.number().int(), offset: z.number().int(), nextOffset: z.number().int().nullable(), truncated: z.boolean(),
+  }),
+  triage_tax_close_scope: scopeTriage,
+  list_close_unresolved_items: z.object({
+    items: z.array(unresolvedItem), count: z.number().int(), totalCount: z.number().int(),
+    limit: z.number().int(), offset: z.number().int(), nextOffset: z.number().int().nullable(), truncated: z.boolean(),
   }),
   propose_close_movements: z.object({
     matches: z.array(proposedMatch), unmatchedTransactionIds: z.array(text),
+    alreadyMatchedPairCount: z.number().int(),
   }),
   list_close_snapshots: page(snapshotSummary),
   get_statement_period_detail: periodDetail,
@@ -634,7 +670,8 @@ export const toolOutputs: Record<string, z.ZodType> = {
     nextActions: z.array(nextAction),
     priorityStatementAccount,
     movementReview: z.object({ proposedCount: z.number().int(), refundLabelConflictCount: z.number().int() }),
-    taxWarnings: scopedTaxWarningsOutput.optional(),
+    projectedSummary: projectedCloseSummary.optional(),
+    taxWarnings: groupedScopedTaxWarningsOutput.optional(),
   }),
   delete_tax_close: z.object({ id: text, deleted: z.literal(true) }),
   preview_allocation: z.object({
@@ -650,7 +687,8 @@ export const toolOutputs: Record<string, z.ZodType> = {
     depositUnsubstantiatedCount: z.number().int().optional(),
     nonCashAdjustments: z.array(z.object({ kind: z.literal('DEPOSIT_INCOME'), id: text, date: day, workspaceId: text,
       amountCents: z.number().int(), currency: text, label: text })).optional(),
-    taxWarnings: scopedTaxWarningsOutput.optional(),
+    taxWarnings: groupedScopedTaxWarningsOutput.optional(),
+    projectedSummary: projectedCloseSummary.optional(),
     candidateTaxLines: z.object({ rentIncomeCents: z.number().int(), expenseCents: z.number().int() }),
     unresolvedItems: z.array(unresolvedItem), unresolvedCount: z.number().int(),
     nextActions: z.array(nextAction),
@@ -665,7 +703,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
   preview_transaction_property_change: z.object({
     intentId: text, expiresAt: timestamp, before: propertySide, after: propertySide,
     transactionId: text, accountLabel: text, date: day, amount: money, currency: text,
-    sideEffects: text, closeImpact: z.array(closeImpactEntry), reviewPath: text,
+    sideEffects: text, closeImpact: z.array(closeImpactEntry), reviewPath: text, appUrl: text.optional(),
   }),
   list_financial_statement_sets: page(statementSetSummary),
   preview_financial_statements: statementsPreview,

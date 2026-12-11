@@ -9,7 +9,9 @@ export const GET = authedRoute({ handler: async ({ userId, request }) => {
   const params = new URL(request.url).searchParams
   const parsed = taxWarningsInput.safeParse({ year: Number(params.get('year')),
     limit: params.has('limit') ? Number(params.get('limit')) : undefined,
-    offset: params.has('offset') ? Number(params.get('offset')) : undefined })
+    offset: params.has('offset') ? Number(params.get('offset')) : undefined,
+    grouped: params.has('grouped') ? params.get('grouped') === 'true' : undefined,
+    code: params.get('code') ?? undefined })
   if (!parsed.success) return badRequest('Provide a valid calendar year, limit and offset.')
   try {
     const response = ok(await listTaxWarnings(userId, parsed.data))
