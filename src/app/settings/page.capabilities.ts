@@ -10,7 +10,6 @@ export const capability: PageCapability = {
     'Set default text for invoice notes and payment instructions',
     'Choose an invoice template (logo placement) and toggle the text business name',
     'Configure margin rules used in quote generation',
-    'Review the bookkeeping period lock and snapshot drift; set or change the lock only in the app when enabled',
   ],
   deepLinks: {
     'business-name': '#business-name',
@@ -20,9 +19,8 @@ export const capability: PageCapability = {
     'payment-instructions': '#payment-instructions',
     'payment-methods': '#payment-methods',
     'margin-rules': '#margin-rules',
-    'period-lock': '#period-lock',
   },
-  reads: ['UserPreference', 'MarginRule', 'PeriodLock', 'CloseSnapshot', 'FinancialStatementSnapshot'],
-  writes: ['UserPreference', 'MarginRule', 'PeriodLock', 'PeriodLockEvent'],
+  reads: ['UserPreference', 'MarginRule'],
+  writes: ['UserPreference', 'MarginRule'],
   relatedRoutes: ['/projects/[slug]/invoices/new'],
 }

@@ -9,8 +9,6 @@ import { PropertySetupForm } from '@/components/projects/property-setup-form'
 import { JOB_STATUS_LABELS } from '@/types'
 import Link from 'next/link'
 import { toDisplay, computeInvoiceTotals } from '@/lib/money'
-import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
-import { AccountingRoleEditor } from '@/components/projects/accounting-role-editor'
 
 interface PageParams { params: Promise<{ slug: string }> }
 
@@ -82,9 +80,6 @@ export default async function ProjectDetailPage({ params }: PageParams) {
       breadcrumb={[hub, { label: project.name }]}
       contentWidth={project.type === 'CLIENT' ? 'lg' : undefined}
     >
-      {closeVelocityEnabled() && (
-        <AccountingRoleEditor key={`${project.id}:${project.accountingRole}`} projectId={project.id} role={project.accountingRole} />
-      )}
       {/* CLIENT overview */}
       {project.type === 'CLIENT' && project.clientProfile && (
         <div className="space-y-6">

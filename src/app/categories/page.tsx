@@ -8,7 +8,6 @@ import { prisma } from '@/lib/prisma'
 import { getCategoryCounts } from '@/lib/seed-categories'
 import { parsePreferences } from '@/types/preferences'
 import { ResetCategoriesButton } from '@/components/categories/reset-categories-button'
-import { periodLocksEnabled } from '@/lib/period-locks/guard'
 
 export default async function CategoriesPage() {
   const { userId } = await auth()
@@ -57,7 +56,7 @@ export default async function CategoriesPage() {
                 </p>
                 <ResetCategoriesButton />
               </div>
-              <CategoryManager initialGroups={groups} enableTaxType={periodLocksEnabled()} />
+              <CategoryManager initialGroups={groups} />
             </>
           )}
         </main>

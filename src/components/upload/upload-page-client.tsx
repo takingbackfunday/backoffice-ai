@@ -291,7 +291,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
           </DialogHeader>
           {lastImport?.lockedRows?.count ? <p className="rounded border border-amber-500 p-2 text-sm" role="status">
             {lastImport.lockedRows.count} row(s) from {lastImport.lockedRows.firstDate} to {lastImport.lockedRows.lastDate} were not imported because the period is locked.
-            These rows may be missing from the closed books. <Link className="underline" href="/settings#period-lock">Review the period lock</Link>.
+            These rows may be missing from the closed books. <Link className="underline" href="/tax#period-lock">Review the period lock</Link>.
           </p> : null}
 
           {jobIds.length > 0 && (

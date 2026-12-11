@@ -12,8 +12,6 @@ import { QuoteDefaultsForm } from '@/components/settings/quote-defaults-form'
 import { WorkProfileEditor } from '@/components/settings/work-profile-editor'
 import { SettingsNav } from '@/components/settings/settings-nav'
 import { parsePreferences } from '@/types/preferences'
-import { PeriodLockCard } from '@/components/settings/period-lock-card'
-import { periodLocksEnabled } from '@/lib/period-locks/guard'
 
 export default async function SettingsPage() {
   const { userId } = await auth()
@@ -47,7 +45,6 @@ export default async function SettingsPage() {
         <main className="flex-1 p-6" role="main">
           <h2 className="text-lg font-semibold mb-1">Settings</h2>
           <SettingsNav />
-          {periodLocksEnabled() && <PeriodLockCard />}
           <PaymentSettingsForm
             initial={paymentMethods}
             initialBusinessName={businessName}

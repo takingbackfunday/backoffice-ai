@@ -9,11 +9,10 @@ export const capability: PageCapability = {
     'Check which leases are month-to-month',
     'View rent amount and lease term per lease',
     'Navigate to a unit or tenant from a lease record',
-    'Review the deposit roll-forward and record substantiated deposit events when enabled',
   ],
   deepLinks: {},
-  reads: ['Lease', 'Tenant', 'Unit', 'SecurityDepositEvent'],
-  writes: ['Lease', 'SecurityDepositEvent'],
+  reads: ['Lease', 'Tenant', 'Unit'],
+  writes: ['Lease'],
   relatedRoutes: [
     '/projects/[slug]/units',
     '/projects/[slug]/tenants',

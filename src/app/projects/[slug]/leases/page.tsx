@@ -3,8 +3,6 @@ import { redirect, notFound } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { ProjectPageShell, getHubRoute } from '@/components/layout/project-page-shell'
 import { LeaseList } from '@/components/projects/lease-list'
-import { DepositRollforward } from '@/components/projects/deposit-rollforward'
-import { depositLifecycleEnabled } from '@/lib/deposits/service'
 
 interface PageParams { params: Promise<{ slug: string }> }
 
@@ -56,9 +54,6 @@ export default async function ProjectLeasesPage({ params }: PageParams) {
       slug={slug}
       breadcrumb={[hub, { label: project.name, href: `/projects/${slug}` }, { label: 'Leases' }]}
     >
-      {depositLifecycleEnabled() && <DepositRollforward leases={leases.filter(lease => lease.status !== 'DRAFT' && lease.tenant.userId === userId)
-        .map(lease => ({ id: lease.id, replacesLeaseId: lease.replacesLeaseId,
-          label: `${lease.unit.unitLabel} · ${lease.startDate.toISOString().slice(0, 10)}` }))} />}
       <LeaseList
         projectId={project.id}
         leases={JSON.parse(JSON.stringify(leases))}

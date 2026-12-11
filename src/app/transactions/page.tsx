@@ -3,12 +3,8 @@ import { redirect } from 'next/navigation'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { TransactionTable } from '@/components/transactions/transaction-table'
-import { AttributionPreviewPanel } from '@/components/transactions/attribution-preview'
-import { TaxWarningsPanel } from '@/components/transactions/tax-warnings'
 import { prisma } from '@/lib/prisma'
 import { parsePreferences } from '@/types/preferences'
-import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
-import { changeSetOrigin } from '@/lib/finance/ledger-change-sets/config'
 
 const PAGE_SIZE = 200
 
@@ -72,8 +68,6 @@ export default async function TransactionsPage({
       <div className="flex flex-1 flex-col">
         <Header title="Transactions" />
         <main className="flex-1 p-6" role="main">
-          {closeVelocityEnabled() && <AttributionPreviewPanel projects={projects.map(({ id, name }) => ({ id, name }))} canPropose={!!changeSetOrigin()} />}
-          {closeVelocityEnabled() && <TaxWarningsPanel />}
           <TransactionTable
             initialRows={transactions as never}
             initialTotal={total}

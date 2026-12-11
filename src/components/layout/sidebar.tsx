@@ -17,6 +17,7 @@ const MORE_ITEMS = [
   { href: '/categories', label: 'Categories', icon: '🏷' },
   { href: '/payees', label: 'Payees', icon: '👤' },
   { href: '/rules', label: 'Rules', icon: '⚡' },
+  { href: '/tax', label: 'Tax Hub', icon: '🗂' },
 ]
 
 const IMPORT_ITEMS = [
@@ -27,7 +28,8 @@ const IMPORT_ITEMS = [
 function NavLink({ href, label, icon, indent = false, collapsed, pathname, pending, setPending }: {
   href: string; label: string; icon: string; indent?: boolean; collapsed: boolean; pathname: string; pending: string | null; setPending: (href: string) => void
 }) {
-  const isActive = href === '/projects' ? pathname === href || pathname.startsWith('/projects/') : pathname === href
+  const isTaxRoute = pathname === '/tax' || pathname.startsWith('/tax-close') || pathname.startsWith('/tax-1099') || pathname.startsWith('/financial-statements')
+  const isActive = href === '/tax' ? isTaxRoute : href === '/projects' ? pathname === href || pathname.startsWith('/projects/') : pathname === href
   const isPending = pending === href && !isActive
   return (
     <li>
@@ -101,8 +103,6 @@ export function Sidebar() {
   const [importOpen, setImportOpen] = useState(true)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [businessType, setBusinessType] = useState<string | null>(null)
-  const [statementsEnabled, setStatementsEnabled] = useState(false)
-  const [tax1099EnabledState, setTax1099EnabledState] = useState(false)
 
   useEffect(() => {
     const stored = localStorage.getItem('sidebar-collapsed')
@@ -110,33 +110,6 @@ export function Sidebar() {
     if (stored === 'true') setCollapsed(true)
   }, [])
 
-  // Server-authoritative feature flag: the entry appears only when the
-  // financial-statements feature is enabled for this user.
-  useEffect(() => {
-    fetch('/api/finance/statements/enabled')
-      .then(r => r.json())
-      .then(json => {
-        if (json?.data?.enabled === true) setStatementsEnabled(true)
-      })
-      .catch(() => {})
-  }, [])
-
-  // Same server-authoritative pattern for the 1099 readiness page (Checkpoint E).
-  useEffect(() => {
-    fetch('/api/finance/tax-1099/enabled')
-      .then(r => r.json())
-      .then(json => {
-        if (json?.data?.enabled === true) setTax1099EnabledState(true)
-      })
-      .catch(() => {})
-  }, [])
-
-  const financeItems = useMemo(() => {
-    const items = [...FINANCE_ITEMS]
-    if (statementsEnabled) items.push({ href: '/financial-statements', label: 'Financial statements', icon: '📑' })
-    if (tax1099EnabledState) items.push({ href: '/tax-1099', label: 'Tax 1099', icon: '📄' })
-    return items
-  }, [statementsEnabled, tax1099EnabledState])
 
   useEffect(() => {
     const stored = localStorage.getItem('businessType')
@@ -165,7 +138,6 @@ export function Sidebar() {
     }
     if (businessType === 'property' || businessType === 'both') {
       items.push({ href: '/portfolio', label: 'Properties', icon: '🏘️' })
-      items.push({ href: '/tax-close', label: 'Tax Close', icon: '🧾' })
     }
     if (businessType === 'personal' || !businessType) {
       items.push({ href: '/projects', label: 'Projects', icon: '📁' })
@@ -184,17 +156,19 @@ export function Sidebar() {
     ? getTerminology(businessType as BusinessType).sidebarSectionLabel
     : 'Projects'
 
+  const isTaxRoute = pathname === '/tax' || pathname.startsWith('/tax-close') || pathname.startsWith('/tax-1099') || pathname.startsWith('/financial-statements')
+
   // Auto-open parent accordion when child route is active
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (financeItems.some(i => pathname.startsWith(i.href)) || MORE_ITEMS.some(i => i.href === pathname)) setFinanceOpen(true)
-     
-    if (MORE_ITEMS.some(i => i.href === pathname)) setMoreOpen(true)
+    if (FINANCE_ITEMS.some(i => pathname.startsWith(i.href)) || MORE_ITEMS.some(i => i.href === pathname) || isTaxRoute) setFinanceOpen(true)
+
+    if (MORE_ITEMS.some(i => i.href === pathname) || isTaxRoute) setMoreOpen(true)
      
     if (IMPORT_ITEMS.some(i => i.href === pathname)) setImportOpen(true)
      
     if (projectsItems.some(i => pathname.startsWith(i.href))) setProjectsOpen(true)
-  }, [pathname, projectsItems, financeItems])
+  }, [pathname, projectsItems, isTaxRoute])
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -208,8 +182,8 @@ export function Sidebar() {
     })
   }
 
-  const financeChildActive = financeItems.some(i => pathname.startsWith(i.href))
-  const moreChildActive = MORE_ITEMS.some(i => i.href === pathname)
+  const financeChildActive = FINANCE_ITEMS.some(i => pathname.startsWith(i.href))
+  const moreChildActive = MORE_ITEMS.some(i => i.href === pathname) || isTaxRoute
   const importChildActive = IMPORT_ITEMS.some(i => i.href === pathname)
   const projectsChildActive = projectsItems.some(i => pathname.startsWith(i.href)) || pathname === '/settings'
 
@@ -247,7 +221,7 @@ export function Sidebar() {
         />
         {(financeOpen || collapsed) && (
           <>
-            {financeItems.map(item => (
+            {FINANCE_ITEMS.map(item => (
               <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
             ))}
             {/* More Options nested accordion */}

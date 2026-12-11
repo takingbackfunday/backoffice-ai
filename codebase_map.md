@@ -44,6 +44,7 @@ Keep this updated when feature areas are added or moved.
 | `/accounts` | `src/app/accounts/page.tsx` | `src/components/accounts/accounts-client.tsx` |
 | `/bank-accounts` | `src/app/bank-accounts/page.tsx` | `src/components/bank-accounts/bank-accounts-client.tsx` |
 | `/payees` | `src/app/payees/page.tsx` | `src/components/payees/payee-manager.tsx` |
+| `/tax` | `src/app/tax/page.tsx` | `src/components/tax-hub/tax-progress-section.tsx`, `src/components/tax-hub/tax-documents-section.tsx`, `src/components/tax-hub/vendor-tin-panel.tsx` |
 | `/settings` | `src/app/settings/page.tsx` | `src/components/settings/` (multiple) |
 | `/portal` | `src/app/portal/page.tsx` | `src/components/portal/` |
 | `/apply/[slug]/application` | `src/app/(public)/apply/[slug]/application/page.tsx` | `src/components/public/application-form-client.tsx` |
