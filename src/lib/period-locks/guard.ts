@@ -15,7 +15,7 @@ export function lockedDateFromError(error: unknown): string | null {
     message?.match(/\bPERIOD_LOCKED:(\d{4}-\d{2}-\d{2})\b/)?.[1]).find(Boolean) ?? null
 }
 
-export const periodLockedMessage = (date: string) => `The bookkeeping period for ${date} is locked. Review the lock in Settings before changing this row.`
+export const periodLockedMessage = (date: string) => `The bookkeeping period for ${date} is locked. Review the lock in the Tax Hub (/tax#period-lock) before changing this row.`
 
 export async function acquirePeriodLockGate(tx: Prisma.TransactionClient, userId: string, exclusive: boolean) {
   if (exclusive) await tx.$queryRaw`SELECT 1 AS acquired FROM pg_advisory_xact_lock(hashtextextended('backoffice:period-lock:' || ${userId}, 0))`
