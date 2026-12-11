@@ -1640,6 +1640,7 @@ model TaxClose {
   workspaceId     String?             @map("projectId")
   taxYear         Int
   filingOwner     String?
+  propertyOwners  Json?
   accountIds      String[]
   status          TaxCloseStatus      @default(DRAFT)
   statements      StatementPeriod[]

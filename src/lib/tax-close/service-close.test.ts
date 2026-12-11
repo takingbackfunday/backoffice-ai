@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Prisma } from '@/generated/prisma/client'
 import { money } from '@/lib/money'
 import {
   applyMovementMatch, createTaxClose, deleteTaxClose, listCloseTransactions, listTaxCloses, proposeCloseMovements,
@@ -133,6 +134,18 @@ describe('createTaxClose', () => {
     mocks.accountFindMany.mockResolvedValue([])
     await expect(createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-x'] })).rejects.toMatchObject({ status: 404 })
   })
+
+  it('stores validated propertyOwners on create and rejects foreign workspace keys', async () => {
+    mocks.workspaceFindFirst.mockResolvedValue({ id: 'ws-1' })
+    await createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-1'], propertyOwners: { 'ws-1': '  Samuel  ' } })
+    expect(mocks.taxCloseCreate).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ propertyOwners: { 'ws-1': 'Samuel' } }),
+    }))
+
+    mocks.workspaceFindFirst.mockResolvedValue(null)
+    await expect(createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-1'], propertyOwners: { 'ws-x': 'Samuel' } }))
+      .rejects.toMatchObject({ status: 404 })
+  })
 })
 
 describe('listTaxCloses', () => {
@@ -140,7 +153,14 @@ describe('listTaxCloses', () => {
     mocks.taxCloseFindMany.mockResolvedValue([CLOSE])
     const [summary] = await listTaxCloses('user-1')
     expect(summary.taxYear).toBe(2025)
+    expect(summary.propertyOwners).toBeNull()
     expect(typeof summary.createdAt).toBe('string')
+  })
+
+  it('surfaces stored propertyOwners, trimmed', async () => {
+    mocks.taxCloseFindMany.mockResolvedValue([{ ...CLOSE, propertyOwners: { 'ws-1': '  Samuel ', 'ws-2': 'Alexandra' } }])
+    const [summary] = await listTaxCloses('user-1')
+    expect(summary.propertyOwners).toEqual({ 'ws-1': 'Samuel', 'ws-2': 'Alexandra' })
   })
 })
 
@@ -213,6 +233,32 @@ describe('updateTaxClose', () => {
     expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ accountIds: ['acct-1', 'acct-3'] }),
     }))
+  })
+
+  it('stores trimmed propertyOwners, clears them with null or an empty map, and rejects foreign keys', async () => {
+    mocks.workspaceFindFirst.mockResolvedValue({ id: 'ws-1' })
+    await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), propertyOwners: { 'ws-1': '  Samuel  ' } })
+    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { propertyOwners: { 'ws-1': 'Samuel' } },
+    }))
+
+    mocks.taxCloseUpdateMany.mockClear()
+    await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), propertyOwners: null })
+    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { propertyOwners: Prisma.DbNull },
+    }))
+
+    mocks.taxCloseUpdateMany.mockClear()
+    await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), propertyOwners: {} })
+    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { propertyOwners: Prisma.DbNull },
+    }))
+
+    mocks.workspaceFindFirst.mockResolvedValue(null)
+    mocks.taxCloseUpdateMany.mockClear()
+    await expect(updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), propertyOwners: { 'ws-x': 'Samuel' } }))
+      .rejects.toMatchObject({ status: 404 })
+    expect(mocks.taxCloseUpdateMany).not.toHaveBeenCalled()
   })
 
   it('refuses a workspace change while active allocation sets exist, and allows it when none do', async () => {

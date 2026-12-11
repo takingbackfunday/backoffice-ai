@@ -8,7 +8,7 @@ import { suggestedRoleFor } from '@/lib/financial-statements/role-suggestions'
 import { ledgerLineId } from '@/lib/ledger/ledger-lines'
 import { id } from '@/lib/mcp/finance-scope'
 import { deriveAllocationBatch } from './bulk-allocate'
-import { TaxCloseServiceError } from './service'
+import { parsePropertyOwners, TaxCloseServiceError } from './service'
 import { centsFromDecimal, centsToString } from './types'
 import { isStaleDerivedAllocation } from './allocation-staleness'
 import { hashCanonical } from './snapshot'
@@ -100,13 +100,15 @@ type AllocationSource = Parameters<typeof deriveAllocationBatch>[0]['rows'][numb
 export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: string, closeId: string,
   ownerMap?: Record<string, string>, selection?: ReadonlySet<string>, filingOwnerOverride?: string | null) {
   const close = await tx.taxClose.findFirst({ where: { userId, id: closeId }, select: {
-    workspaceId: true, taxYear: true, accountIds: true, filingOwner: true,
+    workspaceId: true, taxYear: true, accountIds: true, filingOwner: true, propertyOwners: true,
   } })
   if (!close) throw new TaxCloseServiceError('Record not found.', 404)
   const ownerIds = Object.keys(ownerMap ?? {})
   if (ownerIds.length && await tx.workspace.count({ where: { userId, id: { in: ownerIds } } }) !== ownerIds.length) {
     throw new TaxCloseServiceError('Record not found.', 404)
   }
+  // Precedence (Gate 2): call-time ownerMap → stored close.propertyOwners → close.filingOwner (in derive).
+  const effectiveOwnerMap = { ...(parsePropertyOwners(close.propertyOwners) ?? {}), ...(ownerMap ?? {}) }
   const rows = await loadWarningRows(tx, userId, close.taxYear, close.accountIds).catch(error => {
     if (error instanceof WarningScanError) throw new TaxCloseServiceError(error.message, 400)
     throw error
@@ -172,14 +174,14 @@ export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: s
       })
     }),
     selection, closeWorkspaceId: close.workspaceId, filingOwner: filingOwnerOverride ?? close.filingOwner,
-    filingOwnersByProject: new Map(Object.entries(ownerMap ?? {})),
+    filingOwnersByProject: new Map(Object.entries(effectiveOwnerMap)),
   })
   return { ...result, close, activeById, currencyById: new Map(requested.map(row => [row.transactionId, row.currency])) }
 }
 
 /**
  * Read-only two-pass projection (MX-R2.3). Pass 1 uses the close's real filing
- * owner; pass 2 supplies a sentinel owner so rows blocked only by a missing
+ * owners (stored `propertyOwners`, then `filingOwner`); pass 2 supplies a sentinel owner so rows blocked only by a missing
  * filing owner still project. The sentinel never leaves this function: only
  * counts and cent totals are returned, never lines or the sentinel name.
  */

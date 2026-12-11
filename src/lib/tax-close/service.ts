@@ -14,7 +14,7 @@
  */
 
 import { prisma } from '@/lib/prisma'
-import type { Prisma } from '@/generated/prisma/client'
+import { Prisma } from '@/generated/prisma/client'
 import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSourceInput, AllocationTreatment, validateAllocationSet } from './allocate'
 import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
@@ -371,18 +371,37 @@ export type TaxCloseSummary = {
   taxYear: number
   workspaceId: string | null
   filingOwner: string | null
+  /** Per-property filing-owner defaults keyed by workspace id (Gate 2). */
+  propertyOwners: Record<string, string> | null
   accountIds: string[]
   status: 'DRAFT' | 'RECONCILED' | 'NEEDS_REVIEW'
   createdAt: string
   updatedAt: string
 }
 
+/** Parse a stored `propertyOwners` JSON value into a clean owner map (null when absent/empty). */
+export function parsePropertyOwners(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const owners: Record<string, string> = {}
+  for (const [workspaceId, owner] of Object.entries(value)) {
+    if (typeof owner === 'string' && owner.trim()) owners[workspaceId] = owner.trim()
+  }
+  return Object.keys(owners).length ? owners : null
+}
+
+/** Normalize caller-supplied owners: trimmed values, empty entries dropped, empty map becomes null (cleared). */
+function normalizePropertyOwners(input: Record<string, string> | null | undefined): Record<string, string> | null {
+  if (!input) return null
+  return parsePropertyOwners(input)
+}
+
 function toCloseSummary(close: {
   id: string; taxYear: number; workspaceId: string | null; filingOwner: string | null
-  accountIds: string[]; status: TaxCloseSummary['status']; createdAt: Date; updatedAt: Date
+  propertyOwners?: unknown; accountIds: string[]; status: TaxCloseSummary['status']; createdAt: Date; updatedAt: Date
 }): TaxCloseSummary {
   return {
     id: close.id, taxYear: close.taxYear, workspaceId: close.workspaceId, filingOwner: close.filingOwner,
+    propertyOwners: parsePropertyOwners(close.propertyOwners),
     accountIds: close.accountIds, status: close.status,
     createdAt: close.createdAt.toISOString(), updatedAt: close.updatedAt.toISOString(),
   }
@@ -393,16 +412,7 @@ export async function listTaxCloses(userId: string): Promise<TaxCloseSummary[]> 
     where: { userId },
     orderBy: [{ taxYear: 'desc' }, { createdAt: 'desc' }],
   })
-  return closes.map(close => ({
-    id: close.id,
-    taxYear: close.taxYear,
-    workspaceId: close.workspaceId,
-    filingOwner: close.filingOwner,
-    accountIds: close.accountIds,
-    status: close.status,
-    createdAt: close.createdAt.toISOString(),
-    updatedAt: close.updatedAt.toISOString(),
-  }))
+  return closes.map(close => toCloseSummary(close))
 }
 
 const TRIAGE_ROW_CAP = 20_000
@@ -474,6 +484,7 @@ export type CreateTaxCloseInput = {
   taxYear: number
   workspaceId?: string | null
   filingOwner?: string | null
+  propertyOwners?: Record<string, string> | null
   accountIds: string[]
 }
 
@@ -500,6 +511,14 @@ export async function createTaxClose(userId: string, input: CreateTaxCloseInput)
     if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
   }
 
+  const propertyOwners = normalizePropertyOwners(input.propertyOwners)
+  if (propertyOwners) {
+    for (const workspaceId of Object.keys(propertyOwners)) {
+      const workspace = await prisma.workspace.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+      if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
+    }
+  }
+
   const created = await prisma.$transaction(async txn => {
     const close = await txn.taxClose.create({
       data: {
@@ -507,6 +526,7 @@ export async function createTaxClose(userId: string, input: CreateTaxCloseInput)
         taxYear: input.taxYear,
         workspaceId: input.workspaceId ?? null,
         filingOwner: input.filingOwner?.trim() ? input.filingOwner.trim() : null,
+        propertyOwners: propertyOwners ?? undefined,
         accountIds,
       },
     })
@@ -559,6 +579,7 @@ export type UpdateTaxCloseInput = {
   closeId: string
   expectedUpdatedAt: string
   filingOwner?: string | null
+  propertyOwners?: Record<string, string> | null
   workspaceId?: string | null
   accountIds?: string[]
 }
@@ -667,10 +688,22 @@ export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput)
       }
     }
 
+    let normalizedPropertyOwners: Record<string, string> | null = null
+    if (input.propertyOwners !== undefined) {
+      normalizedPropertyOwners = normalizePropertyOwners(input.propertyOwners)
+      if (normalizedPropertyOwners) {
+        for (const workspaceId of Object.keys(normalizedPropertyOwners)) {
+          const workspace = await txn.workspace.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+          if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
+        }
+      }
+    }
+
     const data: Prisma.TaxCloseUpdateManyMutationInput = {
       ...(input.filingOwner !== undefined && {
         filingOwner: input.filingOwner?.trim() ? input.filingOwner.trim() : null,
       }),
+      ...(input.propertyOwners !== undefined && { propertyOwners: normalizedPropertyOwners ?? Prisma.DbNull }),
       ...(input.workspaceId !== undefined && { workspaceId: input.workspaceId }),
       ...(input.accountIds !== undefined && { accountIds: nextAccountIds }),
     }

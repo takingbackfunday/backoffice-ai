@@ -31,7 +31,7 @@ afterAll(() => db.$disconnect())
 const args = () => ({ closeId: fixture.closeId, requestId: randomUUID(), selection: fixture.rows.map(row => row.id) })
 const history = () => db.allocationSet.findMany({ where: { closeId: fixture.closeId }, include: { lines: true }, orderBy: [{ transactionId: 'asc' }, { version: 'asc' }] })
 const audit = (id: string) => db.allocationBatch.findUniqueOrThrow({ where: { id } })
-async function stage(input = args()) { return audit((await service.propose(fixture.userId, input)).id) }
+async function stage(input: Parameters<typeof service.propose>[1] = args()) { return audit((await service.propose(fixture.userId, input)).id) }
 function resolve(record: Awaited<ReturnType<typeof stage>>, action: 'apply' | 'discard' | 'revert' = 'apply') {
   return service.resolve(fixture.userId, fixture.closeId, record.id, record.reviewVersion, action)
 }
@@ -157,4 +157,26 @@ it('uses a fresh Serializable transaction after P2034 and a driver commit confli
   const instrumented = allocationBatchService({ $transaction: transaction })
   expect(await instrumented.resolve(fixture.userId, fixture.closeId, record.id, record.reviewVersion, 'apply')).toMatchObject({ status: 'applied' })
   expect(attempts).toBe(3)
+})
+
+it('resolves filing owners from stored propertyOwners, with a call-time ownerMap overriding them', async () => {
+  await db.taxClose.update({ where: { id: fixture.closeId }, data: {
+    filingOwner: null, propertyOwners: { [fixture.workspaceId]: 'Stored owner' },
+  } })
+  const stored = await stage()
+  await resolve(stored)
+  const storedSets = await history()
+  expect(storedSets.map(set => set.lines[0]?.filingOwner)).toEqual(['Stored owner', 'Stored owner'])
+
+  const accountId = (await db.transaction.findUniqueOrThrow({ where: { id: fixture.rows[0].id }, select: { accountId: true } })).accountId
+  const extra = await Promise.all(['-3.00', '4.00'].map(amount => db.transaction.create({ data: {
+    accountId,
+    duplicateHash: randomUUID(), workspaceId: fixture.workspaceId, categoryId: fixture.categoryId,
+    date, amount, description: 'Fixture transaction', rawData: {},
+  } })))
+  const overridden = await stage({ closeId: fixture.closeId, requestId: randomUUID(),
+    selection: extra.map(row => row.id), ownerMap: { [fixture.workspaceId]: 'Override owner' } })
+  await resolve(overridden)
+  const overriddenSets = (await history()).filter(set => extra.some(row => row.id === set.transactionId) && set.isActive)
+  expect(overriddenSets.map(set => set.lines[0]?.filingOwner)).toEqual(['Override owner', 'Override owner'])
 })

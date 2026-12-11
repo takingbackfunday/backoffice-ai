@@ -298,6 +298,7 @@ const scopeTriage = z.object({
 })
 const closeSummary = z.object({
   id: text, taxYear: z.number().int(), workspaceId: text.nullable(), filingOwner: text.nullable(),
+  propertyOwners: z.record(text, text).nullable(),
   accountIds: z.array(text), status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
   createdAt: timestamp, updatedAt: timestamp,
 })
