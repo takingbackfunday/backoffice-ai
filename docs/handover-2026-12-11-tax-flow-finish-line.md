@@ -1,6 +1,6 @@
 # Handover 2026-12-11 — tax-flow development finish-line
 
-**One-liner:** the tax-flow development line is code-complete and locally proven; what remains is owner-only by design (signed-in browser eyeball, real-data/preparer reviews, credential rotation, pilot/prod flag decisions). This change set is committed locally in one commit on top of `276bbf3` and **not pushed** (see "Git state"). Nothing was deployed or flag-enabled; no schema, API, or MCP files changed.
+**One-liner:** the tax-flow development line is code-complete and locally proven; what remains is owner-only by design (signed-in browser eyeball, real-data/preparer reviews, credential rotation, pilot/prod flag decisions). This change set (`19975e1` on top of `276bbf3`) was pushed and deployed 2026-12-11 on explicit owner instruction — **push-only: no prod flags were changed** (final approval and inbound receipts remain off). CI `48791438222` and Deploy `48791438005` both completed success; prod `/api/health` ok afterwards. No schema, API, or MCP files changed.
 
 Base: `276bbf3` (docs: /tax consolidation note + period-lock message) on `main`. Node 20 (`$HOME/.nvm/versions/node/v20.20.2/bin`), pnpm 10.32.1.
 
@@ -48,7 +48,7 @@ Disposable PG note: local `psql` over TCP was very slow to first-connect on this
 
 ## Git state
 
-One local commit on top of `276bbf3` containing this whole change set; **not pushed, not deployed**. Per guardrails: push/deploy only on explicit owner instruction, then verify with `gh run list --repo takingbackfunday/backoffice-ai --limit 3`.
+Pushed to `main` and deployed 2026-12-11 on explicit owner instruction (**push-only; prod flags unchanged**): commit `19975e1`, CI run `48791438222` success, Deploy run `48791438005` success, `https://backoffice.cv/api/health` ok after deploy. (This docs note landed in the follow-up docs commit.)
 
 Changed/added: `src/app/tax/page.tsx`, `src/components/layout/sidebar.tsx`, `src/components/tax-hub/tax-documents-section.tsx`, `src/lib/tax-1099/{thresholds.ts,compute.test.ts}`, `src/app/tax/page.browser.test.tsx`, `src/components/projects/work-order-row.browser.test.tsx`, `src/lib/tax-close/final-approval.postgres.ts`, `vitest.final-approval-postgres.config.ts`, `package.json` (one test script), `.github/workflows/ci.yml` (one PG step), `docs/{tax-close-final-approval.md,finance-mcp.md,sdd-accounting-depth-and-close-velocity.md,roadmap-accounting-depth-phase-two.md}` + this file.
 
