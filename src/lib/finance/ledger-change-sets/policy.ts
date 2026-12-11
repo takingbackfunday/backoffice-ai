@@ -4,7 +4,8 @@ import { id } from '@/lib/mcp/finance-scope'
 
 export const VERSION = 1
 export const ATTRIBUTION_VERSION = 2
-export const MAX_ROWS = 25
+export const RULE_VERSION = 3
+export const MAX_ROWS = 200
 export const MAX_ATTRIBUTION_ROWS = 200
 export const MAX_PAYLOAD_BYTES = 256 * 1024
 export const LIFETIME_MS = 30 * 60_000
@@ -58,6 +59,31 @@ export function normalizeAttributionRequest({ requestId, year, assignments }: At
   return { requestId, year, sorted, requestHash: sha([ATTRIBUTION_VERSION, year, sorted.map(item => [item.transactionId, item.targetWorkspaceId])]) }
 }
 
+/** Structural shape of the rule change-set input (schema lives with the rule preview). */
+export type RuleCategorizationRequestInput = {
+  requestId: string
+  dateFrom: string
+  dateTo: string
+  accountIds: string[]
+  projectId?: string | null
+  currency?: string
+  amountMin?: string
+  amountMax?: string
+  categoryState?: string
+  conditions: { op: string; defs: readonly unknown[] }
+  targetCategoryId: string
+}
+
+export function normalizeRuleRequest(input: RuleCategorizationRequestInput) {
+  const field = (value: string | null | undefined) => value === undefined ? [] : [value]
+  return {
+    requestId: input.requestId,
+    requestHash: sha([RULE_VERSION, input.dateFrom, input.dateTo, [...input.accountIds].sort(),
+      field(input.projectId), field(input.currency), field(input.amountMin), field(input.amountMax),
+      field(input.categoryState), input.conditions.op, input.conditions.defs, input.targetCategoryId]),
+  }
+}
+
 // Stored IDs are DB values, not caller input. Never trim or rewrite them.
 const storedId = z.string().min(1)
 const values = z.strictObject({
@@ -82,6 +108,11 @@ const payloadSchema = z.strictObject({
   version: z.literal(VERSION), selectedCount: z.number().int().min(1).max(MAX_ROWS),
   targets, rows: z.array(row).min(1).max(MAX_ROWS),
 })
+const rulePayloadSchema = z.strictObject({
+  version: z.literal(RULE_VERSION), selectedCount: z.number().int().min(1).max(MAX_ROWS),
+  targets: z.strictObject({ category: z.strictObject({ id: storedId, name: z.string() }) }),
+  rows: z.array(row).min(1).max(MAX_ROWS),
+})
 const attributionPayloadSchema = z.strictObject({
   version: z.literal(ATTRIBUTION_VERSION), selectedCount: z.number().int().min(1).max(MAX_ATTRIBUTION_ROWS),
   groups: z.array(z.strictObject({
@@ -89,12 +120,12 @@ const attributionPayloadSchema = z.strictObject({
     rows: z.array(row.extend({ confidence: z.enum(['HIGH', 'MEDIUM']), evidence: z.array(z.string()).min(1) })).min(1).max(MAX_ATTRIBUTION_ROWS),
   })).min(1).max(MAX_ATTRIBUTION_ROWS),
 })
-export type Payload = z.output<typeof payloadSchema> | z.output<typeof attributionPayloadSchema>
+export type Payload = z.output<typeof payloadSchema> | z.output<typeof attributionPayloadSchema> | z.output<typeof rulePayloadSchema>
 export type AttributionGroup = z.output<typeof attributionPayloadSchema>['groups'][number]
 
 export function payloadEntries(payload: Payload) {
-  return payload.version === VERSION
-    ? payload.rows.map(row => ({ row, targets: payload.targets }))
+  return payload.version === VERSION || payload.version === RULE_VERSION
+    ? payload.rows.map(row => ({ row, targets: payload.targets as Targets }))
     : payload.groups.flatMap(group => group.rows.map(row => ({ row, targets: { project: group.project } as Targets })))
       .sort((a, b) => a.row.id < b.row.id ? -1 : 1)
 }
@@ -127,6 +158,8 @@ export function sealPayload(proposal: string, payload: Payload) {
   if (payload.version === ATTRIBUTION_VERSION) return sha([proposal, payload.version, payload.selectedCount,
     payload.groups.map(({ project, rows }) => [project.id, project.name, rows.map(row => [...rowFields(row), row.confidence, row.evidence])])])
   const field = (value: Targets['category']) => value === undefined ? [] : value === null ? [null] : [value.id, value.name]
+  if (payload.version === RULE_VERSION) return sha([proposal, payload.version, payload.selectedCount, field(payload.targets.category), [],
+    payload.rows.map(rowFields)])
   // PostgreSQL JSONB may reorder keys. Only the explicit v1 projection is hashed.
   return sha([proposal, payload.version, payload.selectedCount, field(payload.targets.category), field(payload.targets.project),
     payload.rows.map(rowFields)])
@@ -141,7 +174,8 @@ export function readPayload(record: {
   id: string; payload: unknown; payloadVersion: number; reviewVersion: string; selectedCount: number; changedCount: number
 }) {
   if (!payloadFits(record.payload)) throw invalidSnapshot()
-  const parsed = (record.payloadVersion === VERSION ? payloadSchema : attributionPayloadSchema).safeParse(record.payload)
+  const parsed = (record.payloadVersion === VERSION ? payloadSchema
+    : record.payloadVersion === RULE_VERSION ? rulePayloadSchema : attributionPayloadSchema).safeParse(record.payload)
   if (!parsed.success) throw invalidSnapshot()
   const payload = parsed.data
   const entries = payloadEntries(payload)

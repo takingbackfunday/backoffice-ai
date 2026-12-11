@@ -28,7 +28,7 @@ import { prisma } from '@/lib/prisma'
 import { canUseFinance, FINANCE_WRITE, mcpDirectApprovalEnabled } from './finance-access'
 import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, exportReadsEnabled, financeExportResult, previewFinanceExport } from './finance-report'
-import { previewCategorizationRule, rulePreviewSchema } from './finance-rule-preview'
+import { previewCategorizationRule, ruleChangeSetInput, rulePreviewSchema } from './finance-rule-preview'
 import {
   getTransactionSplitsSchema, getTransactionSplitsTool, setTransactionSplitsSchema, setTransactionSplitsTool,
 } from './ledger-splits-data'
@@ -36,11 +36,13 @@ import { SplitServiceError } from '@/lib/ledger/splits-service'
 import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
 import { tax1099Enabled } from '@/lib/tax-1099/config'
 import {
+  createVendorSchema, createVendorTool,
   getVendorSchema, getVendorTool,
   linkPayeeToVendorSchema, linkPayeeToVendorTool,
   listVendorsSchema, listVendorsTool,
   preview1099ReadinessSchema, preview1099ReadinessTool,
   updateVendorTaxProfileSchema, updateVendorTaxProfileTool,
+  VendorTaxProfileError,
 } from './tax1099-data'
 import {
   getDebtPaymentSplitBatchSchema, getDebtPaymentSplitBatchTool,
@@ -255,7 +257,7 @@ export function registerFinanceTools(server: McpServer) {
         const lockedDate = lockedDateFromError(cause)
         if (lockedDate) return error(`PERIOD_LOCKED: ${periodLockedMessage(lockedDate)}`)
         if (cause instanceof PeriodLockError) return error(cause.message)
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -434,6 +436,8 @@ export function registerFinanceTools(server: McpServer) {
       linkPayeeToVendorSchema, true, linkPayeeToVendorTool)
     tool('update_vendor_tax_profile', 'Owner-stated: update one owned vendor’s 1099 tax profile (classification, attorney flag, trackable flag, mailing address). There is deliberately no TIN field — TIN entry is app-only. Requires finance:write.',
       updateVendorTaxProfileSchema, true, updateVendorTaxProfileTool)
+    tool('create_vendor', 'Owner-stated: create one owned vendor (name, classification, attorney/trackable flags, mailing address, specialty, notes) and optionally link one owned payee atomically. There is deliberately no TIN field — TIN entry is app-only and tinStatus returns MISSING until entered in the app. Duplicate names are rejected unless allowDuplicateName is true. Requires finance:write.',
+      createVendorSchema, true, createVendorTool)
     tool('list_vendors', 'List your vendors with their 1099 tax classification, attorney and trackable flags, and TIN presence (PRESENT | MISSING). Never returns TIN digits or mailing addresses. Read-only.',
       listVendorsSchema, false, listVendorsTool)
     tool('get_vendor', 'Read one owned vendor’s 1099 tax profile, including mailing address and TIN presence. Never returns TIN digits. Missing or foreign IDs return a not-found error. Read-only.',
@@ -441,8 +445,10 @@ export function registerFinanceTools(server: McpServer) {
   }
 
   if (changeSetOrigin()) {
-    tool('propose_transaction_change_set', 'Save a proposal for one category and/or project patch across 1–25 explicit owned transactions. Does not edit the ledger. Present the relative review path on the configured Backoffice origin so the signed-in owner can review and approve it there (or resolve via MCP when enabled).',
+    tool('propose_transaction_change_set', 'Save a proposal for one category and/or project patch across 1–200 explicit owned transactions. Does not edit the ledger. Present the relative review path on the configured Backoffice origin so the signed-in owner can review and approve it there (or resolve via MCP when enabled).',
       proposalInput, true, (userId, input) => changeSets.propose(userId, input))
+    tool('propose_categorization_rule_change_set', 'Save a proposal to re-categorize every transaction matching a categorization rule (same scope and conditions as preview_categorization_rule) into one target category, up to 200 rows per proposal. Split, locked, already-in-target and billing-linked rows are skipped and reported as exceptions. Does not edit the ledger. Present the relative review path so the signed-in owner can review and approve it there (or resolve via MCP when enabled).',
+      ruleChangeSetInput, true, (userId, input) => changeSets.proposeRuleCategorization(userId, input))
     tool('get_transaction_change_set', 'Check the status of one owned ledger change set. Returns metadata, not the changes. Open the relative review path in Backoffice to review or see a receipt.',
       z.strictObject({ id: proposalId }), false, (userId, { id }) => changeSets.status(userId, id))
     if (closeVelocityEnabled()) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { afterValues, attributionProposalInput, normalizeAttributionRequest, normalizeRequest, payloadFits, proposalInput, readPayload, sealPayload, VERSION, type Payload, type Values } from './policy'
+import { afterValues, attributionProposalInput, normalizeAttributionRequest, normalizeRequest, normalizeRuleRequest, payloadFits, proposalInput, readPayload, RULE_VERSION, sealPayload, VERSION, type Payload, type Values } from './policy'
 
 const requestId = '12345678-ABCD-4333-8444-1234567890AB'
 const input = { requestId, transactionIds: [' b ', ' a '], changes: { projectId: ' project ' } }
@@ -46,7 +46,7 @@ describe('proposal and snapshot policy', () => {
 
   it.each([
     { requestId: 'not-a-uuid' }, { transactionIds: [] }, { transactionIds: ['a', ' a '] },
-    { transactionIds: Array.from({ length: 26 }, (_, i) => String(i)) }, { transactionIds: ['  '] },
+    { transactionIds: Array.from({ length: 201 }, (_, i) => String(i)) }, { transactionIds: ['  '] },
     { changes: {} }, { changes: { categoryId: 1 } }, { changes: { projectId: 'x', notes: 'not allowed' } },
     { changes: { projectId: 'x', userId: 'not allowed' } }, { confirmed: true }, { filter: { id: 'a' } },
   ])('rejects invalid or extra input: %o', changes => {
@@ -72,5 +72,37 @@ describe('proposal and snapshot policy', () => {
       { ...record, payload: { ...payload, rows: [{ ...row, before: { ...before, legacyCategory: '' } }, payload.rows[1]] } },
     ]) expect(() => readPayload(invalid)).toThrow('cannot be verified')
     expect(payloadFits({ name: '£'.repeat(128 * 1024) })).toBe(false)
+  })
+
+  it('seals and reads v3 rule payloads with the v1-shaped category-only invariant', () => {
+    const before: Values = { categoryId: null, legacyCategory: 'Fuel', workspaceId: null, categoryName: null, projectName: null }
+    const category = { id: 'cat', name: 'Travel' }
+    const row = { id: 'a', accountId: 'account', accountName: 'Bank', currency: 'USD', date: '2025-01-15T00:00:00.000Z',
+      amount: '-12.34', before, after: afterValues(before, { category }), fingerprint: 'f'.repeat(64) }
+    const payload: Extract<Payload, { version: 3 }> = { version: RULE_VERSION, selectedCount: 2, targets: { category }, rows: [row, { ...row, id: 'b' }] }
+    const id = requestId.toLowerCase()
+    const record = { id, payload, payloadVersion: RULE_VERSION, reviewVersion: sealPayload(id, payload), selectedCount: 2, changedCount: 2 }
+    expect(readPayload(record)).toEqual(payload)
+    const reordered = Object.fromEntries(Object.entries(payload).reverse())
+    expect(readPayload({ ...record, payload: reordered })).toEqual(payload)
+    for (const invalid of [
+      { ...record, payloadVersion: VERSION },
+      { ...record, payload: { ...payload, rows: [payload.rows[1], row] } },
+      { ...record, payload: { ...payload, rows: [{ ...row, after: { ...row.after, legacyCategory: 'Fuel' } }, payload.rows[1]] } },
+      { ...record, payload: { ...payload, targets: { category: { id: 'other', name: 'Other' } } } },
+    ]) expect(() => readPayload(invalid)).toThrow('cannot be verified')
+  })
+
+  it('normalizes rule requests order-independently for accounts but not conditions or omitted-vs-null project', () => {
+    const base = {
+      requestId: requestId.toLowerCase(), dateFrom: '2025-01-01', dateTo: '2025-12-31',
+      accountIds: ['acct-b', 'acct-a'], conditions: { op: 'and' as const, defs: [{ field: 'description', operator: 'contains', value: 'fuel' }] },
+      targetCategoryId: 'cat',
+    }
+    const first = normalizeRuleRequest(base)
+    expect(normalizeRuleRequest({ ...base, accountIds: ['acct-a', 'acct-b'] }).requestHash).toBe(first.requestHash)
+    expect(normalizeRuleRequest({ ...base, targetCategoryId: 'other' }).requestHash).not.toBe(first.requestHash)
+    expect(normalizeRuleRequest({ ...base, projectId: null }).requestHash).not.toBe(first.requestHash)
+    expect(normalizeRuleRequest({ ...base, conditions: { op: 'or', defs: base.conditions.defs } }).requestHash).not.toBe(first.requestHash)
   })
 })

@@ -239,6 +239,100 @@ export type VendorTaxProfileFields = {
   mailingAddress?: string | null
 }
 
+export class VendorTaxProfileError extends Error {
+  constructor(message: string, readonly status = 400, readonly code?: string, readonly existingVendorId?: string | null) {
+    super(message)
+  }
+}
+
+export type CreateVendorTaxProfileInput = {
+  name: string
+  taxClassification?: TaxClassification
+  isAttorney?: boolean
+  is1099Trackable?: boolean
+  mailingAddress?: string | null
+  specialty?: string | null
+  notes?: string | null
+  linkPayeeId?: string
+  allowDuplicateName?: boolean
+}
+
+/**
+ * Create an owned vendor for MCP (MX-R1.2). Deliberately has no TIN field:
+ * `taxId`/`taxIdCipher` are never set here, so `tinStatus` is always
+ * 'MISSING' and TIN entry stays app-only. An optional `linkPayeeId` is linked
+ * atomically in the same transaction; a payee already linked to any vendor
+ * is rejected rather than silently re-linked.
+ */
+export async function createVendorTaxProfile(
+  userId: string,
+  input: CreateVendorTaxProfileInput,
+): Promise<{
+  id: string
+  name: string
+  taxClassification: TaxClassification
+  isAttorney: boolean
+  is1099Trackable: boolean
+  mailingAddress: string | null
+  tinStatus: 'PRESENT' | 'MISSING'
+  linkedPayeeId: string | null
+}> {
+  const name = input.name.trim()
+  if (!name) throw new VendorTaxProfileError('Vendor name is required.', 400)
+  if (!input.allowDuplicateName) {
+    const existing = await prisma.vendor.findFirst({
+      where: { userId, name: { equals: name, mode: 'insensitive' } }, select: { id: true },
+    })
+    if (existing) {
+      throw new VendorTaxProfileError(
+        `A vendor named "${name}" already exists. Link the payee to the existing vendor instead, or pass allowDuplicateName: true to create a duplicate.`,
+        409, 'DUPLICATE_VENDOR_NAME', existing.id)
+    }
+  }
+  const mailingAddress = input.mailingAddress?.trim() ? input.mailingAddress.trim() : null
+  const specialty = input.specialty?.trim() ? input.specialty.trim() : null
+  const notes = input.notes?.trim() ? input.notes.trim() : null
+  const createVendor = (
+    exec: Pick<typeof prisma, 'vendor'>,
+  ) => exec.vendor.create({
+    data: {
+      userId, name,
+      taxClassification: input.taxClassification ?? 'UNKNOWN',
+      isAttorney: input.isAttorney ?? false,
+      is1099Trackable: input.is1099Trackable ?? true,
+      mailingAddress, specialty, notes,
+    },
+    select: {
+      id: true, name: true, taxClassification: true, isAttorney: true, is1099Trackable: true,
+      mailingAddress: true, taxIdCipher: true, taxId: true,
+    },
+  })
+  const shape = (vendor: Awaited<ReturnType<typeof createVendor>>, linkedPayeeId: string | null) => ({
+    id: vendor.id,
+    name: vendor.name,
+    taxClassification: vendor.taxClassification as TaxClassification,
+    isAttorney: vendor.isAttorney,
+    is1099Trackable: vendor.is1099Trackable,
+    mailingAddress: vendor.mailingAddress,
+    tinStatus: tinStatusOf(vendor),
+    linkedPayeeId,
+  })
+  if (input.linkPayeeId) {
+    const linkedPayeeId = input.linkPayeeId
+    return prisma.$transaction(async tx => {
+      const payee = await tx.payee.findFirst({ where: { id: linkedPayeeId, userId }, select: { id: true, vendorId: true } })
+      if (!payee) throw new NotFoundError('Payee not found')
+      if (payee.vendorId) {
+        throw new VendorTaxProfileError('That payee is already linked to a vendor. Unlink it first or link it to that vendor.', 409, 'PAYEE_ALREADY_LINKED')
+      }
+      const vendor = await createVendor(tx)
+      await tx.payee.update({ where: { id: payee.id }, data: { vendorId: vendor.id } })
+      return shape(vendor, payee.id)
+    })
+  }
+  return shape(await createVendor(prisma), null)
+}
+
 type VendorTaxRow = {
   id: string
   name: string

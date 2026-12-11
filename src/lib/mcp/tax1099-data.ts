@@ -1,7 +1,7 @@
 /**
  * MCP 1099 tools (SDD §3.13.8, §5) — `preview_1099_readiness`,
- * `list_vendors` and `get_vendor` (reads), `link_payee_to_vendor` and
- * `update_vendor_tax_profile` (owner-stated writes). Registered only when
+ * `list_vendors` and `get_vendor` (reads), `link_payee_to_vendor`,
+ * `update_vendor_tax_profile` and `create_vendor` (owner-stated writes). Registered only when
  * `TAX_1099_ENABLED=1`, so the catalog is unchanged while the track is dark.
  *
  * The preview and vendor reads return totals, statuses and TIN presence
@@ -14,12 +14,16 @@ import { z } from 'zod/v4'
 import { centsToString } from '@/lib/tax-close/types'
 import { TAX_CLASSIFICATION_VALUES } from '@/lib/tax-1099/compute'
 import {
+  createVendorTaxProfile,
   getVendorTaxProfile,
   linkPayeeToVendor,
   listVendorTaxProfiles,
   loadTax1099Report,
   updateVendorTaxProfile,
+  VendorTaxProfileError,
 } from '@/lib/tax-1099/service'
+
+export { VendorTaxProfileError }
 import { id, paged, pagination } from './finance-data'
 
 export const preview1099ReadinessSchema = z.strictObject({
@@ -43,6 +47,19 @@ export const updateVendorTaxProfileSchema = z.strictObject({
   isAttorney: z.boolean().optional(),
   is1099Trackable: z.boolean().optional(),
   mailingAddress: z.string().max(500).nullable().optional(),
+})
+
+// No taxId/taxIdCipher field by construction: strictObject rejects TIN input.
+export const createVendorSchema = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  taxClassification: z.enum(TAX_CLASSIFICATION_VALUES).default('UNKNOWN'),
+  isAttorney: z.boolean().default(false),
+  is1099Trackable: z.boolean().default(true),
+  mailingAddress: z.string().trim().max(500).nullable().optional(),
+  specialty: z.string().trim().max(200).nullable().optional(),
+  notes: z.string().trim().max(1000).nullable().optional(),
+  linkPayeeId: id.optional().describe('Optional owned payee to link atomically to the new vendor.'),
+  allowDuplicateName: z.boolean().default(false),
 })
 
 export async function preview1099ReadinessTool(
@@ -104,4 +121,11 @@ export async function updateVendorTaxProfileTool(
 ) {
   const { vendorId, ...fields } = input
   return updateVendorTaxProfile(userId, vendorId, fields)
+}
+
+export async function createVendorTool(
+  userId: string,
+  input: z.output<typeof createVendorSchema>,
+) {
+  return createVendorTaxProfile(userId, input)
 }

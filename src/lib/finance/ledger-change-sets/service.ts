@@ -6,13 +6,17 @@ import { groupBy } from '@/lib/group-by'
 import { isScheduleUnit, needsAttribution, scheduleUnitWhere } from '@/lib/workspaces/accounting-role'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import {
-  afterValues, attributionProposalInput, ATTRIBUTION_VERSION, fingerprint, LedgerChangeSetError, LIFETIME_MS,
-  normalizeAttributionRequest, normalizeRequest, notFound, payloadEntries, payloadFits,
-  proposalInput, QUOTA, QUOTA_WINDOW_MS, readPayload, sameValues, sealPayload, stale, VERSION,
+  afterValues, attributionProposalInput, ATTRIBUTION_VERSION, fingerprint, LedgerChangeSetError, LIFETIME_MS, MAX_ROWS,
+  normalizeAttributionRequest, normalizeRequest, normalizeRuleRequest, notFound, payloadEntries, payloadFits,
+  proposalInput, QUOTA, QUOTA_WINDOW_MS, readPayload, RULE_VERSION, sameValues, sealPayload, stale, VERSION,
   type AttributionGroup, type AttributionProposalInput, type Payload, type ProposalInput, type SnapshotRow, type Targets, type Values,
 } from './policy'
 import { purgeDeadline } from './retention-policy'
 import { withAppUrl } from '@/lib/mcp/app-url'
+import { matchesConditions, type ConditionDef } from '@/lib/rules/evaluate-condition'
+import { money, toDisplay } from '@/lib/money'
+import { lockedThrough } from '@/lib/period-locks/guard'
+import type { RuleChangeSetInput } from '@/lib/mcp/finance-rule-preview'
 
 const reviewSelect = {
   id: true, accountId: true, date: true, amount: true, updatedAt: true, description: true,
@@ -24,6 +28,23 @@ const reviewSelect = {
 } satisfies Prisma.TransactionSelect
 type ReviewTransaction = Prisma.TransactionGetPayload<{ select: typeof reviewSelect }>
 type Action = 'apply' | 'discard'
+
+const ruleSelect = {
+  ...reviewSelect, tags: true,
+  payee: { select: { name: true, userId: true } },
+  invoicePayment: { select: { id: true } },
+  invoicePaymentSuggestions: { select: { id: true }, take: 1 },
+  bill: { select: { id: true } },
+} satisfies Prisma.TransactionSelect
+type RuleTransaction = Prisma.TransactionGetPayload<{ select: typeof ruleSelect }>
+const RULE_CANDIDATE_LIMIT = 2_000
+
+// Mirrors resolveLedgerCategory (finance-data) without importing that module
+// (and its Prisma singleton) into this injected-db service.
+function ledgerCategoryState(userId: string, row: RuleTransaction): 'current' | 'legacy' | 'uncategorized' {
+  if (row.categoryId !== null) return row.categoryRef?.userId === userId ? 'current' : 'uncategorized'
+  return row.category?.trim() ? 'legacy' : 'uncategorized'
+}
 
 function summary(proposal: LedgerChangeSet, now: Date) {
   const { id, state, selectedCount, changedCount, createdAt, expiresAt, resolvedAt } = proposal
@@ -103,6 +124,8 @@ async function verifiedRows(db: Prisma.TransactionClient, userId: string, payloa
     const targets = payload.version === VERSION ? await resolveTargets(db, userId, {
       categoryId: payload.targets.category === null ? null : payload.targets.category?.id,
       projectId: payload.targets.project === null ? null : payload.targets.project?.id,
+    }) : payload.version === RULE_VERSION ? await resolveTargets(db, userId, {
+      categoryId: payload.targets.category.id,
     }) : null
     if (payload.version === ATTRIBUTION_VERSION) {
       const projects = await db.workspace.findMany({
@@ -190,6 +213,91 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
       return { version: ATTRIBUTION_VERSION, selectedCount: rows.length,
         groups: [...groups.values()].sort((a, b) => a.project.id < b.project.id ? -1 : 1) }
     })
+  }
+
+  async function proposeRuleCategorization(userId: string, input: RuleChangeSetInput) {
+    const { conditions, targetCategoryId, requestId: _requestId, ...scope } = input
+    void _requestId
+    const normalized = normalizeRuleRequest(input)
+    let extras: {
+      truncated: boolean; remainingCount: number; eligibleCount: number
+      exceptions: { splitCount: number; lockedCount: number; alreadyInTargetCount: number; ineligibleCount: number }
+    } | undefined
+    const stored = await storeProposal(userId, normalized, async tx => {
+      const badRequest = (message: string) => new LedgerChangeSetError(400, message)
+      const days = (Date.parse(scope.dateTo) - Date.parse(scope.dateFrom)) / 86_400_000 + 1
+      if (!Number.isFinite(days) || days < 1 || days > 366) throw badRequest('Date range must be at most 366 calendar days inclusive.')
+      if (new Set(scope.accountIds).size !== scope.accountIds.length) throw badRequest('accountIds must contain distinct IDs.')
+      if (!scope.currency && conditions.defs.some(def => def.field === 'amount')) {
+        throw badRequest('Specify currency when matching an amount condition.')
+      }
+      if (scope.amountMin !== undefined && scope.amountMax !== undefined && money(scope.amountMin).gt(scope.amountMax)) {
+        throw badRequest('amountMin must be less than or equal to amountMax.')
+      }
+      const accounts = await tx.account.findMany({ where: { userId, id: { in: scope.accountIds } }, select: { id: true } })
+      if (accounts.length !== scope.accountIds.length) throw notFound()
+      if (typeof scope.projectId === 'string' && !await tx.workspace.findFirst({
+        where: { id: scope.projectId, userId }, select: { id: true },
+      })) throw notFound()
+      const targets = await resolveTargets(tx, userId, { categoryId: targetCategoryId })
+      const category = targets.category
+      if (!category || typeof category !== 'object') throw notFound()
+
+      const through = await lockedThrough(tx, userId)
+      const rows = await tx.transaction.findMany({
+        where: {
+          account: scope.currency ? { userId, currency: scope.currency } : { userId },
+          accountId: { in: scope.accountIds },
+          date: { gte: new Date(`${scope.dateFrom}T00:00:00Z`), lt: new Date(Date.parse(scope.dateTo) + 86_400_000) },
+          ...(scope.projectId !== undefined && { workspaceId: scope.projectId }),
+          ...(scope.projectId ? { workspace: { userId } } : {}),
+          ...(scope.amountMin !== undefined || scope.amountMax !== undefined
+            ? { amount: { gte: scope.amountMin, lte: scope.amountMax } } : {}),
+        },
+        select: ruleSelect, orderBy: [{ date: 'desc' }, { id: 'asc' }], take: RULE_CANDIDATE_LIMIT + 1,
+      })
+      if (rows.length > RULE_CANDIDATE_LIMIT) {
+        throw badRequest(`Rule scope exceeds ${RULE_CANDIDATE_LIMIT} candidate transactions. Choose fewer accounts or a shorter period.`)
+      }
+      const defs: ConditionDef[] = conditions.defs.map(def => ({
+        ...def, value: def.field === 'amount' ? toDisplay(def.value) : def.value,
+      }))
+      const group = conditions.op === 'and' ? { all: defs } : { any: defs }
+      const exceptions = { splitCount: 0, lockedCount: 0, alreadyInTargetCount: 0, ineligibleCount: 0 }
+      const eligible: RuleTransaction[] = []
+      for (const row of rows) {
+        if (scope.categoryState && scope.categoryState !== ledgerCategoryState(userId, row)) continue
+        if (!matchesConditions(group, {
+          description: row.description, tags: row.tags, amount: toDisplay(row.amount),
+          currency: row.account.currency, accountName: row.account.name,
+          payeeName: row.payee?.userId === userId ? row.payee.name : null,
+        })) continue
+        if (row.splits.length > 0) { exceptions.splitCount++; continue }
+        if (through && row.date.toISOString().slice(0, 10) <= through) { exceptions.lockedCount++; continue }
+        if (row.invoicePayment || row.bill || row.invoicePaymentSuggestions.length > 0
+          || (row.categoryId !== null && row.categoryRef?.userId !== userId)
+          || (row.workspaceId !== null && row.workspace?.userId !== userId)) { exceptions.ineligibleCount++; continue }
+        if (row.categoryId === targetCategoryId && row.categoryRef?.userId === userId) {
+          exceptions.alreadyInTargetCount++
+          continue
+        }
+        eligible.push(row)
+      }
+      if (!eligible.length) throw badRequest('No matching transactions would change.')
+      const snapshotRows = eligible.slice(0, MAX_ROWS).map(row => snapshot(row, { category }))
+        .filter(row => !sameValues(row.before, row.after))
+        .sort((a, b) => a.id < b.id ? -1 : 1)
+      if (!snapshotRows.length) throw badRequest('No matching transactions would change.')
+      extras = {
+        truncated: eligible.length > MAX_ROWS,
+        remainingCount: Math.max(0, eligible.length - MAX_ROWS),
+        eligibleCount: eligible.length,
+        exceptions,
+      }
+      return { version: RULE_VERSION, selectedCount: snapshotRows.length, targets: { category }, rows: snapshotRows }
+    })
+    // On an idempotent replay the build does not run, so extras stay absent.
+    return { ...stored, ...(extras ? extras : {}) }
   }
 
   async function storeProposal(userId: string, { requestId, requestHash }: { requestId: string; requestHash: string },
@@ -351,5 +459,5 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
     })
   }
 
-  return { propose, proposeAttribution, status, review, resolve, retireDue, eraseOwner }
+  return { propose, proposeAttribution, proposeRuleCategorization, status, review, resolve, retireDue, eraseOwner }
 }

@@ -124,6 +124,7 @@ const vendorTaxProfile = z.object({
   isAttorney: z.boolean(), is1099Trackable: z.boolean(), mailingAddress: text.nullable(),
   tinStatus: z.enum(['PRESENT', 'MISSING']),
 })
+const vendorCreated = vendorTaxProfile.extend({ linkedPayeeId: text.nullable() })
 const vendorSummary = z.object({
   id: text, name: text, taxClassification: z.enum(TAX_CLASSIFICATION_VALUES),
   isAttorney: z.boolean(), is1099Trackable: z.boolean(),
@@ -426,6 +427,13 @@ const changeSetSummary = z.object({
   selectedCount: z.number().int(), changedCount: z.number().int(),
   createdAt: timestamp, expiresAt: timestamp, resolvedAt: timestamp.nullable(), reviewPath: text, appUrl: text.optional(),
 })
+const ruleChangeSetSummary = changeSetSummary.extend({
+  truncated: z.boolean().optional(), remainingCount: z.number().int().optional(), eligibleCount: z.number().int().optional(),
+  exceptions: z.object({
+    splitCount: z.number().int(), lockedCount: z.number().int(),
+    alreadyInTargetCount: z.number().int(), ineligibleCount: z.number().int(),
+  }).optional(),
+})
 const changeSetValues = z.object({
   categoryId: text.nullable(), legacyCategory: text.nullable(), workspaceId: text.nullable(),
   categoryName: text.nullable(), projectName: text.nullable(),
@@ -494,6 +502,7 @@ export const toolTitles: Record<string, string> = {
   preview_1099_readiness: 'Preview 1099 readiness',
   link_payee_to_vendor: 'Link payee to vendor',
   update_vendor_tax_profile: 'Update vendor tax profile',
+  create_vendor: 'Create vendor',
   list_vendors: 'List vendors',
   get_vendor: 'Get vendor',
   summarize_transactions: 'Summarize transactions',
@@ -501,6 +510,7 @@ export const toolTitles: Record<string, string> = {
   preview_finance_export: 'Preview accountant export',
   get_finance_export: 'Get accountant export',
   propose_transaction_change_set: 'Propose transaction change set',
+  propose_categorization_rule_change_set: 'Propose categorization rule change set',
   get_transaction_change_set: 'Get transaction change set',
   get_transaction_change_set_review: 'Review transaction change set',
   resolve_transaction_change_set: 'Resolve transaction change set',
@@ -585,6 +595,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
   get_deposit_rollforward: depositRollforwardOutput,
   get_period_lock: periodLockStatusOutput,
   propose_property_attribution: changeSetSummary,
+  propose_categorization_rule_change_set: ruleChangeSetSummary,
   get_transaction_change_set_review: changeSetReview,
   resolve_transaction_change_set: changeSetSummary,
   discard_transaction_property_change: propertyChangeSummary,
@@ -602,6 +613,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
   preview_1099_readiness: tax1099Preview,
   link_payee_to_vendor: payeeVendorLink,
   update_vendor_tax_profile: vendorTaxProfile,
+  create_vendor: vendorCreated,
   list_vendors: page(vendorSummary),
   get_vendor: vendorTaxProfile,
   summarize_transactions: z.object({ dateFrom: day, dateTo: day, currencies: z.array(currencyTotal) }),

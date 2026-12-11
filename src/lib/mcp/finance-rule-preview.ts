@@ -4,6 +4,7 @@ import { toDisplay } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { matchesConditions, type ConditionDef } from '@/lib/rules/evaluate-condition'
 import { amountFilters, FinanceInputError, id, resolveLedgerCategory, signedAmount, transactionFilter } from './finance-data'
+import { proposalId } from '@/lib/finance/ledger-change-sets/policy'
 
 export const RULE_PREVIEW_ROW_LIMIT = 2_000
 const MAX_DAYS = 366
@@ -33,6 +34,13 @@ export const rulePreviewSchema = z.strictObject({
   categoryState: z.enum(['uncategorized', 'current', 'legacy']).optional().describe('Use the same category states as the accountant export; omit for all.'),
   conditions: z.strictObject({ op: z.enum(['and', 'or']), defs: z.array(condition).min(1).max(10) }),
 })
+
+/** Same scope + conditions as preview_categorization_rule, plus the target category (MX-R1.3b). */
+export const ruleChangeSetInput = rulePreviewSchema.extend({
+  targetCategoryId: id.describe('Owned category every matched row will be re-categorized to.'),
+  requestId: proposalId.describe('Caller-generated UUID. Reuse for retries of this exact request.'),
+})
+export type RuleChangeSetInput = z.output<typeof ruleChangeSetInput>
 
 const candidateSelect = {
   id: true, date: true, accountId: true, amount: true, description: true, tags: true, categoryId: true, category: true,

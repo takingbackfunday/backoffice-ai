@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
   findAccount: vi.fn(), findCategory: vi.fn(), updateCategory: vi.fn(), findPayee: vi.fn(), findGroup: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
   listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), updateProject: vi.fn(), listImportBatches: vi.fn(),
-  proposeChangeSet: vi.fn(), getChangeSet: vi.fn(), reviewChangeSet: vi.fn(), resolveChangeSet: vi.fn(),
+  proposeChangeSet: vi.fn(), proposeRuleChangeSet: vi.fn(), getChangeSet: vi.fn(), reviewChangeSet: vi.fn(), resolveChangeSet: vi.fn(),
   previewPropertyChange: vi.fn(), reviewPropertyChange: vi.fn(), applyPropertyChange: vi.fn(), resolvePropertyChange: vi.fn(),
   listInvoices: vi.fn(), listBills: vi.fn(), listWorkOrders: vi.fn(), findWorkOrder: vi.fn(), findVendor: vi.fn(),
   listVendors: vi.fn(), updatePayee: vi.fn(), listPayees: vi.fn(),
@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
 vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch, apply: mocks.applyRoleBatch } }))
-vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, proposeAttribution: mocks.proposeAttribution, status: mocks.getChangeSet, review: mocks.reviewChangeSet, resolve: mocks.resolveChangeSet } }))
+vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, proposeAttribution: mocks.proposeAttribution, proposeRuleCategorization: mocks.proposeRuleChangeSet, status: mocks.getChangeSet, review: mocks.reviewChangeSet, resolve: mocks.resolveChangeSet } }))
 vi.mock('@/lib/finance/property-changes/server', () => ({ propertyChanges: { preview: mocks.previewPropertyChange, review: mocks.reviewPropertyChange, applyWithApproval: mocks.applyPropertyChange, resolveBrowser: mocks.resolvePropertyChange } }))
 vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
   authenticateRequest: mocks.authenticateRequest, users: { getUser: mocks.getUser },
@@ -512,7 +512,7 @@ describe('finance MCP', () => {
       expiresAt: '2026-11-28T10:30:00.000Z', resolvedAt: null, reviewPath: `/transactions/change-sets/${id}` }
     const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; annotations: object; inputSchema: object }[]
     expect(tools.filter(tool => tool.name.includes('change_set')).map(tool => tool.name).sort()).toEqual([
-      'get_transaction_change_set', 'propose_transaction_change_set',
+      'get_transaction_change_set', 'propose_categorization_rule_change_set', 'propose_transaction_change_set',
     ])
     expect(tools.find(tool => tool.name === 'propose_transaction_change_set')).toMatchObject({
       annotations: { readOnlyHint: false }, inputSchema: { additionalProperties: false, properties: { changes: { additionalProperties: false } } },
@@ -1907,7 +1907,7 @@ describe('finance MCP', () => {
   })
 
   describe('1099 readiness', () => {
-    it('is absent unless the flag is exactly 1 and then adds exactly the five tools', async () => {
+    it('is absent unless the flag is exactly 1 and then adds exactly the six tools', async () => {
       type Listed = { name: string; title?: string; outputSchema?: unknown; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }
       const tools = async () => (await rpcBody(await rpc('tools/list'))).result.tools as Listed[]
       vi.stubEnv('TAX_1099_ENABLED', undefined)
@@ -1917,9 +1917,14 @@ describe('finance MCP', () => {
 
       vi.stubEnv('TAX_1099_ENABLED', '1')
       const on = await tools()
-      expect(on).toHaveLength(28)
-      expect(on.map(tool => tool.name).filter(name => name.includes('1099') || name.includes('payee_to_vendor') || name.includes('tax_profile') || name === 'list_vendors' || name === 'get_vendor').sort())
-        .toEqual(['get_vendor', 'link_payee_to_vendor', 'list_vendors', 'preview_1099_readiness', 'update_vendor_tax_profile'])
+      expect(on).toHaveLength(29)
+      expect(on.map(tool => tool.name).filter(name => name.includes('1099') || name.includes('payee_to_vendor') || name.includes('tax_profile') || name === 'list_vendors' || name === 'get_vendor' || name === 'create_vendor').sort())
+        .toEqual(['create_vendor', 'get_vendor', 'link_payee_to_vendor', 'list_vendors', 'preview_1099_readiness', 'update_vendor_tax_profile'])
+      expect(on.find(tool => tool.name === 'create_vendor')).toMatchObject({
+        title: 'Create vendor', annotations: { readOnlyHint: false, destructiveHint: true },
+      })
+      expect(on.find(tool => tool.name === 'create_vendor')?.outputSchema).toBeDefined()
+      expect(on.find(tool => tool.name === 'create_vendor')?.inputSchema).not.toHaveProperty('taxId')
       expect(on.find(tool => tool.name === 'preview_1099_readiness')).toMatchObject({
         title: 'Preview 1099 readiness', annotations: { readOnlyHint: true, destructiveHint: false },
       })
