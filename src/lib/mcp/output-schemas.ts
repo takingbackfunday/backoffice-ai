@@ -301,6 +301,10 @@ const closeSummary = z.object({
   accountIds: z.array(text), status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
   createdAt: timestamp, updatedAt: timestamp,
 })
+const taxCloseUpdate = closeSummary.extend({
+  addedAccountIds: z.array(text), removedAccountIds: z.array(text),
+  seededPeriods: z.number().int(), removedPeriods: z.number().int(),
+})
 const allocationInputLine = z.object({
   amountCents: z.number().int(),
   treatment: z.enum(['rent_income', 'refundable_deposit', 'expense', 'excluded', 'unresolved']),
@@ -544,6 +548,7 @@ export const toolTitles: Record<string, string> = {
   freeze_tax_close: 'Freeze tax close',
   list_tax_closes: 'List tax closes',
   create_tax_close: 'Create tax close',
+  update_tax_close: 'Update tax close',
   list_close_transactions: 'List close transactions',
   triage_tax_close_scope: 'Triage tax close scope',
   list_close_unresolved_items: 'List close unresolved items',
@@ -645,6 +650,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
   get_tax_intake: getTaxIntakeOutput,
   save_tax_intake: saveTaxIntakeOutput,
   list_tax_closes: page(closeSummary),
+  update_tax_close: taxCloseUpdate,
   list_close_transactions: z.object({
     items: z.array(closeTransactionRow), count: z.number().int(), totalCount: z.number().int(),
     limit: z.number().int(), offset: z.number().int(), nextOffset: z.number().int().nullable(), truncated: z.boolean(),

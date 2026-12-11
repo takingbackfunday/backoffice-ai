@@ -19,6 +19,7 @@ import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSo
 import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { triageCloseScope, type TaxCloseScopeTriage } from './scope-triage'
+import { assertDatesUnlocked } from '@/lib/period-locks/guard'
 import { centsFromDecimal, Cents } from './types'
 
 export class TaxCloseServiceError extends Error {
@@ -376,6 +377,17 @@ export type TaxCloseSummary = {
   updatedAt: string
 }
 
+function toCloseSummary(close: {
+  id: string; taxYear: number; workspaceId: string | null; filingOwner: string | null
+  accountIds: string[]; status: TaxCloseSummary['status']; createdAt: Date; updatedAt: Date
+}): TaxCloseSummary {
+  return {
+    id: close.id, taxYear: close.taxYear, workspaceId: close.workspaceId, filingOwner: close.filingOwner,
+    accountIds: close.accountIds, status: close.status,
+    createdAt: close.createdAt.toISOString(), updatedAt: close.updatedAt.toISOString(),
+  }
+}
+
 export async function listTaxCloses(userId: string): Promise<TaxCloseSummary[]> {
   const closes = await prisma.taxClose.findMany({
     where: { userId },
@@ -513,16 +525,7 @@ export async function createTaxClose(userId: string, input: CreateTaxCloseInput)
     return close
   })
 
-  return {
-    id: created.id,
-    taxYear: created.taxYear,
-    workspaceId: created.workspaceId,
-    filingOwner: created.filingOwner,
-    accountIds: created.accountIds,
-    status: created.status,
-    createdAt: created.createdAt.toISOString(),
-    updatedAt: created.updatedAt.toISOString(),
-  }
+  return toCloseSummary(created)
 }
 
 /**
@@ -550,6 +553,140 @@ export async function deleteTaxClose(
   const result = await prisma.taxClose.deleteMany({ where: { id: closeId, userId } })
   if (result.count !== 1) throw new TaxCloseServiceError('Record not found.', 404)
   return { id: closeId, deleted: true }
+}
+
+export type UpdateTaxCloseInput = {
+  closeId: string
+  expectedUpdatedAt: string
+  filingOwner?: string | null
+  workspaceId?: string | null
+  accountIds?: string[]
+}
+
+export type UpdateTaxCloseResult = TaxCloseSummary & {
+  addedAccountIds: string[]
+  removedAccountIds: string[]
+  seededPeriods: number
+  removedPeriods: number
+}
+
+/**
+ * Edit a draft/needs-review close in place (MX-R1.1) instead of deleting it
+ * (and its frozen snapshots) to start over. CAS on `expectedUpdatedAt`;
+ * removing an account is refused while it carries close work, and changing
+ * the property scope is refused while active allocation sets exist.
+ */
+export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput): Promise<UpdateTaxCloseResult> {
+  return prisma.$transaction(async txn => {
+    const close = await txn.taxClose.findFirst({ where: { id: input.closeId, userId } })
+    if (!close) throw new TaxCloseServiceError('Record not found.', 404)
+    if (close.updatedAt.toISOString() !== input.expectedUpdatedAt) {
+      throw new TaxCloseServiceError('This close changed since you last read it. Reload list_tax_closes and try again.', 409, 'STALE_CLOSE')
+    }
+    if (close.status !== 'DRAFT' && close.status !== 'NEEDS_REVIEW') {
+      throw new TaxCloseServiceError('This close is finalized and cannot be edited.', 409, 'CLOSE_FINALIZED')
+    }
+    if (await txn.closeSnapshot.findFirst({ where: { closeId: input.closeId, userId, isDraft: false }, select: { id: true } })) {
+      throw new TaxCloseServiceError('This close has a finalized snapshot and cannot be edited.', 409, 'CLOSE_FINALIZED')
+    }
+
+    let addedAccountIds: string[] = []
+    let removedAccountIds: string[] = []
+    let seededPeriods = 0
+    let removedPeriods = 0
+    let nextAccountIds = close.accountIds
+
+    if (input.accountIds !== undefined) {
+      nextAccountIds = [...new Set(input.accountIds)]
+      if (nextAccountIds.length === 0) throw new TaxCloseServiceError('At least one account is required.', 400)
+      const accounts = await txn.account.findMany({
+        where: { userId, id: { in: nextAccountIds } }, select: { id: true, name: true, currency: true },
+      })
+      if (accounts.length !== nextAccountIds.length) throw new TaxCloseServiceError('Record not found.', 404)
+      addedAccountIds = nextAccountIds.filter(id => !close.accountIds.includes(id))
+      removedAccountIds = close.accountIds.filter(id => !nextAccountIds.includes(id))
+      const from = new Date(Date.UTC(close.taxYear, 0, 1))
+      const to = new Date(Date.UTC(close.taxYear + 1, 0, 1))
+      const monthEnds = (accountIds: string[]) => accountIds.flatMap(() =>
+        Array.from({ length: 12 }, (_, index) => new Date(Date.UTC(close.taxYear, index + 1, 0))))
+
+      if (removedAccountIds.length) {
+        const removedAccounts = await txn.account.findMany({
+          where: { userId, id: { in: removedAccountIds } }, select: { id: true, name: true },
+        })
+        const removedTxs = await txn.transaction.findMany({
+          where: { accountId: { in: removedAccountIds }, account: { userId }, date: { gte: from, lt: to } },
+          select: { id: true },
+        })
+        const removedTxIds = removedTxs.map(tx => tx.id)
+        const nonUnverifiedPeriods = await txn.statementPeriod.count({
+          where: { closeId: input.closeId, userId, accountId: { in: removedAccountIds }, status: { not: 'UNVERIFIED' } },
+        })
+        const activeSets = removedTxIds.length
+          ? await txn.allocationSet.count({ where: { closeId: input.closeId, userId, isActive: true, transactionId: { in: removedTxIds } } })
+          : 0
+        const movementMatches = await txn.movementMatch.count({
+          where: { closeId: input.closeId, userId, OR: [{ fromTransactionId: { in: removedTxIds } }, { toTransactionId: { in: removedTxIds } }] },
+        })
+        if (nonUnverifiedPeriods > 0 || activeSets > 0 || movementMatches > 0) {
+          const names = removedAccounts.map(account => account.name).join(', ')
+          throw new TaxCloseServiceError(
+            `Cannot remove account(s) ${names}: this close already has work on them (${nonUnverifiedPeriods} non-unverified statement periods, ${activeSets} active allocation sets, ${movementMatches} movement matches).`,
+            409, 'ACCOUNT_HAS_CLOSE_WORK')
+        }
+        await assertDatesUnlocked(txn, userId, monthEnds(removedAccountIds))
+        const deleted = await txn.statementPeriod.deleteMany({
+          where: { closeId: input.closeId, userId, accountId: { in: removedAccountIds }, status: 'UNVERIFIED' },
+        })
+        removedPeriods = deleted.count
+      }
+      if (addedAccountIds.length) {
+        await assertDatesUnlocked(txn, userId, monthEnds(addedAccountIds))
+        const addedAccounts = accounts.filter(account => addedAccountIds.includes(account.id))
+        const periods = addedAccounts.flatMap(account =>
+          Array.from({ length: 12 }, (_, index) => ({
+            userId, closeId: input.closeId, accountId: account.id,
+            period: `${close.taxYear}-${String(index + 1).padStart(2, '0')}`,
+            currency: account.currency, openingBalance: '0.00', closingBalance: '0.00',
+          })))
+        await txn.statementPeriod.createMany({ data: periods })
+        seededPeriods = periods.length
+      }
+    }
+
+    if (input.workspaceId !== undefined && input.workspaceId !== close.workspaceId) {
+      if (input.workspaceId !== null) {
+        const workspace = await txn.workspace.findFirst({ where: { id: input.workspaceId, userId } })
+        if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
+      }
+      const activeSets = await txn.allocationSet.count({ where: { closeId: input.closeId, userId, isActive: true } })
+      if (activeSets > 0) {
+        throw new TaxCloseServiceError(
+          `Cannot change the property scope while ${activeSets} active allocation set(s) exist. Resolve or revert them first.`,
+          409, 'WORKSPACE_IN_USE')
+      }
+    }
+
+    const data: Prisma.TaxCloseUpdateManyMutationInput = {
+      ...(input.filingOwner !== undefined && {
+        filingOwner: input.filingOwner?.trim() ? input.filingOwner.trim() : null,
+      }),
+      ...(input.workspaceId !== undefined && { workspaceId: input.workspaceId }),
+      ...(input.accountIds !== undefined && { accountIds: nextAccountIds }),
+    }
+    if (Object.keys(data).length === 0) {
+      return { ...toCloseSummary(close), addedAccountIds, removedAccountIds, seededPeriods, removedPeriods }
+    }
+    const updated = await txn.taxClose.updateMany({
+      where: { id: input.closeId, userId, updatedAt: close.updatedAt }, data,
+    })
+    if (updated.count !== 1) {
+      throw new TaxCloseServiceError('This close changed since you last read it. Reload list_tax_closes and try again.', 409, 'STALE_CLOSE')
+    }
+    const fresh = await txn.taxClose.findFirst({ where: { id: input.closeId, userId } })
+    if (!fresh) throw new TaxCloseServiceError('Record not found.', 404)
+    return { ...toCloseSummary(fresh), addedAccountIds, removedAccountIds, seededPeriods, removedPeriods }
+  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
 }
 
 export type StatementLineInputDto = {

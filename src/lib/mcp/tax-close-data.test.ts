@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
 
-import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, listCloseUnresolvedItemsSchema, triageTaxCloseScopeSchema, getStatementPeriodDetailSchema, applyMovementMatchSchema } from './tax-close-data'
+import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, listCloseUnresolvedItemsSchema, triageTaxCloseScopeSchema, updateTaxCloseSchema, getStatementPeriodDetailSchema, applyMovementMatchSchema } from './tax-close-data'
 import { TaxCloseReport } from '@/lib/tax-close/report'
 
 const report: TaxCloseReport = {
@@ -98,6 +98,18 @@ describe('close read schemas', () => {
     expect(listCloseUnresolvedItemsSchema.safeParse({ closeId: 'close-1', limit: 500, offset: 0 }).success).toBe(true)
     expect(listCloseUnresolvedItemsSchema.safeParse({ closeId: 'close-1', limit: 501 }).success).toBe(false)
     expect(listCloseUnresolvedItemsSchema.safeParse({ closeId: 'close-1', userId: 'another-user' }).success).toBe(false)
+  })
+
+  it('bounds updateTaxClose CAS and scope fields', () => {
+    const base = { closeId: 'close-1', expectedUpdatedAt: '2025-01-01T00:00:00.000Z' }
+    expect(updateTaxCloseSchema.safeParse(base).success).toBe(true)
+    expect(updateTaxCloseSchema.safeParse({ ...base, filingOwner: 'Owner', workspaceId: null, accountIds: ['a'] }).success).toBe(true)
+    expect(updateTaxCloseSchema.safeParse({ closeId: 'close-1' }).success).toBe(false)
+    expect(updateTaxCloseSchema.safeParse({ ...base, expectedUpdatedAt: '2025-01-01T00:00:00Z' }).success).toBe(false)
+    expect(updateTaxCloseSchema.safeParse({ ...base, accountIds: [] }).success).toBe(false)
+    expect(updateTaxCloseSchema.safeParse({ ...base, filingOwner: '   ' }).success).toBe(false)
+    expect(updateTaxCloseSchema.safeParse({ ...base, propertyOwners: { ws: 'Owner' } }).success).toBe(false)
+    expect(updateTaxCloseSchema.safeParse({ ...base, userId: 'another-user' }).success).toBe(false)
   })
 
   it('bounds proposeCloseMovements windowDays to 1-60', () => {

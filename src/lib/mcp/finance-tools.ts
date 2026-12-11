@@ -88,7 +88,7 @@ import {
   previewAllocationSchema, previewAllocationTool, previewTaxCloseSchema, previewTaxCloseTool,
   proposeCloseMovementsSchema, proposeCloseMovementsTool,
   setCloseReviewStageSchema, setCloseReviewStageTool,
-  taxCloseEnabled,
+  taxCloseEnabled, updateTaxCloseSchema, updateTaxCloseTool,
 } from './tax-close-data'
 import {
   billListSchema, createDirectBill, createDirectBillSchema, invoiceListSchema, listBills, listInvoices, listReceipts, listWorkOrders,
@@ -637,6 +637,8 @@ export function registerFinanceTools(server: McpServer) {
       listTaxClosesSchema, false, listTaxClosesTool)
     tool('create_tax_close', 'Create one owned rental tax close and seed one unverified statement period per month per selected account. Omit or pass null for workspaceId for an owner-level close. Does not mutate the ledger.',
       createTaxCloseSchema, true, createTaxCloseTool)
+    tool('update_tax_close', 'Owner-stated: edit one owned DRAFT or NEEDS_REVIEW close in place — filing owner, property scope, and account scope — without deleting it or its frozen snapshots. Requires expectedUpdatedAt from list_tax_closes (stale writes are rejected). Adding accounts seeds unverified periods; removing an account with reconciled periods, active allocations, or movement matches is refused naming the blockers. Changing the property scope is refused while active allocation sets exist. Requires finance:write.',
+      updateTaxCloseSchema, true, updateTaxCloseTool)
     tool('get_close_status', 'Report the reconciliation status of every account period in one owned rental tax close. Returns explicit per-period statuses (unverified, reconciled, needs_review, mismatched) and counts; a missing statement stays unverified even in a zero-activity month.',
       getCloseStatusSchema, false, getCloseStatusTool)
     tool('get_close_review_progress', 'Read the saved draft checklist for one owned rental close: the next stage and counts of pending and preparer-deferred items. Does not return notes or imply bank reconciliation or final approval. Use get_tax_close_workflow to merge saved progress with live blockers.',
