@@ -28,7 +28,9 @@ export class TaxCloseServiceError extends Error {
   }
 }
 
-export type StatementPeriodStatus = 'unverified' | 'reconciled' | 'needs_review' | 'mismatched'
+export type StatementPeriodStatus = 'unverified' | 'reconciled' | 'owner_attested' | 'needs_review' | 'mismatched'
+
+export type StatementAttestationKind = 'ZERO_ACTIVITY' | 'CLOSED_ACCOUNT' | 'BALANCE_DECLARED'
 
 const STATUS_TO_DB: Record<ReconcileResult['status'], 'UNVERIFIED' | 'RECONCILED' | 'NEEDS_REVIEW' | 'MISMATCHED'> = {
   unverified: 'UNVERIFIED',
@@ -37,9 +39,10 @@ const STATUS_TO_DB: Record<ReconcileResult['status'], 'UNVERIFIED' | 'RECONCILED
   mismatched: 'MISMATCHED',
 }
 
-const STATUS_FROM_DB: Record<'UNVERIFIED' | 'RECONCILED' | 'NEEDS_REVIEW' | 'MISMATCHED', StatementPeriodStatus> = {
+const STATUS_FROM_DB: Record<'UNVERIFIED' | 'RECONCILED' | 'OWNER_ATTESTED' | 'NEEDS_REVIEW' | 'MISMATCHED', StatementPeriodStatus> = {
   UNVERIFIED: 'unverified',
   RECONCILED: 'reconciled',
+  OWNER_ATTESTED: 'owner_attested',
   NEEDS_REVIEW: 'needs_review',
   MISMATCHED: 'mismatched',
 }
@@ -91,6 +94,11 @@ export async function reconcileStatementPeriod(userId: string, periodId: string)
     include: { lines: true, timingItems: true },
   })
   if (!period) throw new TaxCloseServiceError('Record not found.', 404)
+  // Phase C trap: re-deriving an owner-attested month (which has no statement
+  // lines) would silently erase the owner's stamp back to unverified.
+  if (period.status === 'OWNER_ATTESTED') {
+    throw new TaxCloseServiceError('This period is owner-attested and cannot be reconciled from statement lines.', 409, 'ALREADY_OWNER_ATTESTED')
+  }
 
   const { from, to } = periodRange(period.period)
   const ledger = await prisma.transaction.findMany({
@@ -161,7 +169,7 @@ export async function getCloseStatus(userId: string, closeId: string, db: Prisma
     select: { id: true, accountId: true, period: true, currency: true, status: true },
     orderBy: [{ accountId: 'asc' }, { period: 'asc' }],
   })
-  const counts: CloseStatus['counts'] = { unverified: 0, reconciled: 0, needs_review: 0, mismatched: 0 }
+  const counts: CloseStatus['counts'] = { unverified: 0, reconciled: 0, owner_attested: 0, needs_review: 0, mismatched: 0 }
   const mapped: CloseStatusPeriod[] = periods.map(row => {
     const status = STATUS_FROM_DB[row.status]
     counts[status] += 1
@@ -784,6 +792,11 @@ export async function upsertStatementPeriod(
       closingBalance: DECIMAL_2(input.closingBalanceCents),
       sourceEvidence: input.sourceEvidence?.trim() ? input.sourceEvidence.trim() : null,
       status: 'UNVERIFIED' as const,
+      // New statement evidence supersedes any owner stamp (Phase C).
+      attestationKind: null,
+      attestationNote: null,
+      attestedAt: null,
+      attestedVia: null,
     }
     const period = existing
       ? await txn.statementPeriod.update({ where: { id: existing.id }, data })
@@ -825,6 +838,222 @@ export async function upsertStatementPeriod(
   return { periodId: written.id, status: 'unverified' }
 }
 
+// ── Phase C: owner-attested statement periods (docs/phase-c-design.md) ──────
+// An owner stamp is vouched-for months, never conflated with a bank-checked
+// (RECONCILED) month. Stamping never overwrites RECONCILED, never touches a
+// finalized close or a locked period, and a balance stamp must tie to the
+// cent against the live ledger (a failed attempt is saved as MISMATCHED with
+// the exact difference — decision 3).
+
+/** Pure tie check reused by the final-review live re-check (decision 2). */
+export function attestationTieHolds(input: {
+  kind: StatementAttestationKind
+  openingBalanceCents: Cents
+  closingBalanceCents: Cents
+  ledgerNetCents: Cents
+  ledgerRowCount: number
+}): boolean {
+  if (input.kind === 'BALANCE_DECLARED') {
+    return input.openingBalanceCents + input.ledgerNetCents === input.closingBalanceCents
+  }
+  return input.ledgerRowCount === 0
+}
+
+/** Pure balance-attestation arithmetic: expected vs declared closing, in cents. */
+export function evaluateBalanceAttestation(openingBalanceCents: Cents, closingBalanceCents: Cents, ledgerNetCents: Cents) {
+  const expectedClosingBalanceCents = openingBalanceCents + ledgerNetCents
+  return { expectedClosingBalanceCents, differenceCents: closingBalanceCents - expectedClosingBalanceCents }
+}
+
+function normalizeAttestationNote(note: string): string {
+  const trimmed = note.trim()
+  if (trimmed.length < 3 || trimmed.length > 500) {
+    throw new TaxCloseServiceError('An attestation note of 3 to 500 characters is required.', 400)
+  }
+  return trimmed
+}
+
+async function requireAttestableClose(txn: Prisma.TransactionClient, userId: string, closeId: string) {
+  const close = await txn.taxClose.findFirst({ where: { id: closeId, userId } })
+  if (!close) throw new TaxCloseServiceError('Record not found.', 404)
+  if (close.status !== 'DRAFT' && close.status !== 'NEEDS_REVIEW') {
+    throw new TaxCloseServiceError('This close is finalized and its statement periods cannot be attested.', 409, 'CLOSE_FINALIZED')
+  }
+  if (await txn.closeSnapshot.findFirst({ where: { closeId, userId, isDraft: false }, select: { id: true } })) {
+    throw new TaxCloseServiceError('This close has a finalized snapshot and its statement periods cannot be attested.', 409, 'CLOSE_FINALIZED')
+  }
+  return close
+}
+
+export type AttestStatementPeriodInput = {
+  periodId: string
+  kind: StatementAttestationKind
+  openingBalanceCents?: Cents
+  closingBalanceCents?: Cents
+  note: string
+  attestedVia?: string
+}
+
+export type AttestStatementPeriodResult = {
+  periodId: string
+  status: 'owner_attested' | 'mismatched'
+  kind: StatementAttestationKind
+  ledgerNetCents: Cents
+  expectedClosingBalanceCents: Cents | null
+  declaredClosingBalanceCents: Cents | null
+  differenceCents: Cents | null
+  attestedAt: string | null
+}
+
+export async function attestStatementPeriod(userId: string, input: AttestStatementPeriodInput): Promise<AttestStatementPeriodResult> {
+  const note = normalizeAttestationNote(input.note)
+  const via = input.attestedVia?.trim() ? input.attestedVia.trim() : 'MCP'
+  if (input.kind === 'BALANCE_DECLARED') {
+    if (!Number.isSafeInteger(input.openingBalanceCents) || !Number.isSafeInteger(input.closingBalanceCents)) {
+      throw new TaxCloseServiceError('Opening and closing balances in cents are required for a balance attestation.', 400)
+    }
+  }
+  return prisma.$transaction(async txn => {
+    const period = await txn.statementPeriod.findFirst({ where: { id: input.periodId, userId } })
+    if (!period) throw new TaxCloseServiceError('Record not found.', 404)
+    await requireAttestableClose(txn, userId, period.closeId)
+    if (period.status === 'RECONCILED') {
+      throw new TaxCloseServiceError('This period is already reconciled against a bank statement and cannot be owner-attested.', 409, 'ALREADY_RECONCILED')
+    }
+    const { from, to } = periodRange(period.period)
+    await assertDatesUnlocked(txn, userId, [new Date(to.getTime() - 86_400_000)])
+    const ledger = await txn.transaction.findMany({
+      where: { accountId: period.accountId, account: { userId }, date: { gte: from, lt: to } },
+      select: { amount: true },
+    })
+    const ledgerNetCents = ledger.reduce((sum, entry) => sum + centsFromDecimal(entry.amount), 0)
+
+    if (input.kind !== 'BALANCE_DECLARED') {
+      // A month that already has uploaded statement lines should be reconciled
+      // against them, not stamped empty (same guard as the bulk path).
+      if (await txn.statementLine.count({ where: { periodId: period.id } }) > 0) {
+        throw new TaxCloseServiceError('This month already has bank statement lines; reconcile it instead of attesting it as empty.', 409, 'STATEMENT_LINES_PRESENT')
+      }
+      if (ledger.length > 0) {
+        throw new TaxCloseServiceError(
+          `This month has ${ledger.length} ledger row(s), so it cannot be attested as zero activity or closed.`,
+          409, 'ATTESTATION_HAS_ACTIVITY')
+      }
+      const attestedAt = new Date()
+      await txn.statementPeriod.update({
+        where: { id: period.id },
+        data: {
+          status: 'OWNER_ATTESTED', attestationKind: input.kind, attestationNote: note,
+          attestedAt, attestedVia: via, statementActivity: '0.00',
+        },
+      })
+      return {
+        periodId: period.id, status: 'owner_attested' as const, kind: input.kind, ledgerNetCents,
+        expectedClosingBalanceCents: null, declaredClosingBalanceCents: null, differenceCents: null,
+        attestedAt: attestedAt.toISOString(),
+      }
+    }
+
+    const openingBalanceCents = input.openingBalanceCents!
+    const closingBalanceCents = input.closingBalanceCents!
+    const { expectedClosingBalanceCents, differenceCents } = evaluateBalanceAttestation(
+      openingBalanceCents, closingBalanceCents, ledgerNetCents)
+    const attestedAt = differenceCents === 0 ? new Date() : null
+    await txn.statementPeriod.update({
+      where: { id: period.id },
+      data: {
+        status: differenceCents === 0 ? 'OWNER_ATTESTED' : 'MISMATCHED',
+        openingBalance: DECIMAL_2(openingBalanceCents),
+        closingBalance: DECIMAL_2(closingBalanceCents),
+        statementActivity: DECIMAL_2(ledgerNetCents),
+        attestationKind: 'BALANCE_DECLARED', attestationNote: note, attestedAt, attestedVia: via,
+      },
+    })
+    return {
+      periodId: period.id, status: differenceCents === 0 ? 'owner_attested' as const : 'mismatched' as const,
+      kind: input.kind, ledgerNetCents, expectedClosingBalanceCents,
+      declaredClosingBalanceCents: closingBalanceCents, differenceCents,
+      attestedAt: attestedAt?.toISOString() ?? null,
+    }
+  })
+}
+
+export type BulkAttestZeroActivityInput = {
+  closeId: string
+  accountIds: string[]
+  kind: 'ZERO_ACTIVITY' | 'CLOSED_ACCOUNT'
+  note: string
+  attestedVia?: string
+}
+
+export type BulkAttestZeroActivityResult = {
+  closeId: string
+  attestedCount: number
+  skippedWithActivityCount: number
+  skippedNonUnverifiedCount: number
+  skippedWithStatementLinesCount: number
+}
+
+export async function bulkAttestZeroActivityPeriods(userId: string, input: BulkAttestZeroActivityInput): Promise<BulkAttestZeroActivityResult> {
+  const note = normalizeAttestationNote(input.note)
+  const via = input.attestedVia?.trim() ? input.attestedVia.trim() : 'MCP'
+  const accountIds = [...new Set(input.accountIds)]
+  if (accountIds.length === 0 || accountIds.length > 50) {
+    throw new TaxCloseServiceError('Between 1 and 50 accounts are required.', 400)
+  }
+  return prisma.$transaction(async txn => {
+    const close = await requireAttestableClose(txn, userId, input.closeId)
+    const accounts = await txn.account.findMany({ where: { userId, id: { in: accountIds } }, select: { id: true } })
+    if (accounts.length !== accountIds.length || accountIds.some(id => !close.accountIds.includes(id))) {
+      throw new TaxCloseServiceError('Record not found.', 404)
+    }
+    const periods = await txn.statementPeriod.findMany({
+      where: { closeId: input.closeId, userId, accountId: { in: accountIds } },
+      select: { id: true, accountId: true, period: true, status: true, _count: { select: { lines: true } } },
+      orderBy: [{ accountId: 'asc' }, { period: 'asc' }],
+    })
+    const ledger = await txn.transaction.findMany({
+      where: {
+        accountId: { in: accountIds }, account: { userId },
+        date: { gte: new Date(Date.UTC(close.taxYear, 0, 1)), lt: new Date(Date.UTC(close.taxYear + 1, 0, 1)) },
+      },
+      select: { accountId: true, date: true },
+    })
+    const activity = new Set(ledger.map(row => `${row.accountId}:${toIsoDate(row.date).slice(0, 7)}`))
+
+    let skippedWithActivityCount = 0
+    let skippedNonUnverifiedCount = 0
+    let skippedWithStatementLinesCount = 0
+    const candidates: typeof periods = []
+    for (const period of periods) {
+      if (period.status !== 'UNVERIFIED') skippedNonUnverifiedCount++
+      else if (period._count.lines > 0) skippedWithStatementLinesCount++
+      else if (activity.has(`${period.accountId}:${period.period}`)) skippedWithActivityCount++
+      else candidates.push(period)
+    }
+    if (candidates.length) {
+      await assertDatesUnlocked(txn, userId, candidates.map(period => new Date(periodRange(period.period).to.getTime() - 86_400_000)))
+      const attestedAt = new Date()
+      for (const period of candidates) {
+        await txn.statementPeriod.update({
+          where: { id: period.id },
+          data: {
+            status: 'OWNER_ATTESTED', attestationKind: input.kind, attestationNote: note,
+            attestedAt, attestedVia: via, statementActivity: '0.00',
+          },
+        })
+      }
+    }
+    return {
+      closeId: input.closeId,
+      attestedCount: candidates.length,
+      skippedWithActivityCount,
+      skippedNonUnverifiedCount,
+      skippedWithStatementLinesCount,
+    }
+  })
+}
+
 export type StatementPeriodDetail = {
   periodId: string
   closeId: string
@@ -835,6 +1064,10 @@ export type StatementPeriodDetail = {
   openingBalanceCents: Cents
   closingBalanceCents: Cents
   statementActivityCents: Cents
+  attestationKind: StatementAttestationKind | null
+  attestationNote: string | null
+  attestedAt: string | null
+  attestedVia: string | null
   sourceEvidence: string | null
   lines: { id: string; date: string; amountCents: Cents; reference: string | null; transactionId: string | null }[]
   timingItems: { id: string; amountCents: Cents; reason: string; state: 'OUTSTANDING' | 'CLEARED'; clearedTransactionId: string | null }[]
@@ -865,6 +1098,10 @@ export async function getStatementPeriodDetail(userId: string, periodId: string)
     openingBalanceCents: centsFromDecimal(period.openingBalance),
     closingBalanceCents: centsFromDecimal(period.closingBalance),
     statementActivityCents: centsFromDecimal(period.statementActivity),
+    attestationKind: period.attestationKind ?? null,
+    attestationNote: period.attestationNote ?? null,
+    attestedAt: period.attestedAt?.toISOString() ?? null,
+    attestedVia: period.attestedVia ?? null,
     sourceEvidence: period.sourceEvidence,
     lines: period.lines.map(line => ({
       id: line.id,

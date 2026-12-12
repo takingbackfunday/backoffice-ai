@@ -1,6 +1,7 @@
 import { z } from 'zod/v4'
 import {
-  applyAllocation, applyMovementMatch, createTaxClose, deleteTaxClose, getCloseStatus, getStatementPeriodDetail, listCloseSnapshots,
+  applyAllocation, applyMovementMatch, attestStatementPeriod, bulkAttestZeroActivityPeriods, createTaxClose, deleteTaxClose,
+  getCloseStatus, getStatementPeriodDetail, listCloseSnapshots,
   listCloseTransactions, listTaxCloses, previewAllocation, proposeCloseMovements, triageTaxCloseScope, updateTaxClose, TaxCloseServiceError,
 } from '@/lib/tax-close/service'
 import {
@@ -20,6 +21,11 @@ import { assertStageHasNoLiveBlockers, liveReviewInput, loadLiveReview } from '@
  */
 export function taxCloseEnabled() {
   return process.env.MCP_TAX_CLOSE_ENABLED === '1'
+}
+
+/** Phase C owner-attestation writes: dark by default on top of the tax-close flag. */
+export function statementAttestationEnabled() {
+  return taxCloseEnabled() && process.env.MCP_STATEMENT_ATTESTATION_ENABLED === '1'
 }
 
 const treatment = z.enum(['rent_income', 'refundable_deposit', 'expense', 'excluded', 'unresolved'])
@@ -103,6 +109,21 @@ export const setCloseReviewStageSchema = z.strictObject({
   revision: z.number().int().min(0).optional().describe('Current review revision. A stale revision is rejected.'),
 })
 export const getTaxCloseWorkflowSchema = z.strictObject({ closeId: id })
+export const attestStatementPeriodSchema = z.strictObject({
+  periodId: id,
+  kind: z.enum(['ZERO_ACTIVITY', 'CLOSED_ACCOUNT', 'BALANCE_DECLARED']),
+  openingBalanceCents: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000).optional()
+    .describe('Required for BALANCE_DECLARED: balance read from the owner\'s statement.'),
+  closingBalanceCents: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000).optional()
+    .describe('Required for BALANCE_DECLARED: must equal opening + ledger activity for the month, to the cent.'),
+  note: z.string().trim().min(3).max(500).describe('Owner-stated source, e.g. "Confirmed zero activity from Dec 2025 statement" or "Account closed in 2024".'),
+})
+export const bulkAttestZeroActivityPeriodsSchema = z.strictObject({
+  closeId: id,
+  accountIds: z.array(id).min(1).max(50),
+  kind: z.enum(['ZERO_ACTIVITY', 'CLOSED_ACCOUNT']),
+  note: z.string().trim().min(3).max(500).describe('One shared owner-stated note copied to every attested period in the batch.'),
+})
 
 export const listTaxClosesTool = async (userId: string, input: z.infer<typeof listTaxClosesSchema>) => {
   void input
@@ -171,6 +192,12 @@ export const listCloseSnapshotsTool = async (userId: string, input: z.infer<type
 export const getStatementPeriodDetailTool = (userId: string, input: z.infer<typeof getStatementPeriodDetailSchema>) =>
   getStatementPeriodDetail(userId, input.periodId)
 
+export const attestStatementPeriodTool = (userId: string, input: z.infer<typeof attestStatementPeriodSchema>) =>
+  attestStatementPeriod(userId, { ...input, attestedVia: 'MCP' })
+
+export const bulkAttestZeroActivityPeriodsTool = (userId: string, input: z.infer<typeof bulkAttestZeroActivityPeriodsSchema>) =>
+  bulkAttestZeroActivityPeriods(userId, { ...input, attestedVia: 'MCP' })
+
 export const applyMovementMatchTool = (userId: string, input: z.infer<typeof applyMovementMatchSchema>) =>
   applyMovementMatch(userId, input)
 
@@ -220,7 +247,11 @@ export async function getTaxCloseWorkflowTool(userId: string, input: z.infer<typ
   const { report, nextActions, priorityStatementAccount, movementReview, projectedSummary } = assessment
   const saved = summarizeReviewProgress(progress.state)
   const live = deriveLiveReview(liveReviewInput(assessment, snapshots.length))
-  const unreconciledPeriods = report.reconciliation.periods.filter(period => period.status !== 'reconciled').length
+  // Phase C: unreconciled excludes owner-attested months, which are reported
+  // separately so the CPA disclosure is always explicit.
+  const unreconciledPeriods = report.reconciliation.periods
+    .filter(period => period.status !== 'reconciled' && period.status !== 'owner_attested').length
+  const ownerAttestedPeriods = report.reconciliation.counts.owner_attested
   return {
     closeId: input.closeId,
     taxYear: report.taxYear,
@@ -229,6 +260,7 @@ export async function getTaxCloseWorkflowTool(userId: string, input: z.infer<typ
       readyForHandoff: live.readyForHandoff,
       unresolvedCount: report.unresolvedItems.length,
       unreconciledPeriods,
+      ownerAttestedPeriods,
       candidateIncomeCents: report.candidateTaxLines.rentIncomeCents,
       candidateExpenseCents: report.candidateTaxLines.expenseCents,
       snapshotCount: snapshots.length,

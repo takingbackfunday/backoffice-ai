@@ -142,6 +142,16 @@ jobs:
           pnpm prisma db push
           pnpm test:final-approval-postgres
 
+      # Same disposable-PG pattern as the splits suite (own database).
+      - name: Verify Phase C attestation and payee merge on disposable PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_phasec_test
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_phasec_test
+          PHASE_C_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_phasec_test
+        run: |
+          pnpm prisma db push
+          pnpm test:phase-c-postgres
+
       - name: Build
         env:
           DATABASE_URL: postgresql://x:x@localhost/x

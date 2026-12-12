@@ -260,13 +260,14 @@ const bridge = z.object({
   grossNetCents: z.number().int(), accountedNetCents: z.number().int(), unresolvedNetCents: z.number().int(),
   ties: z.boolean(), violations: z.array(text),
 })
-const periodStatus = z.enum(['unverified', 'reconciled', 'needs_review', 'mismatched'])
+const periodStatus = z.enum(['unverified', 'reconciled', 'owner_attested', 'needs_review', 'mismatched'])
 const closeStatus = z.object({
   closeId: text, taxYear: z.number().int(), workspaceId: text.nullable(),
   status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
   periods: z.array(z.object({ periodId: text, accountId: text, period: text, currency: text, status: periodStatus })),
   counts: z.object({
-    unverified: z.number().int(), reconciled: z.number().int(), needs_review: z.number().int(), mismatched: z.number().int(),
+    unverified: z.number().int(), reconciled: z.number().int(), owner_attested: z.number().int(),
+    needs_review: z.number().int(), mismatched: z.number().int(),
   }),
 })
 const unresolvedItem = z.object({ transactionId: text, amountCents: z.number().int(), reason: text })
@@ -342,6 +343,8 @@ const priorityStatementAccount = z.object({
 const periodDetail = z.object({
   periodId: text, closeId: text, accountId: text, period: text, currency: text, status: periodStatus,
   openingBalanceCents: z.number().int(), closingBalanceCents: z.number().int(), statementActivityCents: z.number().int(),
+  attestationKind: z.enum(['ZERO_ACTIVITY', 'CLOSED_ACCOUNT', 'BALANCE_DECLARED']).nullable(),
+  attestationNote: text.nullable(), attestedAt: timestamp.nullable(), attestedVia: text.nullable(),
   sourceEvidence: text.nullable(),
   lines: z.array(z.object({ id: text, date: day, amountCents: z.number().int(), reference: text.nullable(), transactionId: text.nullable() })),
   timingItems: z.array(z.object({
@@ -473,6 +476,40 @@ const propertyChangeSummary = z.object({
   approvalChannel: text.nullable(), reviewPath: text, appUrl: text.optional(),
 })
 const roleBatchApplyOutput = z.object({ appliedCount: z.number().int() })
+const attestStatementPeriodOutput = z.object({
+  periodId: text, status: z.enum(['owner_attested', 'mismatched']),
+  kind: z.enum(['ZERO_ACTIVITY', 'CLOSED_ACCOUNT', 'BALANCE_DECLARED']),
+  ledgerNetCents: z.number().int(),
+  expectedClosingBalanceCents: z.number().int().nullable(),
+  declaredClosingBalanceCents: z.number().int().nullable(),
+  differenceCents: z.number().int().nullable(),
+  attestedAt: timestamp.nullable(),
+})
+const bulkAttestOutput = z.object({
+  closeId: text, attestedCount: z.number().int(), skippedWithActivityCount: z.number().int(),
+  skippedNonUnverifiedCount: z.number().int(), skippedWithStatementLinesCount: z.number().int(),
+})
+const payeeMergeSource = z.object({
+  payeeId: text, payeeName: text, transactionCount: z.number().int(),
+  earliestDate: day.nullable(), latestDate: day.nullable(),
+  ruleCount: z.number().int(), suggestionCount: z.number().int(),
+  vendorId: text.nullable(), defaultCategoryId: text.nullable(),
+})
+const payeeMergePreviewOutput = z.object({
+  targetPayeeId: text, targetPayeeName: text, targetTransactionCount: z.number().int(),
+  targetVendorId: text.nullable(), targetDefaultCategoryId: text.nullable(),
+  sources: z.array(payeeMergeSource),
+  totalTransactionCount: z.number().int(), totalRuleCount: z.number().int(), totalSuggestionCount: z.number().int(),
+  lockedCount: z.number().int(), earliestLockedDate: day.nullable(), vendorConflict: z.boolean(),
+  inheritedVendorId: text.nullable(), inheritedDefaultCategoryId: text.nullable(),
+  previewHash: text,
+})
+const payeeMergeReceiptOutput = z.object({
+  id: text, targetPayeeId: text, targetPayeeName: text,
+  sourcePayeeIds: z.array(text), sourcePayeeNames: z.array(text),
+  mergedCount: z.number().int(), previewHash: text, idempotencyKey: text,
+  createdAt: timestamp, replayed: z.boolean(),
+})
 
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
@@ -556,6 +593,10 @@ export const toolTitles: Record<string, string> = {
   propose_close_movements: 'Propose close movements',
   list_close_snapshots: 'List close snapshots',
   get_statement_period_detail: 'Get statement period detail',
+  attest_statement_period: 'Attest statement period',
+  bulk_attest_zero_activity_periods: 'Bulk attest zero-activity periods',
+  preview_payee_merge: 'Preview payee merge',
+  apply_payee_merge: 'Apply payee merge',
   apply_movement_match: 'Apply movement match',
   delete_tax_close: 'Delete tax close',
   set_close_review_stage: 'Set close review stage',
@@ -667,6 +708,10 @@ export const toolOutputs: Record<string, z.ZodType> = {
   }),
   list_close_snapshots: page(snapshotSummary),
   get_statement_period_detail: periodDetail,
+  attest_statement_period: attestStatementPeriodOutput,
+  bulk_attest_zero_activity_periods: bulkAttestOutput,
+  preview_payee_merge: payeeMergePreviewOutput,
+  apply_payee_merge: payeeMergeReceiptOutput,
   get_close_status: closeStatus,
   get_close_review_progress: z.object({
     closeId: text, nextStage: text.nullable(), stages: z.array(reviewStageSummary),
@@ -678,6 +723,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
     closeId: text, taxYear: z.number().int(), status: text,
     readiness: z.object({
       readyForHandoff: z.boolean(), unresolvedCount: z.number().int(), unreconciledPeriods: z.number().int(),
+      ownerAttestedPeriods: z.number().int(),
       candidateIncomeCents: z.number().int(), candidateExpenseCents: z.number().int(),
       snapshotCount: z.number().int(), latestSnapshot: snapshotSummary.nullable(),
     }),
@@ -709,6 +755,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
     taxWarnings: groupedScopedTaxWarningsOutput.optional(),
     projectedSummary: projectedCloseSummary.optional(),
     candidateTaxLines: z.object({ rentIncomeCents: z.number().int(), expenseCents: z.number().int() }),
+    ownerAttestedPeriods: z.number().int(),
     unresolvedItems: z.array(unresolvedItem), unresolvedCount: z.number().int(),
     nextActions: z.array(nextAction),
     priorityStatementAccount: z.object({

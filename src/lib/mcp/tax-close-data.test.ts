@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/prisma', () => ({ prisma: {} }))
 
-import { summarizeTaxClose, taxCloseEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, listCloseUnresolvedItemsSchema, triageTaxCloseScopeSchema, updateTaxCloseSchema, getStatementPeriodDetailSchema, applyMovementMatchSchema } from './tax-close-data'
+import { summarizeTaxClose, taxCloseEnabled, statementAttestationEnabled, createTaxCloseSchema, listTaxClosesSchema, listCloseTransactionsSchema, proposeCloseMovementsSchema, listCloseSnapshotsSchema, listCloseUnresolvedItemsSchema, triageTaxCloseScopeSchema, updateTaxCloseSchema, getStatementPeriodDetailSchema, applyMovementMatchSchema, attestStatementPeriodSchema, bulkAttestZeroActivityPeriodsSchema } from './tax-close-data'
 import { TaxCloseReport } from '@/lib/tax-close/report'
 
 const report: TaxCloseReport = {
@@ -13,7 +13,7 @@ const report: TaxCloseReport = {
   reconciliation: {
     closeId: 'close-1', taxYear: 2025, workspaceId: 'prop-a', status: 'DRAFT',
     periods: [{ periodId: 'p1', accountId: 'acct-1', period: '2025-01', currency: 'USD', status: 'reconciled' }],
-    counts: { unverified: 0, reconciled: 1, needs_review: 0, mismatched: 0 },
+    counts: { unverified: 0, reconciled: 1, owner_attested: 0, needs_review: 0, mismatched: 0 },
   },
   bridge: {
     buckets: {
@@ -32,13 +32,40 @@ const report: TaxCloseReport = {
   allocationVersions: { 'tx-2940': 2 },
 }
 
-afterEach(() => { delete process.env.MCP_TAX_CLOSE_ENABLED })
+afterEach(() => { delete process.env.MCP_TAX_CLOSE_ENABLED; delete process.env.MCP_STATEMENT_ATTESTATION_ENABLED })
 
 describe('taxCloseEnabled', () => {
   it('is off unless MCP_TAX_CLOSE_ENABLED=1', () => {
     expect(taxCloseEnabled()).toBe(false)
     process.env.MCP_TAX_CLOSE_ENABLED = '1'
     expect(taxCloseEnabled()).toBe(true)
+  })
+})
+
+describe('statementAttestationEnabled (Phase C)', () => {
+  it('is dark unless both the tax-close and attestation flags are 1', () => {
+    expect(statementAttestationEnabled()).toBe(false)
+    process.env.MCP_STATEMENT_ATTESTATION_ENABLED = '1'
+    expect(statementAttestationEnabled()).toBe(false)
+    process.env.MCP_TAX_CLOSE_ENABLED = '1'
+    expect(statementAttestationEnabled()).toBe(true)
+    process.env.MCP_STATEMENT_ATTESTATION_ENABLED = '0'
+    expect(statementAttestationEnabled()).toBe(false)
+  })
+
+  it('bounds attestation inputs and restricts bulk kinds', () => {
+    expect(attestStatementPeriodSchema.safeParse({ periodId: 'p1', kind: 'ZERO_ACTIVITY', note: 'No activity this month' }).success).toBe(true)
+    expect(attestStatementPeriodSchema.safeParse({
+      periodId: 'p1', kind: 'BALANCE_DECLARED', openingBalanceCents: 0, closingBalanceCents: 100, note: 'From statement',
+    }).success).toBe(true)
+    expect(attestStatementPeriodSchema.safeParse({ periodId: 'p1', kind: 'BALANCE_DECLARED', note: 'x' }).success).toBe(false)
+    expect(attestStatementPeriodSchema.safeParse({ periodId: 'p1', kind: 'RECONCILED', note: 'nope nope' }).success).toBe(false)
+    expect(attestStatementPeriodSchema.safeParse({ periodId: 'p1', kind: 'ZERO_ACTIVITY', note: 'ok note', userId: 'other' }).success).toBe(false)
+    expect(bulkAttestZeroActivityPeriodsSchema.safeParse({ closeId: 'c1', accountIds: ['a1'], kind: 'CLOSED_ACCOUNT', note: 'Closed in 2024' }).success).toBe(true)
+    expect(bulkAttestZeroActivityPeriodsSchema.safeParse({ closeId: 'c1', accountIds: ['a1'], kind: 'BALANCE_DECLARED', note: 'Closed in 2024' }).success).toBe(false)
+    expect(bulkAttestZeroActivityPeriodsSchema.safeParse({
+      closeId: 'c1', accountIds: Array.from({ length: 51 }, (_, i) => `a${i}`), kind: 'ZERO_ACTIVITY', note: 'Closed in 2024',
+    }).success).toBe(false)
   })
 })
 

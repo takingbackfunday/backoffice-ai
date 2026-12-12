@@ -2,6 +2,7 @@ import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@/generated/prisma/client'
 import { ledgerChangeSets } from '@/lib/finance/ledger-change-sets/service'
 import { allocationBatchService } from '@/lib/tax-close/allocation-batches'
+import { eraseOwnerPayeeMergeReceipts } from '@/lib/payees/merge'
 
 async function main() {
   const [command, userId, confirmation, accessRevoked, ...extra] = process.argv.slice(2)
@@ -22,7 +23,12 @@ async function main() {
   try {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
     const result = retireAllocations ? await allocationBatchService(db).retireDue()
-      : retire ? await ledgerChangeSets(db).retireDue() : await ledgerChangeSets(db).eraseOwner(userId)
+      : retire ? await ledgerChangeSets(db).retireDue() : {
+          ...(await ledgerChangeSets(db).eraseOwner(userId)),
+          // Phase C: payee-merge receipts are userId-keyed with no FK, so the
+          // same verified erasure sweeps them (counts only, like the rest).
+          ...(await eraseOwnerPayeeMergeReceipts(userId, db)),
+        }
     console.log(JSON.stringify(result))
   } catch {
     throw new Error('C2 maintenance failed. Check the target and schema before retrying.')

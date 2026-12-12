@@ -19,7 +19,7 @@ import { groupBy } from '@/lib/group-by'
 import { allocationEffects, AllocationEffects, AllocationTreatment } from './allocate'
 import { buildBridge, BridgeLineInput, BridgeResult } from './bridge'
 import { canonicalJson, computeSnapshotHash, freezeSnapshot, FrozenSnapshot, SnapshotPayload } from './snapshot'
-import { closeTransactionScope, getCloseStatus, CloseStatus, TaxCloseServiceError, toIsoDate } from './service'
+import { attestationTieHolds, closeTransactionScope, getCloseStatus, CloseStatus, StatementAttestationKind, TaxCloseServiceError, toIsoDate } from './service'
 import { reconcilePeriod } from './reconcile'
 import { createHash } from 'node:crypto'
 import { centsFromDecimal, centsToString, Cents } from './types'
@@ -103,7 +103,8 @@ export async function assessTaxClose(userId: string, closeId: string) {
   }
   const statementTargets = accounts.map(account => {
     const months = Array.from({ length: 12 }, (_, index) => `${close.taxYear}-${String(index + 1).padStart(2, '0')}`)
-      .filter(month => periods.get(`${account.id}:${month}`) !== 'reconciled')
+      // Phase C: owner-attested months are covered-but-disclosed, like reconciled ones.
+      .filter(month => { const status = periods.get(`${account.id}:${month}`); return status !== 'reconciled' && status !== 'owner_attested' })
     return { accountId: account.id, accountName: account.name, months,
       ledgerRowsInThoseMonths: months.reduce((sum, month) => sum + (activity.get(`${account.id}:${month}`) ?? 0), 0) }
   }).filter(account => account.months.length > 0).sort((a, b) => b.ledgerRowsInThoseMonths - a.ledgerRowsInThoseMonths ||
@@ -126,7 +127,7 @@ export async function assessTaxClose(userId: string, closeId: string) {
   const nextActions: { kind: string; action: string; reason: string; evidence: string[]; resolution: 'user_or_app' | 'mcp_review' }[] = []
   const unreadyMonths = statementTargets.reduce((sum, account) => sum + account.months.length, 0)
   if (unreadyMonths) nextActions.push({ kind: 'statement_coverage', action: 'Provide or review statements for the priority account first.',
-    reason: `${unreadyMonths} expected account-months are not marked reconciled; zero ledger rows do not prove inactivity.`,
+    reason: `${unreadyMonths} expected account-months are neither bank-reconciled nor owner-attested; zero ledger rows do not prove inactivity.`,
     evidence: ['Bank or card statements for the listed months, or opening/closure evidence where applicable.'], resolution: 'user_or_app' })
   if (attributionBlocker || (!close.filingOwner?.trim() && report.unresolvedItems.length)) nextActions.push({ kind: 'filing_ownership',
     action: 'Review project attribution and confirm the filing owner for each rental in scope.',
@@ -156,7 +157,8 @@ export async function assessTaxClose(userId: string, closeId: string) {
     }
   }
 
-  return { report, nextActions, priorityStatementAccount: statementTargets[0] ?? null, movementReview: {
+  return { report, nextActions, ownerAttestedPeriods: report.reconciliation.counts.owner_attested,
+    priorityStatementAccount: statementTargets[0] ?? null, movementReview: {
     proposedCount: proposed.matches.length, refundLabelConflictCount: refundLabelConflicts.length,
     refundLabelConflicts: refundLabelConflicts.slice(0, 10),
   }, ...(projectedSummary ? { projectedSummary } : {}) }
@@ -373,19 +375,54 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
       timingItems: period.timingItems.map(item => ({ id: item.id, reason: item.reason, amountCents: centsFromDecimal(item.amount),
         clearedByTransactionId: item.clearedTransactionId })),
     }
-    return { id: period.id, sourceEvidence: period.sourceEvidence?.trim() || null, updatedAt: period.updatedAt.toISOString(), status: period.status, statement }
+    return { id: period.id, sourceEvidence: period.sourceEvidence?.trim() || null, updatedAt: period.updatedAt.toISOString(), status: period.status,
+      // Phase C: attestation fields join the hashed statement selection, so
+      // differing kinds/notes/balances never hash identically.
+      attestationKind: period.attestationKind ?? null, attestationNote: period.attestationNote ?? null,
+      attestedAt: period.attestedAt ? new Date(period.attestedAt).toISOString() : null,
+      attestedVia: period.attestedVia ?? null, statement }
   })
   const accountCurrencies = await db.account.findMany({ where: { id: { in: close.accountIds }, userId },
-    select: { id: true, currency: true }, orderBy: { id: 'asc' } })
+    select: { id: true, currency: true, name: true }, orderBy: { id: 'asc' } })
   const currencyByAccount = new Map(accountCurrencies.map(account => [account.id, account.currency]))
+  const accountNameByAccount = new Map(accountCurrencies.map(account => [account.id, account.name]))
+  // Phase C counts/disclosure, computed from the expected set before it is
+  // consumed below; identical in preview and approve (same loader).
+  const expectedKeys = new Set(expectedPeriods)
+  const isExpected = (row: typeof statements[number]) => expectedKeys.has(`${row.statement.accountId}:${row.statement.period}`)
+  const reconciledCount = statements.filter(row => isExpected(row) && row.status === 'RECONCILED').length
+  const ownerAttestedRows = statements.filter(row => isExpected(row) && row.status === 'OWNER_ATTESTED')
+  const ownerAttestedCount = ownerAttestedRows.length
+  const ownerAttestedPeriods = ownerAttestedRows.map(row => ({
+    accountId: row.statement.accountId,
+    accountName: accountNameByAccount.get(row.statement.accountId) ?? row.statement.accountId,
+    period: row.statement.period, kind: row.attestationKind, note: row.attestationNote, attestedAt: row.attestedAt,
+  }))
   let unreadyPeriods = 0
   for (const row of statements) {
     const key = `${row.statement.accountId}:${row.statement.period}`
-    if (!expectedPeriods.delete(key) || row.status !== 'RECONCILED' || !row.sourceEvidence ||
-        currencyByAccount.get(row.statement.accountId) !== row.statement.currency ||
-        reconcilePeriod({ statement: row.statement, ledgerEntries: ledgerByMonth.get(key) ?? [] }).status !== 'reconciled') {
-      unreadyPeriods++
+    if (!expectedPeriods.delete(key)) { unreadyPeriods++; continue }
+    const ledgerEntries = ledgerByMonth.get(key) ?? []
+    let ready = false
+    if (currencyByAccount.get(row.statement.accountId) === row.statement.currency) {
+      if (row.status === 'RECONCILED') {
+        ready = Boolean(row.sourceEvidence) &&
+          reconcilePeriod({ statement: row.statement, ledgerEntries }).status === 'reconciled'
+      } else if (row.status === 'OWNER_ATTESTED') {
+        // Final-review bypass (§3.5B): no sourceEvidence / line re-derivation;
+        // instead the stamp must be complete and still tie live (decision 2).
+        const kind = row.attestationKind as StatementAttestationKind | null
+        ready = Boolean(kind && row.attestationNote?.trim() && row.attestedAt) &&
+          attestationTieHolds({
+            kind: kind!,
+            openingBalanceCents: row.statement.openingBalanceCents,
+            closingBalanceCents: row.statement.closingBalanceCents,
+            ledgerNetCents: ledgerEntries.reduce((sum, entry) => sum + entry.amountCents, 0),
+            ledgerRowCount: ledgerEntries.length,
+          })
+      }
     }
+    if (!ready) unreadyPeriods++
   }
   unreadyPeriods += expectedPeriods.size
 
@@ -420,6 +457,7 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
       accounts: accountCurrencies, regime: 'SCHEDULE_E', basis: 'CASH' },
     sourceVersions: {
       reconciliation: report.reconciliation.counts, periods: report.reconciliation.periods,
+      statementCoverage: { reconciledCount, ownerAttestedCount },
       ledgerHash: digest(transactions.map(tx => [tx.id, tx.accountId, tx.date.toISOString(), tx.updatedAt.toISOString(), tx.amount.toString()])),
       statementsHash: digest(statements),
       projectRolesHash: digest(projects),
@@ -440,24 +478,33 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
     evidenceRefs: [...new Set([...statements.map(row => row.sourceEvidence), ...allocationLines.map(line => line.evidenceRef)]
       .filter((ref): ref is string => Boolean(ref)))].sort(),
   }
-  return { report, payload, blockers, unreadyPeriods, previewHash: blockers.length ? null : computeSnapshotHash(payload) }
+  return { report, payload, blockers, unreadyPeriods, reconciledCount, ownerAttestedCount, ownerAttestedPeriods,
+    previewHash: blockers.length ? null : computeSnapshotHash(payload) }
 }
 
 export async function previewFinalTaxClose(userId: string, closeId: string) {
-  const { report, blockers, unreadyPeriods, previewHash } = await prisma.$transaction(
+  const { report, blockers, unreadyPeriods, reconciledCount, ownerAttestedCount, ownerAttestedPeriods, previewHash } = await prisma.$transaction(
     db => loadFinalReview(db, userId, closeId, true), { isolationLevel: 'RepeatableRead', timeout: 15_000 },
   )
-  return { report, finalReview: { blockers, unreadyPeriods, previewHash, regime: 'SCHEDULE_E', basis: 'CASH' } }
+  return { report, finalReview: { blockers, unreadyPeriods, reconciledCount, ownerAttestedCount, ownerAttestedPeriods, previewHash, regime: 'SCHEDULE_E', basis: 'CASH' } }
 }
 
 /** Called only by the app's attended, session-authenticated approval route. */
-export async function approveFinalTaxClose(userId: string, closeId: string, previewHash: string, options: { lockThrough?: boolean } = {}): Promise<FrozenTaxClose> {
+export async function approveFinalTaxClose(userId: string, closeId: string, previewHash: string, options: { lockThrough?: boolean; acknowledgeOwnerAttestedPeriods?: boolean } = {}): Promise<FrozenTaxClose> {
   try {
     return await prisma.$transaction(async db => {
       if (options.lockThrough) await acquirePeriodLockGate(db, userId, true)
       const review = await loadFinalReview(db, userId, closeId)
       if (review.blockers.length) throw new TaxCloseServiceError(`Final handoff is blocked. ${review.blockers.join(' ')}`, 409)
       if (review.previewHash !== previewHash) throw new TaxCloseServiceError('The close changed after preview. Reload and review it before approving.', 409)
+      // Server-side enforcement of the sign-off disclosure (decision 1): the
+      // UI checkbox is not the guard. The tick is deliberately not part of
+      // the hashed payload above — the hash binds what was reviewed.
+      if (review.ownerAttestedCount > 0 && options.acknowledgeOwnerAttestedPeriods !== true) {
+        throw new TaxCloseServiceError(
+          `${review.ownerAttestedCount} owner-attested period(s) are part of this handoff. Confirm them explicitly before approving.`,
+          409, 'OWNER_ATTESTED_ACK_REQUIRED')
+      }
       const existing = await db.closeSnapshot.findFirst({ where: { closeId, userId, contentHash: previewHash, isDraft: false } })
       if (options.lockThrough) await changePeriodLock(db, userId, { date: `${review.report.taxYear}-12-31`,
         source: 'TAX_CLOSE_APPROVAL', sourceId: closeId, reason: 'Owner locked the tax year when approving the rental close.' })
@@ -573,6 +620,16 @@ export function buildTaxCloseWorkbook(snapshot: {
     [text('Rent income'), money2(Number(totals.rentIncomeCents ?? 0))],
     [text('Expense'), money2(Number(totals.expenseCents ?? 0))],
   ]
+  // Phase C disclosure, only when owner-attested months exist so frozen
+  // snapshots without them stay byte-identical.
+  const coveragePeriods = asArray(asRecord(snapshot.sourceVersions).periods).map(asRecord)
+  const ownerAttestedInWorkbook = coveragePeriods.filter(row => row.status === 'owner_attested').length
+  if (ownerAttestedInWorkbook > 0) {
+    summary.push(
+      [text('Statement periods — bank-checked'), number(coveragePeriods.filter(row => row.status === 'reconciled').length)],
+      [text('Statement periods — owner-attested'), number(ownerAttestedInWorkbook)],
+    )
+  }
   if (scope.regime) {
     const accounts = asArray(scope.accounts).map(asRecord)
     summary.push([text('Regime'), text(scope.regime)], [text('Basis'), text(scope.basis)],

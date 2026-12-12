@@ -284,7 +284,7 @@ describe('finance MCP', () => {
     expect(tools.map(x => x.name).sort()).toEqual([
       'create_account', 'create_category', 'create_category_group', 'create_payee', 'create_transaction',
       'get_project', 'list_accounts', 'list_categories', 'list_category_groups', 'list_import_batches', 'list_institutions',
-      'list_payees', 'list_projects', 'list_transactions', 'preview_categorization_rule', 'preview_finance_export', 'summarize_transactions',
+      'list_payees', 'list_projects', 'list_transactions', 'preview_categorization_rule', 'preview_finance_export', 'preview_payee_merge', 'summarize_transactions',
       'update_account', 'update_category', 'update_category_group', 'update_payee', 'update_project', 'update_transaction',
     ])
     expect(tools.find(x => x.name === 'create_transaction')?.inputSchema).toMatchObject({ required: expect.arrayContaining(['amount', 'accountId']) })
@@ -298,18 +298,18 @@ describe('finance MCP', () => {
     const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
     grant(FINANCE_READ)
     const readOnly = await names()
-    expect(readOnly).toHaveLength(23)
+    expect(readOnly).toHaveLength(24)
     for (const write of ['create_transaction', 'update_transaction', 'create_payee', 'update_account', 'update_project']) {
       expect(readOnly).toContain(write)
     }
     grant(FINANCE_READ, FINANCE_WRITE)
-    expect(await names()).toHaveLength(23)
+    expect(await names()).toHaveLength(24)
 
     // The financial-statements catalog stays out until the feature flag is on;
     // turning it on adds exactly the statements tools (gate 13).
     vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
     const statements = await names()
-    expect(statements).toHaveLength(43)
+    expect(statements).toHaveLength(44)
     for (const name of [
       'list_financial_statement_sets', 'preview_financial_statements', 'list_balance_anchors', 'list_debts',
       'list_balance_items', 'create_financial_statement_set', 'update_financial_statement_set',
@@ -635,6 +635,23 @@ describe('finance MCP', () => {
     expect(mocks.proposeAllocationBatch).toHaveBeenCalledWith(userId, input)
   })
 
+  it('exposes Phase C attestation tools only behind both flags, and payee-merge apply only with direct approval', async () => {
+    const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    // preview_payee_merge is read-only and always on; its write counterpart is not.
+    expect(await names()).toContain('preview_payee_merge')
+    expect(await names()).not.toContain('apply_payee_merge')
+    expect(await names()).not.toContain('attest_statement_period')
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    expect(await names()).not.toContain('attest_statement_period')
+    expect(await names()).not.toContain('bulk_attest_zero_activity_periods')
+    vi.stubEnv('MCP_STATEMENT_ATTESTATION_ENABLED', '1')
+    const namesOn = await names()
+    expect(namesOn).toContain('attest_statement_period')
+    expect(namesOn).toContain('bulk_attest_zero_activity_periods')
+    vi.stubEnv('MCP_DIRECT_APPROVAL_ENABLED', '1')
+    expect(await names()).toContain('apply_payee_merge')
+  })
+
   it('exposes read-only statement-role impact when both flags are on', async () => {
     vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
     const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
@@ -795,12 +812,12 @@ describe('finance MCP', () => {
       const tools = async () => (await rpcBody(await rpc('tools/list'))).result.tools as Listed[]
       vi.stubEnv('LEDGER_SPLITS_ENABLED', undefined)
       const off = await tools()
-      expect(off).toHaveLength(23)
+      expect(off).toHaveLength(24)
       expect(off.map(tool => tool.name)).not.toContain('get_transaction_splits')
 
       vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
       const on = await tools()
-      expect(on).toHaveLength(27)
+      expect(on).toHaveLength(28)
       expect(on.map(tool => tool.name).filter(name => name.includes('split')).sort())
         .toEqual(['get_transaction_splits', 'preview_debt_payment_splits', 'propose_debt_payment_splits', 'set_transaction_splits'])
       expect(on.find(tool => tool.name === 'get_transaction_splits')).toMatchObject({
@@ -813,7 +830,7 @@ describe('finance MCP', () => {
       expect(on.find(tool => tool.name === 'set_transaction_splits')?.outputSchema).toBeDefined()
 
       vi.stubEnv('LEDGER_SPLITS_ENABLED', 'true')
-      expect((await tools()).map(tool => tool.name)).toHaveLength(23)
+      expect((await tools()).map(tool => tool.name)).toHaveLength(24)
     })
 
     it('reads one owned transaction, ordered by sortOrder, and hides foreign ids', async () => {
@@ -1912,12 +1929,12 @@ describe('finance MCP', () => {
       const tools = async () => (await rpcBody(await rpc('tools/list'))).result.tools as Listed[]
       vi.stubEnv('TAX_1099_ENABLED', undefined)
       const off = await tools()
-      expect(off).toHaveLength(23)
+      expect(off).toHaveLength(24)
       expect(off.map(tool => tool.name)).not.toContain('preview_1099_readiness')
 
       vi.stubEnv('TAX_1099_ENABLED', '1')
       const on = await tools()
-      expect(on).toHaveLength(29)
+      expect(on).toHaveLength(30)
       expect(on.map(tool => tool.name).filter(name => name.includes('1099') || name.includes('payee_to_vendor') || name.includes('tax_profile') || name === 'list_vendors' || name === 'get_vendor' || name === 'create_vendor').sort())
         .toEqual(['create_vendor', 'get_vendor', 'link_payee_to_vendor', 'list_vendors', 'preview_1099_readiness', 'update_vendor_tax_profile'])
       expect(on.find(tool => tool.name === 'create_vendor')).toMatchObject({
@@ -1942,7 +1959,7 @@ describe('finance MCP', () => {
       expect(on.find(tool => tool.name === 'get_vendor')?.outputSchema).toBeDefined()
 
       vi.stubEnv('TAX_1099_ENABLED', 'true')
-      expect((await tools()).map(tool => tool.name)).toHaveLength(23)
+      expect((await tools()).map(tool => tool.name)).toHaveLength(24)
     })
 
     it('toggles a category 1099 tag through update_category and returns it in list_categories', async () => {
@@ -2086,7 +2103,7 @@ describe('finance MCP', () => {
 
       vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
       const off = (await toolNames()).map(tool => tool.name)
-      expect(off).toHaveLength(23)
+      expect(off).toHaveLength(24)
       for (const name of ['list_invoices', 'list_bills', 'list_work_orders', 'list_receipts']) expect(off).not.toContain(name)
 
       vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', 'true')
@@ -2282,7 +2299,7 @@ describe('finance MCP', () => {
 
       vi.stubEnv('MCP_STUDIO_READS_ENABLED', undefined)
       const off = (await toolNames()).map(tool => tool.name)
-      expect(off).toHaveLength(23)
+      expect(off).toHaveLength(24)
       expect(off).not.toContain('list_jobs')
 
       vi.stubEnv('MCP_STUDIO_READS_ENABLED', 'true')

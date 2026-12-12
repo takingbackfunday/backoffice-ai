@@ -44,7 +44,8 @@ export function deriveLiveReview(input: LiveReviewInput): LiveReview {
 
   const inflowItems = input.unresolvedItems.filter(item => item.amountCents > 0).length
   const outflowItems = input.unresolvedItems.filter(item => item.amountCents < 0).length
-  const unreconciledPeriods = input.periods.filter(period => period.status !== 'reconciled').length
+  // Phase C: owner-attested months are covered-but-disclosed, not unreconciled.
+  const unreconciledPeriods = input.periods.filter(period => period.status !== 'reconciled' && period.status !== 'owner_attested').length
 
   const stages: Record<ReviewStage, LiveReviewStage> = {
     scope: {

@@ -52,6 +52,7 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'lib/mcp/finance-report.ts': { classification: 'migrated', reason: 'one export row per ledger line' },
   'lib/mcp/finance-rule-preview.ts': { classification: 'exempt', reason: 'bounded condition-match preview; no totals' },
   'lib/mcp/finance-tools.ts': { classification: 'migrated', reason: 'list returns splits; summarize filters per line' },
+  'lib/payees/merge.ts': { classification: 'amount/time-only', reason: 'payee-merge preview counts rows and date ranges per payee (plus locked-row dates); payee lives on the parent row, splits carry no payee, and no category/project totals are read' },
   'lib/receipt-matching.ts': { classification: 'exempt', reason: 'receipt matching is transaction-level by design' },
   'lib/tax-close/allocation-batches.ts': { classification: 'migrated', reason: 'split-aware bulk allocation sets' },
   'lib/tax-close/display-labels.ts': { classification: 'exempt', reason: 'id-to-label lookup only' },

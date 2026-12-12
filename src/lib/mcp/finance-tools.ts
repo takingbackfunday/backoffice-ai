@@ -78,6 +78,7 @@ import {
 } from './financial-statements-data'
 import {
   applyAllocationSchema, applyAllocationTool, applyMovementMatchSchema, applyMovementMatchTool,
+  attestStatementPeriodSchema, attestStatementPeriodTool, bulkAttestZeroActivityPeriodsSchema, bulkAttestZeroActivityPeriodsTool,
   createTaxCloseSchema, createTaxCloseTool, deleteTaxCloseSchema, deleteTaxCloseTool,
   exportTaxCloseSchema, exportTaxCloseTool,
   freezeTaxCloseSchema, freezeTaxCloseTool, getCloseReviewProgressTool, getCloseStatusSchema, getCloseStatusTool,
@@ -88,8 +89,11 @@ import {
   previewAllocationSchema, previewAllocationTool, previewTaxCloseSchema, previewTaxCloseTool,
   proposeCloseMovementsSchema, proposeCloseMovementsTool,
   setCloseReviewStageSchema, setCloseReviewStageTool,
-  taxCloseEnabled, updateTaxCloseSchema, updateTaxCloseTool,
+  statementAttestationEnabled, taxCloseEnabled, updateTaxCloseSchema, updateTaxCloseTool,
 } from './tax-close-data'
+import {
+  applyPayeeMerge, applyPayeeMergeSchema, PayeeMergeError, previewPayeeMerge, previewPayeeMergeSchema,
+} from '@/lib/payees/merge'
 import {
   billListSchema, createDirectBill, createDirectBillSchema, invoiceListSchema, listBills, listInvoices, listReceipts, listWorkOrders,
   obligationsReadsEnabled, receiptListSchema, workOrderListSchema,
@@ -257,7 +261,7 @@ export function registerFinanceTools(server: McpServer) {
         const lockedDate = lockedDateFromError(cause)
         if (lockedDate) return error(`PERIOD_LOCKED: ${periodLockedMessage(lockedDate)}`)
         if (cause instanceof PeriodLockError) return error(cause.message)
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError || cause instanceof PayeeMergeError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -398,6 +402,13 @@ export function registerFinanceTools(server: McpServer) {
     await requireCategory(userId, changes.defaultCategoryId)
     return prisma.payee.update({ where: { id, userId }, data: changes, select: payeeSelect })
   })
+
+  tool('preview_payee_merge', 'Preview merging 1-10 duplicate source payees into one owned target payee: per-source transaction counts and date ranges, locked-period exposure, vendor-link conflicts, rule/suggestion counts, and what vendor/category the target would inherit. Returns a deterministic previewHash for apply_payee_merge. Read-only; writes nothing.',
+    previewPayeeMergeSchema, false, previewPayeeMerge)
+  if (mcpDirectApprovalEnabled()) {
+    tool('apply_payee_merge', 'Owner-stated: merge duplicate source payees into the target after preview_payee_merge. Confirm the exact preview (counts, dates, blockers) with the owner in this conversation first. Re-points transactions, categorization rules and rule suggestions, inherits vendor/category only when the target lacks them and sources agree, deletes the sources, and stores a PayeeMergeReceipt in the same transaction. A stale preview, locked-period rows, or conflicting vendor links are refused; a retry with the same idempotency key and previewHash returns the stored receipt.',
+      applyPayeeMergeSchema, true, applyPayeeMerge)
+  }
 
   tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring, inclusive UTC dates, or signed amount in one currency. Split transactions return their split lines as `splits` (the parent row itself is uncategorized while split). Invoice-payment and bill-linked rows are included; linkage flags report visible evidence, not edit eligibility.',
     z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }), false, async (userId, input) => {
@@ -639,7 +650,7 @@ export function registerFinanceTools(server: McpServer) {
       createTaxCloseSchema, true, createTaxCloseTool)
     tool('update_tax_close', 'Owner-stated: edit one owned DRAFT or NEEDS_REVIEW close in place — filing owner, per-property filing-owner defaults (propertyOwners), property scope, and account scope — without deleting it or its frozen snapshots. Requires expectedUpdatedAt from list_tax_closes (stale writes are rejected). Adding accounts seeds unverified periods; removing an account with reconciled periods, active allocations, or movement matches is refused naming the blockers. Changing the property scope is refused while active allocation sets exist. Requires finance:write.',
       updateTaxCloseSchema, true, updateTaxCloseTool)
-    tool('get_close_status', 'Report the reconciliation status of every account period in one owned rental tax close. Returns explicit per-period statuses (unverified, reconciled, needs_review, mismatched) and counts; a missing statement stays unverified even in a zero-activity month.',
+    tool('get_close_status', 'Report the reconciliation status of every account period in one owned rental tax close. Returns explicit per-period statuses (unverified, reconciled, owner_attested, needs_review, mismatched) and side-by-side counts, with owner_attested kept separate from reconciled; a missing statement stays unverified even in a zero-activity month.',
       getCloseStatusSchema, false, getCloseStatusTool)
     tool('get_close_review_progress', 'Read the saved draft checklist for one owned rental close: the next stage and counts of pending and preparer-deferred items. Does not return notes or imply bank reconciliation or final approval. Use get_tax_close_workflow to merge saved progress with live blockers.',
       getCloseStatusSchema, false, getCloseReviewProgressTool)
@@ -647,9 +658,9 @@ export function registerFinanceTools(server: McpServer) {
       setCloseReviewStageSchema, true, setCloseReviewStageTool)
     tool('preview_allocation', 'Preview a proposed split of one owned transaction into rent, refundable deposits, expenses or an explicit unresolved remainder. Returns the current revision, whether the parts sum to the source row to the cent, and the change to property totals and deposit balances. Does not write.',
       previewAllocationSchema, false, previewAllocationTool)
-    tool('preview_tax_close', 'Read-only assessment for preparing a rental tax-year handoff. Returns reconciliation, bridge, property and deposit totals, candidate tax lines, unresolved items, and a prioritized nextActions queue with a statement target and possible card-payment refund label conflicts. Surface the first concrete evidence requests; proposals are not verified matches. Does not approve, reconcile, or write.',
+    tool('preview_tax_close', 'Read-only assessment for preparing a rental tax-year handoff. Returns reconciliation, bridge, property and deposit totals, candidate tax lines, unresolved items, the owner-attested period count (separate from reconciled), and a prioritized nextActions queue with a statement target and possible card-payment refund label conflicts. Surface the first concrete evidence requests; proposals are not verified matches. Does not approve, reconcile, or write.',
       previewTaxCloseSchema, false, previewTaxCloseTool)
-    tool('get_tax_close_workflow', 'One guided view for a rental tax-close handoff: saved checklist progress, live per-stage blockers, readiness, unresolved and unreconciled counts, and the prioritized next actions. Saved stage completion never suppresses a live blocker. Read-only.',
+    tool('get_tax_close_workflow', 'One guided view for a rental tax-close handoff: saved checklist progress, live per-stage blockers, readiness (unreconciled counts exclude owner-attested periods, which are reported separately), unresolved counts, and the prioritized next actions. Saved stage completion never suppresses a live blocker. Read-only.',
       getTaxCloseWorkflowSchema, false, getTaxCloseWorkflowTool)
     tool('triage_tax_close_scope', 'Read-only pre-close scope triage for a tax year: partitions owned accounts into active (at least 5 rows), low-activity (1-4 rows, with sample dates) and zero-activity, recommends the active accounts as the close scope, and flags workspace hygiene clues. Clues only — never auto-excludes an account. Writes nothing.',
       triageTaxCloseScopeSchema, false, triageTaxCloseScopeTool)
@@ -661,8 +672,14 @@ export function registerFinanceTools(server: McpServer) {
       proposeCloseMovementsSchema, false, proposeCloseMovementsTool)
     tool('list_close_snapshots', 'List frozen snapshots for one owned close, most recent revision first. Use IDs with export_tax_close.',
       listCloseSnapshotsSchema, false, listCloseSnapshotsTool)
-    tool('get_statement_period_detail', 'Get one owned statement period with its lines, timing items, statuses, balances, and in-scope ledger entries for reconciliation.',
+    tool('get_statement_period_detail', 'Get one owned statement period with its lines, timing items, statuses, balances, attestation kind/note/time when owner-attested, and in-scope ledger entries for reconciliation.',
       getStatementPeriodDetailSchema, false, getStatementPeriodDetailTool)
+    if (statementAttestationEnabled()) {
+      tool('attest_statement_period', 'Owner-stated: stamp one owned statement period as owner-attested (never reconciled) — ZERO_ACTIVITY or CLOSED_ACCOUNT for a genuinely empty month (refused when ledger rows exist), or BALANCE_DECLARED with opening/closing balances read from the owner\'s statement, which must tie opening + ledger activity = closing to the cent; a mismatch is saved as mismatched with the exact difference. Never overwrites a reconciled period, a finalized close, or a locked month. Confirm the kind, balances and note with the owner first. Requires finance:write.',
+        attestStatementPeriodSchema, true, attestStatementPeriodTool)
+      tool('bulk_attest_zero_activity_periods', 'Owner-stated: stamp every unverified, genuinely empty month (no ledger rows, no statement lines) for up to 50 owned accounts in one close as zero-activity or closed-account, with one shared note. Skipped months are counted by reason. All-or-nothing in one transaction; locked months refuse the batch. Confirm the accounts and note with the owner first. Requires finance:write.',
+        bulkAttestZeroActivityPeriodsSchema, true, bulkAttestZeroActivityPeriodsTool)
+    }
     tool('export_tax_close', 'Return a stored, reproducible tax-close snapshot by ID: revision, content hash, totals and a relative authenticated download path. Preview and download agree to the cent even after later edits. Use the configured Backoffice origin for the path and do not fetch or forward the file yourself.',
       exportTaxCloseSchema, false, exportTaxCloseTool)
     tool('apply_allocation', 'Replace the active split of one owned transaction, assigning each portion a treatment, property and filing owner. Requires finance:write, the expected revision from preview_allocation, and an idempotency key; a stale revision is rejected without changing the books.',

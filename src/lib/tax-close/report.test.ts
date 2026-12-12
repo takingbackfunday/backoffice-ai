@@ -160,6 +160,52 @@ describe('preview-bound final handoff', () => {
     expect(mocks.createSnapshot).not.toHaveBeenCalled()
   })
 
+  it('counts owner-attested periods as ready with disclosure, and requires the acknowledgement (Phase C)', async () => {
+    const attestedPeriods = periods.map((period, i) => ({
+      ...period, status: 'OWNER_ATTESTED', sourceEvidence: null, lines: [],
+      attestationKind: i === 0 ? 'BALANCE_DECLARED' : 'ZERO_ACTIVITY',
+      attestationNote: i === 0 ? 'Balances from January statement' : 'No activity this month',
+      attestedAt: updatedAt, attestedVia: 'MCP',
+    }))
+    mocks.periods.mockResolvedValue(attestedPeriods)
+    mocks.accounts.mockResolvedValue([{ id: 'bank', currency: 'USD', name: 'Main bank' }])
+    const { finalReview } = await previewFinalTaxClose('owner', 'close-1')
+    expect(finalReview).toMatchObject({
+      blockers: [], unreadyPeriods: 0, reconciledCount: 0, ownerAttestedCount: 12,
+      previewHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    })
+    expect(finalReview.ownerAttestedPeriods).toHaveLength(12)
+    expect(finalReview.ownerAttestedPeriods[0]).toMatchObject({
+      accountId: 'bank', accountName: 'Main bank', period: '2025-01', kind: 'BALANCE_DECLARED', note: 'Balances from January statement',
+    })
+    // Without the acknowledgement the server refuses, even with a fresh hash.
+    await expect(approveFinalTaxClose('owner', 'close-1', finalReview.previewHash!))
+      .rejects.toMatchObject({ status: 409, code: 'OWNER_ATTESTED_ACK_REQUIRED' })
+    expect(mocks.createSnapshot).not.toHaveBeenCalled()
+    const frozen = await approveFinalTaxClose('owner', 'close-1', finalReview.previewHash!, { acknowledgeOwnerAttestedPeriods: true })
+    expect(frozen).toMatchObject({ id: 'snapshot-final', contentHash: finalReview.previewHash, isDraft: false })
+    expect(mocks.createSnapshot).toHaveBeenCalledWith({ data: expect.objectContaining({
+      contentHash: finalReview.previewHash,
+      sourceVersions: expect.objectContaining({ statementCoverage: { reconciledCount: 0, ownerAttestedCount: 12 } }),
+    }) })
+  })
+
+  it('re-blocks an owner-attested period when a late import breaks its tie (decision 2)', async () => {
+    const attestedPeriods = periods.map((period, i) => ({
+      ...period, status: 'OWNER_ATTESTED', sourceEvidence: null, lines: [],
+      attestationKind: i === 0 ? 'BALANCE_DECLARED' : 'ZERO_ACTIVITY',
+      attestationNote: 'Owner confirmed', attestedAt: updatedAt, attestedVia: 'MCP',
+    }))
+    mocks.periods.mockResolvedValue(attestedPeriods)
+    mocks.ledger.mockResolvedValue([...[ledgerRow], {
+      id: 'late-feb', accountId: 'bank', account: { currency: 'USD' }, amount: money('5.00'),
+      date: new Date('2025-02-05T00:00:00Z'), updatedAt,
+    }])
+    const { finalReview } = await previewFinalTaxClose('owner', 'close-1')
+    expect(finalReview.unreadyPeriods).toBe(1)
+    expect(finalReview.previewHash).toBeNull()
+  })
+
   it('does not trust a stored reconciled status after an entry is deleted', async () => {
     mocks.ledger.mockResolvedValue([])
     const { finalReview } = await previewFinalTaxClose('owner', 'close-1')
@@ -240,6 +286,21 @@ describe('buildTaxCloseWorkbook', () => {
   it('is reproducible — the same snapshot renders identical bytes', () => {
     expect(buildTaxCloseWorkbook(snapshot).equals(buildTaxCloseWorkbook(snapshot))).toBe(true)
     expect(createHash('sha256').update(buildTaxCloseWorkbook(snapshot)).digest('hex')).toBe('d5da7d0a0f8530f8711179b215c5907d668368f15354db52e50fd325aa52b29e')
+  })
+
+  it('discloses owner-attested counts in the Summary only when attested periods exist (Phase C)', () => {
+    const attestedSnapshot = { ...snapshot, sourceVersions: { periods: [
+      { accountId: 'acct-1', period: '2025-01', currency: 'USD', status: 'owner_attested' },
+      { accountId: 'acct-1', period: '2025-02', currency: 'USD', status: 'owner_attested' },
+      { accountId: 'acct-1', period: '2025-03', currency: 'USD', status: 'reconciled' },
+    ] } }
+    const workbook = XLSX.read(buildTaxCloseWorkbook(attestedSnapshot), { type: 'buffer' })
+    const rows = XLSX.utils.sheet_to_json<(string | number)[]>(workbook.Sheets.Summary, { header: 1 })
+    expect(rows).toContainEqual(['Statement periods — bank-checked', 1])
+    expect(rows).toContainEqual(['Statement periods — owner-attested', 2])
+    const legacy = XLSX.read(buildTaxCloseWorkbook(snapshot), { type: 'buffer' })
+    const legacyRows = XLSX.utils.sheet_to_json<(string | number)[]>(legacy.Sheets.Summary, { header: 1 })
+    expect(legacyRows.some(row => String(row[0]).includes('owner-attested'))).toBe(false)
   })
 
   it('labels shared overhead in new snapshots without changing the legacy workbook layout', () => {

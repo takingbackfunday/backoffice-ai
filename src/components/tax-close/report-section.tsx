@@ -18,6 +18,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmed, setConfirmed] = useState(false)
+  const [acknowledgedAttested, setAcknowledgedAttested] = useState(false)
   const [lockThrough, setLockThrough] = useState(false)
 
   async function loadReport() {
@@ -25,6 +26,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
     setError(null)
     setNotice(null)
     setConfirmed(false)
+    setAcknowledgedAttested(false)
     setLockThrough(false)
     setReport(null)
     try {
@@ -53,23 +55,30 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
 
   async function freeze(final = false) {
     const previewHash = report?.finalReview.previewHash
+    const attestedCount = report?.finalReview.ownerAttestedCount ?? 0
     if (final && (!confirmed || !previewHash)) return
+    if (final && attestedCount > 0 && !acknowledgedAttested) return
     setBusy(true)
     setError(null)
     setNotice(null)
     try {
       const frozen = await taxApi<{ revision: number; isDraft: boolean; downloadPath: string }>(
         `/api/finance/tax-close/${closeId}/${final ? 'approve' : 'freeze'}`,
-        { method: 'POST', body: final ? { previewHash, confirmed: true, ...(lockThrough && { lockThrough: true }) } : {} },
+        { method: 'POST', body: final ? {
+          previewHash, confirmed: true, ...(lockThrough && { lockThrough: true }),
+          ...(attestedCount > 0 && acknowledgedAttested && { acknowledgeOwnerAttestedPeriods: true }),
+        } : {} },
       )
       setNotice(`${frozen.isDraft ? 'Draft' : 'Final handoff'} saved as revision ${frozen.revision}.`)
       setConfirmed(false)
+      setAcknowledgedAttested(false)
       if (final) setReport(null)
       onChanged()
       setSnapshots(await taxApi<SnapshotSummary[]>(`/api/finance/tax-close/${closeId}/snapshots`))
     } catch (err) {
       if (final && err instanceof ApiError && err.status === 409) {
         setConfirmed(false)
+        setAcknowledgedAttested(false)
         setReport(null)
       }
       setError(err instanceof ApiError ? err.message : 'Could not freeze the close.')
@@ -196,7 +205,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
           <div className="space-y-2 border-t pt-3">
             <h3 className="font-semibold">{report.taxYear} final handoff · Schedule E · Cash basis</h3>
             <p>{report.workspaceId ? `Property ${report.workspaceId}` : 'Owner-level close'} · {new Set(report.reconciliation.periods.map(period => period.accountId)).size} accounts with statement periods</p>
-            <p>{report.reconciliation.periods.length} statement periods recorded · {report.finalReview.unreadyPeriods} not ready</p>
+            <p>{report.reconciliation.periods.length} statement periods recorded · {report.finalReview.reconciledCount} bank-checked · {report.finalReview.ownerAttestedCount} owner-stamped · {report.finalReview.unreadyPeriods} not ready</p>
             {report.finalReview.blockers.length > 0 && (
               <ul className="list-disc pl-4 text-muted-foreground">
                 {report.finalReview.blockers.map(blocker => <li key={blocker}>{blocker}</li>)}
@@ -204,6 +213,38 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
             )}
             {report.finalReview.previewHash && (
               <>
+                {report.finalReview.ownerAttestedCount > 0 && (
+                  <div className="space-y-2 border border-amber-300 bg-amber-50 rounded p-3" role="note">
+                    <p className="font-medium">
+                      {report.finalReview.ownerAttestedCount} month{report.finalReview.ownerAttestedCount === 1 ? '' : 's'} rely on your word instead of a bank statement — your CPA will see which.
+                    </p>
+                    <details>
+                      <summary className="cursor-pointer font-medium">List owner-stamped months</summary>
+                      <div className="mt-1 space-y-2">
+                        {[...report.finalReview.ownerAttestedPeriods.reduce((groups, item) => {
+                          const rows = groups.get(item.accountName) ?? []
+                          rows.push(item)
+                          return groups.set(item.accountName, rows)
+                        }, new Map<string, typeof report.finalReview.ownerAttestedPeriods>)].map(([accountName, items]) => (
+                          <div key={accountName}>
+                            <p className="font-medium">{accountName}</p>
+                            <ul className="list-disc pl-4 tabular-nums">
+                              {items.map(item => (
+                                <li key={`${item.accountId}:${item.period}`}>
+                                  {item.period} · {item.kind === 'ZERO_ACTIVITY' ? 'No activity' : item.kind === 'CLOSED_ACCOUNT' ? 'Account closed' : item.kind === 'BALANCE_DECLARED' ? 'Balances from statement' : 'Owner-stamped'} · {item.note}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={acknowledgedAttested} disabled={busy} onChange={e => setAcknowledgedAttested(e.target.checked)} />
+                      I confirm these owner-stamped months are accurate for my preparer.
+                    </label>
+                  </div>
+                )}
                 <label className="flex items-center gap-2">
                   <input type="checkbox" checked={confirmed} disabled={busy} onChange={e => setConfirmed(e.target.checked)} />
                   I reviewed this preview and approve it as the final handoff to my preparer.
@@ -212,7 +253,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
                   <input type="checkbox" checked={lockThrough} disabled={busy} onChange={event => setLockThrough(event.target.checked)} />
                   Also lock all bookkeeping through {report.taxYear}-12-31.
                 </label>}
-                <button type="button" disabled={busy || !confirmed} onClick={() => freeze(true)} className="font-medium border rounded px-3 py-1.5 disabled:opacity-50">
+                <button type="button" disabled={busy || !confirmed || (report.finalReview.ownerAttestedCount > 0 && !acknowledgedAttested)} onClick={() => freeze(true)} className="font-medium border rounded px-3 py-1.5 disabled:opacity-50">
                   Approve and freeze final handoff
                 </button>
               </>

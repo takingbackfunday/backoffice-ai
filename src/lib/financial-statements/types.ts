@@ -193,7 +193,7 @@ export type AccountAnchorInput = {
   source: BalanceSource
   evidence: string | null
   /** Present when the anchor was read through from a tax-close statement period. */
-  periodStatus?: 'unverified' | 'reconciled' | 'needs_review' | 'mismatched' | null
+  periodStatus?: 'unverified' | 'reconciled' | 'owner_attested' | 'needs_review' | 'mismatched' | null
 }
 
 /**
@@ -207,7 +207,7 @@ export type StatementPeriodInput = {
   period: string
   openingBalanceCents: Cents
   closingBalanceCents: Cents
-  status: 'unverified' | 'reconciled' | 'needs_review' | 'mismatched'
+  status: 'unverified' | 'reconciled' | 'owner_attested' | 'needs_review' | 'mismatched'
   sourceEvidence: string | null
   statementActivityCents: Cents
   lineCount: number

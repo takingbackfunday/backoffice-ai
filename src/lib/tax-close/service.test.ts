@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { money } from '@/lib/money'
-import { allocationDelta, applyAllocation, periodRange, previewAllocation, TaxCloseServiceError, toIsoDate } from './service'
+import { allocationDelta, applyAllocation, attestationTieHolds, evaluateBalanceAttestation, periodRange, previewAllocation, TaxCloseServiceError, toIsoDate } from './service'
 
 const mocks = vi.hoisted(() => ({
   taxCloseFindFirst: vi.fn(),
@@ -48,6 +48,31 @@ describe('periodRange / toIsoDate', () => {
   it('rejects a malformed period', () => {
     expect(() => periodRange('2025-13')).toThrow(TaxCloseServiceError)
     expect(() => periodRange('January')).toThrow(TaxCloseServiceError)
+  })
+})
+
+describe('Phase C attestation pure helpers', () => {
+  it('computes expected closing and the signed difference to the cent', () => {
+    expect(evaluateBalanceAttestation(100_000, 150_000, 50_000)).toEqual({ expectedClosingBalanceCents: 150_000, differenceCents: 0 })
+    expect(evaluateBalanceAttestation(100_000, 149_990, 50_000)).toEqual({ expectedClosingBalanceCents: 150_000, differenceCents: -10 })
+    expect(evaluateBalanceAttestation(0, 1, 0)).toEqual({ expectedClosingBalanceCents: 0, differenceCents: 1 })
+  })
+
+  it('ties zero/closed stamps only while the month stays empty', () => {
+    const base = { openingBalanceCents: 500, closingBalanceCents: 500, ledgerNetCents: 0 }
+    expect(attestationTieHolds({ ...base, kind: 'ZERO_ACTIVITY', ledgerRowCount: 0 })).toBe(true)
+    expect(attestationTieHolds({ ...base, kind: 'ZERO_ACTIVITY', ledgerRowCount: 1, ledgerNetCents: 500 })).toBe(false)
+    expect(attestationTieHolds({ ...base, kind: 'CLOSED_ACCOUNT', ledgerRowCount: 0 })).toBe(true)
+    expect(attestationTieHolds({ ...base, kind: 'CLOSED_ACCOUNT', ledgerRowCount: 2 })).toBe(false)
+  })
+
+  it('ties balance stamps only when opening + ledger net equals closing', () => {
+    expect(attestationTieHolds({
+      kind: 'BALANCE_DECLARED', openingBalanceCents: 100_000, closingBalanceCents: 150_000, ledgerNetCents: 50_000, ledgerRowCount: 3,
+    })).toBe(true)
+    expect(attestationTieHolds({
+      kind: 'BALANCE_DECLARED', openingBalanceCents: 100_000, closingBalanceCents: 150_001, ledgerNetCents: 50_000, ledgerRowCount: 3,
+    })).toBe(false)
   })
 })
 

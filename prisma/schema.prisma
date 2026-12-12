@@ -1677,8 +1677,15 @@ model TaxCloseReviewProgress {
 enum StatementPeriodStatus {
   UNVERIFIED
   RECONCILED
+  OWNER_ATTESTED // Phase C: owner declared balances/activity; distinct from line-reconciled
   NEEDS_REVIEW
   MISMATCHED
+}
+
+enum StatementAttestationKind {
+  ZERO_ACTIVITY
+  CLOSED_ACCOUNT
+  BALANCE_DECLARED
 }
 
 model StatementPeriod {
@@ -1693,6 +1700,13 @@ model StatementPeriod {
   closingBalance    Decimal               @db.Decimal(14, 2)
   statementActivity Decimal               @db.Decimal(14, 2) @default(0)
   status            StatementPeriodStatus @default(UNVERIFIED)
+  // Phase C attestation provenance. May also be present on a MISMATCHED row
+  // left by a failed BALANCE_DECLARED attempt (decision 3, docs/phase-c-design.md);
+  // only OWNER_ATTESTED counts as attested, and attestedAt is set only then.
+  attestationKind   StatementAttestationKind?
+  attestationNote   String?
+  attestedAt        DateTime?
+  attestedVia       String? // 'MCP' | 'APP' (APP reserved; Phase C is MCP-only)
   sourceEvidence    String?
   reviewedByUserId  String?
   lines             StatementLine[]
@@ -1701,6 +1715,26 @@ model StatementPeriod {
   updatedAt         DateTime              @updatedAt
 
   @@unique([closeId, accountId, period])
+  @@index([userId])
+}
+
+// Phase C payee-merge audit + idempotency record (SDD §2.3, decision 7 adds
+// payee-name snapshots). Written in the same transaction as the merge;
+// survives later payee deletion as history. userId is a plain Clerk string
+// (schema-wide pattern) and must be included in the owner-erasure sweep.
+model PayeeMergeReceipt {
+  id               String   @id @default(cuid())
+  userId           String
+  idempotencyKey   String
+  previewHash      String
+  targetPayeeId    String
+  targetPayeeName  String
+  sourcePayeeIds   String[]
+  sourcePayeeNames String[]
+  mergedCount      Int // transactions re-pointed
+  createdAt        DateTime @default(now())
+
+  @@unique([userId, idempotencyKey])
   @@index([userId])
 }
 

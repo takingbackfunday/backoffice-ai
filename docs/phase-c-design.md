@@ -44,7 +44,7 @@ All additive; no existing rows change meaning [SDD §2.2/§2.3](sdd-mcp-first-ta
 
 Inputs: `periodId`, `kind`, optional `openingBalanceCents` / `closingBalanceCents` (required for `BALANCE_DECLARED`), `note` (3–500 chars, the owner's stated source).
 
-- `ZERO_ACTIVITY` / `CLOSED_ACCOUNT`: **refuse (409)** if the month has any in-scope ledger rows. Only genuinely empty months qualify.
+- `ZERO_ACTIVITY` / `CLOSED_ACCOUNT`: **refuse (409)** if the month has any in-scope ledger rows, or already has bank statement lines (reconcile those instead). Only genuinely empty months qualify.
 - `BALANCE_DECLARED`: compute `ledgerNetCents` from the ledger (same half-open month range the reconcile path uses) and `expectedClosing = opening + ledgerNet`.
   - Exact tie → `OWNER_ATTESTED`, storing balances, `statementActivity = ledgerNetCents`, kind, note, `attestedAt`, `attestedVia = 'MCP'`.
   - Off by ≥1¢ → `MISMATCHED` with the declared balances/kind/note stored (decision 3), returning the exact `differenceCents`. Never silently pass a break.
@@ -104,7 +104,7 @@ Ownership of target + 1–10 distinct sources; per-source transaction counts and
 ## Rollout (Gate 3)
 
 1. Owner explicitly approves the Phase C DDL (enum value, attestation columns, `StatementAttestationKind`, `PayeeMergeReceipt`).
-2. Verify the enum-add mechanism and `docs/sql/period-lock-guard.sql` against a throwaway Postgres first.
+2. Verify the enum-add mechanism and `docs/sql/period-lock-guard.sql` against a throwaway Postgres first. *(Local prep done 2026-12-12 on PostgreSQL 17: `ALTER TYPE … ADD VALUE` inside a transaction commits harmlessly, but the new value cannot be *used* until that transaction commits ("unsafe use of new value … New enum values must be committed before they can be used"). So at Gate 3 the enum add must run as its own committed statement **before** any other DDL/data transaction that touches the new value.)*
 3. Apply DDL (`pnpm db:push`), deploy with `MCP_STATEMENT_ATTESTATION_ENABLED=0`, and test on a synthetic account.
 4. Flip the flag only on the owner's separate explicit authorization; verify the new tools are absent before and present after, with a read-only smoke check (no prod write as a smoke test).
 

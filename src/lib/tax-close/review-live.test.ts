@@ -46,6 +46,17 @@ describe('deriveLiveReview', () => {
     })
   })
 
+  it('treats owner-attested periods as covered, not unreconciled (Phase C)', () => {
+    const live = deriveLiveReview({
+      ...base,
+      periods: [{ status: 'owner_attested' }, { status: 'owner_attested' }, { status: 'reconciled' }],
+    })
+    expect(live.stages.find(stage => stage.stage === 'handoff')?.pending).toBe(0)
+    expect(live.readyForHandoff).toBe(true)
+    const mixed = deriveLiveReview({ ...base, periods: [{ status: 'owner_attested' }, { status: 'unverified' }] })
+    expect(mixed.stages.find(stage => stage.stage === 'handoff')?.pending).toBe(1)
+  })
+
   it('adds movement proposals and deposit activity to expenses and rent', () => {
     const live = deriveLiveReview({ ...base, proposedMovementCount: 3, depositCount: 2 })
     expect(live.stages.find(stage => stage.stage === 'expenses')?.pending).toBe(3)

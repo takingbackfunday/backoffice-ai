@@ -33,6 +33,17 @@ describe('final approval route', () => {
     expect(mocks.approve).toHaveBeenCalledWith('owner', 'close-1', previewHash)
   })
 
+  it('passes the owner-attested acknowledgement (and lock-through) through to the service', async () => {
+    const res = await send({ previewHash, confirmed: true, acknowledgeOwnerAttestedPeriods: true, lockThrough: true })
+    expect(res.status).toBe(200)
+    expect(mocks.approve).toHaveBeenCalledWith('owner', 'close-1', previewHash, { lockThrough: true, acknowledgeOwnerAttestedPeriods: true })
+    // A non-boolean acknowledgement is rejected before the service is called.
+    vi.clearAllMocks()
+    mocks.approve.mockResolvedValue({ id: 'snapshot', revision: 1, contentHash: previewHash, isDraft: false })
+    expect((await send({ previewHash, confirmed: true, acknowledgeOwnerAttestedPeriods: 'yes' })).status).toBe(400)
+    expect(mocks.approve).not.toHaveBeenCalled()
+  })
+
   it('rejects bearer credentials, missing sessions and cross-origin requests', async () => {
     expect((await send({ previewHash, confirmed: true }, { authorization: 'Bearer token' })).status).toBe(401)
     expect((await send({ previewHash, confirmed: true }, { origin: 'https://other.example' })).status).toBe(403)
