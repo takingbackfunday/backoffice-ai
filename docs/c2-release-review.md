@@ -2,6 +2,8 @@
 
 **Status:** Retention policy selected and implemented behind the default-off C2 flag. This checklist does not authorize production changes. See the [C2 design](sdd-mcp-ledger-change-sets.md) and [finance MCP contract](finance-mcp.md#approved-ledger-change-sets-c2).
 
+**Activation (2026-12-12):** the owner authorized `MCP_FINANCE_CHANGE_SETS_ENABLED=1` in production; the secret was set and deployed (digest matches the other `=1` flags, Fly machine rolled with health checks passing, `MCP_RESOURCE_URL` confirmed present in `fly.toml` env). The same day the owner declared the [MCP-first tax PRD](prd-mcp-first-tax-experience.md)/[SDD](sdd-mcp-first-tax-experience.md) complete and waived further TY2025 data-completion work (36 zero-activity months were stamped under Phase C; the rest stays unstamped by owner decision). Stale MCP client catalogs need a reconnect to see the newly registered tools; no prod write was used as a smoke test. Rollback remains: set the flag back to 0/unset, keep the manual retention CLI runs going, never drop the audit tables.
+
 ## Schema review
 
 An offline Prisma diff from `main` to [PR #1](https://github.com/takingbackfunday/backoffice-ai/pull/1) produces only:
