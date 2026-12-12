@@ -234,9 +234,9 @@ export async function loadGroupedScopedTaxWarnings(db: Prisma.TransactionClient,
 export async function listTaxWarnings(userId: string,
   { year, limit, offset, grouped, code }: { year: number; limit: number; offset: number; grouped?: boolean; code?: string }) {
   const { prisma } = await import('@/lib/prisma')
-  const { rows, allWarnings } = await prisma.$transaction(async tx => {
+  const allWarnings = await prisma.$transaction(async tx => {
     const loadedRows = await loadWarningRows(tx, userId, year)
-    return { rows: loadedRows, allWarnings: await evaluateWithContext(tx, userId, year, loadedRows) }
+    return evaluateWithContext(tx, userId, year, loadedRows)
   }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
   const warnings = code ? allWarnings.filter(warning => warning.code === code) : allWarnings
   if (grouped) {
