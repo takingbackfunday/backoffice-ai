@@ -17,6 +17,7 @@ import {
   CategoryGroupInfo,
   Cents,
   DebtInput,
+  FixedAssetInput,
   LeaseInput,
   PropertyInput,
   StatementScope,
@@ -26,12 +27,12 @@ import {
   sumCents,
 } from './types'
 import { classifyRows, summarizeBuckets } from './classify'
-import { accumulatedDepreciationAt, buildBalanceSheet } from './balance-sheet'
+import { buildBalanceSheet, periodDepreciationCents } from './balance-sheet'
 import { addDays, balanceAt, detectAnchorConflicts, rollForwardChecks } from './balances'
 import { buildIncomeStatement } from './income-statement'
 import { buildReadiness, coverageGaps } from './readiness'
 import { type DepositEvent, depositCashConflicts } from '@/lib/deposits/rollforward'
-import { depositNonCashItems } from './non-cash'
+import { depositNonCashItems, disposalNonCashItems } from './non-cash'
 import { buildComparativePnl } from './comparative-pnl'
 import { STATEMENT_SCOPE_DISCLOSURE } from './scope-disclosure'
 
@@ -54,6 +55,8 @@ export type StatementsEngineInput = {
   movementMatchesByLineId?: ReadonlyMap<string, 'TRANSFER' | 'CARD_SETTLEMENT'>
   debts: DebtInput[]
   balanceItems: BalanceItemInput[]
+  /** Fixed-asset register rows (R2 single-source); absent = legacy items only. */
+  fixedAssets?: FixedAssetInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
   depositEvents?: DepositEvent[]
@@ -101,16 +104,19 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
   )
   const coverage = coverageGaps(accounts, input.rows, scope.fiscalYear, asOf)
 
-  // Depreciation = ΔAccumulated depreciation between O and D (single source).
-  const depreciationDelta = accumulatedDepreciationAt(input.balanceItems, asOf) - accumulatedDepreciationAt(input.balanceItems, opening)
-  const depreciationCents = -depreciationDelta
+  // Depreciation = period accumulated-depreciation movement between O and D
+  // (single source: legacy items, or posted register entries per workspace).
+  const depreciationCents = -periodDepreciationCents(input.balanceItems, input.fixedAssets ?? [], opening, asOf)
 
   const activeDebts = input.debts.filter(debt => debt.status !== 'PAID_OFF')
   const annualDebtServiceCents = activeDebts.some(debt => debt.monthlyPaymentCents === null)
     ? null
     : sumCents(activeDebts.map(debt => (debt.monthlyPaymentCents ?? 0) * 12))
 
-  const nonCashItems = depositNonCashItems(input.depositEvents ?? [], `${scope.fiscalYear}-01-01`, asOf)
+  const nonCashItems = [
+    ...depositNonCashItems(input.depositEvents ?? [], `${scope.fiscalYear}-01-01`, asOf),
+    ...disposalNonCashItems(input.fixedAssets ?? [], `${scope.fiscalYear}-01-01`, asOf),
+  ]
   const depositCashMismatch = input.depositEvents?.length ? depositCashConflicts(
     input.depositEvents.filter(event => event.transactionId && rowsById.has(event.transactionId)),
     classified.lines.filter(line => line.bucket === 'DEPOSIT_HELD' || line.bucket === 'DEPOSIT_RETURNED').map(line => ({
@@ -138,10 +144,11 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     incomeStatement,
     debts: input.debts,
     balanceItems: input.balanceItems,
+    fixedAssets: input.fixedAssets,
     properties: input.properties,
     leases: input.leases,
     depositEvents: input.depositEvents,
-    depositIncomeCents: sumCents(nonCashItems.map(item => item.amountCents)),
+    depositIncomeCents: sumCents(nonCashItems.filter(item => item.kind === 'DEPOSIT_INCOME').map(item => item.amountCents)),
     depositCashMismatch: depositCashMismatch || input.invalidDepositEvidence,
     lines: classified.lines,
   })
@@ -159,6 +166,7 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     balanceSheet,
     debts: input.debts,
     balanceItems: input.balanceItems,
+    fixedAssets: input.fixedAssets,
     properties: input.properties,
     waivers: input.waivers ?? [],
   })

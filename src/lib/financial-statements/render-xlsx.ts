@@ -47,6 +47,7 @@ export function buildStatementsWorkbook(snapshot: StatementsSnapshotRow): Buffer
   isRows.push([text('Net operating income'), money(statement.netOperatingIncomeCents)])
   for (const group of asArray(statement.interest).map(asRecord)) isRows.push([text(group.groupName), money(group.amountCents)])
   isRows.push([text('Depreciation (non-cash)'), money(statement.depreciationCents)])
+  if (Number(statement.disposalGainLossCents ?? 0) !== 0) isRows.push([text('Gain (loss) on disposal of fixed assets (non-cash)'), money(statement.disposalGainLossCents)])
   isRows.push([text('Net income'), money(statement.netIncomeCents)])
   const unclassified = asRecord(statement.unclassified)
   isRows.push([text('Unclassified activity (net, separate line)'), money(unclassified.netCents)])

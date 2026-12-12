@@ -383,3 +383,86 @@ describe('difference attribution — identity property test (gate 2)', () => {
     }
   })
 })
+
+// ── R2 single-source register ───────────────────────────────────────────────
+
+describe('fixed-asset register — single-source rule', () => {
+  const registerAsset = {
+    id: 'fa-1', workspaceId: 'prop-a', name: 'Duplex building', currency: 'USD',
+    placedInServiceDate: '2024-06-01', costBasisCents: 2_000_000,
+    priorAccumulatedDepreciationCents: 100_000, priorAsOfDate: '2025-12-31',
+    disposedDate: null, saleProceedsCents: null,
+    depreciationEntries: [{ id: 'de-1', month: '2026-06', amountCents: 50_000, basis: 'RECOMMENDED' }],
+  }
+
+  it('register rows replace (never add to) the legacy balance items for the workspace', () => {
+    const preview = build({ fixedAssets: [registerAsset] })
+    expect(preview.balanceSheet.fixedAssets).toEqual([{
+      workspaceId: 'prop-a', label: 'Duplex', costCents: 2_000_000, improvementsCents: 0,
+      accumulatedDepreciationCents: 150_000, netCents: 1_850_000,
+    }])
+    expect(preview.incomeStatement.depreciationCents).toBe(-50_000)
+    expect(preview.balanceSheet.unreconciledDifferenceCents).toBe(0)
+
+    // Wildly different legacy items change nothing once the register exists.
+    const junked = build({
+      fixedAssets: [registerAsset],
+      balanceItems: [
+        { id: 'junk-cost', workspaceId: 'prop-a', kind: 'FIXED_ASSET_COST', label: 'Cost', date: '2025-12-31', amountCents: 9_999_999, evidence: null },
+        { id: 'junk-acc', workspaceId: 'prop-a', kind: 'ACCUMULATED_DEPRECIATION', label: 'Accumulated', date: '2026-06-30', amountCents: 9_999_999, evidence: null },
+      ],
+    })
+    expect(junked.balanceSheet.fixedAssetsNetCents).toBe(1_850_000)
+    expect(junked.incomeStatement.depreciationCents).toBe(-50_000)
+    expect(junked.balanceSheet.unreconciledDifferenceCents).toBe(0)
+    // The register also satisfies the readiness cost-basis requirement.
+    expect(preview.readiness.steps.assets_debts.blockers.filter(b => b.code === 'FIXED_ASSET_MISSING')).toEqual([])
+  })
+
+  it('a disposal with recorded proceeds ties cleanly when depreciation is included', () => {
+    const assetSale = { id: 'c-sale', name: 'Asset sale proceeds', statementRole: 'ASSET_SALE_PROCEEDS' as const, groupId: 'g-nd', groupName: 'Transfers & non-deductible', groupTaxType: 'non_deductible' as const }
+    const proceedsRow = row('sale-1', 'checking', '2026-03-31', 100_000, assetSale, 'prop-a')
+    const disposed = {
+      id: 'fa-old', workspaceId: 'prop-a', name: 'Old boiler', currency: 'USD',
+      placedInServiceDate: '2025-01-01', costBasisCents: 120_000,
+      priorAccumulatedDepreciationCents: 0, priorAsOfDate: null,
+      disposedDate: '2026-03-31', saleProceedsCents: 100_000,
+      depreciationEntries: [
+        { id: 'de-jan', month: '2026-01', amountCents: 3_000, basis: 'RECOMMENDED' },
+        { id: 'de-feb', month: '2026-02', amountCents: 3_000, basis: 'RECOMMENDED' },
+        { id: 'de-mar', month: '2026-03', amountCents: 3_000, basis: 'RECOMMENDED' },
+      ],
+    }
+    const anchors = [
+      { id: 'ck-o', accountId: 'checking', date: '2025-12-31', balanceCents: 500_000, source: 'STATEMENT' as const, evidence: null },
+      { id: 'ck-d', accountId: 'checking', date: '2026-06-30', balanceCents: 600_000, source: 'STATEMENT' as const, evidence: null },
+      { id: 'card-o', accountId: 'card', date: '2025-12-31', balanceCents: 0, source: 'STATEMENT' as const, evidence: null },
+      { id: 'card-d', accountId: 'card', date: '2026-06-30', balanceCents: 0, source: 'STATEMENT' as const, evidence: null },
+    ]
+    const preview = build({
+      rows: [proceedsRow], balanceRows: [proceedsRow], anchors,
+      balanceItems: [{ id: 'junk', workspaceId: 'prop-a', kind: 'FIXED_ASSET_COST', label: 'Old basis', date: '2025-12-31', amountCents: 999_999, evidence: null }],
+      fixedAssets: [disposed], leases: [],
+    })
+    expect(preview.bucketTotals.ASSET_SALE_PROCEEDS).toBe(100_000)
+    expect(preview.incomeStatement.depreciationCents).toBe(-9_000)
+    expect(preview.incomeStatement.disposalGainLossCents).toBe(-11_000)
+    expect(preview.incomeStatement.netIncomeCents).toBe(-20_000)
+    expect(preview.balanceSheet.fixedAssetsNetCents).toBe(0)
+    expect(preview.balanceSheet.unreconciledDifferenceCents).toBe(0)
+    expect(preview.balanceSheet.attribution.totalCents).toBe(0)
+    expect(preview.balanceSheet.attribution.fixedAssetsCents).toBe(0)
+
+    // With depreciation excluded the gain/loss leaves net income and the
+    // difference surfaces in attribution instead of hiding (Δ = −20,000).
+    const gated = build({
+      scope: { ...baseInput().scope, includeDepreciation: false },
+      rows: [proceedsRow], balanceRows: [proceedsRow], anchors,
+      balanceItems: [], fixedAssets: [disposed], leases: [],
+    })
+    expect(gated.incomeStatement.depreciationCents).toBe(0)
+    expect(gated.incomeStatement.disposalGainLossCents).toBe(0)
+    expect(gated.balanceSheet.unreconciledDifferenceCents).toBe(-20_000)
+    expect(gated.balanceSheet.attribution.totalCents).toBe(-20_000)
+  })
+})

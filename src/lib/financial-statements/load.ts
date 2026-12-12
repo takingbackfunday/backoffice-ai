@@ -26,7 +26,7 @@ import { anchorsFromStatementPeriods } from './balances'
 import { FinancialStatementsError } from './errors'
 import {
   AccountAnchorInput, AccountInfo, AllocationPortionInput, BalanceItemInput, CategoryGroupInfo,
-  CategoryInfo, ComparativeId, COMPARATIVE_IDS, DebtInput, DebtKind, DebtStatus, LeaseInput,
+  CategoryInfo, ComparativeId, COMPARATIVE_IDS, DebtInput, DebtKind, DebtStatus, FixedAssetInput, LeaseInput,
   PropertyInput, StatementRole, StatementPeriodInput, StatementRowInput, WaiverInput,
 } from './types'
 import { centsFromDecimal } from './types'
@@ -205,6 +205,38 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     name: property.name,
     purchasePriceCents: property.propertyProfile?.purchasePrice != null ? centsFromDecimal(property.propertyProfile.purchasePrice) : null,
     purchaseDate: property.propertyProfile?.purchaseDate ? iso(property.propertyProfile.purchaseDate) : null,
+  }))
+
+  // Fixed-asset register (R2 single-source). Guarded like the tax-close
+  // category lookup so narrower test doubles without the model read as an
+  // empty register; scoped by userId like every other loader query.
+  const fixedAssetsRaw = typeof db.fixedAsset?.findMany === 'function'
+    ? await db.fixedAsset.findMany({
+        where: { userId },
+        select: {
+          id: true, workspaceId: true, name: true, currency: true,
+          placedInServiceDate: true, costBasis: true,
+          priorAccumulatedDepreciation: true, priorAsOfDate: true,
+          disposedDate: true, saleProceeds: true,
+          depreciationEntries: {
+            select: { id: true, month: true, amount: true, basis: true },
+            orderBy: [{ month: 'asc' }, { id: 'asc' }],
+          },
+        },
+        orderBy: { id: 'asc' },
+      })
+    : []
+  const fixedAssets: FixedAssetInput[] = fixedAssetsRaw.map(asset => ({
+    id: asset.id, workspaceId: asset.workspaceId, name: asset.name, currency: asset.currency,
+    placedInServiceDate: iso(asset.placedInServiceDate),
+    costBasisCents: centsFromDecimal(asset.costBasis),
+    priorAccumulatedDepreciationCents: centsFromDecimal(asset.priorAccumulatedDepreciation),
+    priorAsOfDate: safeDay(asset.priorAsOfDate),
+    disposedDate: safeDay(asset.disposedDate),
+    saleProceedsCents: asset.saleProceeds === null ? null : centsFromDecimal(asset.saleProceeds),
+    depreciationEntries: asset.depreciationEntries.map(entry => ({
+      id: entry.id, month: entry.month, amountCents: centsFromDecimal(entry.amount), basis: entry.basis,
+    })),
   }))
 
   const leasesRaw = await db.lease.findMany({
@@ -438,6 +470,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     movementMatchesByLineId,
     debts,
     balanceItems,
+    ...(fixedAssets.length ? { fixedAssets } : {}),
     properties,
     leases,
     ...(depositEvents.length ? { depositEvents } : {}),

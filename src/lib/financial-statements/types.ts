@@ -56,6 +56,7 @@ export const STATEMENT_BUCKETS = [
   'DEPOSIT_HELD',
   'DEPOSIT_RETURNED',
   'CAPITAL_PURCHASE',
+  'ASSET_SALE_PROCEEDS',
   'UNCLASSIFIED',
 ] as const
 export type StatementBucketId = (typeof STATEMENT_BUCKETS)[number]
@@ -273,6 +274,38 @@ export type BalanceItemInput = {
   evidence: string | null
 }
 
+export type DepreciationEntryInput = {
+  id: string
+  /** `YYYY-MM` */
+  month: string
+  /** Positive magnitude. */
+  amountCents: Cents
+  basis: string
+}
+
+/**
+ * One fixed-asset register row (R2 single-source rule): for any workspace with
+ * register assets, the legacy `FIXED_ASSET_COST` / `IMPROVEMENTS` /
+ * `ACCUMULATED_DEPRECIATION` balance items are ignored and gross basis /
+ * accumulated depreciation derive from these rows instead. `costBasisCents`
+ * enters the balance sheet at `placedInServiceDate` and leaves at
+ * `disposedDate`; accumulated depreciation at `t` is the prior carryover plus
+ * posted entries whose month-end is `<= t`.
+ */
+export type FixedAssetInput = {
+  id: string
+  workspaceId: string | null
+  name: string
+  currency: string
+  placedInServiceDate: string
+  costBasisCents: Cents
+  priorAccumulatedDepreciationCents: Cents
+  priorAsOfDate: string | null
+  disposedDate: string | null
+  saleProceedsCents: Cents | null
+  depreciationEntries: DepreciationEntryInput[]
+}
+
 export type LeaseInput = {
   id: string
   workspaceId: string
@@ -336,6 +369,8 @@ export type BalanceContextInput = {
   anchors: AccountAnchorInput[]
   debts: DebtInput[]
   balanceItems: BalanceItemInput[]
+  /** Fixed-asset register rows (R2); absent means legacy balance items only. */
+  fixedAssets?: FixedAssetInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
   waivers: WaiverInput[]
@@ -408,6 +443,12 @@ export type IncomeStatement = {
   interest: PnlGroupLine[]
   /** Non-cash, and only when the owner opts in. Signed (negative). */
   depreciationCents: Cents
+  /**
+   * Non-cash disposal gain/loss on register assets disposed in the period
+   * (gain positive), included in net income only with depreciation. Optional
+   * because stored snapshots predating R2 have no such field (renders as 0).
+   */
+  disposalGainLossCents?: Cents
   netIncomeCents: Cents
   unclassified: { netCents: Cents; count: number }
   memo: {

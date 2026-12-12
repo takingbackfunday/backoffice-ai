@@ -172,9 +172,7 @@ describe('classifyRows — rules 4 to 6', () => {
       ['OWNER_CONTRIBUTION', 'OWNER_CONTRIBUTION'], ['LOAN_PROCEEDS', 'LOAN_PROCEEDS'],
       ['LOAN_PRINCIPAL', 'LOAN_PRINCIPAL'], ['DEPOSIT_HELD', 'DEPOSIT_HELD'],
       ['DEPOSIT_RETURNED', 'DEPOSIT_RETURNED'], ['CAPITAL_PURCHASE', 'CAPITAL_PURCHASE'],
-      // Transitional: proceeds share the CAPITAL_PURCHASE bucket until the
-      // single-source wiring splits the bucket (see ROLE_TO_BUCKET note).
-      ['ASSET_SALE_PROCEEDS', 'CAPITAL_PURCHASE'],
+      ['ASSET_SALE_PROCEEDS', 'ASSET_SALE_PROCEEDS'],
     ] as const
     for (const [role, bucket] of roles) {
       const result = classifyRows({

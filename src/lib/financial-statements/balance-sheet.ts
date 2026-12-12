@@ -16,13 +16,25 @@
  *   debt        = Σ LOAN_PROCEEDS + Σ LOAN_PRINCIPAL − ΔDebt
  *   deposits    = Σ DEPOSIT_HELD + Σ DEPOSIT_RETURNED − ΔDepositsHeld − deposit income
  *   fixedAssets = Δ(cost + improvements) + Σ CAPITAL_PURCHASE
+ *               + Σ ASSET_SALE_PROCEEDS + A_removed − G        (register assets)
  *   otherItems  = ΔOA − ΔOL
  *
  * Where the SDD's shorthand reads "+ depreciationInNI" against "ΔFA", this
  * implementation keeps the single-source rule (both come from the same
- * `BalanceItem` accumulated-depreciation rows), so those terms cancel and the
- * components stay exact for both `includeDepreciation` settings. See the
- * checkpoint report.
+ * accumulated-depreciation source), so those terms cancel and the components
+ * stay exact for both `includeDepreciation` settings. See the checkpoint
+ * report.
+ *
+ * Single-source rule (R2): a workspace with any `FixedAsset` register rows
+ * ignores its legacy `FIXED_ASSET_COST` / `IMPROVEMENTS` /
+ * `ACCUMULATED_DEPRECIATION` balance items; basis and accumulated
+ * depreciation derive from the register instead. For a disposal in the
+ * period, `A_removed` is the accumulated depreciation removed with the asset
+ * and `G` the disposal gain/loss already sitting in net income (both only
+ * when depreciation is included; with it excluded, `A_removed` is the
+ * accumulated amount at the opening date), so the component above stays
+ * exact by the same algebra. `Δ(cost + improvements)` is the net basis
+ * change: additions at placed-in-service, removals at cost on disposal.
  *
  * Pure, integer cents, no I/O.
  */
@@ -41,6 +53,7 @@ import {
   DebtInput,
   DebtScheduleRow,
   DifferenceAttribution,
+  FixedAssetInput,
   FixedAssetRow,
   IncomeStatement,
   LeaseInput,
@@ -67,6 +80,8 @@ export type BalanceSheetInput = {
   incomeStatement: IncomeStatement
   debts: DebtInput[]
   balanceItems: BalanceItemInput[]
+  /** Fixed-asset register rows (R2 single-source); absent = legacy items only. */
+  fixedAssets?: FixedAssetInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
   depositEvents?: DepositEvent[]
@@ -124,24 +139,121 @@ export function accumulatedDepreciationAt(items: BalanceItemInput[], date: strin
   return sumCents(workspaceIds.map(workspaceId => latestItemValue(items, 'ACCUMULATED_DEPRECIATION', date, { workspaceId }).amountCents))
 }
 
+const REGISTER_IGNORED_KINDS = new Set<BalanceItemInput['kind']>(['FIXED_ASSET_COST', 'IMPROVEMENTS', 'ACCUMULATED_DEPRECIATION'])
+
+/**
+ * Balance items after the single-source filter: for every workspace that has
+ * register assets, the three legacy fixed-asset kinds are dropped (the
+ * register is the only source); `OTHER_ASSET` / `OTHER_LIABILITY` and all
+ * items of register-free workspaces pass through.
+ */
+export function effectiveBalanceItems(items: BalanceItemInput[], assets: readonly FixedAssetInput[] = []): BalanceItemInput[] {
+  if (!assets.length) return items
+  const registerWorkspaces = new Set(assets.map(asset => asset.workspaceId ?? ''))
+  return items.filter(item => !(REGISTER_IGNORED_KINDS.has(item.kind) && registerWorkspaces.has(item.workspaceId ?? '')))
+}
+
+function monthEndDay(month: string): string {
+  const [year, mon] = month.split('-').map(Number)
+  return new Date(Date.UTC(year, mon, 0)).toISOString().slice(0, 10)
+}
+
+/** Accumulated depreciation of one register asset at `t` (gross; disposal is the caller's filter). */
+export function assetAccumulatedAt(asset: FixedAssetInput, date: string): Cents {
+  if (asset.placedInServiceDate > date) return 0
+  return sumCents([
+    asset.priorAccumulatedDepreciationCents,
+    ...asset.depreciationEntries.filter(entry => monthEndDay(entry.month) <= date).map(entry => entry.amountCents),
+  ])
+}
+
+/** Whether the asset sits on the balance sheet at `t` (placed, not yet disposed). */
+export function assetActiveAt(asset: FixedAssetInput, date: string): boolean {
+  return asset.placedInServiceDate <= date && (asset.disposedDate === null || asset.disposedDate > date)
+}
+
+/** Accumulated depreciation removed with the asset at its disposal date. */
+export function accumulatedAtDisposal(asset: FixedAssetInput): Cents {
+  if (!asset.disposedDate) return 0
+  return sumCents([
+    asset.priorAccumulatedDepreciationCents,
+    ...asset.depreciationEntries.filter(entry => monthEndDay(entry.month) <= asset.disposedDate!).map(entry => entry.amountCents),
+  ])
+}
+
+/** Disposal gain/loss (signed; gain positive) of one disposed register asset. */
+export function disposalGainLossCents(asset: FixedAssetInput): Cents {
+  if (!asset.disposedDate) return 0
+  return (asset.saleProceedsCents ?? 0) - (asset.costBasisCents - accumulatedAtDisposal(asset))
+}
+
+/**
+ * Period depreciation magnitude over `(fromExclusive, toInclusive]` from the
+ * single source: legacy item delta for register-free workspaces, posted
+ * entry month-ends (plus the prior carryover of assets placed inside the
+ * window) for register workspaces. Disposal removals are deliberately not
+ * netted here — the gain/loss line carries them (see header).
+ */
+export function periodDepreciationCents(
+  items: BalanceItemInput[],
+  assets: readonly FixedAssetInput[] = [],
+  fromExclusive: string,
+  toInclusive: string,
+): Cents {
+  const legacy = effectiveBalanceItems(items, assets)
+  const legacyDelta = accumulatedDepreciationAt(legacy, toInclusive) - accumulatedDepreciationAt(legacy, fromExclusive)
+  const registerDelta = sumCents(assets.flatMap(asset => [
+    ...asset.depreciationEntries
+      .filter(entry => { const end = monthEndDay(entry.month); return end > fromExclusive && end <= toInclusive })
+      .map(entry => entry.amountCents),
+    ...(asset.placedInServiceDate > fromExclusive && asset.placedInServiceDate <= toInclusive
+      ? [asset.priorAccumulatedDepreciationCents] : []),
+  ]))
+  return legacyDelta + registerDelta
+}
+
+/** Gross register basis (Σ cost of assets active at `t`). */
+export function registerBasisAt(assets: readonly FixedAssetInput[], date: string): Cents {
+  return sumCents(assets.filter(asset => assetActiveAt(asset, date)).map(asset => asset.costBasisCents))
+}
+
 export function fixedAssetRows(
   items: BalanceItemInput[],
   properties: PropertyInput[],
   date: string,
   accumulatedAt: string,
+  assets: readonly FixedAssetInput[] = [],
 ): FixedAssetRow[] {
   const nameById = new Map(properties.map(property => [property.workspaceId, property.name]))
-  return assetBasisAt(items, date).map(basis => {
-    const accumulatedDepreciationCents = latestItemValue(items, 'ACCUMULATED_DEPRECIATION', accumulatedAt, { workspaceId: basis.workspaceId }).amountCents
+  const labelFor = (workspaceId: string | null) => workspaceId ? nameById.get(workspaceId) ?? workspaceId : 'Unassigned'
+  const legacy = effectiveBalanceItems(items, assets)
+  const legacyRows = assetBasisAt(legacy, date).map(basis => {
+    const accumulatedDepreciationCents = latestItemValue(legacy, 'ACCUMULATED_DEPRECIATION', accumulatedAt, { workspaceId: basis.workspaceId }).amountCents
     return {
       workspaceId: basis.workspaceId,
-      label: basis.workspaceId ? nameById.get(basis.workspaceId) ?? basis.workspaceId : 'Unassigned',
+      label: labelFor(basis.workspaceId),
       costCents: basis.costCents,
       improvementsCents: basis.improvementsCents,
       accumulatedDepreciationCents,
       netCents: basis.costCents + basis.improvementsCents - accumulatedDepreciationCents,
     }
   })
+  const registerWorkspaces = [...new Set(assets.map(asset => asset.workspaceId))]
+  const registerRows = registerWorkspaces.map(workspaceId => {
+    const active = assets.filter(asset => asset.workspaceId === workspaceId && assetActiveAt(asset, date))
+    const costCents = sumCents(active.map(asset => asset.costBasisCents))
+    const accumulatedDepreciationCents = sumCents(active.map(asset => assetAccumulatedAt(asset, accumulatedAt)))
+    return {
+      workspaceId,
+      label: labelFor(workspaceId),
+      costCents,
+      improvementsCents: 0,
+      accumulatedDepreciationCents,
+      netCents: costCents - accumulatedDepreciationCents,
+    }
+  })
+  return [...legacyRows, ...registerRows]
+    .sort((a, b) => (a.workspaceId ?? '').localeCompare(b.workspaceId ?? ''))
 }
 
 export function otherItemsAt(items: BalanceItemInput[], kind: 'OTHER_ASSET' | 'OTHER_LIABILITY', date: string): OtherItemRow[] {
@@ -229,12 +341,15 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   }
 
   // ── Fixed assets and other items ─────────────────────────────────────────
+  const registerAssets = input.fixedAssets ?? []
+  const effectiveItems = effectiveBalanceItems(balanceItems, registerAssets)
   const accumulatedAt = scope.includeDepreciation ? asOf : opening
-  const fixedAssets = fixedAssetRows(balanceItems, input.properties, asOf, accumulatedAt)
-  const fixedAssetsAtOpening = fixedAssetRows(balanceItems, input.properties, opening, opening)
+  const fixedAssets = fixedAssetRows(balanceItems, input.properties, asOf, accumulatedAt, registerAssets)
+  const fixedAssetsAtOpening = fixedAssetRows(balanceItems, input.properties, opening, opening, registerAssets)
   const fixedAssetsNetCents = sumCents(fixedAssets.map(row => row.netCents))
-  const basisAtAsOf = sumCents(assetBasisAt(balanceItems, asOf).flatMap(basis => [basis.costCents, basis.improvementsCents]))
-  const basisAtOpening = sumCents(assetBasisAt(balanceItems, opening).flatMap(basis => [basis.costCents, basis.improvementsCents]))
+  const legacyBasisAt = (date: string) => sumCents(assetBasisAt(effectiveItems, date).flatMap(basis => [basis.costCents, basis.improvementsCents]))
+  const basisAtAsOf = legacyBasisAt(asOf) + registerBasisAt(registerAssets, asOf)
+  const basisAtOpening = legacyBasisAt(opening) + registerBasisAt(registerAssets, opening)
   const otherAssets = otherItemsAt(balanceItems, 'OTHER_ASSET', asOf)
   const otherAssetsCents = sumCents(otherAssets.map(row => row.amountCents))
   const otherAssetsAtOpening = otherItemsAt(balanceItems, 'OTHER_ASSET', opening)
@@ -350,7 +465,15 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   const debtCents = buckets.LOAN_PROCEEDS + buckets.LOAN_PRINCIPAL -
     sumCents(debts.map(debt => debtBalanceAt(debt, asOf) - debtBalanceAt(debt, opening)))
   const depositsCents = buckets.DEPOSIT_HELD + buckets.DEPOSIT_RETURNED - (depositsHeldCents - depositsHeldAtOpeningCents) - (input.depositIncomeCents ?? 0)
-  const fixedAssetsCents = (basisAtAsOf - basisAtOpening) + buckets.CAPITAL_PURCHASE
+  // Register disposals in the period: A_removed (accumulated removed with the
+  // asset) and G (gain/loss already in NI) keep the component exact — see the
+  // header algebra. With depreciation excluded both NI terms are 0 and
+  // A_removed is the accumulated amount at the opening date instead.
+  const disposedInPeriod = registerAssets.filter(asset => asset.disposedDate !== null && asset.disposedDate > opening && asset.disposedDate <= asOf)
+  const removedAccumCents = sumCents(disposedInPeriod.map(asset =>
+    scope.includeDepreciation ? accumulatedAtDisposal(asset) : assetAccumulatedAt(asset, opening)))
+  const fixedAssetsCents = (basisAtAsOf - basisAtOpening) + buckets.CAPITAL_PURCHASE +
+    (buckets.ASSET_SALE_PROCEEDS ?? 0) + removedAccumCents - (input.incomeStatement.disposalGainLossCents ?? 0)
   const otherItemsCents = (otherAssetsCents - otherAssetsAtOpeningCents) - (otherLiabilitiesCents - otherLiabilitiesAtOpeningCents)
 
   const attribution: DifferenceAttribution = {
@@ -366,7 +489,7 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
       accounts: perAccount.filter(entry => entry.delta !== 0).map(entry => entry.accountId).sort(),
       debts: debts.filter(debt => debtBalanceAt(debt, asOf) !== debtBalanceAt(debt, opening)).map(debt => debt.id).sort(),
       properties: [...new Set([
-        ...input.lines.filter(line => line.bucket === 'CAPITAL_PURCHASE' && line.workspaceId).map(line => line.workspaceId as string),
+        ...input.lines.filter(line => (line.bucket === 'CAPITAL_PURCHASE' || line.bucket === 'ASSET_SALE_PROCEEDS') && line.workspaceId).map(line => line.workspaceId as string),
         ...fixedAssets.filter(row => row.workspaceId).map(row => row.workspaceId as string),
       ])].sort(),
       transactionIds: [...new Set(input.lines

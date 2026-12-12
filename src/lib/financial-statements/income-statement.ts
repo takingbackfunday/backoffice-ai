@@ -3,8 +3,10 @@
  *
  * Lines are category groups in `sortOrder`, categories nest as expandable
  * sub-lines. Interest groups are split out of operating expenses; depreciation
- * is a separate non-cash line driven by ΔAccumulated depreciation from
- * `BalanceItem`, so the P&L and the balance sheet cannot disagree.
+ * is a separate non-cash line driven by the period accumulated-depreciation
+ * movement (legacy `BalanceItem` delta, or posted register entries under the
+ * R2 single-source rule), and a disposal gain/loss line carries register
+ * disposals — so the P&L and the balance sheet cannot disagree.
  *
  * All amounts keep the ledger sign (revenue positive, expenses negative).
  * Pure, integer cents, no I/O.
@@ -119,7 +121,11 @@ export function buildIncomeStatement(input: IncomeStatementInput): IncomeStateme
   const interestTotal = sum(interest)
   const netOperatingIncomeCents = revenueTotal + opexTotal
   const depreciationCents = input.includeDepreciation ? input.depreciationCents : 0
-  const netIncomeCents = netOperatingIncomeCents + interestTotal + depreciationCents
+  const disposalItems = input.nonCashItems?.filter(item => item.kind === 'DISPOSAL_GAIN_LOSS' && item.date >= input.from && item.date <= input.to) ?? []
+  const disposalGainLossCents = input.includeDepreciation
+    ? disposalItems.reduce((sum, item) => sum + item.amountCents, 0)
+    : 0
+  const netIncomeCents = netOperatingIncomeCents + interestTotal + depreciationCents + disposalGainLossCents
 
   const unclassifiedLines = lines.filter(line => line.bucket === 'UNCLASSIFIED')
   const unclassified = {
@@ -127,8 +133,9 @@ export function buildIncomeStatement(input: IncomeStatementInput): IncomeStateme
     count: unclassifiedLines.length,
   }
 
-  // EBITDA adds back the signed interest and depreciation lines.
-  const ebitdaCents = netIncomeCents - interestTotal - depreciationCents
+  // EBITDA adds back the signed interest and depreciation lines, and excludes
+  // the non-operating disposal gain/loss.
+  const ebitdaCents = netIncomeCents - interestTotal - depreciationCents - disposalGainLossCents
   const annualDebtServiceCents = input.annualDebtServiceCents
   const dscr = annualDebtServiceCents !== null && annualDebtServiceCents > 0
     ? Math.round((ebitdaCents / annualDebtServiceCents) * 100) / 100
@@ -146,6 +153,7 @@ export function buildIncomeStatement(input: IncomeStatementInput): IncomeStateme
     netOperatingIncomeCents,
     interest,
     depreciationCents,
+    disposalGainLossCents,
     netIncomeCents,
     unclassified,
     memo: { ebitdaCents, annualDebtServiceCents, dscr },

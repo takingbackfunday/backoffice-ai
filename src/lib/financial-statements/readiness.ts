@@ -15,6 +15,7 @@ import {
   Blocker,
   Cents,
   DebtInput,
+  FixedAssetInput,
   NextAction,
   PropertyInput,
   Readiness,
@@ -135,6 +136,8 @@ export type ReadinessInput = {
   balanceSheet: BalanceSheet
   debts: DebtInput[]
   balanceItems: BalanceItemInput[]
+  /** Fixed-asset register rows (R2 single-source); absent = legacy items only. */
+  fixedAssets?: FixedAssetInput[]
   properties: PropertyInput[]
   waivers: WaiverInput[]
 }
@@ -236,8 +239,11 @@ export function buildReadiness(input: ReadinessInput): Readiness {
 
   // ── Assets & debts ───────────────────────────────────────────────────────
   const propertyWithRows = new Set(rows.map(row => row.workspaceId).filter((id): id is string => id !== null))
+  const registerWorkspaces = new Set((input.fixedAssets ?? []).map(asset => asset.workspaceId))
   for (const property of properties) {
     if (!propertyWithRows.has(property.workspaceId)) continue
+    // Single-source: a register asset is the confirmed cost basis here.
+    if (registerWorkspaces.has(property.workspaceId)) continue
     const cost = latestItemValue(balanceItems, 'FIXED_ASSET_COST', asOf, { workspaceId: property.workspaceId })
     if (cost.itemId === null) {
       blockers.push(blocker('FIXED_ASSET_MISSING', 'assets_debts', property.workspaceId, `${property.name} has ledger activity but no confirmed cost basis.`, null, true))

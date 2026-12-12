@@ -1,6 +1,6 @@
-import { accumulatedDepreciationAt } from './balance-sheet'
+import { periodDepreciationCents } from './balance-sheet'
 import { buildIncomeStatement } from './income-statement'
-import { depositNonCashItems } from './non-cash'
+import { depositNonCashItems, disposalNonCashItems } from './non-cash'
 import { coverageGaps } from './readiness'
 import type { StatementsEngineInput } from './preview'
 import type { ClassifiedLine, ComparativeId, CoverageGap, IncomeStatement, StatementRowInput } from './types'
@@ -87,10 +87,13 @@ export function buildComparativePnl(input: StatementsEngineInput, current: Incom
   const columns = [column('CURRENT', current, input.rows, currentGaps)]
   for (const { id, from, through } of priorPeriodRanges(input.scope.fiscalYear, input.scope.asOfDate, input.scope.comparatives)) {
     const rows = input.comparativeRows.filter(row => row.date >= from && row.date <= through)
-    const depreciationCents = accumulatedDepreciationAt(input.balanceItems, `${input.scope.fiscalYear - 2}-12-31`) - accumulatedDepreciationAt(input.balanceItems, through)
+    const depreciationCents = -periodDepreciationCents(input.balanceItems, input.fixedAssets ?? [], `${input.scope.fiscalYear - 2}-12-31`, through)
     const statement = buildIncomeStatement({ from, to: through, lines: priorLines, groups: input.groups,
       depreciationCents, includeDepreciation: input.scope.includeDepreciation, annualDebtServiceCents: null,
-      nonCashItems: depositNonCashItems(input.depositEvents ?? [], from, through) })
+      nonCashItems: [
+        ...depositNonCashItems(input.depositEvents ?? [], from, through),
+        ...disposalNonCashItems(input.fixedAssets ?? [], from, through),
+      ] })
     columns.push(column(id, statement, rows, coverageGaps(input.accounts, rows, input.scope.fiscalYear - 1, through)))
   }
   return { columns, lines: alignComparativePnl(columns) }

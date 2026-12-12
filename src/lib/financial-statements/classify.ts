@@ -67,11 +67,11 @@ export const ROLE_TO_BUCKET: Record<StatementRole, StatementBucketId> = {
   DEPOSIT_HELD: 'DEPOSIT_HELD',
   DEPOSIT_RETURNED: 'DEPOSIT_RETURNED',
   CAPITAL_PURCHASE: 'CAPITAL_PURCHASE',
-  // Transitional (R2 schema slice): proceeds net inside CAPITAL_PURCHASE until
-  // the single-source statements wiring splits out an ASSET_SALE_PROCEEDS
-  // bucket + attribution term. Keeping bucketTotals keys unchanged preserves
-  // byte-identical rendering of stored snapshots (render gates at §1.1.5).
-  ASSET_SALE_PROCEEDS: 'CAPITAL_PURCHASE',
+  // R2 single-source wiring: proceeds are their own bucket; the fixed-assets
+  // attribution term folds them back in beside CAPITAL_PURCHASE. Stored
+  // snapshots render from their stored bucketTotals keys, so legacy payloads
+  // stay byte-identical.
+  ASSET_SALE_PROCEEDS: 'ASSET_SALE_PROCEEDS',
 }
 
 export const RENTAL_INCOME_GROUP = { id: '__rental_income', name: 'Rental income' } as const

@@ -69,6 +69,9 @@ function IncomeStatementSection({ statement, modified = false }: { statement: Re
         <Row key={String(group.groupId)} label={String(group.groupName)} value={fmt(group.amountCents)} />
       ))}
       <Row label="Depreciation (non-cash)" value={fmt(statement.depreciationCents)} />
+      {asNumber(statement.disposalGainLossCents) !== 0 && (
+        <Row label="Gain (loss) on disposal of fixed assets (non-cash)" value={fmt(statement.disposalGainLossCents)} />
+      )}
       <Row label="Net income" value={fmt(statement.netIncomeCents)} bold />
       {asNumber(asRecord(statement.unclassified).netCents) !== 0 && (
         <Row label="Unclassified activity (net)" value={fmt(asRecord(statement.unclassified).netCents)} />
