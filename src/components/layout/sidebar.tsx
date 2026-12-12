@@ -18,6 +18,8 @@ const MORE_ITEMS = [
   { href: '/payees', label: 'Payees', icon: '👤' },
   { href: '/rules', label: 'Rules', icon: '⚡' },
   { href: '/tax', label: 'Tax Hub', icon: '🗂' },
+  { href: '/fixed-assets', label: 'Fixed Assets', icon: '🏢' },
+  { href: '/mileage', label: 'Mileage', icon: '🚗' },
 ]
 
 const IMPORT_ITEMS = [
@@ -29,7 +31,7 @@ function NavLink({ href, label, icon, indent = false, collapsed, pathname, pendi
   href: string; label: string; icon: string; indent?: boolean; collapsed: boolean; pathname: string; pending: string | null; setPending: (href: string) => void
 }) {
   const currentPath = pathname ?? ''
-  const isTaxRoute = currentPath === '/tax' || currentPath.startsWith('/tax-close') || currentPath.startsWith('/tax-1099') || currentPath.startsWith('/financial-statements')
+  const isTaxRoute = currentPath === '/tax' || currentPath.startsWith('/tax-close') || currentPath.startsWith('/tax-1099') || currentPath.startsWith('/financial-statements') || currentPath.startsWith('/fixed-assets') || currentPath.startsWith('/mileage')
   const isActive = href === '/tax' ? isTaxRoute : href === '/projects' ? currentPath === href || currentPath.startsWith('/projects/') : currentPath === href
   const isPending = pending === href && !isActive
   return (
@@ -157,7 +159,7 @@ export function Sidebar() {
     ? getTerminology(businessType as BusinessType).sidebarSectionLabel
     : 'Projects'
 
-  const isTaxRoute = pathname === '/tax' || pathname.startsWith('/tax-close') || pathname.startsWith('/tax-1099') || pathname.startsWith('/financial-statements')
+  const isTaxRoute = pathname === '/tax' || pathname.startsWith('/tax-close') || pathname.startsWith('/tax-1099') || pathname.startsWith('/financial-statements') || pathname.startsWith('/fixed-assets') || pathname.startsWith('/mileage')
 
   // Auto-open parent accordion when child route is active
   useEffect(() => {

@@ -8,6 +8,7 @@ import { TaxProgressSection } from '@/components/tax-hub/tax-progress-section'
 import { TaxDocumentsSection } from '@/components/tax-hub/tax-documents-section'
 import { VendorTinPanel } from '@/components/tax-hub/vendor-tin-panel'
 import { loadTaxHubData } from '@/lib/tax-hub/load'
+import { propertyAccountingEnabled } from '@/lib/tax-close/proration-service'
 
 export default async function TaxHubPage({
   searchParams,
@@ -60,6 +61,20 @@ export default async function TaxHubPage({
           <TaxProgressSection data={data} />
           <TaxDocumentsSection data={data} />
           <VendorTinPanel vendors={data.vendors} />
+
+          {propertyAccountingEnabled() && (
+            <section id="property-accounting" className="rounded-lg border p-4 text-sm">
+              <h2 className="font-semibold">Property accounting</h2>
+              <p className="mt-1 text-muted-foreground">
+                Fixed-asset register with MACRS schedules (feeds Schedule E Line 18) and the mileage log
+                (feeds Schedule E Line 6). Posting, promotion and disposals are app-only.
+              </p>
+              <div className="mt-2 flex gap-3">
+                <Link href="/fixed-assets" className="underline">Fixed assets</Link>
+                <Link href="/mileage" className="underline">Mileage log</Link>
+              </div>
+            </section>
+          )}
 
           {data.isPeriodLocksEnabled ? (
             <PeriodLockCard />
