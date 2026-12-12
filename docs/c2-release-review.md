@@ -55,7 +55,7 @@ Approval still expires after 30 minutes. A snapshot holds transaction and accoun
 
 ## Backup expiry and restore-time erasure replay
 
-Live-database erasure (below) removes C2 snapshots and request markers from the primary database only. Copies inside Neon backups/PITR points persist until the backup window expires; backup access is restricted to the operator, and that residual retention is the documented exception to verified erasure. Before activation, confirm the project's point-in-time-recovery window in the Neon console (it depends on the plan) and record the window and the date checked in this document.
+Live-database erasure (below) removes C2 snapshots and request markers from the primary database only. Copies inside Neon backups/PITR points persist until the backup window expires; backup access is restricted to the operator, and that residual retention is the documented exception to verified erasure. Before activation, confirm the project's point-in-time-recovery window in the Neon console (it depends on the plan) and record the window and the date checked in this document. Checked 2026-12-12 via the Neon API for the production project (EU region): `history_retention_seconds` = 21600, i.e. a **6-hour** point-in-time-recovery window — erased C2 snapshots/markers can only resurface from a restore to a point within the last 6 hours, and the replay step below applies to those restores.
 
 If the database is ever restored to a point *before* a completed erasure, the erased records come back with the restore. Before the application is pointed at the restored database or access is reopened:
 
