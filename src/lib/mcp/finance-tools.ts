@@ -52,6 +52,18 @@ import {
 } from './debt-splits-data'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { propertyAccountingEnabled } from '@/lib/tax-close/proration-service'
+import {
+  createFixedAssetSchema, createFixedAssetTool,
+  listFixedAssetsSchema, listFixedAssetsTool,
+  previewDepreciationScheduleSchema, previewDepreciationScheduleTool,
+} from './fixed-assets-data'
+import {
+  createMileageTripSchema, createMileageTripTool,
+  listMileageTripsSchema, listMileageTripsTool,
+  summarizeMileageSchema, summarizeMileageTool,
+} from './mileage-data'
+import { FixedAssetServiceError } from '@/lib/fixed-assets/service'
+import { MileageServiceError } from '@/lib/mileage/service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
 import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
 import {
@@ -266,7 +278,7 @@ export function registerFinanceTools(server: McpServer) {
         const lockedDate = lockedDateFromError(cause)
         if (lockedDate) return error(`PERIOD_LOCKED: ${periodLockedMessage(lockedDate)}`)
         if (cause instanceof PeriodLockError) return error(cause.message)
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError || cause instanceof PayeeMergeError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError || cause instanceof PayeeMergeError || cause instanceof FixedAssetServiceError || cause instanceof MileageServiceError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -704,6 +716,18 @@ export function registerFinanceTools(server: McpServer) {
   if (propertyAccountingEnabled()) {
     tool('preview_overhead_proration', 'Read-only simulation of shared-overhead proration for one owned rental close: preview the saved policy, or pass a method (EQUAL, UNIT_COUNT, SQUARE_FOOTAGE, GROSS_RENT_SHARE, CUSTOM_WEIGHTS) with targetWorkspaceIds to simulate ad hoc. Returns exact cent allocations, weights, days owned and warnings. Writes nothing — saving a policy is app-only in Backoffice.',
       previewOverheadProrationSchema, false, previewOverheadProrationTool)
+    tool('list_fixed_assets', 'List owned fixed assets (land, buildings, personal property) with basis, elections, prior accumulated depreciation and disposal status, optionally for one property. Read-only. Promotion, posting, disposal and legacy conversion are app-only.',
+      listFixedAssetsSchema, false, listFixedAssetsTool)
+    tool('preview_depreciation_schedule', 'Read-only recommended MACRS schedule for one owned fixed asset, including the reasoned basis, remaining annual rows, total scheduled depreciation and the MID_QUARTER_REQUIRED check over assets placed in the same year and currency. Recommended schedule — preparer’s Form 4562 governs; never present as filing figures. Does not write.',
+      previewDepreciationScheduleSchema, false, previewDepreciationScheduleTool)
+    tool('create_fixed_asset', 'Owner-stated: onboard one existing fixed asset from the owner’s prior Form 4562 (placed-in-service date, cost basis, §179/bonus elections, prior accumulated depreciation). Confirm the figures with the owner first; the asset is stamped provenance OWNER_STATED. Requires finance:write. Promoting ledger lines, posting depreciation, disposals and legacy conversion stay app-only.',
+      createFixedAssetSchema, true, createFixedAssetTool)
+    tool('list_mileage_trips', 'List owned mileage trips (date, route, purpose, one-way miles, round-trip flag, vehicle label, contemporaneous vs reconstructed), optionally filtered by property, year or vehicle. Read-only.',
+      listMileageTripsSchema, false, listMileageTripsTool)
+    tool('summarize_mileage', 'Read-only IRS standard-rate mileage summary: deduction cents bucketed per (property, rate period) with effective miles and trip counts — the Schedule E Line 6 figure source. Dates without a published IRS rate are rejected. Does not write.',
+      summarizeMileageSchema, false, summarizeMileageTool)
+    tool('create_mileage_trip', 'Owner-stated: log one business mileage trip the owner reports (date, origin, destination, purpose, one-way miles, round-trip flag, vehicle label). Always stamped provenance OWNER_STATED and recordedAs RECONSTRUCTED — never contemporaneous. Confirm the trip with the owner first. Requires finance:write.',
+      createMileageTripSchema, true, createMileageTripTool)
   }
 
   if (process.env.FINANCIAL_STATEMENTS_ENABLED === '1') {

@@ -252,6 +252,26 @@ set_close_review_stage({ closeId: "close_id", stage: "scope", reviewed: true, re
 delete_tax_close({ closeId: "close_id", force: false })
 ```
 
+## Fixed assets and mileage (opt-in)
+
+These tools require `PROPERTY_ACCOUNTING_ENABLED=1` (the same flag as `preview_overhead_proration`) and are not registered when it is off. Reads use `finance:read`; the two creates additionally require `finance:write`. All tools are owner-scoped; a missing or foreign asset returns `Record not found.`
+
+- `list_fixed_assets({ workspaceId? })` returns `{ items, nextPage: null }` with owned register assets (class, method/convention, placed-in-service date, cost basis and §179/bonus in integer cents, prior accumulated depreciation, disposal status, posted-entry count). `workspaceId` omitted lists all; pass `null` for unassigned portfolio assets only.
+- `preview_depreciation_schedule({ assetId })` returns the recommended MACRS schedule (remaining annual rows in cents, depreciable basis, prior carryover) with its disclaimer — *"Recommended schedule — preparer’s Form 4562 governs"* — plus the `MID_QUARTER_REQUIRED` >40% Q4-basis check over same-currency assets placed in the same year. Read-only; never present it as filing figures.
+- `create_fixed_asset({ name, assetClass, placedInServiceDate, costBasisCents, … })` is **owner-stated onboarding only**: the figures must come from the owner’s prior Form 4562, confirmed with the owner first. The asset is stamped `provenance: OWNER_STATED`. It never promotes ledger lines, posts depreciation, records a disposal, or converts legacy items — those stay app-only on `/fixed-assets`.
+- `list_mileage_trips({ workspaceId?, year?, vehicleLabel? })` returns `{ items, nextPage: null }` with logged trips (route, purpose, one-way miles as a decimal string, round-trip flag, vehicle label, `CONTEMPORANEOUS` vs `RECONSTRUCTED`).
+- `summarize_mileage({ workspaceId?, year? })` returns the IRS standard-rate deduction bucketed per (property, rate period) — the Schedule E Line 6 figure source. Trip dates without a published IRS rate are rejected (fail closed).
+- `create_mileage_trip({ date, origin, destination, purpose, miles, vehicleLabel, … })` is **owner-stated**: always stamped `provenance: OWNER_STATED` and `recordedAs: RECONSTRUCTED`, never contemporaneous. Confirm the trip with the owner first.
+
+```text
+list_fixed_assets({ workspaceId: "property_id" })
+preview_depreciation_schedule({ assetId: "asset_id" })
+create_fixed_asset({ name: "Boiler", assetClass: "RENTAL_PERSONAL_PROPERTY", placedInServiceDate: "2025-01-15", costBasisCents: 100000 })
+list_mileage_trips({ year: 2025 })
+summarize_mileage({ year: 2025 })
+create_mileage_trip({ date: "2025-06-15", origin: "Office", destination: "Property", purpose: "Inspection", miles: "10.00", vehicleLabel: "Truck" })
+```
+
 ## Obligations and evidence (opt-in)
 
 These tools are **off by default** and require `MCP_OBLIGATIONS_READS_ENABLED=1`. The four reads use the existing `finance:read` scope and deny tenant users. They never add obligation amounts to bank totals, never infer reconciliation, and never return files, OCR text, thumbnails, hashes, document URLs, line items, notes, or contact details. Each list returns `{ items, nextPage, warnings }`.

@@ -67,6 +67,37 @@ describe('MCP serialization contract', () => {
     expect(guarded.plain).toEqual({ count: 3 })
   })
 
+  it('serialized fixed-asset and mileage records validate against their output schemas', () => {
+    // Service serializers already emit day strings + integer cents (no Dates);
+    // pin that contract so a future raw-Date row fails here, R0-style.
+    const asset = {
+      id: 'fa-1', workspaceId: 'prop', name: 'Boiler', assetClass: 'RENTAL_PERSONAL_PROPERTY',
+      method: 'DB200', convention: 'HALF_YEAR', recoveryMonths: 60, currency: 'USD',
+      placedInServiceDate: '2025-01-15', costBasisCents: 100_000, section179Cents: 0, bonusPct: 0,
+      electionSource: null, priorAccumulatedDepreciationCents: 0, priorAsOfDate: null,
+      disposedDate: null, saleProceedsCents: null, provenance: 'APP', evidence: null,
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', depreciationEntryCount: 0,
+    }
+    expect(toolOutputs.list_fixed_assets.safeParse({ items: [asset], nextPage: null }).success).toBe(true)
+    expect(toolOutputs.create_fixed_asset?.safeParse(asset).success).toBe(true)
+    expect(toolOutputs.list_fixed_assets.safeParse({
+      items: [{ ...asset, placedInServiceDate: new Date('2025-01-15T00:00:00Z') }], nextPage: null,
+    }).success).toBe(false)
+
+    const trip = {
+      id: 'trip-1', workspaceId: 'prop', date: '2025-06-15', origin: 'Office', destination: 'Property',
+      purpose: 'Inspection', miles: '10.00', milesHundredths: 1000, roundTrip: false, vehicleLabel: 'Truck',
+      recordedAs: 'CONTEMPORANEOUS', provenance: 'APP', notes: null,
+      createdAt: '2025-06-15T12:00:00.000Z', updatedAt: '2025-06-15T12:00:00.000Z',
+    }
+    expect(toolOutputs.list_mileage_trips.safeParse({ items: [trip], nextPage: null }).success).toBe(true)
+    expect(toolOutputs.create_mileage_trip?.safeParse(trip).success).toBe(true)
+    expect(toolOutputs.summarize_mileage?.safeParse({
+      totalCents: 700, tripCount: 1,
+      periods: [{ workspaceId: 'prop', rateFrom: '2025-01-01', rateTo: '2025-12-31', rateTenthCents: 700, effectiveMilesHundredths: 1000, deductionCents: 700, tripCount: 1 }],
+    }).success).toBe(true)
+  })
+
   it('serializeTransaction emits a YYYY-MM-DD day and no raw Dates', () => {
     const serialized = serializeTransaction('user-1', {
       id: 'tx-1', date: new Date('2026-11-26T00:00:00.000Z'), amount: money('-2.10'),

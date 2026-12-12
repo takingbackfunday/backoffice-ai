@@ -310,6 +310,42 @@ const prorationScheduleOutput = z.union([
   prorationResult.extend({ revision: z.number().int() }),
   z.object({ revision: z.number().int(), method: text, error: text }),
 ])
+const fixedAsset = z.object({
+  id: text, workspaceId: text.nullable(), name: text, assetClass: text, method: text, convention: text,
+  recoveryMonths: z.number().int().nullable(), currency: text, placedInServiceDate: day,
+  costBasisCents: z.number().int(), section179Cents: z.number().int(), bonusPct: z.number().int(),
+  electionSource: text.nullable(), priorAccumulatedDepreciationCents: z.number().int(),
+  priorAsOfDate: day.nullable(), disposedDate: day.nullable(), saleProceedsCents: z.number().int().nullable(),
+  provenance: text, evidence: text.nullable(), createdAt: timestamp, updatedAt: timestamp,
+  depreciationEntryCount: z.number().int().optional(),
+})
+const depreciationSchedulePreview = z.object({
+  asset: fixedAsset,
+  schedule: z.object({
+    assetClass: text, method: text, convention: text, recoveryMonths: z.number().int().nullable(),
+    costBasisCents: z.number().int(), section179Cents: z.number().int(), bonusCents: z.number().int(),
+    depreciableBasisCents: z.number().int(), priorCarryoverCents: z.number().int(),
+    rows: z.array(z.object({ year: z.number().int(), amountCents: z.number().int() })),
+    totalScheduledCents: z.number().int(), disclaimer: text,
+  }),
+  midQuarter: z.object({
+    required: z.boolean(), code: text.nullable(), taxYear: z.number().int(),
+    totalNonRealBasisCents: z.number().int(), q4BasisCents: z.number().int(),
+  }),
+})
+const mileageTrip = z.object({
+  id: text, workspaceId: text.nullable(), date: day, origin: text, destination: text, purpose: text,
+  miles: text, milesHundredths: z.number().int(), roundTrip: z.boolean(), vehicleLabel: text,
+  recordedAs: text, provenance: text, notes: text.nullable(), createdAt: timestamp, updatedAt: timestamp,
+})
+const mileageSummary = z.object({
+  totalCents: z.number().int(),
+  periods: z.array(z.object({
+    workspaceId: text.nullable(), rateFrom: day, rateTo: day, rateTenthCents: z.number().int(),
+    effectiveMilesHundredths: z.number().int(), deductionCents: z.number().int(), tripCount: z.number().int(),
+  })),
+  tripCount: z.number().int(),
+})
 const prorationPolicyOutput = z.looseObject({
   method: text, targetWorkspaceIds: z.array(text),
   customWeights: z.record(text, z.number()).nullable().optional(),
@@ -621,6 +657,12 @@ export const toolTitles: Record<string, string> = {
   preview_tax_close: 'Preview tax close',
   preview_schedule_e: 'Preview Schedule E',
   preview_overhead_proration: 'Preview overhead proration',
+  list_fixed_assets: 'List fixed assets',
+  preview_depreciation_schedule: 'Preview depreciation schedule',
+  create_fixed_asset: 'Create fixed asset',
+  list_mileage_trips: 'List mileage trips',
+  summarize_mileage: 'Summarize mileage',
+  create_mileage_trip: 'Create mileage trip',
   export_tax_close: 'Export tax close',
   apply_allocation: 'Apply allocation',
   freeze_tax_close: 'Freeze tax close',
@@ -820,6 +862,12 @@ export const toolOutputs: Record<string, z.ZodType> = {
     result: prorationResult.nullable(),
     error: text.nullable(),
   }),
+  list_fixed_assets: page(fixedAsset),
+  preview_depreciation_schedule: depreciationSchedulePreview,
+  create_fixed_asset: fixedAsset,
+  list_mileage_trips: page(mileageTrip),
+  summarize_mileage: mileageSummary,
+  create_mileage_trip: mileageTrip,
   preview_transaction_property_change: z.object({
     intentId: text, expiresAt: timestamp, before: propertySide, after: propertySide,
     transactionId: text, accountLabel: text, date: day, amount: money, currency: text,

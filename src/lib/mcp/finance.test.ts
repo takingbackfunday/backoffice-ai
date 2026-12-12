@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   movementMatchFindMany: vi.fn(),
   readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), reviewAllocationBatch: vi.fn(), resolveAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(), applyRoleBatch: vi.fn(),
   splitFindMany: vi.fn(), splitCount: vi.fn(), splitCreateMany: vi.fn(), splitDeleteMany: vi.fn(),
+  listFixedAssets: vi.fn(), findFixedAssetRow: vi.fn(), createFixedAssetRow: vi.fn(),
+  listMileageTrips: vi.fn(), createMileageTripRow: vi.fn(),
   findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(), countTransactions: vi.fn(),
 }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
@@ -61,6 +63,8 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
     createMany: mocks.splitCreateMany, deleteMany: mocks.splitDeleteMany,
   },
   debt: { findMany: mocks.listDebts },
+  fixedAsset: { findMany: mocks.listFixedAssets, findFirst: mocks.findFixedAssetRow, create: mocks.createFixedAssetRow },
+  mileageTrip: { findMany: mocks.listMileageTrips, create: mocks.createMileageTripRow },
   workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject, update: mocks.updateProject },
   importBatch: { findMany: mocks.listImportBatches },
   invoice: { findMany: mocks.listInvoices },
@@ -1059,6 +1063,97 @@ describe('finance MCP', () => {
     const listed = await rpcBodyForTool('list_tax_closes', {})
     expect(mocks.taxCloseFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId } }))
     expect(JSON.parse(listed.result.content[0].text)).toMatchObject({ items: [{ id: 'close-1', taxYear: 2025 }], nextPage: null })
+  })
+
+  it('exposes the property-accounting catalog only when PROPERTY_ACCOUNTING_ENABLED=1', async () => {
+    const catalogNames = ['list_fixed_assets', 'preview_depreciation_schedule', 'create_fixed_asset', 'list_mileage_trips', 'summarize_mileage', 'create_mileage_trip']
+    grant(FINANCE_READ)
+    const offTools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string }[]
+    for (const name of catalogNames) expect(offTools.map(tool => tool.name)).not.toContain(name)
+
+    vi.stubEnv('PROPERTY_ACCOUNTING_ENABLED', '1')
+    const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; annotations: object; outputSchema?: unknown; title?: string }[]
+    for (const name of catalogNames) expect(tools.map(tool => tool.name)).toContain(name)
+    expect(tools.find(tool => tool.name === 'list_fixed_assets')).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false }, title: 'List fixed assets' })
+    expect(tools.find(tool => tool.name === 'create_fixed_asset')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Create fixed asset' })
+    expect(tools.find(tool => tool.name === 'create_mileage_trip')).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, title: 'Create mileage trip' })
+    for (const name of catalogNames) expect(tools.find(tool => tool.name === name)?.outputSchema).toBeDefined()
+
+    const denied = await rpc('tools/call', { name: 'create_fixed_asset', arguments: { name: 'Land', assetClass: 'LAND', placedInServiceDate: '2020-01-01', costBasisCents: 5_000_000 } })
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+
+    grant(FINANCE_READ, FINANCE_WRITE)
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+    const day = (value: string) => new Date(`${value}T00:00:00Z`)
+    const assetRow = {
+      id: 'fa-1', userId, workspaceId: 'prop', name: 'Boiler', assetClass: 'RENTAL_PERSONAL_PROPERTY',
+      method: 'DB200', convention: 'HALF_YEAR', recoveryMonths: 60, currency: 'USD',
+      placedInServiceDate: day('2025-01-15'), costBasis: money('1000.00'), bonusPct: 0, section179: money('0.00'),
+      electionSource: null, priorAccumulatedDepreciation: money('0.00'), priorAsOfDate: null,
+      disposedDate: null, saleProceeds: null, provenance: 'APP', evidence: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'), updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      _count: { depreciationEntries: 0 },
+    }
+    mocks.listFixedAssets.mockResolvedValue([assetRow])
+    const listedAssets = await rpcBodyForTool('list_fixed_assets', {})
+    expect(JSON.parse(listedAssets.result.content[0].text)).toMatchObject({
+      items: [{ id: 'fa-1', name: 'Boiler', costBasisCents: 100_000, placedInServiceDate: '2025-01-15', depreciationEntryCount: 0 }],
+      nextPage: null,
+    })
+
+    // Preview: same-year/currency rows feed the mid-quarter check.
+    mocks.findFixedAssetRow.mockResolvedValue(assetRow)
+    mocks.listFixedAssets.mockResolvedValue([{
+      assetClass: assetRow.assetClass, placedInServiceDate: assetRow.placedInServiceDate,
+      costBasis: assetRow.costBasis, section179: assetRow.section179, bonusPct: 0,
+    }])
+    const preview = await rpcBodyForTool('preview_depreciation_schedule', { assetId: 'fa-1' })
+    const previewData = JSON.parse(preview.result.content[0].text)
+    expect(previewData.schedule.rows[0]).toEqual({ year: 2025, amountCents: 20_000 })
+    expect(previewData.schedule.disclaimer).toContain('Form 4562 governs')
+    expect(previewData.midQuarter).toMatchObject({ required: false, code: null })
+
+    // Owner-stated creation is stamped OWNER_STATED by the tool layer.
+    mocks.createFixedAssetRow.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...data, id: 'fa-new', costBasis: money('50000.00'), section179: money('0.00'),
+      priorAccumulatedDepreciation: money('0.00'),
+      // The service already stores day fields as Date objects.
+      disposedDate: null, saleProceeds: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'), updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      currency: data.currency ?? 'USD', workspaceId: data.workspaceId ?? null,
+      electionSource: data.electionSource ?? null, evidence: data.evidence ?? null,
+    }))
+    const createdAsset = await rpcBodyForTool('create_fixed_asset', {
+      name: 'Land parcel', assetClass: 'LAND', placedInServiceDate: '2020-01-01', costBasisCents: 5_000_000,
+    })
+    expect(JSON.parse(createdAsset.result.content[0].text)).toMatchObject({ id: 'fa-new', provenance: 'OWNER_STATED', method: 'NONE', costBasisCents: 5_000_000 })
+    expect(mocks.createFixedAssetRow.mock.calls[0][0].data).toMatchObject({ provenance: 'OWNER_STATED' })
+
+    const tripRow = {
+      id: 'trip-1', userId, workspaceId: 'prop', date: day('2025-06-15'), origin: 'Office', destination: 'Property',
+      purpose: 'Inspection', miles: money('10.00'), roundTrip: false, vehicleLabel: 'Truck',
+      recordedAs: 'CONTEMPORANEOUS', provenance: 'APP', notes: null,
+      createdAt: new Date('2025-06-15T12:00:00.000Z'), updatedAt: new Date('2025-06-15T12:00:00.000Z'),
+    }
+    mocks.listMileageTrips.mockResolvedValue([tripRow])
+    const listedTrips = await rpcBodyForTool('list_mileage_trips', { year: 2025 })
+    expect(JSON.parse(listedTrips.result.content[0].text)).toMatchObject({
+      items: [{ id: 'trip-1', vehicleLabel: 'Truck', miles: '10.00', date: '2025-06-15' }], nextPage: null,
+    })
+    const summary = await rpcBodyForTool('summarize_mileage', { year: 2025 })
+    expect(JSON.parse(summary.result.content[0].text)).toMatchObject({ totalCents: 700, tripCount: 1 })
+
+    mocks.createMileageTripRow.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...data, id: 'trip-new', miles: money(String(data.miles)),
+      createdAt: new Date('2025-06-16T12:00:00.000Z'), updatedAt: new Date('2025-06-16T12:00:00.000Z'),
+    }))
+    const createdTrip = await rpcBodyForTool('create_mileage_trip', {
+      date: '2025-06-15', origin: 'Office', destination: 'Property', purpose: 'Inspection', miles: '10.00', vehicleLabel: 'Truck',
+    })
+    expect(JSON.parse(createdTrip.result.content[0].text)).toMatchObject({ id: 'trip-new', provenance: 'OWNER_STATED', recordedAs: 'RECONSTRUCTED' })
+    expect(mocks.createMileageTripRow.mock.calls[0][0].data).toMatchObject({ provenance: 'OWNER_STATED', recordedAs: 'RECONSTRUCTED' })
   })
 
   it('shares owned checklist progress over MCP without returning review notes', async () => {
