@@ -1,6 +1,6 @@
 # Phase C design: owner-attested statement periods & payee merge
 
-**Status:** Design decisions approved by the owner on 2026-12-12 (all 8 below). This document does **not** authorize implementation, DDL, a feature-flag flip, or a push. Phase C build work starts only after **Gate 3** — the owner's separate explicit approval for the DDL (see [SDD §7](sdd-mcp-first-tax-experience.md#7-rollout--approval-gates)).
+**Status:** Design decisions approved by the owner on 2026-12-12 (all 8 below). Local build committed `55644a5`; **Gate 3 executed 2026-12-12** (DDL applied to prod, code deployed dark — see the execution record at the end). The feature-flag flip (`MCP_STATEMENT_ATTESTATION_ENABLED=1`) still needs the owner's separate explicit authorization.
 
 Sources: [PRD](prd-mcp-first-tax-experience.md) (§3 Track M2/M4, §7 open question #1) and [SDD](sdd-mcp-first-tax-experience.md) (§2.2, §2.3, §3.5B, §3.9, §7 Gate 3). Where this doc differs from the SDD, this doc wins — the differences are the approved decisions in the table below.
 
@@ -108,4 +108,11 @@ Ownership of target + 1–10 distinct sources; per-source transaction counts and
 3. Apply DDL (`pnpm db:push`), deploy with `MCP_STATEMENT_ATTESTATION_ENABLED=0`, and test on a synthetic account.
 4. Flip the flag only on the owner's separate explicit authorization; verify the new tools are absent before and present after, with a read-only smoke check (no prod write as a smoke test).
 
-**Unchanged invariants:** final sign-off, issuing, period unlocking, and filing stay app-only and attended; `RECONCILED` still means uploaded-statement-checked only; no new secret, scheduled job, or GitHub Actions workflow is introduced by Phase C.
+**Gate 3 execution record (2026-12-12):**
+- Pre-flight (read-only): prod enum had exactly the 4 old values; no attestation columns/type/receipt table existed; `backoffice_period_guard` trigger + guard function present on `StatementPeriod` (312 period rows).
+- Enum-add `AFTER 'RECONCILED'` syntax verified on throwaway PostgreSQL 17 first, then applied to prod as its own committed statement; `StatementAttestationKind` type, the 4 nullable `StatementPeriod` columns, and the `PayeeMergeReceipt` table + indexes followed as separate committed statements. `pnpm prisma db push` afterwards reported **already in sync** (no-op); existing rows untouched.
+- `MCP_STATEMENT_ATTESTATION_ENABLED=0` set explicitly in prod secrets (dark). Code pushed (`55644a5`): CI run 48959287979 success (includes the new Phase C disposable-Postgres step), Deploy run 48959287901 success.
+- Read-only smoke via MCP on the live TY2025 close: 312 periods, `owner_attested: 0`, app healthy. Attestation tools absent while the flag is 0 (registration is flag-gated; unit-tested).
+- **Not done:** the flag flip. Next step is separate explicit owner authorization, then verify tools appear + synthetic-account test.
+
+**Unchanged invariants:** final sign-off, issuing, period unlocking, and filing stay app-only and attended; `RECONCILED` still means uploaded-statement-checked only; no new secret, scheduled job, or GitHub Actions workflow is introduced by Phase C (the CI change only adds a disposable-Postgres test step using the service's throwaway credentials, like the existing suites).
