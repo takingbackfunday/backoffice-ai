@@ -44,6 +44,7 @@ import {
 } from './proration'
 import { milesToHundredths, summarizeMileage, tripDeductionCents } from '@/lib/mileage/calc'
 import { mileageRateForDate } from '@/lib/mileage/rates'
+import { escrowDisbursementLabel, isEscrowDisbursement } from '@/lib/debts/escrow'
 
 /** Tax-line mapping version recorded on every snapshot. */
 export const TAX_MAP_VERSION = '2026.1'
@@ -353,12 +354,21 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
         orderBy: [{ date: 'asc' }, { id: 'asc' }],
       })
     : []
+  // PITI escrow disbursements (R3): non-cash Schedule E Lines 16/9/19.
+  const escrowEntriesRaw = typeof db.escrowEntry?.findMany === 'function'
+    ? await db.escrowEntry.findMany({
+        where: { userId, date: { gte: new Date(`${taxYearStart}T00:00:00Z`), lt: new Date(`${close.taxYear + 1}-01-01T00:00:00Z`) } },
+        select: { id: true, workspaceId: true, date: true, kind: true, amount: true },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      })
+    : []
   const projectIds = [...new Set([
     ...effects.propertyTotals.map(total => total.workspaceId),
     ...(depreciationEntriesRaw ?? []).map(entry => entry.fixedAsset?.workspaceId),
     ...(fixedAssetsRaw ?? []).map(asset => asset.workspaceId),
     ...(mileageTripsRaw ?? []).map(trip => trip.workspaceId),
     ...(legacyAccumRaw ?? []).map(item => item.workspaceId),
+    ...(escrowEntriesRaw ?? []).map(entry => entry.workspaceId),
   ].filter((id): id is string => typeof id === 'string' && id.length > 0))]
   const projects = projectIds.length ? await db.workspace.findMany({ where: { userId, id: { in: projectIds } },
     select: { id: true, type: true, accountingRole: true,
@@ -519,6 +529,20 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
       mileageByWorkspace.set(period.workspaceId, (mileageByWorkspace.get(period.workspaceId) ?? 0) + period.deductionCents)
     }
   }
+  // R3 escrow disbursements per (workspace, Schedule E kind, label):
+  // positive magnitudes feed Lines 16/9/19 as non-cash. Contributions,
+  // refunds and adjustments never touch Schedule E; null-workspace entries
+  // are excluded like mileage trips.
+  const escrowByWorkspaceKind = new Map<string, Cents>()
+  for (const entry of escrowEntriesRaw ?? []) {
+    if (!entry.workspaceId || !inCloseScope(entry.workspaceId)) continue
+    if (!isEscrowDisbursement(entry.kind)) continue
+    const kind = entry.kind === 'TAX_DISBURSEMENT' ? 'ESCROW_TAX'
+      : entry.kind === 'INSURANCE_DISBURSEMENT' || entry.kind === 'PMI_DISBURSEMENT' ? 'ESCROW_INSURANCE'
+      : 'ESCROW_OTHER'
+    const key = `${entry.workspaceId}\u0000${kind}\u0000${escrowDisbursementLabel(entry.kind)}`
+    escrowByWorkspaceKind.set(key, (escrowByWorkspaceKind.get(key) ?? 0) + centsFromDecimal(entry.amount))
+  }
   const fixedAssets4562: FixedAssetWorkpaperRow[] = (fixedAssetsRaw ?? [])
     .filter(asset => {
       const placed = dayOf(asset.placedInServiceDate)
@@ -576,6 +600,17 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
         .map(([workspaceId, amountCents]) => ({ workspaceId, kind: 'DEPRECIATION' as const, amountCents, label: 'Depreciation (posted entries)' })),
       ...[...legacyDepreciationByWorkspace]
         .map(([workspaceId, amountCents]) => ({ workspaceId, kind: 'DEPRECIATION' as const, amountCents, label: 'Depreciation (legacy accumulated Δ)' })),
+      ...[...escrowByWorkspaceKind]
+        .filter(([, cents]) => cents > 0)
+        .map(([key, amountCents]) => {
+          const [workspaceId, kind, label] = key.split('\u0000')
+          return {
+            workspaceId,
+            kind: kind as 'ESCROW_TAX' | 'ESCROW_INSURANCE' | 'ESCROW_OTHER',
+            amountCents,
+            label,
+          }
+        }),
     ],
     workspaceRole: roleOfWorkspace,
   })

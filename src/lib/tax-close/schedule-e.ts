@@ -6,7 +6,7 @@
  * lines carry the signed rent_income cents, expense lines carry the negated
  * expense cents (a positive magnitude, net of any credit offsets inside the
  * line). Non-cash adjustments (forfeited/applied deposit income, mileage,
- * posted depreciation; escrow disbursements in a later release) are
+ * posted depreciation, PITI escrow disbursements) are
  * segregated into `directNonCashCents` so the cash bridge never breaks.
  *
  * Candidate workpaper only — before Form 8582 / PAL limitations; the
@@ -134,8 +134,8 @@ export type ScheduleECashLineInput = {
 
 export type ScheduleENonCashLineInput = {
   workspaceId: string
-  /** Deposit income → Line 3, mileage → Line 6, depreciation → Line 18. */
-  kind: 'DEPOSIT_INCOME' | 'MILEAGE' | 'DEPRECIATION'
+  /** Deposit income → Line 3, mileage → Line 6, depreciation → Line 18, escrow tax → Line 16, escrow insurance/PMI → Line 9, other escrow → Line 19. */
+  kind: 'DEPOSIT_INCOME' | 'MILEAGE' | 'DEPRECIATION' | 'ESCROW_TAX' | 'ESCROW_INSURANCE' | 'ESCROW_OTHER'
   /** Positive magnitude cents. */
   amountCents: Cents
   label: string
@@ -145,6 +145,9 @@ const NON_CASH_KIND_TO_LINE: Record<ScheduleENonCashLineInput['kind'], ScheduleE
   DEPOSIT_INCOME: 'LINE_3_RENTS',
   MILEAGE: 'LINE_6_AUTO_TRAVEL',
   DEPRECIATION: 'LINE_18_DEPRECIATION',
+  ESCROW_TAX: 'LINE_16_TAXES',
+  ESCROW_INSURANCE: 'LINE_9_INSURANCE',
+  ESCROW_OTHER: 'LINE_19_OTHER',
 }
 
 export type ScheduleELineRow = {
@@ -292,10 +295,17 @@ export function buildScheduleE(input: ScheduleEBuildInput): ScheduleEWorkpaper {
     if (role !== 'STANDARD' && role !== 'SHARED_OVERHEAD') continue
     const property = propertyFor(item.workspaceId)
     // Non-cash kinds land on their own Schedule E line (deposit income is
-    // rents-received income on Line 3; mileage Line 6; depreciation Line 18).
-    // They never touch directCashCents, so the bank-to-tax bridge still ties.
-    const row = property.lines.find(entry => entry.lineCode === NON_CASH_KIND_TO_LINE[item.kind])!
+    // rents-received income on Line 3; mileage Line 6; depreciation Line 18;
+    // escrow disbursements Lines 16/9/19). They never touch directCashCents,
+    // so the bank-to-tax bridge still ties. Line 19 non-cash (other escrow)
+    // itemizes by label so Σ detail still equals the Line 19 total — and
+    // SHARED_OVERHEAD escrow detail prorates by description like cash.
+    const code = NON_CASH_KIND_TO_LINE[item.kind]
+    const row = property.lines.find(entry => entry.lineCode === code)!
     row.directNonCashCents += item.amountCents
+    if (code === 'LINE_19_OTHER') {
+      addLine19Detail(property, item.label, 0, item.amountCents)
+    }
   }
 
   for (const property of byWorkspace.values()) {

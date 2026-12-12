@@ -117,6 +117,36 @@ describe('buildScheduleE', () => {
     expect(workpaper.sharedOverhead?.lines.find(entry => entry.lineCode === 'LINE_6_AUTO_TRAVEL')!.directNonCashCents).toBe(700)
   })
 
+  it('routes escrow disbursements to Lines 16/9/19 as non-cash, itemizing Line 19 (R3)', () => {
+    const workpaper = buildScheduleE({
+      workspaceRole: roleOf,
+      cashLines: [
+        { workspaceId: 'prop-a', treatment: 'rent_income', amountCents: 100_000, categoryName: 'Rents received', groupName: 'Rental income' },
+        { workspaceId: 'prop-a', treatment: 'expense', amountCents: -3_000, categoryName: 'Bank fees', groupName: 'Other expenses' },
+      ],
+      nonCashLines: [
+        { workspaceId: 'prop-a', kind: 'ESCROW_TAX', amountCents: 15_000, label: 'Property taxes paid from escrow (non-cash)' },
+        { workspaceId: 'prop-a', kind: 'ESCROW_INSURANCE', amountCents: 9_000, label: 'Private mortgage insurance (escrow)' },
+        { workspaceId: 'prop-a', kind: 'ESCROW_OTHER', amountCents: 4_200, label: 'HOA paid from escrow (non-cash)' },
+        { workspaceId: 'overhead', kind: 'ESCROW_TAX', amountCents: 2_000, label: 'Property taxes paid from escrow (non-cash)' },
+      ],
+    })
+    const propA = workpaper.properties[0]
+    const line = (code: string) => propA.lines.find(entry => entry.lineCode === code)!
+    expect(line('LINE_16_TAXES')).toMatchObject({ directCashCents: 0, directNonCashCents: 15_000, totalCents: 15_000 })
+    expect(line('LINE_9_INSURANCE')).toMatchObject({ directCashCents: 0, directNonCashCents: 9_000, totalCents: 9_000 })
+    expect(line('LINE_19_OTHER')).toMatchObject({ directCashCents: 3_000, directNonCashCents: 4_200, totalCents: 7_200 })
+    // Line 19 detail ties exactly, including the non-cash escrow row.
+    expect(propA.line19Detail.reduce((s, row) => s + row.totalCents, 0)).toBe(7_200)
+    expect(propA.line19Detail).toContainEqual(expect.objectContaining({
+      description: 'HOA paid from escrow (non-cash)', directCashCents: 0, directNonCashCents: 4_200,
+    }))
+    // Overhead escrow enters the preparer column (proratable pool) at Line 16.
+    expect(workpaper.sharedOverhead?.lines.find(entry => entry.lineCode === 'LINE_16_TAXES')!.directNonCashCents).toBe(2_000)
+    // Cash bridge untouched by escrow non-cash.
+    expect(line('LINE_3_RENTS')).toMatchObject({ directCashCents: 100_000, directNonCashCents: 0 })
+  })
+
   it('cash lines tie to treatment sums across all properties and the overhead pool', () => {
     const cashLines = [
       { workspaceId: 'prop-a', treatment: 'rent_income' as const, amountCents: 10_001 },
