@@ -35,9 +35,21 @@ import { fingerprintInputs } from '@/lib/period-locks/drift'
 import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
 import { changePeriodLock } from '@/lib/period-locks/service'
 import { isSerializationConflict } from '@/lib/db-conflicts'
+import {
+  buildScheduleE, emptyScheduleEProperty, ScheduleECashLineInput, ScheduleEWorkpaper,
+} from './schedule-e'
+import {
+  ProrationError, ProrationResult, ProrationTargetInfo, applyProration,
+  prorateSharedOverhead, sharedOverheadPool,
+} from './proration'
 
 /** Tax-line mapping version recorded on every snapshot. */
-export const TAX_MAP_VERSION = '2025.1'
+export const TAX_MAP_VERSION = '2026.1'
+
+/** A saved overhead-proration policy as applied to this report (or why it could not apply). */
+export type ProrationSchedule =
+  | (ProrationResult & { revision: number })
+  | { revision: number; method: string; error: string }
 
 export const TAX_CLOSE_EXPORT_PATH = '/api/finance/tax-close-export'
 
@@ -61,6 +73,10 @@ export type TaxCloseReport = {
   depositUnsubstantiatedCount?: number
   taxWarnings?: Awaited<ReturnType<typeof loadGroupedScopedTaxWarnings>>
   candidateTaxLines: { rentIncomeCents: Cents; expenseCents: Cents }
+  /** Per-property IRS Schedule E workpaper (cash ties to the bridge; non-cash segregated). */
+  scheduleE: ScheduleEWorkpaper
+  /** Present only when an OverheadProrationPolicy is saved on this close. */
+  prorationSchedule?: ProrationSchedule
   unresolvedItems: UnresolvedItem[]
   allocationVersions: Record<string, number>
 }
@@ -265,7 +281,10 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     .filter(line => line.treatment === 'RENT_INCOME' || line.treatment === 'EXPENSE')
   const projectIds = effects.propertyTotals.map(total => total.workspaceId)
   const projects = projectIds.length ? await db.workspace.findMany({ where: { userId, id: { in: projectIds } },
-    select: { id: true, type: true, accountingRole: true }, orderBy: { id: 'asc' } }) : []
+    select: { id: true, type: true, accountingRole: true,
+      propertyProfile: { select: { propertyType: true, squareFootage: true, purchaseDate: true,
+        units: { select: { squareFootage: true } } } },
+    }, orderBy: { id: 'asc' } }) : []
   const projectById = new Map(projects.map(project => [project.id, project]))
   const sharedOverheadTotals = effects.propertyTotals.filter(total => isSharedOverhead(projectById.get(total.workspaceId)))
   const invalid = candidateLines.filter(line => {
@@ -292,6 +311,153 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
   const eventCurrency = new Map(yearEvents.map(event => [event.id, event.currency]))
   const nonCashAdjustments = depositNonCashItems(yearEvents.filter(event => event.propertyValid), from, through)
     .map(item => ({ ...item, currency: eventCurrency.get(item.id)! }))
+
+  // ── Schedule E workpaper (R1) ──────────────────────────────────────────
+  // Category facts come from the source transaction (or split line): the
+  // allocation line itself carries no category. Lookup is user-scoped so a
+  // foreign-owned category row can never leak its name/group into a report.
+  const categoryIds = new Set<string>()
+  for (const tx of transactions) {
+    if (tx.categoryId && tx.categoryRef?.userId === userId) categoryIds.add(tx.categoryId)
+    for (const split of tx.splits ?? []) if (split.categoryId) categoryIds.add(split.categoryId)
+  }
+  type CategoryFacts = { name: string; groupName: string | null; scheduleELineOverride: string | null }
+  const categoryById = new Map<string, CategoryFacts>()
+  if (categoryIds.size && typeof db.category?.findMany === 'function') {
+    const categories = await db.category.findMany({
+      where: { userId, id: { in: [...categoryIds] } },
+      select: { id: true, name: true, scheduleELineOverride: true, group: { select: { name: true } } },
+    })
+    for (const category of categories ?? []) {
+      categoryById.set(category.id, {
+        name: category.name,
+        groupName: category.group?.name ?? null,
+        scheduleELineOverride: category.scheduleELineOverride ?? null,
+      })
+    }
+  }
+  const scheduleRoleById = new Map<string, 'STANDARD' | 'SHARED_OVERHEAD' | 'OTHER'>()
+  const roleOfWorkspace = (workspaceId: string) => {
+    const cached = scheduleRoleById.get(workspaceId)
+    if (cached) return cached
+    const project = projectById.get(workspaceId)
+    const role = isScheduleUnit(project) ? 'STANDARD' as const
+      : isSharedOverhead(project) ? 'SHARED_OVERHEAD' as const : 'OTHER' as const
+    scheduleRoleById.set(workspaceId, role)
+    return role
+  }
+  const scheduleCashLines: ScheduleECashLineInput[] = []
+  for (const set of acceptedSets) {
+    const tx = ledger.get(set.transactionId)
+    if (!tx) continue
+    for (const line of set.lines) {
+      const treatment = toTreatment(line.treatment)
+      if ((treatment !== 'rent_income' && treatment !== 'expense') || !line.workspaceId) continue
+      let facts: CategoryFacts | undefined
+      let categoryName: string | null = null
+      if (line.splitId) {
+        const split = (tx.splits ?? []).find(entry => entry.id === line.splitId)
+        if (split?.categoryId) facts = categoryById.get(split.categoryId)
+        categoryName = facts?.name ?? null
+      } else if (tx.categoryRef?.userId === userId && tx.categoryId) {
+        facts = categoryById.get(tx.categoryId)
+        categoryName = facts?.name ?? tx.categoryRef.name
+      } else {
+        categoryName = tx.category?.trim() ? tx.category : null
+      }
+      scheduleCashLines.push({
+        workspaceId: line.workspaceId,
+        treatment,
+        amountCents: centsFromDecimal(line.amount),
+        categoryName,
+        groupName: facts?.groupName ?? null,
+        scheduleELineOverride: facts?.scheduleELineOverride ?? null,
+      })
+    }
+  }
+  const unproratedScheduleE = buildScheduleE({
+    cashLines: scheduleCashLines,
+    nonCashLines: nonCashAdjustments
+      .filter(item => item.kind === 'DEPOSIT_INCOME')
+      .map(item => ({ workspaceId: item.workspaceId, kind: 'DEPOSIT_INCOME' as const, amountCents: item.amountCents, label: item.label })),
+    workspaceRole: roleOfWorkspace,
+  })
+
+  // Optional owner-saved proration policy: applied to presentation only.
+  const policyRow = typeof db.overheadProrationPolicy?.findUnique === 'function'
+    ? await db.overheadProrationPolicy.findUnique({ where: { taxCloseId: closeId } })
+    : null
+  let scheduleE = unproratedScheduleE
+  let prorationSchedule: ProrationSchedule | undefined
+  if (policyRow && policyRow.userId === userId) {
+    try {
+      // Targets with no candidate lines in this close still need their
+      // property facts (units/sqft) for the weights.
+      const missingTargetIds = policyRow.targetWorkspaceIds.filter(id => !projectById.has(id))
+      const extraProjects = missingTargetIds.length && typeof db.workspace?.findMany === 'function'
+        ? await db.workspace.findMany({
+            where: { userId, id: { in: missingTargetIds } },
+            select: { id: true, type: true, accountingRole: true,
+              propertyProfile: { select: { propertyType: true, squareFootage: true, purchaseDate: true,
+                units: { select: { squareFootage: true } } } } },
+            orderBy: { id: 'asc' },
+          })
+        : []
+      for (const project of extraProjects ?? []) projectById.set(project.id, project)
+      const targetInfoFor = (workspaceId: string): ProrationTargetInfo => {
+        const profile = projectById.get(workspaceId)?.propertyProfile
+        const unitSquareFootage = (profile?.units ?? []).reduce<number>((sum, unit) => sum + (unit.squareFootage ?? 0), 0)
+        const line3 = unproratedScheduleE.properties
+          .find(property => property.workspaceId === workspaceId)?.lines
+          .find(entry => entry.lineCode === 'LINE_3_RENTS')
+        const purchase = profile?.purchaseDate
+        return {
+          workspaceId,
+          propertyType: profile?.propertyType ?? null,
+          unitCount: profile?.units?.length ?? 0,
+          squareFootage: unitSquareFootage > 0 ? unitSquareFootage : (profile?.squareFootage ?? null),
+          grossRentCents: line3 ? line3.directCashCents + line3.directNonCashCents : 0,
+          purchaseDate: purchase ? (purchase instanceof Date ? purchase.toISOString().slice(0, 10) : String(purchase).slice(0, 10)) : null,
+          // PropertyProfile has no disposedDate yet (R2); null = held to year-end.
+          disposedDate: null,
+        }
+      }
+      const customWeights = (() => {
+        const raw = policyRow.customWeights
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+        const out: Record<string, number> = {}
+        for (const [key, value] of Object.entries(raw)) if (typeof value === 'number') out[key] = value
+        return out
+      })()
+      const result = prorateSharedOverhead({
+        policy: {
+          method: policyRow.method,
+          targetWorkspaceIds: policyRow.targetWorkspaceIds,
+          customWeights,
+          timeWeighted: policyRow.timeWeighted,
+          includeLand: policyRow.includeLand,
+        },
+        targets: policyRow.targetWorkspaceIds.map(targetInfoFor),
+        pool: sharedOverheadPool(unproratedScheduleE),
+        taxYear: close.taxYear,
+      })
+      // A target with no direct lines still gets its combined column.
+      for (const allocation of result.allocations) {
+        if (!unproratedScheduleE.properties.some(property => property.workspaceId === allocation.workspaceId)) {
+          unproratedScheduleE.properties.push(emptyScheduleEProperty(allocation.workspaceId))
+        }
+      }
+      unproratedScheduleE.properties.sort((a, b) => a.workspaceId.localeCompare(b.workspaceId))
+      scheduleE = applyProration(unproratedScheduleE, result)
+      prorationSchedule = { ...result, revision: policyRow.revision }
+    } catch (error) {
+      // A stale policy (deleted property, unusable weights) must not brick
+      // the close: fall back to the unprorated workpaper and disclose.
+      if (!(error instanceof ProrationError)) throw error
+      prorationSchedule = { revision: policyRow.revision, method: policyRow.method, error: error.message }
+    }
+  }
+
   const attributionBlocker = invalid.length ? (() => {
     const { inflow, outflow } = invalid.reduce((totals, line) => {
       const cents = centsFromDecimal(line.amount)
@@ -317,6 +483,8 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     ...(nonCashAdjustments.length ? { nonCashAdjustments } : {}),
     ...(taxWarnings ? { taxWarnings } : {}),
     candidateTaxLines: { rentIncomeCents: bridge.candidateIncomeCents, expenseCents: bridge.candidateExpenseCents },
+    scheduleE,
+    ...(prorationSchedule ? { prorationSchedule } : {}),
     unresolvedItems: unresolvedItems.sort((a, b) => a.transactionId.localeCompare(b.transactionId)),
     allocationVersions,
   }
@@ -340,6 +508,10 @@ function snapshotPayload(report: TaxCloseReport): SnapshotPayload {
       depositBalances: report.depositBalances,
       ...(report.nonCashAdjustments ? { nonCashAdjustments: report.nonCashAdjustments } : {}),
       ...(report.depositUnsubstantiatedCount ? { depositUnsubstantiatedCount: report.depositUnsubstantiatedCount } : {}),
+      // R1 (taxMapVersion 2026.1): present only on newly frozen snapshots;
+      // stored 2025.1 snapshots have no scheduleE key and render unchanged.
+      scheduleE: report.scheduleE,
+      ...(report.prorationSchedule ? { prorationSchedule: report.prorationSchedule } : {}),
     },
     unresolvedItems: report.unresolvedItems,
     evidenceRefs: [],
@@ -678,6 +850,85 @@ export function buildTaxCloseWorkbook(snapshot: {
       rows.push([text(row.date), text(row.workspaceId), text(row.label), text(row.currency), money2(Number(row.amountCents ?? 0))])
     }
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Non-cash adjustments')
+  }
+
+  // R1 Schedule E sheets: appended only when the stored snapshot carries a
+  // scheduleE workpaper, so 2025.1 snapshots render byte-identically.
+  const scheduleE = asRecord(totals.scheduleE)
+  const scheduleProperties = [...asArray(scheduleE.properties).map(asRecord)]
+  const scheduleOverhead = asRecord(scheduleE.sharedOverhead)
+  if (Object.keys(scheduleOverhead).length) scheduleProperties.push(scheduleOverhead)
+  if (scheduleProperties.length || Object.keys(scheduleE).length) {
+    const rows: Cell[][] = [
+      [text('Candidate Schedule E workpaper — before Form 8582 / PAL limitations; preparer verifies.')],
+      ['Property', 'Line', 'Description', 'Direct cash', 'Non-cash', 'Prorated overhead', 'Total'].map(text),
+    ]
+    for (const property of scheduleProperties) {
+      const lines = asArray(property.lines).map(asRecord)
+      for (const line of lines) {
+        rows.push([
+          text(property.workspaceId), number(Number(line.lineNumber ?? 0)), text(line.label),
+          money2(Number(line.directCashCents ?? 0)), money2(Number(line.directNonCashCents ?? 0)),
+          money2(Number(line.proratedOverheadCents ?? 0)), money2(Number(line.totalCents ?? 0)),
+        ])
+      }
+      const expenseLines = lines.filter(line => Number(line.lineNumber) >= 5 && Number(line.lineNumber) <= 19)
+      const sum = (key: string) => expenseLines.reduce((total, line) => total + Number(line[key] ?? 0), 0)
+      rows.push([
+        text(property.workspaceId), number(20), text('Total expenses'),
+        money2(sum('directCashCents')), money2(sum('directNonCashCents')),
+        money2(sum('proratedOverheadCents')), money2(Number(property.line20TotalExpensesCents ?? 0)),
+      ])
+      rows.push([
+        text(property.workspaceId), number(21), text('Candidate net rental income/(loss)'),
+        text(''), text(''), text(''), money2(Number(property.line21CandidateNetCents ?? 0)),
+      ])
+    }
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Schedule E')
+  }
+
+  const line19Rows: Cell[][] = [[text('Property'), text('Description'), text('Direct cash'), text('Non-cash'), text('Prorated overhead'), text('Total')]]
+  for (const property of scheduleProperties) {
+    for (const item of asArray(property.line19Detail)) {
+      const row = asRecord(item)
+      line19Rows.push([
+        text(row.workspaceId ?? property.workspaceId), text(row.description),
+        money2(Number(row.directCashCents ?? 0)), money2(Number(row.directNonCashCents ?? 0)),
+        money2(Number(row.proratedOverheadCents ?? 0)), money2(Number(row.totalCents ?? 0)),
+      ])
+    }
+  }
+  if (line19Rows.length > 1) {
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(line19Rows), 'Line 19 Detail')
+  }
+
+  const proration = asRecord(totals.prorationSchedule)
+  if (Object.keys(proration).length) {
+    const rows: Cell[][] = [
+      [text('Shared-overhead proration schedule')],
+      [text('Policy revision'), number(Number(proration.revision ?? 0))],
+      [text('Method'), text(proration.method)],
+    ]
+    if (proration.error) {
+      rows.push([text('Proration error'), text(proration.error)])
+    } else {
+      rows.push(
+        [text('Time-weighted'), text(proration.timeWeighted)],
+        [text('Include LAND'), text(proration.includeLand)],
+        ['Property', 'Weight', 'Days owned'].map(text),
+      )
+      for (const item of asArray(proration.weights)) {
+        const row = asRecord(item)
+        rows.push([text(row.workspaceId), text(row.weight), number(Number(row.daysOwned ?? 0))])
+      }
+      rows.push(['Schedule E line', 'Line 19 description', 'Property', 'Prorated amount'].map(text))
+      for (const item of asArray(proration.allocations)) {
+        const row = asRecord(item)
+        rows.push([text(row.lineCode), text(row.description), text(row.workspaceId), money2(Number(row.amountCents ?? 0))])
+      }
+      for (const warning of asArray(proration.warnings)) rows.push([text('Warning'), text(warning)])
+    }
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Proration Schedule')
   }
 
   const reconRows: Cell[][] = [[text('Account ID'), text('Period'), text('Currency'), text('Status')]]

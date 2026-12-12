@@ -67,6 +67,29 @@ enum PayeeNetworkDisposition {
   NETWORK
 }
 
+// IRS Form 1040 Schedule E Part I lines 3–19 (property expenses/income).
+// Additive for the Schedule E workpaper (R1); the DB column below is tree
+// only until the release-gate `pnpm db:push` (see report integration notes).
+enum ScheduleELine {
+  LINE_3_RENTS
+  LINE_4_ROYALTIES
+  LINE_5_ADVERTISING
+  LINE_6_AUTO_TRAVEL
+  LINE_7_CLEANING_MAINTENANCE
+  LINE_8_COMMISSIONS
+  LINE_9_INSURANCE
+  LINE_10_LEGAL_PROFESSIONAL
+  LINE_11_MANAGEMENT_FEES
+  LINE_12_MORTGAGE_INTEREST
+  LINE_13_OTHER_INTEREST
+  LINE_14_REPAIRS
+  LINE_15_SUPPLIES
+  LINE_16_TAXES
+  LINE_17_UTILITIES
+  LINE_18_DEPRECIATION
+  LINE_19_OTHER
+}
+
 model Category {
   id              String               @id @default(cuid())
   userId          String
@@ -74,6 +97,9 @@ model Category {
   // Owner-tagged 1099 candidate category (Checkpoint E gap close; tree
   // only — prod DDL pending H2 confirmation).
   is1099Trackable Boolean              @default(false)
+  // Optional per-category Schedule E line override (R1); null uses the
+  // canonical CategoryGroup mapping in src/lib/tax-close/schedule-e.ts.
+  scheduleELineOverride ScheduleELine?
   groupId         String
   group           CategoryGroup        @relation(fields: [groupId], references: [id], onDelete: Cascade)
   sortOrder       Int                  @default(0)
@@ -1648,11 +1674,42 @@ model TaxClose {
   movementMatches MovementMatch[]
   snapshots       CloseSnapshot[]
   reviewProgress  TaxCloseReviewProgress?
+  prorationPolicy OverheadProrationPolicy?
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
 
   @@index([userId, taxYear])
   @@index([workspaceId])
+}
+
+enum ProrationMethod {
+  EQUAL
+  UNIT_COUNT
+  SQUARE_FOOTAGE
+  GROSS_RENT_SHARE
+  CUSTOM_WEIGHTS
+}
+
+// Owner-saved shared-overhead proration policy for one tax close (R1).
+// App-only (attended) writes; preview/simulation is read-only. Saving a
+// policy never mutates ledger rows or allocations — it only changes how the
+// Schedule E workpaper presents the SHARED_OVERHEAD pool.
+model OverheadProrationPolicy {
+  id                 String          @id @default(cuid())
+  userId             String
+  taxCloseId         String          @unique
+  taxClose           TaxClose        @relation(fields: [taxCloseId], references: [id], onDelete: Cascade)
+  revision           Int             @default(1)
+  method             ProrationMethod
+  targetWorkspaceIds String[]
+  customWeights      Json?           // Record<workspaceId, positive integer>
+  timeWeighted       Boolean         @default(true)
+  includeLand        Boolean         @default(false)
+  updatedByUserId    String
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  @@index([userId])
 }
 
 // Workflow notes only; never inputs to tax calculations or ledger writes.

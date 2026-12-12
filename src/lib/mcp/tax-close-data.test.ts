@@ -28,6 +28,7 @@ const report: TaxCloseReport = {
   propertyTotals: [{ workspaceId: 'prop-a', rentIncomeCents: 260_000, expenseCents: 0, refundableDepositCents: 34_000 }],
   depositBalances: [{ depositRef: 'dep-1', deltaCents: 34_000 }],
   candidateTaxLines: { rentIncomeCents: 50_000, expenseCents: 20_000 },
+  scheduleE: { disclaimer: 'Candidate Schedule E workpaper', properties: [], sharedOverhead: null },
   unresolvedItems: [{ transactionId: 'tx-1', amountCents: -5_000, reason: 'no allocation set' }],
   allocationVersions: { 'tx-2940': 2 },
 }

@@ -6,8 +6,9 @@ import { money } from '@/lib/money'
 const mocks = vi.hoisted(() => ({
   close: vi.fn(), allocations: vi.fn(), movements: vi.fn(), ledger: vi.fn(), periods: vi.fn(),
   lastSnapshot: vi.fn(), createSnapshot: vi.fn(), accounts: vi.fn(), properties: vi.fn(), transaction: vi.fn(), deposits: vi.fn(),
+  categories: vi.fn(), policy: vi.fn(),
 }))
-beforeEach(() => mocks.deposits.mockResolvedValue([]))
+beforeEach(() => { mocks.deposits.mockResolvedValue([]); mocks.categories.mockResolvedValue([]); mocks.policy.mockResolvedValue(null) })
 vi.mock('@/lib/prisma', () => {
   const db = {
   taxClose: { findFirst: mocks.close }, allocationSet: { findMany: mocks.allocations },
@@ -16,12 +17,15 @@ vi.mock('@/lib/prisma', () => {
   closeSnapshot: { findFirst: mocks.lastSnapshot, create: mocks.createSnapshot },
   account: { findMany: mocks.accounts }, workspace: { findMany: mocks.properties },
   securityDepositEvent: { findMany: mocks.deposits },
+  category: { findMany: mocks.categories },
+  overheadProrationPolicy: { findUnique: mocks.policy },
   }
   mocks.transaction.mockImplementation(async run => run(db))
   return { prisma: { ...db, $transaction: mocks.transaction } }
 })
 
 import { approveFinalTaxClose, buildTaxCloseReport, buildTaxCloseWorkbook, freezeTaxClose, previewFinalTaxClose } from './report'
+import { buildScheduleE } from './schedule-e'
 
 describe('rental report safety', () => {
   beforeEach(() => {
@@ -244,6 +248,82 @@ describe('preview-bound final handoff', () => {
     expect(report.propertyTotals.map(row => row.workspaceId)).toEqual(['prop'])
     expect(report.sharedOverheadTotals).toEqual([{ workspaceId: 'overhead', rentIncomeCents: 0, expenseCents: 2500, refundableDepositCents: 0 }])
   })
+
+  it('builds a per-property Schedule E from transaction categories, tied to the bridge', async () => {
+    mocks.ledger.mockResolvedValue([
+      { ...ledgerRow, categoryId: 'cat-rent', categoryRef: { name: 'Rents received', userId: 'owner' } },
+      { id: 'tax-tx', accountId: 'bank', account: { currency: 'USD' }, amount: money('-40.00'),
+        date: new Date('2025-02-10T00:00:00Z'), updatedAt, categoryId: 'cat-tax', categoryRef: { name: 'Property tax', userId: 'owner' } },
+      { id: 'hoa-tx', accountId: 'bank', account: { currency: 'USD' }, amount: money('-10.00'),
+        date: new Date('2025-03-10T00:00:00Z'), updatedAt, categoryId: 'cat-hoa', categoryRef: { name: 'HOA dues', userId: 'owner' } },
+    ])
+    mocks.allocations.mockResolvedValue([
+      { ...allocation, lines: [{ ...allocation.lines[0], workspaceId: 'prop' }] },
+      { transactionId: 'tax-tx', version: 1, lines: [{ id: 'l-tax', treatment: 'EXPENSE', amount: money('-40.00'), workspaceId: 'prop', filingOwner: 'Owner' }] },
+      { transactionId: 'hoa-tx', version: 1, lines: [{ id: 'l-hoa', treatment: 'EXPENSE', amount: money('-10.00'), workspaceId: 'prop', filingOwner: 'Owner' }] },
+    ])
+    mocks.categories.mockResolvedValue([
+      { id: 'cat-rent', name: 'Rents received', scheduleELineOverride: null, group: { name: 'Rental income' } },
+      { id: 'cat-tax', name: 'Property tax', scheduleELineOverride: null, group: { name: 'Taxes' } },
+      { id: 'cat-hoa', name: 'HOA dues', scheduleELineOverride: null, group: { name: 'HOA & condo fees' } },
+    ])
+    const report = await buildTaxCloseReport('owner', 'close-1')
+    expect(report.scheduleE.properties.map(property => property.workspaceId)).toEqual(['prop'])
+    const schedule = report.scheduleE.properties[0]
+    const line = (code: string) => schedule.lines.find(entry => entry.lineCode === code)!
+    expect(line('LINE_3_RENTS')).toMatchObject({ directCashCents: 10_000, totalCents: 10_000 })
+    expect(line('LINE_16_TAXES')).toMatchObject({ directCashCents: 4_000, totalCents: 4_000 })
+    expect(line('LINE_19_OTHER')).toMatchObject({ directCashCents: 1_000, totalCents: 1_000 })
+    expect(schedule.line19Detail).toEqual([{
+      workspaceId: 'prop', description: 'HOA & condo fees: HOA dues',
+      directCashCents: 1_000, directNonCashCents: 0, proratedOverheadCents: 0, totalCents: 1_000,
+    }])
+    expect(schedule.line20TotalExpensesCents).toBe(5_000)
+    expect(schedule.line21CandidateNetCents).toBe(5_000)
+    // Cash tie with the disjoint bridge candidate bucket (normal signs).
+    expect(report.candidateTaxLines).toEqual({ rentIncomeCents: 10_000, expenseCents: 5_000 })
+    expect(schedule.lines.filter(entry => entry.lineNumber <= 4).reduce((sum, entry) => sum + entry.directCashCents, 0))
+      .toBe(report.candidateTaxLines.rentIncomeCents)
+    expect(schedule.lines.filter(entry => entry.lineNumber >= 5).reduce((sum, entry) => sum + entry.directCashCents, 0))
+      .toBe(report.candidateTaxLines.expenseCents)
+  })
+
+  it('applies a saved proration policy into the frozen 2026.1 snapshot', async () => {
+    mocks.allocations.mockResolvedValue([{ ...allocation, lines: [
+      { ...allocation.lines[0], amount: money('75.00') },
+      { ...allocation.lines[0], id: 'shared', amount: money('25.00'), treatment: 'EXPENSE', workspaceId: 'overhead' },
+    ] }])
+    mocks.properties.mockResolvedValue([
+      { id: 'overhead', type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' },
+      { id: 'prop', type: 'PROPERTY', accountingRole: 'STANDARD',
+        propertyProfile: { propertyType: 'RESIDENTIAL', squareFootage: 1000, purchaseDate: new Date('2020-01-01T00:00:00Z'), units: [] } },
+    ])
+    mocks.policy.mockResolvedValue({
+      userId: 'owner', revision: 2, method: 'EQUAL', targetWorkspaceIds: ['prop'],
+      customWeights: null, timeWeighted: false, includeLand: false,
+    })
+    const { report, finalReview } = await previewFinalTaxClose('owner', 'close-1')
+    expect(finalReview.blockers).toEqual([])
+    expect(report.prorationSchedule).toMatchObject({ revision: 2, method: 'EQUAL' })
+    expect(report.scheduleE.sharedOverhead).toBeNull()
+    const prop = report.scheduleE.properties.find(property => property.workspaceId === 'prop')!
+    // The fixture's overhead portion is a positive $25 expense offset inside
+    // the $100 receipt, so its Schedule E presentation is a −2,500 credit.
+    expect(prop.line19Detail).toEqual([{
+      workspaceId: 'prop', description: 'Other', directCashCents: 0, directNonCashCents: 0,
+      proratedOverheadCents: -2_500, totalCents: -2_500,
+    }])
+    expect(prop.line20TotalExpensesCents).toBe(-2_500)
+
+    await approveFinalTaxClose('owner', 'close-1', finalReview.previewHash!)
+    expect(mocks.createSnapshot).toHaveBeenCalledWith({ data: expect.objectContaining({
+      taxMapVersion: '2026.1',
+      totals: expect.objectContaining({
+        scheduleE: expect.objectContaining({ properties: expect.any(Array) }),
+        prorationSchedule: expect.objectContaining({ revision: 2, method: 'EQUAL' }),
+      }),
+    }) })
+  })
 })
 
 const snapshot = {
@@ -301,6 +381,26 @@ describe('buildTaxCloseWorkbook', () => {
     const legacy = XLSX.read(buildTaxCloseWorkbook(snapshot), { type: 'buffer' })
     const legacyRows = XLSX.utils.sheet_to_json<(string | number)[]>(legacy.Sheets.Summary, { header: 1 })
     expect(legacyRows.some(row => String(row[0]).includes('owner-attested'))).toBe(false)
+  })
+
+  it('appends Schedule E and Line 19 Detail sheets only when the snapshot carries them', () => {
+    const scheduleE = buildScheduleE({
+      workspaceRole: () => 'STANDARD',
+      cashLines: [
+        { workspaceId: 'prop-a', treatment: 'rent_income', amountCents: 260_000 },
+        { workspaceId: 'prop-a', treatment: 'expense', amountCents: -20_000, categoryName: 'HOA dues', groupName: 'HOA & condo fees' },
+      ],
+    })
+    const workbook = XLSX.read(buildTaxCloseWorkbook({ ...snapshot, taxMapVersion: '2026.1',
+      totals: { ...snapshot.totals, scheduleE } }), { type: 'buffer' })
+    expect(workbook.SheetNames).toEqual(['Summary', 'Bridge', 'Property totals', 'Deposits', 'Schedule E', 'Line 19 Detail', 'Reconciliation', 'Unresolved'])
+    const eRows = XLSX.utils.sheet_to_json<(string | number)[]>(workbook.Sheets['Schedule E'], { header: 1 })
+    expect(eRows[0]).toEqual(['Candidate Schedule E workpaper — before Form 8582 / PAL limitations; preparer verifies.'])
+    expect(eRows).toContainEqual(['prop-a', 3, 'Rents received', 2600, 0, 0, 2600])
+    expect(eRows).toContainEqual(['prop-a', 20, 'Total expenses', 200, 0, 0, 200])
+    expect(eRows).toContainEqual(['prop-a', 21, 'Candidate net rental income/(loss)', '', '', '', 2400])
+    const detailRows = XLSX.utils.sheet_to_json<(string | number)[]>(workbook.Sheets['Line 19 Detail'], { header: 1 })
+    expect(detailRows[1]).toEqual(['prop-a', 'HOA & condo fees: HOA dues', 200, 0, 0, 200])
   })
 
   it('labels shared overhead in new snapshots without changing the legacy workbook layout', () => {
