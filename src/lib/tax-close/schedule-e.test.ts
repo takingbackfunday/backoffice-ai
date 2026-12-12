@@ -93,6 +93,30 @@ describe('buildScheduleE', () => {
     expect(propB.line21CandidateNetCents).toBe(2_500)
   })
 
+  it('routes mileage to Line 6 and depreciation to Line 18 as segregated non-cash', () => {
+    const workpaper = buildScheduleE({
+      workspaceRole: roleOf,
+      cashLines: [
+        { workspaceId: 'prop-a', treatment: 'rent_income', amountCents: 100_000, categoryName: 'Rents received', groupName: 'Rental income' },
+      ],
+      nonCashLines: [
+        { workspaceId: 'prop-a', kind: 'DEPOSIT_INCOME', amountCents: 2_000, label: 'Retained deposit' },
+        { workspaceId: 'prop-a', kind: 'MILEAGE', amountCents: 2_100, label: 'Standard mileage' },
+        { workspaceId: 'prop-a', kind: 'DEPRECIATION', amountCents: 12_000, label: 'Depreciation' },
+        { workspaceId: 'overhead', kind: 'MILEAGE', amountCents: 700, label: 'Standard mileage' },
+      ],
+    })
+    const propA = workpaper.properties[0]
+    const line = (code: string) => propA.lines.find(entry => entry.lineCode === code)!
+    expect(line('LINE_3_RENTS')).toMatchObject({ directCashCents: 100_000, directNonCashCents: 2_000 })
+    expect(line('LINE_6_AUTO_TRAVEL')).toMatchObject({ directCashCents: 0, directNonCashCents: 2_100, totalCents: 2_100 })
+    expect(line('LINE_18_DEPRECIATION')).toMatchObject({ directCashCents: 0, directNonCashCents: 12_000, totalCents: 12_000 })
+    expect(propA.line20TotalExpensesCents).toBe(14_100)
+    expect(propA.line21CandidateNetCents).toBe(100_000 + 2_000 - 14_100)
+    // Overhead mileage stays in the preparer column at Line 6 (proratable pool).
+    expect(workpaper.sharedOverhead?.lines.find(entry => entry.lineCode === 'LINE_6_AUTO_TRAVEL')!.directNonCashCents).toBe(700)
+  })
+
   it('cash lines tie to treatment sums across all properties and the overhead pool', () => {
     const cashLines = [
       { workspaceId: 'prop-a', treatment: 'rent_income' as const, amountCents: 10_001 },

@@ -42,6 +42,8 @@ import {
   ProrationError, ProrationResult, ProrationTargetInfo, applyProration,
   prorateSharedOverhead, sharedOverheadPool,
 } from './proration'
+import { milesToHundredths, summarizeMileage, tripDeductionCents } from '@/lib/mileage/calc'
+import { mileageRateForDate } from '@/lib/mileage/rates'
 
 /** Tax-line mapping version recorded on every snapshot. */
 export const TAX_MAP_VERSION = '2026.1'
@@ -50,6 +52,38 @@ export const TAX_MAP_VERSION = '2026.1'
 export type ProrationSchedule =
   | (ProrationResult & { revision: number })
   | { revision: number; method: string; error: string }
+
+/** One row of the Form 4562 workpaper detail (assets active in the tax year). */
+export type FixedAssetWorkpaperRow = {
+  assetId: string
+  workspaceId: string | null
+  name: string
+  assetClass: string
+  placedInServiceDate: string
+  costBasisCents: Cents
+  priorAccumulatedDepreciationCents: Cents
+  postedInYearCents: Cents
+  disposedDate: string | null
+  saleProceedsCents: Cents | null
+  currency: string
+}
+
+/** One trip of the Mileage Log detail. `deductionCents` is per-trip rounded;
+ *  Schedule E Line 6 uses the per-(property, rate-period) bucketed total. */
+export type MileageLogRow = {
+  tripId: string
+  workspaceId: string | null
+  date: string
+  createdAt: string
+  origin: string
+  destination: string
+  purpose: string
+  miles: string
+  roundTrip: boolean
+  vehicleLabel: string
+  recordedAs: string
+  deductionCents: Cents
+}
 
 export const TAX_CLOSE_EXPORT_PATH = '/api/finance/tax-close-export'
 
@@ -77,6 +111,10 @@ export type TaxCloseReport = {
   scheduleE: ScheduleEWorkpaper
   /** Present only when an OverheadProrationPolicy is saved on this close. */
   prorationSchedule?: ProrationSchedule
+  /** Form 4562 workpaper detail rows; present only when assets are active in the tax year. */
+  fixedAssets4562?: FixedAssetWorkpaperRow[]
+  /** Mileage Log detail rows; present only when deductible trips exist in the tax year. */
+  mileageLog?: MileageLogRow[]
   unresolvedItems: UnresolvedItem[]
   allocationVersions: Record<string, number>
 }
@@ -279,7 +317,49 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
 
   const candidateLines = acceptedSets.flatMap(set => set.lines)
     .filter(line => line.treatment === 'RENT_INCOME' || line.treatment === 'EXPENSE')
-  const projectIds = effects.propertyTotals.map(total => total.workspaceId)
+
+  // ── Property-accounting feeds (R2): posted depreciation + mileage ────────
+  // Guarded like the category lookup below so narrower test doubles without
+  // these models read as empty. Their workspace ids join the project fetch
+  // so a property whose only Schedule E activity is non-cash resolves a role.
+  const taxYearStart = `${close.taxYear}-01-01`
+  const taxYearEnd = `${close.taxYear}-12-31`
+  const dayOf = (value: unknown): string => value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10)
+  const assetSelect = { id: true, workspaceId: true, name: true, assetClass: true, currency: true,
+    placedInServiceDate: true, costBasis: true, priorAccumulatedDepreciation: true,
+    disposedDate: true, saleProceeds: true } as const
+  const depreciationEntriesRaw = typeof db.depreciationEntry?.findMany === 'function'
+    ? await db.depreciationEntry.findMany({
+        where: { userId, month: { gte: `${close.taxYear}-01`, lte: `${close.taxYear}-12` } },
+        select: { month: true, amount: true, basis: true, fixedAsset: { select: assetSelect } },
+        orderBy: [{ month: 'asc' }, { id: 'asc' }],
+      })
+    : []
+  const fixedAssetsRaw = typeof db.fixedAsset?.findMany === 'function'
+    ? await db.fixedAsset.findMany({ where: { userId }, select: assetSelect, orderBy: { id: 'asc' } })
+    : []
+  const mileageTripsRaw = typeof db.mileageTrip?.findMany === 'function'
+    ? await db.mileageTrip.findMany({
+        where: { userId, date: { gte: new Date(`${taxYearStart}T00:00:00Z`), lt: new Date(`${close.taxYear + 1}-01-01T00:00:00Z`) } },
+        select: { id: true, workspaceId: true, date: true, createdAt: true, origin: true, destination: true,
+          purpose: true, miles: true, roundTrip: true, vehicleLabel: true, recordedAs: true },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      })
+    : []
+  const legacyAccumRaw = typeof db.balanceItem?.findMany === 'function'
+    ? await db.balanceItem.findMany({
+        where: { userId, kind: 'ACCUMULATED_DEPRECIATION' },
+        select: { id: true, workspaceId: true, date: true, amount: true },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      })
+    : []
+  const projectIds = [...new Set([
+    ...effects.propertyTotals.map(total => total.workspaceId),
+    ...(depreciationEntriesRaw ?? []).map(entry => entry.fixedAsset?.workspaceId),
+    ...(fixedAssetsRaw ?? []).map(asset => asset.workspaceId),
+    ...(mileageTripsRaw ?? []).map(trip => trip.workspaceId),
+    ...(legacyAccumRaw ?? []).map(item => item.workspaceId),
+  ].filter((id): id is string => typeof id === 'string' && id.length > 0))]
   const projects = projectIds.length ? await db.workspace.findMany({ where: { userId, id: { in: projectIds } },
     select: { id: true, type: true, accountingRole: true,
       propertyProfile: { select: { propertyType: true, squareFootage: true, purchaseDate: true, disposedDate: true,
@@ -375,11 +455,128 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
       })
     }
   }
+  // R2 non-cash Schedule E feeds: posted depreciation (Line 18) and mileage
+  // (Line 6). Both respect the close's single-property scope like deposit
+  // events; unassigned (null-workspace) assets/trips never enter Schedule E.
+  // Trips on dates without a published IRS rate are excluded (the mileage
+  // service already rejects creating them, fail-closed).
+  const inCloseScope = (workspaceId: string) => !close.workspaceId || workspaceId === close.workspaceId
+  const isScheduleRole = (workspaceId: string) => {
+    const role = roleOfWorkspace(workspaceId)
+    return role === 'STANDARD' || role === 'SHARED_OVERHEAD'
+  }
+  const registerWorkspaceIds = new Set((fixedAssetsRaw ?? []).map(asset => asset.workspaceId ?? ''))
+  const depreciationPostedByAsset = new Map<string, Cents>()
+  const depreciationByWorkspace = new Map<string, Cents>()
+  for (const entry of depreciationEntriesRaw ?? []) {
+    const asset = entry.fixedAsset
+    if (!asset) continue
+    const cents = centsFromDecimal(entry.amount)
+    depreciationPostedByAsset.set(asset.id, (depreciationPostedByAsset.get(asset.id) ?? 0) + cents)
+    if (asset.workspaceId && inCloseScope(asset.workspaceId)) {
+      depreciationByWorkspace.set(asset.workspaceId, (depreciationByWorkspace.get(asset.workspaceId) ?? 0) + cents)
+    }
+  }
+  // Legacy fallback: Δ accumulated depreciation for workspaces with no
+  // register assets (the single-source rule, mirroring the statements).
+  const legacyDepreciationByWorkspace = new Map<string, Cents>()
+  {
+    const byWorkspace = new Map<string, typeof legacyAccumRaw>()
+    for (const item of legacyAccumRaw ?? []) {
+      const key = item.workspaceId ?? ''
+      const list = byWorkspace.get(key) ?? []
+      list.push(item)
+      byWorkspace.set(key, list)
+    }
+    const latestAt = (items: typeof legacyAccumRaw, date: string): Cents => {
+      let best: (typeof legacyAccumRaw)[number] | null = null
+      for (const item of items) {
+        const day = dayOf(item.date)
+        if (day > date) continue
+        if (!best || day > dayOf(best.date) || (day === dayOf(best.date) && item.id > best.id)) best = item
+      }
+      return best ? centsFromDecimal(best.amount) : 0
+    }
+    for (const [key, items] of byWorkspace) {
+      if (!key || registerWorkspaceIds.has(key) || !inCloseScope(key)) continue
+      const delta = latestAt(items, taxYearEnd) - latestAt(items, `${close.taxYear - 1}-12-31`)
+      if (delta > 0) legacyDepreciationByWorkspace.set(key, delta)
+    }
+  }
+  const publishedTrips = (mileageTripsRaw ?? []).filter(trip => {
+    try { mileageRateForDate(dayOf(trip.date)); return true } catch { return false }
+  })
+  const mileageCalcInput = (trip: (typeof publishedTrips)[number]) => ({
+    date: dayOf(trip.date),
+    milesHundredths: milesToHundredths(String(trip.miles)),
+    roundTrip: trip.roundTrip,
+    workspaceId: trip.workspaceId,
+  })
+  const mileageByWorkspace = new Map<string, Cents>()
+  if (publishedTrips.length) {
+    for (const period of summarizeMileage(publishedTrips.map(mileageCalcInput)).periods) {
+      if (!period.workspaceId || !inCloseScope(period.workspaceId)) continue
+      mileageByWorkspace.set(period.workspaceId, (mileageByWorkspace.get(period.workspaceId) ?? 0) + period.deductionCents)
+    }
+  }
+  const fixedAssets4562: FixedAssetWorkpaperRow[] = (fixedAssetsRaw ?? [])
+    .filter(asset => {
+      const placed = dayOf(asset.placedInServiceDate)
+      const disposed = asset.disposedDate ? dayOf(asset.disposedDate) : null
+      const activeInYear = (depreciationPostedByAsset.get(asset.id) ?? 0) > 0 ||
+        (placed >= taxYearStart && placed <= taxYearEnd) ||
+        (disposed !== null && disposed >= taxYearStart && disposed <= taxYearEnd)
+      if (!activeInYear) return false
+      if (asset.workspaceId === null) return !close.workspaceId
+      return inCloseScope(asset.workspaceId) && isScheduleRole(asset.workspaceId)
+    })
+    .map(asset => ({
+      assetId: asset.id,
+      workspaceId: asset.workspaceId,
+      name: asset.name,
+      assetClass: asset.assetClass,
+      placedInServiceDate: dayOf(asset.placedInServiceDate),
+      costBasisCents: centsFromDecimal(asset.costBasis),
+      priorAccumulatedDepreciationCents: centsFromDecimal(asset.priorAccumulatedDepreciation),
+      postedInYearCents: depreciationPostedByAsset.get(asset.id) ?? 0,
+      disposedDate: asset.disposedDate ? dayOf(asset.disposedDate) : null,
+      saleProceedsCents: asset.saleProceeds === null || asset.saleProceeds === undefined ? null : centsFromDecimal(asset.saleProceeds),
+      currency: asset.currency,
+    }))
+    .sort((a, b) => (a.workspaceId ?? '').localeCompare(b.workspaceId ?? '') ||
+      a.placedInServiceDate.localeCompare(b.placedInServiceDate) || a.assetId.localeCompare(b.assetId))
+  const mileageLog: MileageLogRow[] = publishedTrips
+    .filter(trip => trip.workspaceId !== null && inCloseScope(trip.workspaceId) && isScheduleRole(trip.workspaceId))
+    .map(trip => ({
+      tripId: trip.id,
+      workspaceId: trip.workspaceId,
+      date: dayOf(trip.date),
+      createdAt: trip.createdAt instanceof Date ? trip.createdAt.toISOString() : String(trip.createdAt),
+      origin: trip.origin,
+      destination: trip.destination,
+      purpose: trip.purpose,
+      miles: String(trip.miles),
+      roundTrip: trip.roundTrip,
+      vehicleLabel: trip.vehicleLabel,
+      recordedAs: trip.recordedAs,
+      deductionCents: tripDeductionCents(mileageCalcInput(trip)),
+    }))
+
   const unproratedScheduleE = buildScheduleE({
     cashLines: scheduleCashLines,
-    nonCashLines: nonCashAdjustments
-      .filter(item => item.kind === 'DEPOSIT_INCOME')
-      .map(item => ({ workspaceId: item.workspaceId, kind: 'DEPOSIT_INCOME' as const, amountCents: item.amountCents, label: item.label })),
+    nonCashLines: [
+      ...nonCashAdjustments
+        .filter(item => item.kind === 'DEPOSIT_INCOME')
+        .map(item => ({ workspaceId: item.workspaceId, kind: 'DEPOSIT_INCOME' as const, amountCents: item.amountCents, label: item.label })),
+      ...[...mileageByWorkspace]
+        .filter(([, cents]) => cents > 0)
+        .map(([workspaceId, amountCents]) => ({ workspaceId, kind: 'MILEAGE' as const, amountCents, label: 'Standard mileage (IRS rate)' })),
+      ...[...depreciationByWorkspace]
+        .filter(([, cents]) => cents > 0)
+        .map(([workspaceId, amountCents]) => ({ workspaceId, kind: 'DEPRECIATION' as const, amountCents, label: 'Depreciation (posted entries)' })),
+      ...[...legacyDepreciationByWorkspace]
+        .map(([workspaceId, amountCents]) => ({ workspaceId, kind: 'DEPRECIATION' as const, amountCents, label: 'Depreciation (legacy accumulated Δ)' })),
+    ],
     workspaceRole: roleOfWorkspace,
   })
 
@@ -484,6 +681,8 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     candidateTaxLines: { rentIncomeCents: bridge.candidateIncomeCents, expenseCents: bridge.candidateExpenseCents },
     scheduleE,
     ...(prorationSchedule ? { prorationSchedule } : {}),
+    ...(fixedAssets4562.length ? { fixedAssets4562 } : {}),
+    ...(mileageLog.length ? { mileageLog } : {}),
     unresolvedItems: unresolvedItems.sort((a, b) => a.transactionId.localeCompare(b.transactionId)),
     allocationVersions,
   }
@@ -511,6 +710,10 @@ function snapshotPayload(report: TaxCloseReport): SnapshotPayload {
       // stored 2025.1 snapshots have no scheduleE key and render unchanged.
       scheduleE: report.scheduleE,
       ...(report.prorationSchedule ? { prorationSchedule: report.prorationSchedule } : {}),
+      // R2: present only on newly frozen snapshots carrying the detail rows;
+      // stored snapshots without these keys render unchanged.
+      ...(report.fixedAssets4562 ? { fixedAssets4562: report.fixedAssets4562 } : {}),
+      ...(report.mileageLog ? { mileageLog: report.mileageLog } : {}),
     },
     unresolvedItems: report.unresolvedItems,
     evidenceRefs: [],
@@ -633,6 +836,8 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
       statementsHash: digest(statements),
       projectRolesHash: digest(projects),
       ...(scopedEvents.length ? { depositEventsHash: digest(scopedEvents) } : {}),
+      ...(report.fixedAssets4562?.length ? { fixedAssetsHash: digest(report.fixedAssets4562) } : {}),
+      ...(report.mileageLog?.length ? { mileageHash: digest(report.mileageLog) } : {}),
       allocationsHash: digest(acceptedSets.map(set => [set.id, set.version, set.lines.map(line => [line.id, line.amount.toString(),
         line.treatment, line.workspaceId, line.filingOwner, line.tenantRef, line.depositRef, line.evidenceRef])])),
       movementsHash: digest(movements.map(match => [match.id, match.kind, match.fromTransactionId, match.toTransactionId,
@@ -644,6 +849,8 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
           line.treatment, line.workspaceId, line.depositRef, line.filingOwner, line.tenantRef, line.evidenceRef])]),
         movements: movements.map(match => [match.id, match.kind, match.fromTransactionId, match.toTransactionId,
           match.matchedAmount.toString(), match.remainderAmount.toString()]), statements, deposits: scopedEvents,
+        ...(report.fixedAssets4562?.length ? { fixedAssets4562: report.fixedAssets4562 } : {}),
+        ...(report.mileageLog?.length ? { mileageLog: report.mileageLog } : {}),
       }),
     },
     evidenceRefs: [...new Set([...statements.map(row => row.sourceEvidence), ...allocationLines.map(line => line.evidenceRef)]
@@ -928,6 +1135,44 @@ export function buildTaxCloseWorkbook(snapshot: {
       for (const warning of asArray(proration.warnings)) rows.push([text('Warning'), text(warning)])
     }
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Proration Schedule')
+  }
+
+  // R2 detail sheets: appended only when the stored totals carry the keys,
+  // so earlier snapshots render byte-identically.
+  const fixedAssets4562 = asArray(totals.fixedAssets4562)
+  if (fixedAssets4562.length) {
+    const rows: Cell[][] = [
+      [text('Fixed Assets (4562) — Recommended schedule — preparer’s Form 4562 governs.')],
+      ['Property', 'Asset', 'Class', 'Placed', 'Cost basis', 'Prior accumulated', 'Posted in year', 'Disposed', 'Sale proceeds', 'Currency'].map(text),
+    ]
+    for (const item of fixedAssets4562) {
+      const row = asRecord(item)
+      rows.push([
+        text(row.workspaceId), text(row.name), text(row.assetClass), text(row.placedInServiceDate),
+        money2(Number(row.costBasisCents ?? 0)), money2(Number(row.priorAccumulatedDepreciationCents ?? 0)),
+        money2(Number(row.postedInYearCents ?? 0)), text(row.disposedDate),
+        row.saleProceedsCents === null || row.saleProceedsCents === undefined ? text('') : money2(Number(row.saleProceedsCents)),
+        text(row.currency),
+      ])
+    }
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Fixed Assets (4562)')
+  }
+
+  const mileageLogRows = asArray(totals.mileageLog)
+  if (mileageLogRows.length) {
+    const rows: Cell[][] = [
+      [text('Mileage Log — Schedule E Line 6 uses per-(property, rate-period) bucketed totals; per-trip deductions below may differ by a cent in aggregate.')],
+      ['Date', 'Entered', 'Property', 'Origin', 'Destination', 'Purpose', 'Vehicle', 'Miles (one-way)', 'Round trip', 'Recorded as', 'Deduction'].map(text),
+    ]
+    for (const item of mileageLogRows) {
+      const row = asRecord(item)
+      rows.push([
+        text(row.date), text(row.createdAt), text(row.workspaceId), text(row.origin), text(row.destination),
+        text(row.purpose), text(row.vehicleLabel), text(row.miles), text(row.roundTrip),
+        text(row.recordedAs), money2(Number(row.deductionCents ?? 0)),
+      ])
+    }
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), 'Mileage Log')
   }
 
   const reconRows: Cell[][] = [[text('Account ID'), text('Period'), text('Currency'), text('Status')]]

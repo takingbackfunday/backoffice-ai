@@ -6,9 +6,10 @@ import { money } from '@/lib/money'
 const mocks = vi.hoisted(() => ({
   close: vi.fn(), allocations: vi.fn(), movements: vi.fn(), ledger: vi.fn(), periods: vi.fn(),
   lastSnapshot: vi.fn(), createSnapshot: vi.fn(), accounts: vi.fn(), properties: vi.fn(), transaction: vi.fn(), deposits: vi.fn(),
-  categories: vi.fn(), policy: vi.fn(),
+  categories: vi.fn(), policy: vi.fn(), depreciationEntries: vi.fn(), fixedAssets: vi.fn(), mileageTrips: vi.fn(), balanceItems: vi.fn(),
 }))
-beforeEach(() => { mocks.deposits.mockResolvedValue([]); mocks.categories.mockResolvedValue([]); mocks.policy.mockResolvedValue(null) })
+beforeEach(() => { mocks.deposits.mockResolvedValue([]); mocks.categories.mockResolvedValue([]); mocks.policy.mockResolvedValue(null);
+  mocks.depreciationEntries.mockResolvedValue([]); mocks.fixedAssets.mockResolvedValue([]); mocks.mileageTrips.mockResolvedValue([]); mocks.balanceItems.mockResolvedValue([]) })
 vi.mock('@/lib/prisma', () => {
   const db = {
   taxClose: { findFirst: mocks.close }, allocationSet: { findMany: mocks.allocations },
@@ -19,6 +20,10 @@ vi.mock('@/lib/prisma', () => {
   securityDepositEvent: { findMany: mocks.deposits },
   category: { findMany: mocks.categories },
   overheadProrationPolicy: { findUnique: mocks.policy },
+  depreciationEntry: { findMany: mocks.depreciationEntries },
+  fixedAsset: { findMany: mocks.fixedAssets },
+  mileageTrip: { findMany: mocks.mileageTrips },
+  balanceItem: { findMany: mocks.balanceItems },
   }
   mocks.transaction.mockImplementation(async run => run(db))
   return { prisma: { ...db, $transaction: mocks.transaction } }
@@ -324,6 +329,48 @@ describe('preview-bound final handoff', () => {
       }),
     }) })
   })
+
+  it('feeds posted depreciation and mileage into Schedule E non-cash lines, outside the cash bridge', async () => {
+    const asset = { id: 'fa-1', workspaceId: 'prop', name: 'Boiler', assetClass: 'RENTAL_PERSONAL_PROPERTY', currency: 'USD',
+      placedInServiceDate: new Date('2025-01-15T00:00:00Z'), costBasis: money('1000.00'),
+      priorAccumulatedDepreciation: money('0.00'), disposedDate: null, saleProceeds: null }
+    mocks.fixedAssets.mockResolvedValue([asset])
+    mocks.depreciationEntries.mockResolvedValue([
+      { month: '2025-03', amount: money('120.00'), basis: 'RECOMMENDED', fixedAsset: asset },
+    ])
+    mocks.mileageTrips.mockResolvedValue([
+      { id: 'trip-1', workspaceId: 'prop', date: new Date('2025-06-15T00:00:00Z'), createdAt: new Date('2025-06-15T12:00:00Z'),
+        origin: 'Office', destination: 'Property', purpose: 'Inspection', miles: '10.00', roundTrip: false, vehicleLabel: 'Truck', recordedAs: 'CONTEMPORANEOUS' },
+      { id: 'trip-2', workspaceId: 'prop', date: new Date('2025-06-16T00:00:00Z'), createdAt: new Date('2025-06-20T12:00:00Z'),
+        origin: 'Office', destination: 'Property', purpose: 'Repair pickup', miles: '10.00', roundTrip: true, vehicleLabel: 'Truck', recordedAs: 'CONTEMPORANEOUS' },
+    ])
+    // Legacy accumulated items: ignored for 'prop' (register exists), and the
+    // Δ feeds Line 18 for 'prop-legacy' which has no register assets.
+    mocks.balanceItems.mockResolvedValue([
+      { id: 'acc-prop', workspaceId: 'prop', date: new Date('2025-12-31T00:00:00Z'), amount: money('9999.00') },
+      { id: 'acc-legacy-o', workspaceId: 'prop-legacy', date: new Date('2024-12-31T00:00:00Z'), amount: money('100.00') },
+      { id: 'acc-legacy-d', workspaceId: 'prop-legacy', date: new Date('2025-12-31T00:00:00Z'), amount: money('160.00') },
+    ])
+    mocks.properties.mockResolvedValue([
+      { id: 'prop', type: 'PROPERTY', accountingRole: 'STANDARD' },
+      { id: 'prop-legacy', type: 'PROPERTY', accountingRole: 'STANDARD' },
+    ])
+    const report = await buildTaxCloseReport('owner', 'close-1')
+    const lineOf = (workspaceId: string, code: string) =>
+      report.scheduleE.properties.find(property => property.workspaceId === workspaceId)!.lines.find(entry => entry.lineCode === code)!
+    // 2025 IRS rate 70.0¢: 10 mi one-way = 700¢; 10 mi round trip = 1,400¢.
+    expect(lineOf('prop', 'LINE_6_AUTO_TRAVEL')).toMatchObject({ directCashCents: 0, directNonCashCents: 2_100 })
+    expect(lineOf('prop', 'LINE_18_DEPRECIATION')).toMatchObject({ directCashCents: 0, directNonCashCents: 12_000 })
+    expect(lineOf('prop-legacy', 'LINE_18_DEPRECIATION')).toMatchObject({ directCashCents: 0, directNonCashCents: 6_000 })
+    // The cash bridge and candidate lines are untouched by non-cash feeds.
+    expect(report.candidateTaxLines).toEqual({ rentIncomeCents: 10_000, expenseCents: 0 })
+    expect(report.scheduleE.properties.find(property => property.workspaceId === 'prop')!.line21CandidateNetCents)
+      .toBe(10_000 - 2_100 - 12_000)
+    expect(report.fixedAssets4562).toEqual([expect.objectContaining({
+      assetId: 'fa-1', name: 'Boiler', postedInYearCents: 12_000, costBasisCents: 100_000,
+    })])
+    expect(report.mileageLog?.map(row => row.deductionCents)).toEqual([700, 1_400])
+  })
 })
 
 const snapshot = {
@@ -401,6 +448,28 @@ describe('buildTaxCloseWorkbook', () => {
     expect(eRows).toContainEqual(['prop-a', 21, 'Candidate net rental income/(loss)', '', '', '', 2400])
     const detailRows = XLSX.utils.sheet_to_json<(string | number)[]>(workbook.Sheets['Line 19 Detail'], { header: 1 })
     expect(detailRows[1]).toEqual(['prop-a', 'HOA & condo fees: HOA dues', 200, 0, 0, 200])
+  })
+
+  it('appends Fixed Assets (4562) and Mileage Log sheets only when the snapshot carries them', () => {
+    const withDetail = {
+      ...snapshot,
+      taxMapVersion: '2026.1',
+      totals: {
+        ...snapshot.totals,
+        fixedAssets4562: [{ assetId: 'fa-1', workspaceId: 'prop-a', name: 'Boiler', assetClass: 'RENTAL_PERSONAL_PROPERTY',
+          placedInServiceDate: '2025-01-15', costBasisCents: 100_000, priorAccumulatedDepreciationCents: 0,
+          postedInYearCents: 12_000, disposedDate: null, saleProceedsCents: null, currency: 'USD' }],
+        mileageLog: [{ tripId: 'trip-1', workspaceId: 'prop-a', date: '2025-06-15', createdAt: '2025-06-15T12:00:00.000Z',
+          origin: 'Office', destination: 'Property', purpose: 'Inspection', miles: '10.00', roundTrip: false,
+          vehicleLabel: 'Truck', recordedAs: 'CONTEMPORANEOUS', deductionCents: 700 }],
+      },
+    }
+    const workbook = XLSX.read(buildTaxCloseWorkbook(withDetail), { type: 'buffer' })
+    expect(workbook.SheetNames).toEqual(['Summary', 'Bridge', 'Property totals', 'Deposits', 'Fixed Assets (4562)', 'Mileage Log', 'Reconciliation', 'Unresolved'])
+    const faRows = XLSX.utils.sheet_to_json<(string | number)[]>(workbook.Sheets['Fixed Assets (4562)'], { header: 1 })
+    expect(faRows[2]).toEqual(['prop-a', 'Boiler', 'RENTAL_PERSONAL_PROPERTY', '2025-01-15', 1000, 0, 120, '', '', 'USD'])
+    const tripRows = XLSX.utils.sheet_to_json<(string | number)[]>(workbook.Sheets['Mileage Log'], { header: 1 })
+    expect(tripRows[2]).toEqual(['2025-06-15', '2025-06-15T12:00:00.000Z', 'prop-a', 'Office', 'Property', 'Inspection', 'Truck', '10.00', 'false', 'CONTEMPORANEOUS', 7])
   })
 
   it('labels shared overhead in new snapshots without changing the legacy workbook layout', () => {

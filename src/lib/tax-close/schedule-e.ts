@@ -5,8 +5,8 @@
  * lines. Cash amounts tie to the bank-to-tax bridge by treatment: income
  * lines carry the signed rent_income cents, expense lines carry the negated
  * expense cents (a positive magnitude, net of any credit offsets inside the
- * line). Non-cash adjustments (forfeited/applied deposit income today;
- * mileage, escrow disbursements and depreciation in later releases) are
+ * line). Non-cash adjustments (forfeited/applied deposit income, mileage,
+ * posted depreciation; escrow disbursements in a later release) are
  * segregated into `directNonCashCents` so the cash bridge never breaks.
  *
  * Candidate workpaper only — before Form 8582 / PAL limitations; the
@@ -134,11 +134,17 @@ export type ScheduleECashLineInput = {
 
 export type ScheduleENonCashLineInput = {
   workspaceId: string
-  /** Deposit income lands on Line 3; later releases add mileage/escrow/depreciation kinds. */
-  kind: 'DEPOSIT_INCOME'
+  /** Deposit income → Line 3, mileage → Line 6, depreciation → Line 18. */
+  kind: 'DEPOSIT_INCOME' | 'MILEAGE' | 'DEPRECIATION'
   /** Positive magnitude cents. */
   amountCents: Cents
   label: string
+}
+
+const NON_CASH_KIND_TO_LINE: Record<ScheduleENonCashLineInput['kind'], ScheduleELineCode> = {
+  DEPOSIT_INCOME: 'LINE_3_RENTS',
+  MILEAGE: 'LINE_6_AUTO_TRAVEL',
+  DEPRECIATION: 'LINE_18_DEPRECIATION',
 }
 
 export type ScheduleELineRow = {
@@ -285,8 +291,10 @@ export function buildScheduleE(input: ScheduleEBuildInput): ScheduleEWorkpaper {
     const role = input.workspaceRole(item.workspaceId)
     if (role !== 'STANDARD' && role !== 'SHARED_OVERHEAD') continue
     const property = propertyFor(item.workspaceId)
-    // DEPOSIT_INCOME (forfeited/applied deposits) is rents-received income.
-    const row = property.lines.find(entry => entry.lineCode === 'LINE_3_RENTS')!
+    // Non-cash kinds land on their own Schedule E line (deposit income is
+    // rents-received income on Line 3; mileage Line 6; depreciation Line 18).
+    // They never touch directCashCents, so the bank-to-tax bridge still ties.
+    const row = property.lines.find(entry => entry.lineCode === NON_CASH_KIND_TO_LINE[item.kind])!
     row.directNonCashCents += item.amountCents
   }
 
