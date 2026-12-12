@@ -42,7 +42,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const storedId = z.string().min(1)
 
 export const debtSplitLine = z.strictObject({
-  kind: z.enum(['PRINCIPAL', 'INTEREST']),
+  kind: z.enum(['PRINCIPAL', 'INTEREST', 'ESCROW']),
   amountCents: z.number().int(),
   categoryId: storedId.nullable(),
   categoryName: z.string().nullable(),
@@ -85,12 +85,18 @@ export const debtSplitPayload = z.strictObject({
     interest1098Cents: z.number().int().nullable(),
     trueUpAdjustmentCents: z.number().int().nullable(),
     excessAsPrincipal: z.boolean(),
+    // PITI escrow snapshot (R3; present only when the rule configured escrow
+    // at proposal time — legacy v1 payloads omit it and parse unchanged).
+    escrowMode: z.enum(['FIXED_MONTHLY', 'PER_PAYMENT_OVERRIDE']).optional(),
+    scheduledEscrowCents: z.number().int().min(0).nullable().optional(),
+    escrowCategoryId: storedId.nullable().optional(),
     // Owner-entered fixed splits (present only in FIXED-mode batches);
     // stored so review/resolve recompute the identical preview.
     fixedSplits: z.array(z.strictObject({
       transactionId: z.string().min(1).max(128),
       principalCents: z.number().int().min(0).max(1_000_000_000_000),
       interestCents: z.number().int().min(0).max(1_000_000_000_000),
+      escrowCents: z.number().int().min(0).max(1_000_000_000_000).optional(),
     })).min(1).max(DEBT_SPLIT_MAX_ROWS).optional(),
   }),
   rows: z.array(debtSplitRow).min(1).max(DEBT_SPLIT_MAX_ROWS),
@@ -137,6 +143,11 @@ export function readDebtSplitPayload(record: {
       if (line.amountCents === 0) invariantError()
       if (line.kind === 'PRINCIPAL' && line.debtId !== payload.debtId) invariantError()
       if (line.kind === 'INTEREST' && line.debtId !== null) invariantError()
+      if (line.kind === 'ESCROW') {
+        if (line.debtId !== payload.debtId) invariantError()
+        if (!payload.meta.escrowMode) invariantError()
+        if (payload.meta.escrowCategoryId != null && line.categoryId !== payload.meta.escrowCategoryId) invariantError()
+      }
     }
   }
   if (sealDebtSplitPayload(record.id, payload) !== record.reviewVersion) invariantError()

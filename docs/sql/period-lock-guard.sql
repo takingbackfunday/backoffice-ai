@@ -128,7 +128,7 @@ DO $$
 DECLARE table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY['Transaction', 'AllocationSet', 'AllocationLine', 'MovementMatch', 'StatementPeriod', 'StatementLine',
-    'TimingItem', 'SecurityDepositEvent', 'AccountBalanceAnchor', 'DebtBalance', 'BalanceItem', 'TransactionSplit', 'FixedAssetSource', 'MileageTrip', 'DepreciationEntry', 'FixedAsset']
+    'TimingItem', 'SecurityDepositEvent', 'AccountBalanceAnchor', 'DebtBalance', 'BalanceItem', 'TransactionSplit', 'FixedAssetSource', 'MileageTrip', 'DepreciationEntry', 'FixedAsset', 'EscrowEntry']
   LOOP
     IF to_regclass(format('%I', table_name)) IS NULL THEN CONTINUE; END IF;
     EXECUTE format('DROP TRIGGER IF EXISTS backoffice_period_guard ON %I', table_name);

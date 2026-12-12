@@ -4,7 +4,8 @@
  * Statement-driven and integer-cent; it never invents a balance. Between
  * consecutive lender-statement anchors a₁ < a₂, principal paid is
  * `P = B(a₁) − B(a₂)` and, with matched payments summing to `S`, interest
- * and fees are `I = S − P`. Per-payment interest shares come from the
+ * and fees are `I = S − P` (or `I = S_pi − P` after the R3 PITI escrow
+ * carve-out `S_pi = S − Σ E_k`). Per-payment interest shares come from the
  * declining balance at `rateMilliPct` (BigInt, round half-up), scaled so the
  * window's interest equals `I` exactly (largest remainder). Without two
  * bracketing anchors only complete owner-entered fixed splits are allowed.
@@ -17,7 +18,20 @@ import { assertCents, type Cents } from '@/lib/tax-close/types'
 
 export class DebtPaymentSplitError extends Error {}
 
-export type DebtPaymentFlag = 'EXTRA_OR_ODD_PAYMENT' | 'YEAR_END_TRUE_UP' | 'FIXED_OWNER_ENTERED'
+export type DebtPaymentFlag = 'EXTRA_OR_ODD_PAYMENT' | 'YEAR_END_TRUE_UP' | 'FIXED_OWNER_ENTERED' | 'ESCROW_OR_PAYMENT_CHANGE'
+
+/**
+ * PITI escrow carve-out (SDD §4.4): `scheduledPaymentCents` stays the total
+ * contractual outflow (P&I + escrow); the engine carves each payment's escrow
+ * `E_k` out first, then anchors principal on the P&I remainder exactly as the
+ * 2-way engine does. The 1098 true-up touches interest/principal only.
+ */
+export type DebtEscrowSplitOptions = {
+  mode: 'NONE' | 'FIXED_MONTHLY' | 'PER_PAYMENT_OVERRIDE'
+  /** Fallback escrow per payment (positive magnitude cents); PER_PAYMENT_OVERRIDE payments resolve `overridesByTransactionId[txId] ?? scheduledEscrowCents`. */
+  scheduledEscrowCents: Cents
+  overridesByTransactionId?: Record<string, Cents>
+}
 
 export type DebtPaymentInput = {
   transactionId: string
@@ -37,6 +51,8 @@ export type FixedPaymentSplitInput = {
   transactionId: string
   principalCents: Cents
   interestCents: Cents
+  /** Escrow portion; requires escrow mode ≠ NONE and defaults to 0. */
+  escrowCents?: Cents
 }
 
 export type DebtPaymentSplitOptions = {
@@ -56,11 +72,13 @@ export type DebtPaymentSplitOptions = {
    * confirms in the approval UI either way.
    */
   excessAsPrincipal?: boolean
+  /** PITI escrow carve-out; omitted or mode NONE keeps the 2-way P/I engine byte-identical. */
+  escrow?: DebtEscrowSplitOptions
 }
 
 export type DebtPaymentSplitLine = {
   transactionId: string
-  kind: 'PRINCIPAL' | 'INTEREST'
+  kind: 'PRINCIPAL' | 'INTEREST' | 'ESCROW'
   /** Signed cents to store on the split line (outflows negative). */
   amountCents: Cents
 }
@@ -70,9 +88,10 @@ export type DebtPaymentPreviewPayment = {
   date: string
   /** Signed outflow cents, as supplied. */
   amountCents: Cents
-  /** Positive magnitudes; principal + interest always equals the payment. */
+  /** Positive magnitudes; principal + interest + escrow always equals the payment. */
   principalCents: Cents
   interestCents: Cents
+  escrowCents: Cents
   flags: DebtPaymentFlag[]
 }
 
@@ -86,6 +105,7 @@ export type DebtPaymentSplitPreview = {
     principalCents: Cents
     paymentsCents: Cents
     interestCents: Cents
+    escrowCents: Cents
   } | null
   payments: DebtPaymentPreviewPayment[]
   /** Proposed split lines (zero lines omitted); PRINCIPAL carries the debtId. */
@@ -95,7 +115,7 @@ export type DebtPaymentSplitPreview = {
     adjustmentCents: Cents
     appliedToTransactionId: string
   } | null
-  totals: { principalCents: Cents; interestCents: Cents; paymentsCents: Cents }
+  totals: { principalCents: Cents; interestCents: Cents; escrowCents: Cents; paymentsCents: Cents }
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -221,7 +241,7 @@ function bracketingPair(
   return null
 }
 
-function buildLines(payments: PreparedPayment[], principal: Cents[], interest: Cents[]): DebtPaymentSplitLine[] {
+function buildLines(payments: PreparedPayment[], principal: Cents[], interest: Cents[], escrow: Cents[]): DebtPaymentSplitLine[] {
   const lines: DebtPaymentSplitLine[] = []
   payments.forEach((payment, i) => {
     if (principal[i] !== 0) {
@@ -229,6 +249,9 @@ function buildLines(payments: PreparedPayment[], principal: Cents[], interest: C
     }
     if (interest[i] !== 0) {
       lines.push({ transactionId: payment.transactionId, kind: 'INTEREST', amountCents: -interest[i] })
+    }
+    if (escrow[i] !== 0) {
+      lines.push({ transactionId: payment.transactionId, kind: 'ESCROW', amountCents: -escrow[i] })
     }
   })
   return lines
@@ -251,12 +274,34 @@ export function previewDebtPaymentSplits(options: DebtPaymentSplitOptions): Debt
   let window: DebtPaymentSplitPreview['window'] = null
   let principal: Cents[]
   let interest: Cents[]
+  let escrow: Cents[] = payments.map(() => 0)
+
+  // PITI carve-out first: escrow leaves each payment before the anchored
+  // P = B(a₁) − B(a₂), I = S_pi − P algebra runs on the P&I remainder.
+  const escrowOptions = options.escrow && options.escrow.mode !== 'NONE' ? options.escrow : null
+  const overrideFor = (transactionId: string): Cents | undefined =>
+    escrowOptions?.overridesByTransactionId?.[transactionId]
+  if (escrowOptions) {
+    assertCents(escrowOptions.scheduledEscrowCents, 'scheduled escrow')
+    if (escrowOptions.scheduledEscrowCents < 0) throw new DebtPaymentSplitError('scheduled escrow must be >= 0')
+    escrow = payments.map((payment) => overrideFor(payment.transactionId) ?? escrowOptions.scheduledEscrowCents)
+    payments.forEach((payment, i) => {
+      assertCents(escrow[i], `escrow for payment ${payment.transactionId}`)
+      if (escrow[i] < 0 || escrow[i] >= payment.magnitudeCents) {
+        throw new DebtPaymentSplitError(
+          `escrow for payment ${payment.transactionId} must be >= 0 and less than the payment amount`,
+        )
+      }
+    })
+  }
+  const piMagnitudes = payments.map((payment, i) => payment.magnitudeCents - escrow[i])
 
   if (pair) {
     mode = 'ANCHORED'
     const principalCents = pair.from.balanceCents - pair.to.balanceCents
     const paymentsCents = payments.reduce((sum, p) => sum + p.magnitudeCents, 0)
-    const interestCents = paymentsCents - principalCents
+    const piPaymentsCents = piMagnitudes.reduce((sum, v) => sum + v, 0)
+    const interestCents = piPaymentsCents - principalCents
     if (principalCents < 0) {
       throw new DebtPaymentSplitError(
         `balances increased in the window (${pair.from.date} → ${pair.to.date}); the window does not reconcile — use owner-entered fixed splits`,
@@ -275,37 +320,39 @@ export function previewDebtPaymentSplits(options: DebtPaymentSplitOptions): Debt
       principalCents,
       paymentsCents,
       interestCents,
+      escrowCents: escrow.reduce((sum, v) => sum + v, 0),
     }
 
-    // Declining-balance raw shares, simulated on preliminary principal.
+    // Declining-balance raw shares, simulated on preliminary P&I principal.
     let balance = pair.from.balanceCents
-    const baseShares = payments.map((payment) => {
+    const baseShares = payments.map((payment, i) => {
       let share = monthlyInterestCents(balance, options.rateMilliPct)
-      if (payment.odd && excessAsPrincipal && payment.magnitudeCents > options.scheduledPaymentCents) {
-        // The excess over the scheduled payment is entirely principal; only
-        // the scheduled-equivalent fraction of the share can be interest.
+      const piScheduledCents = Math.max(options.scheduledPaymentCents - escrow[i], 0)
+      if (payment.odd && excessAsPrincipal && piMagnitudes[i] > piScheduledCents && piMagnitudes[i] > 0) {
+        // The P&I excess over the scheduled P&I portion is entirely principal;
+        // only the scheduled-equivalent fraction of the share can be interest.
         const scaled = divRoundHalfUp(
-          BigInt(share) * BigInt(options.scheduledPaymentCents),
-          BigInt(payment.magnitudeCents),
+          BigInt(share) * BigInt(piScheduledCents),
+          BigInt(piMagnitudes[i]),
         )
         share = Number(scaled)
       }
-      if (share > payment.magnitudeCents) share = payment.magnitudeCents
-      balance -= payment.magnitudeCents - share
+      if (share > piMagnitudes[i]) share = piMagnitudes[i]
+      balance -= piMagnitudes[i] - share
       return share
     })
 
     const totalBase = baseShares.reduce((sum, v) => sum + v, 0)
-    const weights = totalBase > 0 ? baseShares : payments.map((p) => p.magnitudeCents)
+    const weights = totalBase > 0 ? baseShares : piMagnitudes
     interest = apportion(interestCents, weights)
     payments.forEach((payment, i) => {
-      if (interest[i] > payment.magnitudeCents) {
+      if (interest[i] > piMagnitudes[i]) {
         throw new DebtPaymentSplitError(
           `scaled interest exceeds payment ${payment.transactionId}; use owner-entered fixed splits`,
         )
       }
     })
-    principal = payments.map((p, i) => p.magnitudeCents - interest[i])
+    principal = payments.map((_, i) => piMagnitudes[i] - interest[i])
   } else if (options.fixedSplits && options.fixedSplits.length > 0) {
     mode = 'FIXED'
     const byTransaction = new Map<string, FixedPaymentSplitInput>()
@@ -322,16 +369,28 @@ export function previewDebtPaymentSplits(options: DebtPaymentSplitOptions): Debt
     }
     principal = []
     interest = []
+    escrow = []
     for (const payment of payments) {
       const fixed = byTransaction.get(payment.transactionId)
       if (!fixed) throw new DebtPaymentSplitError(`missing owner-entered fixed split for payment ${payment.transactionId}`)
-      if (fixed.principalCents + fixed.interestCents !== payment.magnitudeCents) {
+      const fixedEscrowCents = fixed.escrowCents ?? 0
+      assertCents(fixedEscrowCents, 'fixed escrow')
+      if (fixedEscrowCents < 0) {
+        throw new DebtPaymentSplitError(`fixed split for ${fixed.transactionId} must be non-negative`)
+      }
+      if (!escrowOptions && fixedEscrowCents !== 0) {
+        throw new DebtPaymentSplitError(
+          `fixed split for ${payment.transactionId} carries escrow but no escrow mode is configured`,
+        )
+      }
+      if (fixed.principalCents + fixed.interestCents + fixedEscrowCents !== payment.magnitudeCents) {
         throw new DebtPaymentSplitError(
           `fixed split for ${payment.transactionId} must sum to the payment amount exactly`,
         )
       }
       principal.push(fixed.principalCents)
       interest.push(fixed.interestCents)
+      escrow.push(fixedEscrowCents)
     }
     if (byTransaction.size !== payments.length) {
       throw new DebtPaymentSplitError('owner-entered fixed splits must cover exactly the matched payments')
@@ -344,7 +403,16 @@ export function previewDebtPaymentSplits(options: DebtPaymentSplitOptions): Debt
 
   const flags = payments.map((payment) => {
     const paymentFlags: DebtPaymentFlag[] = []
-    if (payment.odd) paymentFlags.push('EXTRA_OR_ODD_PAYMENT')
+    if (payment.odd) {
+      if (escrowOptions && overrideFor(payment.transactionId) === undefined) {
+        // An unexplained amount change on an escrowed payment may be an
+        // escrow-analysis change — never silently assign it to principal.
+        paymentFlags.push('ESCROW_OR_PAYMENT_CHANGE')
+      } else if (!escrowOptions) {
+        paymentFlags.push('EXTRA_OR_ODD_PAYMENT')
+      }
+      // Odd with an explicit per-payment escrow override: explained, no flag.
+    }
     if (mode === 'FIXED') paymentFlags.push('FIXED_OWNER_ENTERED')
     return paymentFlags
   })
@@ -381,13 +449,15 @@ export function previewDebtPaymentSplits(options: DebtPaymentSplitOptions): Debt
       amountCents: payment.amountCents,
       principalCents: principal[i],
       interestCents: interest[i],
+      escrowCents: escrow[i],
       flags: flags[i],
     })),
-    lines: buildLines(payments, principal, interest),
+    lines: buildLines(payments, principal, interest, escrow),
     trueUp,
     totals: {
       principalCents: principal.reduce((sum, v) => sum + v, 0),
       interestCents: interest.reduce((sum, v) => sum + v, 0),
+      escrowCents: escrow.reduce((sum, v) => sum + v, 0),
       paymentsCents: payments.reduce((sum, p) => sum + p.magnitudeCents, 0),
     },
   }

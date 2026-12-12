@@ -22,6 +22,7 @@ import { isSerializationConflict } from '@/lib/db-conflicts'
 import { setTransactionSplitsInTx } from '@/lib/ledger/splits-service'
 import { centsFromDecimal } from '@/lib/tax-close/types'
 import { rateMilliPctFromPct, type FixedPaymentSplitInput } from './payment-splits'
+import { recordSplitContributions } from './escrow-service'
 import {
   DEBT_SPLIT_LIFETIME_MS, DEBT_SPLIT_MAX_ROWS, DEBT_SPLIT_VERSION, DebtSplitError, batchNotFound, debtSplitBatchId,
   readDebtSplitPayload, sealDebtSplitPayload, staleBatch,
@@ -34,6 +35,7 @@ export const debtSplitFixedSplitInput = z.strictObject({
   transactionId: z.string().min(1).max(128),
   principalCents: z.number().int().min(0).max(1_000_000_000_000),
   interestCents: z.number().int().min(0).max(1_000_000_000_000),
+  escrowCents: z.number().int().min(0).max(1_000_000_000_000).optional(),
 })
 
 export const debtSplitProposalInput = z.strictObject({
@@ -100,14 +102,22 @@ async function buildPayload(
   context: DebtPreviewContext & { matched: MatchedPaymentRow[] },
 ): Promise<DebtSplitPayload> {
   const { debt, rule, preview, matched } = context
-  const [principalCategory, interestCategory, workspace] = await Promise.all([
+  const [principalCategory, interestCategory, escrowCategory, workspace] = await Promise.all([
     tx.category.findFirst({ where: { id: rule.principalCategoryId, userId: debt.userId }, select: { name: true } }),
     tx.category.findFirst({ where: { id: rule.interestCategoryId, userId: debt.userId }, select: { name: true } }),
+    rule.escrowCategoryId
+      ? tx.category.findFirst({ where: { id: rule.escrowCategoryId, userId: debt.userId }, select: { name: true } })
+      : null,
     rule.workspaceId
       ? tx.workspace.findFirst({ where: { id: rule.workspaceId, userId: debt.userId }, select: { name: true } })
       : null,
   ])
   if (!principalCategory || !interestCategory) throw staleBatch()
+  if (preview.lines.some((line) => line.kind === 'ESCROW') && (!rule.escrowCategoryId || !escrowCategory)) throw staleBatch()
+  const categoryFor = (kind: string) =>
+    kind === 'PRINCIPAL' ? principalCategory : kind === 'ESCROW' ? escrowCategory : interestCategory
+  const categoryIdFor = (kind: string) =>
+    kind === 'PRINCIPAL' ? rule.principalCategoryId : kind === 'ESCROW' ? rule.escrowCategoryId : rule.interestCategoryId
 
   const previewByTransaction = new Map(preview.payments.map((p) => [p.transactionId, p]))
   const rows: DebtSplitRow[] = [...matched]
@@ -120,11 +130,12 @@ async function buildPayload(
         .map((line) => ({
           kind: line.kind,
           amountCents: line.amountCents,
-          categoryId: line.kind === 'PRINCIPAL' ? rule.principalCategoryId : rule.interestCategoryId,
-          categoryName: line.kind === 'PRINCIPAL' ? principalCategory.name : interestCategory.name,
+          categoryId: categoryIdFor(line.kind),
+          categoryName: categoryFor(line.kind)?.name ?? null,
           workspaceId: rule.workspaceId,
           projectName: workspace?.name ?? null,
-          debtId: line.kind === 'PRINCIPAL' ? debt.id : null,
+          // Principal and escrow lines both belong to this debt; interest never does.
+          debtId: line.kind === 'INTEREST' ? null : debt.id,
         }))
       return {
         transactionId: txRow.id,
@@ -162,6 +173,11 @@ async function buildPayload(
       interest1098Cents: preview.trueUp?.interest1098Cents ?? null,
       trueUpAdjustmentCents: preview.trueUp?.adjustmentCents ?? null,
       excessAsPrincipal: context.excessAsPrincipal,
+      ...(context.escrow ? {
+        escrowMode: context.escrow.mode as 'FIXED_MONTHLY' | 'PER_PAYMENT_OVERRIDE',
+        scheduledEscrowCents: context.escrow.scheduledEscrowCents,
+        escrowCategoryId: rule.escrowCategoryId,
+      } : {}),
       ...(context.fixedSplits ? { fixedSplits: context.fixedSplits } : {}),
     },
     rows,
@@ -181,11 +197,14 @@ function fixedSplitsForPayload(payload: DebtSplitPayload): FixedPaymentSplitInpu
   return payload.rows.map((row) => {
     const principal = -row.lines.filter((l) => l.kind === 'PRINCIPAL').reduce((sum, l) => sum + l.amountCents, 0)
     const interest = -row.lines.filter((l) => l.kind === 'INTEREST').reduce((sum, l) => sum + l.amountCents, 0)
+    // The 1098 true-up never touches escrow, so stored escrow lines re-derive directly.
+    const escrow = -row.lines.filter((l) => l.kind === 'ESCROW').reduce((sum, l) => sum + l.amountCents, 0)
     const isLast = row.transactionId === trueUpRowId
     return {
       transactionId: row.transactionId,
       principalCents: principal + (isLast ? adjustment : 0),
       interestCents: interest - (isLast ? adjustment : 0),
+      escrowCents: escrow,
     }
   })
 }
@@ -256,7 +275,7 @@ export function debtSplitBatches() {
         const requestHash = hashCanonical({
           debtId,
           excessAsPrincipal: context.excessAsPrincipal,
-          fixedSplits: (fixedSplits ?? []).map((f) => `${f.transactionId}|${f.principalCents}|${f.interestCents}`).sort(),
+          fixedSplits: (fixedSplits ?? []).map((f) => `${f.transactionId}|${f.principalCents}|${f.interestCents}|${f.escrowCents ?? 0}`).sort(),
           lines: canonicalLines(context.preview.lines),
         })
         const existing = await existingRequest(tx, requestHash)
@@ -299,7 +318,7 @@ export function debtSplitBatches() {
           const requestHash = hashCanonical({
             debtId,
             excessAsPrincipal: context.excessAsPrincipal,
-            fixedSplits: (fixedSplits ?? []).map((f) => `${f.transactionId}|${f.principalCents}|${f.interestCents}`).sort(),
+            fixedSplits: (fixedSplits ?? []).map((f) => `${f.transactionId}|${f.principalCents}|${f.interestCents}|${f.escrowCents ?? 0}`).sort(),
             lines: canonicalLines(context.preview.lines),
           })
           const existing = await tx.debtSplitBatch.findUnique({ where })
@@ -372,7 +391,7 @@ export function debtSplitBatches() {
 
       if (verified) {
         for (const row of payload.rows) {
-          await setTransactionSplitsInTx(tx, userId, row.transactionId, {
+          const state = await setTransactionSplitsInTx(tx, userId, row.transactionId, {
             expectedSplitRevision: row.splitRevision,
             idempotencyKey: id,
             lines: row.lines.map((line) => ({
@@ -382,6 +401,29 @@ export function debtSplitBatches() {
               debtId: line.debtId,
             })),
           })
+          // PITI linkage (R3): every applied ESCROW line gains its cascading
+          // CONTRIBUTION entry in this same transaction — claim-once above
+          // plus the unique sourceSplitId keep replays from double-writing.
+          const escrowLines = row.lines.filter((line) => line.kind === 'ESCROW')
+          if (escrowLines.length && typeof tx.escrowEntry?.create === 'function') {
+            const used = new Set<string>()
+            for (const line of escrowLines) {
+              const split = state.splits.find((candidate) =>
+                !used.has(candidate.id) &&
+                candidate.categoryId === line.categoryId &&
+                candidate.debtId === payload.debtId &&
+                candidate.amountCents === -line.amountCents)
+              if (!split) throw staleBatch()
+              used.add(split.id)
+              await recordSplitContributions(tx, userId, {
+                debtId: payload.debtId,
+                workspaceId: split.workspaceId,
+                date: row.date.slice(0, 10),
+                currency: row.currency,
+                contributions: [{ sourceSplitId: split.id, amountCents: -split.amountCents }],
+              })
+            }
+          }
         }
       }
       return summary({ ...record, state: target, resolvedAt }, resolvedAt)

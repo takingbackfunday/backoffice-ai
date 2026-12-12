@@ -187,6 +187,7 @@ model TransactionSplit {
   workspace     Workspace?  @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   debtId        String?
   debt          Debt?       @relation(fields: [debtId], references: [id], onDelete: SetNull)
+  escrowEntry   EscrowEntry?
   notes         String?
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
@@ -2031,6 +2032,7 @@ enum StatementRole {
   DEPOSIT_RETURNED
   CAPITAL_PURCHASE
   ASSET_SALE_PROCEEDS
+  ESCROW
 }
 
 model AccountBalanceAnchor {
@@ -2093,6 +2095,7 @@ model Debt {
   paymentRule     DebtPaymentRule?
   balances        DebtBalance[]
   splits          TransactionSplit[]
+  escrowEntries   EscrowEntry[]
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
@@ -2112,23 +2115,72 @@ model DebtBalance {
 
 // Checkpoint C (tree only — prod DDL pending H2 confirmation; SDD §3.10).
 // Matching/categories are enforced owner-scoped by the service layer.
+// R3 PITI escrow (additive): escrowMode NONE keeps every preview 2-way.
+enum EscrowMode {
+  NONE
+  FIXED_MONTHLY
+  PER_PAYMENT_OVERRIDE
+}
+
 model DebtPaymentRule {
-  id                  String   @id @default(cuid())
+  id                  String     @id @default(cuid())
   userId              String
-  debtId              String   @unique
-  debt                Debt     @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  debtId              String     @unique
+  debt                Debt       @relation(fields: [debtId], references: [id], onDelete: Cascade)
   matchAccountId      String?
   matchPayeeId        String?
   matchDescription    String?
-  scheduledPayment    Decimal  @db.Decimal(14, 2)
+  scheduledPayment    Decimal    @db.Decimal(14, 2)
   principalCategoryId String
   interestCategoryId  String
-  workspaceId         String?  @map("projectId")
-  isActive            Boolean  @default(true)
-  createdAt           DateTime @default(now())
-  updatedAt           DateTime @updatedAt
+  escrowMode          EscrowMode @default(NONE)
+  scheduledEscrow     Decimal?   @db.Decimal(14, 2)
+  escrowCategoryId    String?
+  workspaceId         String?    @map("projectId")
+  isActive            Boolean    @default(true)
+  createdAt           DateTime   @default(now())
+  updatedAt           DateTime   @updatedAt
 
   @@index([userId])
+}
+
+// R3 PITI escrow reserve ledger (SDD §4.4). `amount` is a positive magnitude;
+// the sign is derived from `kind` — except ADJUSTMENT, whose stored amount is
+// signed (negative = decrease). Split-linked contributions carry a real
+// cascading FK to the TransactionSplit that wrote them, so re-splitting a
+// payment removes its escrow entry with zero orphans.
+enum EscrowEntryKind {
+  OPENING_BALANCE
+  INITIAL_FUNDING
+  CONTRIBUTION
+  TAX_DISBURSEMENT
+  INSURANCE_DISBURSEMENT
+  PMI_DISBURSEMENT
+  HOA_DISBURSEMENT
+  OTHER_DISBURSEMENT
+  REFUND
+  ADJUSTMENT
+}
+
+model EscrowEntry {
+  id            String            @id @default(cuid())
+  userId        String
+  debtId        String
+  debt          Debt              @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  workspaceId   String?           @map("projectId")
+  date          DateTime          @db.Date
+  kind          EscrowEntryKind
+  amount        Decimal           @db.Decimal(14, 2)
+  currency      String            @default("USD")
+  sourceSplitId String?           @unique
+  sourceSplit   TransactionSplit? @relation(fields: [sourceSplitId], references: [id], onDelete: Cascade)
+  evidence      String?
+  provenance    String            @default("APP") // APP | SPLIT_APPLY | OWNER_STATED
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([userId, debtId, date])
+  @@index([workspaceId, date])
 }
 
 // Checkpoint C (tree only — prod DDL pending H2 confirmation): stored
