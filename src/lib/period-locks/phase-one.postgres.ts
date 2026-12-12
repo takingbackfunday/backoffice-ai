@@ -47,12 +47,20 @@ afterEach(() => vi.unstubAllEnvs())
 afterAll(() => db.$disconnect())
 
 const setLock = () => db.$transaction(tx => changePeriodLock(tx, f.userId, { date: '2025-12-31', source: 'SETTINGS', reason: 'Fixture review', expectedThrough: null }))
-async function mustLock(tryWrite: Promise<unknown>) {
-  await expect(tryWrite.catch(error => { throw Error(lockedDateFromError(error) ?? String(error)) })).rejects.toThrow('2025-12-31')
+async function mustLock(tryWrite: Promise<unknown>, lockedDay = '2025-12-31') {
+  await expect(tryWrite.catch(error => { throw Error(lockedDateFromError(error) ?? String(error)) })).rejects.toThrow(lockedDay)
 }
 
 it('enforces dated writes and cascades after disabling the UI, but keeps notes and tags editable', async () => {
   const { userId, account, workspace, row, rowData, open, categories, close, period } = f
+  const fixedAsset = await db.fixedAsset.create({ data: { userId, workspaceId: workspace.id, name: 'Fixture building',
+    assetClass: 'RESIDENTIAL_RENTAL_BUILDING', method: 'SL', convention: 'MID_MONTH', recoveryMonths: 330,
+    placedInServiceDate: day, costBasis: '275000.00', provenance: 'APP' } })
+  const depreciationEntry = await db.depreciationEntry.create({ data: { userId, fixedAssetId: fixedAsset.id,
+    month: '2025-12', amount: '1000.00', basis: 'RECOMMENDED' } })
+  const mileageTrip = await db.mileageTrip.create({ data: { userId, workspaceId: workspace.id, date: day,
+    origin: 'Depot', destination: 'Site', purpose: 'Inspection', miles: '10.00', vehicleLabel: 'Truck',
+    recordedAs: 'CONTEMPORANEOUS', provenance: 'APP' } })
   expect(await setLock()).toEqual({ lockedThroughDate: '2025-12-31' })
   vi.stubEnv('PERIOD_LOCKS_ENABLED', undefined)
   await mustLock(db.transaction.create({ data: { ...rowData, duplicateHash: randomUUID() } }))
@@ -70,7 +78,22 @@ it('enforces dated writes and cascades after disabling the UI, but keeps notes a
   await mustLock(db.movementMatch.create({ data: { userId, closeId: close.id, fromTransactionId: open.id, toTransactionId: row.id, kind: 'TRANSFER', matchedAmount: '10.00' } }))
   await mustLock(db.accountBalanceAnchor.create({ data: { userId, accountId: account.id, createdByUserId: userId, balance: '100.00', date: day, source: 'STATEMENT' } }))
   await mustLock(db.balanceItem.create({ data: { userId, date: day, amount: '1.00', kind: 'OTHER_ASSET', label: 'Fixture' } }))
+  await mustLock(db.fixedAsset.create({ data: { userId, name: 'Locked', assetClass: 'LAND', method: 'NONE', convention: 'NONE',
+    placedInServiceDate: day, costBasis: '1.00', provenance: 'APP' } }))
+  await mustLock(db.fixedAsset.update({ where: { id: fixedAsset.id }, data: { costBasis: '1.00' } }))
+  await mustLock(db.fixedAsset.delete({ where: { id: fixedAsset.id } }))
+  await mustLock(db.depreciationEntry.create({ data: { userId, fixedAssetId: fixedAsset.id, month: '2025-11', amount: '1.00', basis: 'PREPARER' } }), '2025-11-30')
+  await mustLock(db.depreciationEntry.update({ where: { id: depreciationEntry.id }, data: { amount: '2.00' } }))
+  await mustLock(db.depreciationEntry.delete({ where: { id: depreciationEntry.id } }))
+  await mustLock(db.mileageTrip.create({ data: { userId, date: day, origin: 'A', destination: 'B', purpose: 'P', miles: '1.00',
+    vehicleLabel: 'Truck', recordedAs: 'CONTEMPORANEOUS', provenance: 'APP' } }))
+  await mustLock(db.mileageTrip.update({ where: { id: mileageTrip.id }, data: { miles: '2.00' } }))
+  await mustLock(db.mileageTrip.delete({ where: { id: mileageTrip.id } }))
   expect(await db.transaction.update({ where: { id: row.id }, data: { notes: 'Updated', tags: ['owner'] } })).toMatchObject({ notes: 'Updated', tags: ['owner'] })
+  expect(await db.fixedAsset.update({ where: { id: fixedAsset.id }, data: { name: 'Renamed in lock', evidence: 'still here' } }))
+    .toMatchObject({ name: 'Renamed in lock' })
+  expect(await db.mileageTrip.update({ where: { id: mileageTrip.id }, data: { notes: 'Note in lock' } }))
+    .toMatchObject({ notes: 'Note in lock' })
   expect(await db.transaction.update({ where: { id: open.id }, data: { description: 'Open date' } })).toMatchObject({ description: 'Open date' })
   expect(splitLockedRows([row, open], '2025-12-31', item => item.date)).toEqual({ unlocked: [open], lockedRows: { count: 1, firstDate: '2025-12-31', lastDate: '2025-12-31' } })
 })

@@ -691,6 +691,8 @@ model PropertyProfile {
   lotSize                 String?
   purchasePrice           Decimal?     @db.Decimal(12, 2)
   purchaseDate            DateTime?
+  // Disposal/sale date for time-weighted proration (R2); null = held.
+  disposedDate            DateTime?    @db.Date
   currentValue            Decimal?     @db.Decimal(12, 2)
   mortgageBalance         Decimal?     @db.Decimal(12, 2)
   requireLastMonth        Boolean      @default(false)
@@ -2028,6 +2030,7 @@ enum StatementRole {
   DEPOSIT_HELD
   DEPOSIT_RETURNED
   CAPITAL_PURCHASE
+  ASSET_SALE_PROCEEDS
 }
 
 model AccountBalanceAnchor {
@@ -2191,6 +2194,119 @@ model BalanceItem {
   updatedAt   DateTime        @updatedAt
 
   @@index([userId, kind])
+}
+
+// ── Fixed assets, MACRS depreciation & mileage (R2) ─────────────────────────
+// Additive; tree only until the release-gate `pnpm db:push` + reapply of
+// docs/sql/period-lock-guard.sql. Pure engines: src/lib/fixed-assets/,
+// src/lib/mileage/. Enum values mirror the const tuples in macrs-tables.ts.
+
+enum FixedAssetClass {
+  LAND
+  RESIDENTIAL_RENTAL_BUILDING
+  NONRESIDENTIAL_BUILDING
+  QUALIFIED_IMPROVEMENT_PROPERTY
+  LAND_IMPROVEMENT
+  RENTAL_PERSONAL_PROPERTY
+  VEHICLE
+  OFFICE_EQUIPMENT
+  OFFICE_FURNITURE
+  OTHER
+}
+
+enum DepreciationMethod {
+  SL
+  DB200
+  DB150
+  NONE
+}
+
+enum DepreciationConvention {
+  MID_MONTH
+  HALF_YEAR
+  MID_QUARTER
+  NONE
+}
+
+model FixedAsset {
+  id                           String                 @id @default(cuid())
+  userId                       String
+  workspaceId                  String?                @map("projectId")
+  name                         String
+  assetClass                   FixedAssetClass
+  method                       DepreciationMethod
+  convention                   DepreciationConvention
+  recoveryMonths               Int?                   // null for LAND / NONE
+  currency                     String                 @default("USD")
+  placedInServiceDate          DateTime               @db.Date
+  costBasis                    Decimal                @db.Decimal(14, 2)
+  bonusPct                     Int                    @default(0)
+  section179                   Decimal                @default(0) @db.Decimal(14, 2)
+  electionSource               String?                // FORM_4562 | PREPARER
+  priorAccumulatedDepreciation Decimal                @default(0) @db.Decimal(14, 2)
+  priorAsOfDate                DateTime?              @db.Date
+  disposedDate                 DateTime?              @db.Date
+  saleProceeds                 Decimal?               @db.Decimal(14, 2)
+  provenance                   String                 // APP | OWNER_STATED | CONVERTED
+  evidence                     String?
+  sources                      FixedAssetSource[]
+  depreciationEntries          DepreciationEntry[]
+  createdAt                    DateTime               @default(now())
+  updatedAt                    DateTime               @updatedAt
+
+  @@index([userId, workspaceId])
+}
+
+model FixedAssetSource {
+  id            String     @id @default(cuid())
+  fixedAssetId  String
+  fixedAsset    FixedAsset @relation(fields: [fixedAssetId], references: [id], onDelete: Cascade)
+  userId        String
+  // transactionId, or `${transactionId}:${splitId}` — a line funds at most one asset.
+  lineKey       String     @unique
+  transactionId String
+  splitId       String?
+  amount        Decimal    @db.Decimal(14, 2)
+
+  createdAt     DateTime   @default(now())
+
+  @@index([transactionId])
+  @@index([userId])
+}
+
+model DepreciationEntry {
+  id           String     @id @default(cuid())
+  fixedAssetId String
+  fixedAsset   FixedAsset @relation(fields: [fixedAssetId], references: [id], onDelete: Cascade)
+  userId       String
+  month        String     // 'YYYY-MM'
+  amount       Decimal    @db.Decimal(14, 2) // positive magnitude
+  basis        String     // RECOMMENDED | PREPARER
+  postedAt     DateTime   @default(now())
+
+  @@unique([fixedAssetId, month])
+  @@index([userId, month])
+}
+
+model MileageTrip {
+  id           String   @id @default(cuid())
+  userId       String
+  workspaceId  String?  @map("projectId")
+  date         DateTime @db.Date
+  origin       String
+  destination  String
+  purpose      String
+  miles        Decimal  @db.Decimal(8, 2) // one-way; doubled if roundTrip
+  roundTrip    Boolean  @default(false)
+  vehicleLabel String
+  recordedAs   String   // CONTEMPORANEOUS | RECONSTRUCTED
+  provenance   String   // APP | OWNER_STATED
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([userId, date])
+  @@index([workspaceId])
 }
 
 enum StatementSetStatus {

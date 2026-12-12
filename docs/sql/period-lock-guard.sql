@@ -68,7 +68,14 @@ BEGIN
         FROM "StatementPeriod" WHERE id = r->>'periodId';
     WHEN 'DebtBalance' THEN SELECT "userId" INTO owner_id FROM "Debt" WHERE id = r->>'debtId';
     WHEN 'DepreciationEntry' THEN day := ((r->>'month' || '-01')::date + interval '1 month - 1 day')::date;
-    ELSE NULL; -- An owned, directly dated row.
+    WHEN 'FixedAsset' THEN
+      -- Both the placed-in-service date and any disposal date are lock-relevant.
+      PERFORM backoffice_check_period(owner_id, left(r->>'placedInServiceDate', 10)::date);
+      IF r->>'disposedDate' IS NOT NULL THEN
+        PERFORM backoffice_check_period(owner_id, left(r->>'disposedDate', 10)::date);
+      END IF;
+      RETURN;
+    ELSE NULL; -- An owned, directly dated row (MileageTrip: its `date` column).
   END CASE;
   PERFORM backoffice_check_period(owner_id, day);
 END;
@@ -78,6 +85,14 @@ CREATE OR REPLACE FUNCTION backoffice_guard_dated_row() RETURNS trigger LANGUAGE
 BEGIN
   IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'Transaction' AND
      to_jsonb(OLD) - ARRAY['notes', 'tags', 'updatedAt'] = to_jsonb(NEW) - ARRAY['notes', 'tags', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'MileageTrip' AND
+     to_jsonb(OLD) - ARRAY['notes', 'updatedAt'] = to_jsonb(NEW) - ARRAY['notes', 'updatedAt'] THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME = 'FixedAsset' AND
+     to_jsonb(OLD) - ARRAY['name', 'evidence', 'updatedAt'] = to_jsonb(NEW) - ARRAY['name', 'evidence', 'updatedAt'] THEN
     RETURN NEW;
   END IF;
   IF TG_OP <> 'INSERT' THEN PERFORM backoffice_guard_dated_value(TG_TABLE_NAME, to_jsonb(OLD)); END IF;
@@ -113,7 +128,7 @@ DO $$
 DECLARE table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY['Transaction', 'AllocationSet', 'AllocationLine', 'MovementMatch', 'StatementPeriod', 'StatementLine',
-    'TimingItem', 'SecurityDepositEvent', 'AccountBalanceAnchor', 'DebtBalance', 'BalanceItem', 'TransactionSplit', 'FixedAssetSource', 'MileageTrip', 'DepreciationEntry']
+    'TimingItem', 'SecurityDepositEvent', 'AccountBalanceAnchor', 'DebtBalance', 'BalanceItem', 'TransactionSplit', 'FixedAssetSource', 'MileageTrip', 'DepreciationEntry', 'FixedAsset']
   LOOP
     IF to_regclass(format('%I', table_name)) IS NULL THEN CONTINUE; END IF;
     EXECUTE format('DROP TRIGGER IF EXISTS backoffice_period_guard ON %I', table_name);

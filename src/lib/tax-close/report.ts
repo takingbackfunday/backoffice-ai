@@ -282,7 +282,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
   const projectIds = effects.propertyTotals.map(total => total.workspaceId)
   const projects = projectIds.length ? await db.workspace.findMany({ where: { userId, id: { in: projectIds } },
     select: { id: true, type: true, accountingRole: true,
-      propertyProfile: { select: { propertyType: true, squareFootage: true, purchaseDate: true,
+      propertyProfile: { select: { propertyType: true, squareFootage: true, purchaseDate: true, disposedDate: true,
         units: { select: { squareFootage: true } } } },
     }, orderBy: { id: 'asc' } }) : []
   const projectById = new Map(projects.map(project => [project.id, project]))
@@ -398,7 +398,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
         ? await db.workspace.findMany({
             where: { userId, id: { in: missingTargetIds } },
             select: { id: true, type: true, accountingRole: true,
-              propertyProfile: { select: { propertyType: true, squareFootage: true, purchaseDate: true,
+              propertyProfile: { select: { propertyType: true, squareFootage: true, purchaseDate: true, disposedDate: true,
                 units: { select: { squareFootage: true } } } } },
             orderBy: { id: 'asc' },
           })
@@ -418,8 +418,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
           squareFootage: unitSquareFootage > 0 ? unitSquareFootage : (profile?.squareFootage ?? null),
           grossRentCents: line3 ? line3.directCashCents + line3.directNonCashCents : 0,
           purchaseDate: purchase ? (purchase instanceof Date ? purchase.toISOString().slice(0, 10) : String(purchase).slice(0, 10)) : null,
-          // PropertyProfile has no disposedDate yet (R2); null = held to year-end.
-          disposedDate: null,
+          disposedDate: profile?.disposedDate ? (profile.disposedDate instanceof Date ? profile.disposedDate.toISOString().slice(0, 10) : String(profile.disposedDate).slice(0, 10)) : null,
         }
       }
       const customWeights = (() => {

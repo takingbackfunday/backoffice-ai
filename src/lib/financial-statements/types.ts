@@ -35,6 +35,7 @@ export const STATEMENT_ROLES = [
   'DEPOSIT_HELD',
   'DEPOSIT_RETURNED',
   'CAPITAL_PURCHASE',
+  'ASSET_SALE_PROCEEDS',
 ] as const
 export type StatementRole = (typeof STATEMENT_ROLES)[number]
 

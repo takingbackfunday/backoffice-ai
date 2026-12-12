@@ -80,7 +80,7 @@ const targetSelect = {
   id: true, type: true, accountingRole: true,
   propertyProfile: {
     select: {
-      propertyType: true, squareFootage: true, purchaseDate: true,
+      propertyType: true, squareFootage: true, purchaseDate: true, disposedDate: true,
       units: { select: { squareFootage: true } },
     },
   },
@@ -99,7 +99,7 @@ function targetInfo(row: TargetRow, grossRentCents: number): ProrationTargetInfo
     squareFootage: unitSquareFootage > 0 ? unitSquareFootage : (profile?.squareFootage ?? null),
     grossRentCents,
     purchaseDate: purchase ? (purchase instanceof Date ? purchase.toISOString().slice(0, 10) : String(purchase).slice(0, 10)) : null,
-    disposedDate: null, // PropertyProfile has no disposedDate yet (R2).
+    disposedDate: profile?.disposedDate ? (profile.disposedDate instanceof Date ? profile.disposedDate.toISOString().slice(0, 10) : String(profile.disposedDate).slice(0, 10)) : null,
   }
 }
 

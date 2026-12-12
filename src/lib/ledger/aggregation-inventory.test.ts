@@ -47,6 +47,7 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'lib/finance/ledger-change-sets/service.ts': { classification: 'exempt', reason: 'writer; split rows are refused' },
   'lib/financial-statements/load.ts': { classification: 'migrated', reason: 'split expansion lives here' },
   'lib/financial-statements/role-batch.ts': { classification: 'migrated', reason: 'locked-impact counts split lines by category' },
+  'lib/fixed-assets/service.ts': { classification: 'migrated', reason: 'attended promotion reads owned source lines and their splits explicitly (names split lines, refuses whole split parents); no aggregation totals' },
   'lib/inbound-receipts/service.ts': { classification: 'exempt', reason: 'email-in receipt matching is transaction-level by design; no totals' },
   'lib/invoice-matching.ts': { classification: 'exempt', reason: 'invoice matching is transaction-level by design' },
   'lib/mcp/finance-report.ts': { classification: 'migrated', reason: 'one export row per ledger line' },
