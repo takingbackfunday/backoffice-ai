@@ -48,6 +48,7 @@ const WARNING_STEP: Record<StatementWarningCode, StatementStep> = {
   DEBT_BALANCE_FAR: 'assets_debts',
   PRINCIPAL_NOT_RECORDED: 'assets_debts',
   DEPOSIT_MISMATCH: 'assets_debts',
+  ESCROW_NEGATIVE: 'assets_debts',
   OVERDRAFT: 'review',
 }
 
@@ -300,6 +301,16 @@ export function buildReadiness(input: ReadinessInput): Readiness {
       code: 'DEPOSIT_MISMATCH', step: 'assets_debts', subjectKey: 'deposits',
       message: 'Ledger deposit activity and the active lease deposits do not agree.', amountCents: null,
     })
+  }
+  if (input.balanceSheet.warnings.includes('ESCROW_NEGATIVE')) {
+    const negative = (input.balanceSheet.escrowReserves ?? []).filter(row => row.balanceCents < 0)
+    for (const row of negative) {
+      warnings.push({
+        code: 'ESCROW_NEGATIVE', step: 'assets_debts', subjectKey: row.debtId,
+        message: `${row.creditor} escrow reserve is negative (${(row.balanceCents / 100).toFixed(2)}); disbursements exceed recorded escrow — check for a missing contribution or opening balance.`,
+        amountCents: Math.abs(row.balanceCents),
+      })
+    }
   }
 
   // ── Waivers ──────────────────────────────────────────────────────────────

@@ -17,6 +17,7 @@ import {
   CategoryGroupInfo,
   Cents,
   DebtInput,
+  EscrowEntryInput,
   FixedAssetInput,
   LeaseInput,
   PropertyInput,
@@ -32,7 +33,7 @@ import { addDays, balanceAt, detectAnchorConflicts, rollForwardChecks } from './
 import { buildIncomeStatement } from './income-statement'
 import { buildReadiness, coverageGaps } from './readiness'
 import { type DepositEvent, depositCashConflicts } from '@/lib/deposits/rollforward'
-import { depositNonCashItems, disposalNonCashItems } from './non-cash'
+import { depositNonCashItems, disposalNonCashItems, escrowNonCashItems } from './non-cash'
 import { buildComparativePnl } from './comparative-pnl'
 import { STATEMENT_SCOPE_DISCLOSURE } from './scope-disclosure'
 
@@ -57,6 +58,8 @@ export type StatementsEngineInput = {
   balanceItems: BalanceItemInput[]
   /** Fixed-asset register rows (R2 single-source); absent = legacy items only. */
   fixedAssets?: FixedAssetInput[]
+  /** PITI escrow reserve entries (R3); absent = no escrow asset or disbursements. */
+  escrowEntries?: EscrowEntryInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
   depositEvents?: DepositEvent[]
@@ -116,6 +119,7 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
   const nonCashItems = [
     ...depositNonCashItems(input.depositEvents ?? [], `${scope.fiscalYear}-01-01`, asOf),
     ...disposalNonCashItems(input.fixedAssets ?? [], `${scope.fiscalYear}-01-01`, asOf),
+    ...escrowNonCashItems(input.escrowEntries ?? [], `${scope.fiscalYear}-01-01`, asOf),
   ]
   const depositCashMismatch = input.depositEvents?.length ? depositCashConflicts(
     input.depositEvents.filter(event => event.transactionId && rowsById.has(event.transactionId)),
@@ -145,6 +149,7 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     debts: input.debts,
     balanceItems: input.balanceItems,
     fixedAssets: input.fixedAssets,
+    escrowEntries: input.escrowEntries,
     properties: input.properties,
     leases: input.leases,
     depositEvents: input.depositEvents,

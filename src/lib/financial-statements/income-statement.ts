@@ -111,6 +111,31 @@ export function buildIncomeStatement(input: IncomeStatementInput): IncomeStateme
     .map(groupId => aggregateGroup(expenseLines, groupId, namedGroup(groupId, expenseLines)))
     .sort((a, b) => groupOrder(a.groupId) - groupOrder(b.groupId) || a.groupId.localeCompare(b.groupId))
 
+  // Non-cash servicer escrow disbursements (R3): operating expenses in the
+  // year disbursed, itemized by kind under one non-cash group (mirrors the
+  // deposit-income revenue group above). They sit inside NOI and EBITDA.
+  const escrowItems = input.nonCashItems?.filter(
+    (item): item is Extract<NonCashItem, { kind: 'ESCROW_DISBURSEMENT' }> =>
+      item.kind === 'ESCROW_DISBURSEMENT' && item.date >= input.from && item.date <= input.to,
+  ) ?? []
+  const escrowDisbursementsCents = escrowItems.reduce((sum, item) => sum + item.amountCents, 0)
+  if (escrowItems.length) {
+    const byKind = new Map<string, { label: string; amountCents: number }>()
+    for (const item of escrowItems) {
+      const existing = byKind.get(item.disbursementKind)
+      if (existing) existing.amountCents += item.amountCents
+      else byKind.set(item.disbursementKind, { label: item.label, amountCents: item.amountCents })
+    }
+    operatingExpenses.push({
+      groupId: 'non-cash:escrow-disbursements',
+      groupName: 'Escrow disbursements (non-cash)',
+      amountCents: escrowDisbursementsCents,
+      categories: [...byKind.values()].map(category => ({
+        categoryId: null, categoryName: category.label, amountCents: category.amountCents,
+      })),
+    })
+  }
+
   const interest = [...interestGroupIds]
     .map(groupId => aggregateGroup(expenseLines, groupId, namedGroup(groupId, expenseLines)))
     .sort((a, b) => groupOrder(a.groupId) - groupOrder(b.groupId) || a.groupId.localeCompare(b.groupId))
@@ -154,6 +179,7 @@ export function buildIncomeStatement(input: IncomeStatementInput): IncomeStateme
     interest,
     depreciationCents,
     disposalGainLossCents,
+    escrowDisbursementsCents,
     netIncomeCents,
     unclassified,
     memo: { ebitdaCents, annualDebtServiceCents, dscr },

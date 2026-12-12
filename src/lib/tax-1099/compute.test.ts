@@ -84,7 +84,7 @@ describe('candidate rules (§3.13.2)', () => {
   })
 
   it('excluded roles are never candidates, even in a service group', () => {
-    for (const role of ['TRANSFER', 'CARD_PAYMENT', 'LOAN_PRINCIPAL', 'OWNER_DRAW', 'DEPOSIT_RETURNED']) {
+    for (const role of ['TRANSFER', 'CARD_PAYMENT', 'LOAN_PRINCIPAL', 'OWNER_DRAW', 'DEPOSIT_RETURNED', 'ESCROW']) {
       const report = compute1099Readiness({
         taxYear: 2026,
         lines: [line({ statementRole: role })],

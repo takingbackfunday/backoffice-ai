@@ -59,7 +59,7 @@ export type Tax1099Status =
   | 'UNLINKED_PAYEE_REVIEW'
 
 /** Line-level statement roles that are never 1099 candidates. */
-const EXCLUDED_ROLES = new Set(['TRANSFER', 'CARD_PAYMENT', 'LOAN_PRINCIPAL', 'OWNER_DRAW', 'DEPOSIT_RETURNED'])
+const EXCLUDED_ROLES = new Set(['TRANSFER', 'CARD_PAYMENT', 'LOAN_PRINCIPAL', 'OWNER_DRAW', 'DEPOSIT_RETURNED', 'ESCROW'])
 
 /** Exempt classifications — attorneys are always listed regardless (§3.13.5). */
 const EXEMPT_CLASSIFICATIONS = new Set(['C_CORP', 'S_CORP', 'LLC_C_CORP', 'LLC_S_CORP', 'TAX_EXEMPT', 'GOVERNMENT'])

@@ -26,9 +26,10 @@ import { anchorsFromStatementPeriods } from './balances'
 import { FinancialStatementsError } from './errors'
 import {
   AccountAnchorInput, AccountInfo, AllocationPortionInput, BalanceItemInput, CategoryGroupInfo,
-  CategoryInfo, ComparativeId, COMPARATIVE_IDS, DebtInput, DebtKind, DebtStatus, FixedAssetInput, LeaseInput,
+  CategoryInfo, ComparativeId, COMPARATIVE_IDS, DebtInput, DebtKind, DebtStatus, EscrowEntryInput, FixedAssetInput, LeaseInput,
   PropertyInput, StatementRole, StatementPeriodInput, StatementRowInput, WaiverInput,
 } from './types'
+import type { EscrowEntryKind } from '@/lib/debts/escrow'
 import { centsFromDecimal } from './types'
 import type { StatementsEngineInput } from './preview'
 import { priorPeriodRanges } from './comparative-pnl'
@@ -237,6 +238,22 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     depreciationEntries: asset.depreciationEntries.map(entry => ({
       id: entry.id, month: entry.month, amountCents: centsFromDecimal(entry.amount), basis: entry.basis,
     })),
+  }))
+
+  // PITI escrow reserve entries (R3). Guarded like the fixed-asset register
+  // so narrower test doubles read as no escrow; no currency filter, mirroring
+  // the BalanceItem/FixedAsset precedent.
+  const escrowEntriesRaw = typeof db.escrowEntry?.findMany === 'function'
+    ? await db.escrowEntry.findMany({
+        where: { userId },
+        select: { id: true, debtId: true, workspaceId: true, date: true, kind: true, amount: true },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      })
+    : []
+  const escrowEntries: EscrowEntryInput[] = escrowEntriesRaw.map(entry => ({
+    id: entry.id, debtId: entry.debtId, workspaceId: entry.workspaceId,
+    date: iso(entry.date), kind: entry.kind as EscrowEntryKind,
+    amountCents: centsFromDecimal(entry.amount),
   }))
 
   const leasesRaw = await db.lease.findMany({
@@ -471,6 +488,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     debts,
     balanceItems,
     ...(fixedAssets.length ? { fixedAssets } : {}),
+    ...(escrowEntries.length ? { escrowEntries } : {}),
     properties,
     leases,
     ...(depositEvents.length ? { depositEvents } : {}),

@@ -1,6 +1,6 @@
 import { periodDepreciationCents } from './balance-sheet'
 import { buildIncomeStatement } from './income-statement'
-import { depositNonCashItems, disposalNonCashItems } from './non-cash'
+import { depositNonCashItems, disposalNonCashItems, escrowNonCashItems } from './non-cash'
 import { coverageGaps } from './readiness'
 import type { StatementsEngineInput } from './preview'
 import type { ClassifiedLine, ComparativeId, CoverageGap, IncomeStatement, StatementRowInput } from './types'
@@ -93,6 +93,7 @@ export function buildComparativePnl(input: StatementsEngineInput, current: Incom
       nonCashItems: [
         ...depositNonCashItems(input.depositEvents ?? [], from, through),
         ...disposalNonCashItems(input.fixedAssets ?? [], from, through),
+        ...escrowNonCashItems(input.escrowEntries ?? [], from, through),
       ] })
     columns.push(column(id, statement, rows, coverageGaps(input.accounts, rows, input.scope.fiscalYear - 1, through)))
   }

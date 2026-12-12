@@ -72,6 +72,10 @@ export const ROLE_TO_BUCKET: Record<StatementRole, StatementBucketId> = {
   // snapshots render from their stored bucketTotals keys, so legacy payloads
   // stay byte-identical.
   ASSET_SALE_PROCEEDS: 'ASSET_SALE_PROCEEDS',
+  // R3: escrow contributions (outflows negative) and refunds (inflows
+  // positive) on the ESCROW-role category; the 8th attribution bucket in
+  // balance-sheet.ts reconciles them against the reserve entries.
+  ESCROW: 'ESCROW',
 }
 
 export const RENTAL_INCOME_GROUP = { id: '__rental_income', name: 'Rental income' } as const

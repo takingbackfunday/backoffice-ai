@@ -93,6 +93,10 @@ export function buildStatementsWorkbook(snapshot: StatementsSnapshotRow): Buffer
     const comparative = asArray(opening.fixedAssets).map(asRecord).find(candidate => candidate.workspaceId === asset.workspaceId)
     bsRows.push([text(`${asset.label} (net)`), money(asset.netCents), money(comparative?.netCents)])
   }
+  for (const reserve of asArray(sheet.escrowReserves).map(asRecord)) {
+    const comparative = asArray(opening.escrowReserves).map(asRecord).find(candidate => candidate.debtId === reserve.debtId)
+    bsRows.push([text(`${reserve.creditor} escrow reserve`), money(reserve.balanceCents), money(comparative?.balanceCents)])
+  }
   for (const item of asArray(sheet.otherAssets).map(asRecord)) {
     const comparative = asArray(opening.otherAssets).map(asRecord).find(candidate => candidate.label === item.label)
     bsRows.push([text(item.label), money(item.amountCents), money(comparative?.amountCents)])
@@ -212,6 +216,11 @@ export function buildStatementsWorkbook(snapshot: StatementsSnapshotRow): Buffer
     ['Deposits', 'depositsCents'], ['Fixed assets', 'fixedAssetsCents'], ['Other items', 'otherItemsCents'],
   ] as const) {
     attributionRows.push([text(label), money(attribution[key])])
+  }
+  // R3 8th bucket: printed only when nonzero (the disposal-row precedent),
+  // so snapshots frozen before R3 — and clean escrow books — render unchanged.
+  if ('escrowCents' in attribution && Number(attribution.escrowCents) !== 0) {
+    attributionRows.push([text('Escrow'), money(attribution.escrowCents)])
   }
   attributionRows.push([text('Total (unreconciled difference)'), money(attribution.totalCents)])
   attributionRows.push([text('Accounts involved'), count(asArray(subjects.accounts).length)])

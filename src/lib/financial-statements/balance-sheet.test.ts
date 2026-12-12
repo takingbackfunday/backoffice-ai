@@ -466,3 +466,86 @@ describe('fixed-asset register — single-source rule', () => {
     expect(gated.balanceSheet.attribution.totalCents).toBe(-20_000)
   })
 })
+
+// ── PITI escrow reserves + 8th attribution bucket (R3, SDD §4.4) ───────────
+
+describe('escrow reserves — contribution / disbursement / refund algebra', () => {
+  const escrowCat = { id: 'c-esc', name: 'Mortgage escrow deposit', statementRole: 'ESCROW' as const, groupId: 'g-nd', groupName: 'Transfers & non-deductible', groupTaxType: 'non_deductible' as const }
+  const mortgage: DebtInput = {
+    id: 'debt-1', creditor: 'Big Bank', kind: 'MORTGAGE', workspaceId: 'prop-a', currency: 'USD',
+    originalAmountCents: null, originationDate: null, interestRatePct: null, monthlyPaymentCents: null,
+    maturityDate: null, collateral: null, status: 'CURRENT', toBeRefinanced: false, balances: [],
+  }
+  const withClose = (rows: StatementRowInput[], closeCents: number) => ({
+    rows,
+    balanceRows: rows.map(r => ({ transactionId: r.transactionId, accountId: r.accountId, date: r.date, amountCents: r.amountCents })),
+    anchors: baseAnchors.map(a => a.id === 'ck-d' ? { ...a, balanceCents: closeCents } : a),
+    debts: [mortgage],
+  })
+  const escrowEntry = (over: Partial<import('./types').EscrowEntryInput> & Pick<import('./types').EscrowEntryInput, 'id' | 'date' | 'kind' | 'amountCents'>) => ({
+    debtId: 'debt-1', workspaceId: 'prop-a', ...over,
+  })
+
+  it('recorded contribution: reserve builds, Δ stays 0, escrow bucket nets to zero', () => {
+    const rows = [...baseRows, row('escrow-out', 'checking', '2026-02-01', -20_000, escrowCat, 'prop-a')]
+    const preview = build({
+      ...withClose(rows, 1_145_000),
+      escrowEntries: [escrowEntry({ id: 'e1', date: '2026-02-01', kind: 'CONTRIBUTION', amountCents: 20_000 })],
+    })
+    expect(preview.bucketTotals.ESCROW).toBe(-20_000)
+    expect(preview.balanceSheet.escrowReservesCents).toBe(20_000)
+    expect(preview.balanceSheet.escrowReserves).toEqual([
+      { debtId: 'debt-1', creditor: 'Big Bank', workspaceId: 'prop-a', balanceCents: 20_000 },
+    ])
+    expect(preview.balanceSheet.opening.escrowReservesCents).toBe(0)
+    expect(preview.incomeStatement.escrowDisbursementsCents).toBe(0)
+    expect(preview.balanceSheet.attribution.escrowCents).toBe(0)
+    expect(preview.balanceSheet.unreconciledDifferenceCents).toBe(0)
+    expect(preview.balanceSheet.attribution.totalCents).toBe(0)
+  })
+
+  it('servicer disbursement: non-cash expense in NI, reserve falls, bucket nets to zero', () => {
+    const preview = build({
+      ...withClose(baseRows, 1_165_000),
+      escrowEntries: [escrowEntry({ id: 'e1', date: '2026-05-01', kind: 'TAX_DISBURSEMENT', amountCents: 15_000 })],
+    })
+    expect(preview.incomeStatement.escrowDisbursementsCents).toBe(-15_000)
+    const group = preview.incomeStatement.operatingExpenses.find(g => g.groupId === 'non-cash:escrow-disbursements')
+    expect(group?.amountCents).toBe(-15_000)
+    expect(group?.categories).toEqual([
+      { categoryId: null, categoryName: 'Property taxes paid from escrow (non-cash)', amountCents: -15_000 },
+    ])
+    // Base NI 165,000 less the 15,000 disbursement.
+    expect(preview.incomeStatement.netIncomeCents).toBe(150_000)
+    expect(preview.balanceSheet.escrowReservesCents).toBe(-15_000)
+    expect(preview.balanceSheet.warnings).toContain('ESCROW_NEGATIVE')
+    expect(preview.readiness.steps.assets_debts.warnings.map(w => w.code)).toContain('ESCROW_NEGATIVE')
+    expect(preview.balanceSheet.attribution.escrowCents).toBe(0)
+    expect(preview.balanceSheet.unreconciledDifferenceCents).toBe(0)
+  })
+
+  it('recorded refund: cash inflow mirrors the reserve decrease', () => {
+    const rows = [...baseRows, row('escrow-refund', 'checking', '2026-05-01', 5_000, escrowCat, 'prop-a')]
+    const preview = build({
+      ...withClose(rows, 1_170_000),
+      escrowEntries: [
+        escrowEntry({ id: 'e0', date: '2025-06-01', kind: 'OPENING_BALANCE', amountCents: 30_000 }),
+        escrowEntry({ id: 'e1', date: '2026-05-01', kind: 'REFUND', amountCents: 5_000 }),
+      ],
+    })
+    expect(preview.bucketTotals.ESCROW).toBe(5_000)
+    expect(preview.balanceSheet.opening.escrowReservesCents).toBe(30_000)
+    expect(preview.balanceSheet.escrowReservesCents).toBe(25_000)
+    expect(preview.balanceSheet.attribution.escrowCents).toBe(0)
+    expect(preview.balanceSheet.unreconciledDifferenceCents).toBe(0)
+  })
+
+  it('unrecorded cash escrow outflow surfaces in the bucket instead of hiding', () => {
+    const rows = [...baseRows, row('escrow-out', 'checking', '2026-02-01', -20_000, escrowCat, 'prop-a')]
+    const preview = build({ ...withClose(rows, 1_145_000), escrowEntries: [] })
+    expect(preview.balanceSheet.escrowReservesCents).toBe(0)
+    expect(preview.balanceSheet.attribution.escrowCents).toBe(-20_000)
+    expect(preview.balanceSheet.unreconciledDifferenceCents).toBe(-20_000)
+    expect(preview.balanceSheet.attribution.totalCents).toBe(-20_000)
+  })
+})

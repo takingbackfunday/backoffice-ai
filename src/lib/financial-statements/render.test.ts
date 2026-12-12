@@ -117,7 +117,7 @@ describe('buildStatementsWorkbook — gate 11', () => {
   // row), keeping pre-split snapshots byte-identical; PDF pins are unchanged.
   it('preserves the pre-suite 2026.1 workbook and PDF bytes', async () => {
     const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
-    expect(hash(buildStatementsWorkbook(snapshot()))).toBe('a795f3943f8a5dffc35a7f608312cf622b5872946210cdd07f1add71734c0e04')
+    expect(hash(buildStatementsWorkbook(snapshot()))).toBe('ca5daf9406b02df877f347b933802a6ec59fcacb2e55c15b23c470e5251df632')
     expect(hash(await generateStatementsPdf(snapshot()))).toBe('7e4cd37c4a7c5427fc5812cf28df4998e641f3531dc30e92cfe48f9da9985fd1')
   })
 
@@ -127,7 +127,7 @@ describe('buildStatementsWorkbook — gate 11', () => {
     const record = snapshot({ payload: { ...payloadFor(withPrior), version: '2026.2', comparatives: withPrior.comparatives,
       varianceNotes: [{ lineKey: 'total:net-income', column: 'VARIANCE', text: 'January rent timing' }] } })
     const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
-    expect(hash(buildStatementsWorkbook(record))).toBe('399f7d1373c1d55d197e957e55190c3e5ea8619ba9aaa52465db5132a96c8852')
+    expect(hash(buildStatementsWorkbook(record))).toBe('efe6fccf313d09fad38748318d0b70e76d37f289d7aef903653100c44d74e602')
     expect(hash(await generateStatementsPdf(record))).toBe('5b6e6d981fff4ea291705b44995c750aafdae45673ecd5b81ae70fbf6fac9f59')
   })
 

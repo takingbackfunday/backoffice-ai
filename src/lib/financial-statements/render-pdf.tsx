@@ -136,6 +136,10 @@ function BalanceSheetSection({ sheet }: { sheet: Record<string, unknown> }) {
         const openingAsset = asArray(opening.fixedAssets).map(asRecord).find(candidate => candidate.workspaceId === asset.workspaceId)
         return <Row key={String(asset.workspaceId)} indent label={`${String(asset.label)} (net)`} value={fmt(asset.netCents)} comparative={fmt(openingAsset?.netCents)} />
       })}
+      {asArray(sheet.escrowReserves).map(asRecord).map(reserve => {
+        const openingReserve = asArray(opening.escrowReserves).map(asRecord).find(candidate => candidate.debtId === reserve.debtId)
+        return <Row key={String(reserve.debtId)} indent label={`${String(reserve.creditor)} escrow reserve`} value={fmt(reserve.balanceCents)} comparative={fmt(openingReserve?.balanceCents)} />
+      })}
       <Row label="Total assets" value={fmt(sheet.totalAssetsCents)} comparative={fmt(opening.totalAssetsCents)} bold />
       <Text style={[S.small, { marginTop: 6 }]}>Liabilities</Text>
       {asArray(sheet.accounts).map(asRecord).filter(account => account.kind === 'CREDIT_CARD').map(account => (
@@ -160,7 +164,7 @@ function BalanceSheetSection({ sheet }: { sheet: Record<string, unknown> }) {
         roll-forward {fmt(asRecord(sheet.attribution).rollForwardCents)}; transfers {fmt(asRecord(sheet.attribution).transfersCents)};
         unclassified {fmt(asRecord(sheet.attribution).unclassifiedCents)}; debt {fmt(asRecord(sheet.attribution).debtCents)};
         deposits {fmt(asRecord(sheet.attribution).depositsCents)}; fixed assets {fmt(asRecord(sheet.attribution).fixedAssetsCents)};
-        other items {fmt(asRecord(sheet.attribution).otherItemsCents)}.
+        other items {fmt(asRecord(sheet.attribution).otherItemsCents)}{'escrowCents' in asRecord(sheet.attribution) && Number(asRecord(sheet.attribution).escrowCents) !== 0 ? <>; escrow {fmt(asRecord(sheet.attribution).escrowCents)}</> : null}.
       </Text>
     </View>
   )

@@ -1,7 +1,7 @@
 /**
  * Balance sheet, equity tie and difference attribution (SDD §6).
  *
- *   NA(t) = B(t) + FA(t) + OA(t) − Debt(t) − DepositsHeld(t) − OL(t)
+ *   NA(t) = B(t) + FA(t) + Escrow(t) + OA(t) − Debt(t) − DepositsHeld(t) − OL(t)
  *
  * `E(O) = NA(O)` by construction; the closing equity printed is
  * `E*(D) = E(O) + NI + C − Dr`, and `Δ = NA(D) − E*(D)` prints as
@@ -17,6 +17,7 @@
  *   deposits    = Σ DEPOSIT_HELD + Σ DEPOSIT_RETURNED − ΔDepositsHeld − deposit income
  *   fixedAssets = Δ(cost + improvements) + Σ CAPITAL_PURCHASE
  *               + Σ ASSET_SALE_PROCEEDS + A_removed − G        (register assets)
+ *   escrow      = ΔEscrow + Σ ESCROW + Σ EscrowDisbursements   (R3, 8th bucket)
  *   otherItems  = ΔOA − ΔOL
  *
  * Where the SDD's shorthand reads "+ depreciationInNI" against "ΔFA", this
@@ -24,6 +25,13 @@
  * accumulated-depreciation source), so those terms cancel and the components
  * stay exact for both `includeDepreciation` settings. See the checkpoint
  * report.
+ *
+ * Escrow (R3): the reserve is the signed sum of `EscrowEntry` rows per debt
+ * (`B + FA + Escrow + …`). Contributions are ESCROW-bucket cash outflows that
+ * build the reserve (ΔB = −C, ΔEscrow = +C → bucket 0); servicer
+ * disbursements reduce it through net income (ΔEscrow = −D, NI −D → bucket
+ * 0); refunds mirror a cash inflow. An unrecorded cash escrow outflow
+ * surfaces as −C in the bucket instead of hiding — see SDD §4.4.
  *
  * Single-source rule (R2): a workspace with any `FixedAsset` register rows
  * ignores its legacy `FIXED_ASSET_COST` / `IMPROVEMENTS` /
@@ -40,6 +48,7 @@
  */
 
 import { rollDepositForward, type DepositEvent } from '@/lib/deposits/rollforward'
+import { escrowBalancesAt, escrowDisbursementsInWindow } from '@/lib/debts/escrow'
 import { groupBy } from '@/lib/group-by'
 import {
   AccountAnchorInput,
@@ -53,6 +62,8 @@ import {
   DebtInput,
   DebtScheduleRow,
   DifferenceAttribution,
+  EscrowEntryInput,
+  EscrowReserveRow,
   FixedAssetInput,
   FixedAssetRow,
   IncomeStatement,
@@ -82,6 +93,8 @@ export type BalanceSheetInput = {
   balanceItems: BalanceItemInput[]
   /** Fixed-asset register rows (R2 single-source); absent = legacy items only. */
   fixedAssets?: FixedAssetInput[]
+  /** PITI escrow reserve entries (R3); absent = no escrow asset. */
+  escrowEntries?: EscrowEntryInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
   depositEvents?: DepositEvent[]
@@ -256,6 +269,32 @@ export function fixedAssetRows(
     .sort((a, b) => (a.workspaceId ?? '').localeCompare(b.workspaceId ?? ''))
 }
 
+/**
+ * Per-debt escrow reserve rows at `t` (R3): one row per debt with at least
+ * one entry ≤ t, balance = signed entry sum. Creditor/workspace come from
+ * the debt schedule inputs; a reserve for a debt no longer in the set still
+ * totals into assets under its debtId.
+ */
+export function escrowReservesAt(
+  entries: readonly EscrowEntryInput[],
+  debts: readonly DebtInput[],
+  date: string,
+): EscrowReserveRow[] {
+  const balances = escrowBalancesAt(entries, date)
+  const debtById = new Map(debts.map(debt => [debt.id, debt]))
+  return [...balances.entries()]
+    .map(([debtId, balanceCents]) => {
+      const debt = debtById.get(debtId)
+      return {
+        debtId,
+        creditor: debt?.creditor ?? debtId,
+        workspaceId: debt?.workspaceId ?? entries.find(entry => entry.debtId === debtId && entry.date <= date)?.workspaceId ?? null,
+        balanceCents,
+      }
+    })
+    .sort((a, b) => a.creditor.localeCompare(b.creditor) || a.debtId.localeCompare(b.debtId))
+}
+
 export function otherItemsAt(items: BalanceItemInput[], kind: 'OTHER_ASSET' | 'OTHER_LIABILITY', date: string): OtherItemRow[] {
   const keys = [...new Set(items
     .filter(item => item.kind === kind)
@@ -410,15 +449,23 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   const depositsHeldCents = depositsHeldAt(leases, asOf, input.depositEvents)
   const depositsHeldAtOpeningCents = depositsHeldAt(leases, opening, input.depositEvents)
 
+  // ── Escrow reserves (R3) ─────────────────────────────────────────────────
+  const escrowEntries = input.escrowEntries ?? []
+  const escrowReserves = escrowReservesAt(escrowEntries, debts, asOf)
+  const escrowReservesCents = sumCents(escrowReserves.map(row => row.balanceCents))
+  const escrowReservesAtOpening = escrowReservesAt(escrowEntries, debts, opening)
+  const escrowReservesAtOpeningCents = sumCents(escrowReservesAtOpening.map(row => row.balanceCents))
+  if (escrowReserves.some(row => row.balanceCents < 0)) warnings.add('ESCROW_NEGATIVE')
+
   // ── Net assets and the equity tie ────────────────────────────────────────
-  const totalAssetsCents = cashCents + fixedAssetsNetCents + otherAssetsCents
+  const totalAssetsCents = cashCents + fixedAssetsNetCents + escrowReservesCents + otherAssetsCents
   const totalLiabilitiesCents = cardLiabilitiesCents + debtTotalCents + depositsHeldCents + otherLiabilitiesCents
   const netAssetsCents = totalAssetsCents - totalLiabilitiesCents
 
   const fixedAssetsNetAtOpeningCents = sumCents(fixedAssetsAtOpening.map(row => row.netCents))
   const cashAtOpeningCents = cashCentsAtOpening(input)
   const cardLiabilitiesAtOpeningCents = cardLiabilitiesAtOpening(input)
-  const openingEquityCents = cashAtOpeningCents + fixedAssetsNetAtOpeningCents + otherAssetsAtOpeningCents -
+  const openingEquityCents = cashAtOpeningCents + fixedAssetsNetAtOpeningCents + escrowReservesAtOpeningCents + otherAssetsAtOpeningCents -
     cardLiabilitiesAtOpeningCents - sumCents(debts.map(debt => debtBalanceAt(debt, opening))) -
     depositsHeldAtOpeningCents - otherLiabilitiesAtOpeningCents
 
@@ -432,6 +479,8 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
     cardLiabilitiesCents: cardLiabilitiesAtOpeningCents,
     fixedAssets: fixedAssetsAtOpening,
     fixedAssetsNetCents: fixedAssetsNetAtOpeningCents,
+    escrowReserves: escrowReservesAtOpening,
+    escrowReservesCents: escrowReservesAtOpeningCents,
     otherAssets: otherAssetsAtOpening,
     otherAssetsCents: otherAssetsAtOpeningCents,
     debts: debtRows.map(row => ({ debtId: row.debtId, creditor: row.creditor, isCard: false, balanceCents: debtBalanceAt(debts.find(debt => debt.id === row.debtId)!, opening) })),
@@ -439,7 +488,7 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
     depositsHeldCents: depositsHeldAtOpeningCents,
     otherLiabilities: otherLiabilitiesAtOpening,
     otherLiabilitiesCents: otherLiabilitiesAtOpeningCents,
-    totalAssetsCents: cashAtOpeningCents + fixedAssetsNetAtOpeningCents + otherAssetsAtOpeningCents,
+    totalAssetsCents: cashAtOpeningCents + fixedAssetsNetAtOpeningCents + escrowReservesAtOpeningCents + otherAssetsAtOpeningCents,
     totalLiabilitiesCents: cardLiabilitiesAtOpeningCents + sumCents(debts.map(debt => debtBalanceAt(debt, opening))) +
       depositsHeldAtOpeningCents + otherLiabilitiesAtOpeningCents,
     netAssetsCents: openingEquityCents,
@@ -474,6 +523,11 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
     scope.includeDepreciation ? accumulatedAtDisposal(asset) : assetAccumulatedAt(asset, opening)))
   const fixedAssetsCents = (basisAtAsOf - basisAtOpening) + buckets.CAPITAL_PURCHASE +
     (buckets.ASSET_SALE_PROCEEDS ?? 0) + removedAccumCents - (input.incomeStatement.disposalGainLossCents ?? 0)
+  // 8th bucket (R3): ΔEscrow + Σ ESCROW cash + disbursement magnitude — the
+  // disbursements already sit in net income, so they are added back here to
+  // keep Σ attribution === Δ exact (SDD §4.4 sign verification).
+  const escrowDisbursementsCents = escrowDisbursementsInWindow(escrowEntries, opening, asOf).totalCents
+  const escrowCents = (escrowReservesCents - escrowReservesAtOpeningCents) + (buckets.ESCROW ?? 0) + escrowDisbursementsCents
   const otherItemsCents = (otherAssetsCents - otherAssetsAtOpeningCents) - (otherLiabilitiesCents - otherLiabilitiesAtOpeningCents)
 
   const attribution: DifferenceAttribution = {
@@ -483,17 +537,22 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
     debtCents,
     depositsCents,
     fixedAssetsCents,
+    escrowCents,
     otherItemsCents,
-    totalCents: rollForwardCents + transfersCents + unclassifiedCents + debtCents + depositsCents + fixedAssetsCents + otherItemsCents,
+    totalCents: rollForwardCents + transfersCents + unclassifiedCents + debtCents + depositsCents + fixedAssetsCents + escrowCents + otherItemsCents,
     subjects: {
       accounts: perAccount.filter(entry => entry.delta !== 0).map(entry => entry.accountId).sort(),
-      debts: debts.filter(debt => debtBalanceAt(debt, asOf) !== debtBalanceAt(debt, opening)).map(debt => debt.id).sort(),
+      debts: [...new Set([
+        ...debts.filter(debt => debtBalanceAt(debt, asOf) !== debtBalanceAt(debt, opening)).map(debt => debt.id),
+        ...escrowEntries.filter(entry => entry.date > opening && entry.date <= asOf).map(entry => entry.debtId),
+      ])].sort(),
       properties: [...new Set([
-        ...input.lines.filter(line => (line.bucket === 'CAPITAL_PURCHASE' || line.bucket === 'ASSET_SALE_PROCEEDS') && line.workspaceId).map(line => line.workspaceId as string),
+        ...input.lines.filter(line => (line.bucket === 'CAPITAL_PURCHASE' || line.bucket === 'ASSET_SALE_PROCEEDS' || line.bucket === 'ESCROW') && line.workspaceId).map(line => line.workspaceId as string),
         ...fixedAssets.filter(row => row.workspaceId).map(row => row.workspaceId as string),
+        ...escrowReserves.filter(row => row.workspaceId).map(row => row.workspaceId as string),
       ])].sort(),
       transactionIds: [...new Set(input.lines
-        .filter(line => line.bucket === 'TRANSFER' || line.bucket === 'CARD_PAYMENT' || line.bucket === 'UNCLASSIFIED' || line.bucket === 'OWNER_DRAW' || line.bucket === 'OWNER_CONTRIBUTION')
+        .filter(line => line.bucket === 'TRANSFER' || line.bucket === 'CARD_PAYMENT' || line.bucket === 'UNCLASSIFIED' || line.bucket === 'OWNER_DRAW' || line.bucket === 'OWNER_CONTRIBUTION' || line.bucket === 'ESCROW')
         .map(line => line.transactionId))].sort(),
     },
   }
@@ -510,6 +569,8 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
     cardLiabilitiesCents,
     fixedAssets,
     fixedAssetsNetCents,
+    escrowReserves,
+    escrowReservesCents,
     otherAssets,
     otherAssetsCents,
     debts: schedule,

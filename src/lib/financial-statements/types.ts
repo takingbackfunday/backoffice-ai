@@ -36,6 +36,7 @@ export const STATEMENT_ROLES = [
   'DEPOSIT_RETURNED',
   'CAPITAL_PURCHASE',
   'ASSET_SALE_PROCEEDS',
+  'ESCROW',
 ] as const
 export type StatementRole = (typeof STATEMENT_ROLES)[number]
 
@@ -57,6 +58,7 @@ export const STATEMENT_BUCKETS = [
   'DEPOSIT_RETURNED',
   'CAPITAL_PURCHASE',
   'ASSET_SALE_PROCEEDS',
+  'ESCROW',
   'UNCLASSIFIED',
 ] as const
 export type StatementBucketId = (typeof STATEMENT_BUCKETS)[number]
@@ -76,6 +78,7 @@ export type StatementWarningCode =
   | 'OVERDRAFT'
   | 'MATCHED_MOVEMENT_ON_PL'
   | 'ALLOCATION_IGNORES_SPLITS'
+  | 'ESCROW_NEGATIVE'
 
 export type StatementBlockerCode =
   | 'SCOPE_INCOMPLETE'
@@ -306,6 +309,21 @@ export type FixedAssetInput = {
   depreciationEntries: DepreciationEntryInput[]
 }
 
+/**
+ * One PITI escrow reserve entry (R3): stored amounts are positive magnitudes
+ * (ADJUSTMENT signed) and the sign derives from `kind` — see
+ * `src/lib/debts/escrow.ts`, the single source for the sign rules.
+ */
+export type EscrowEntryInput = {
+  id: string
+  debtId: string
+  workspaceId: string | null
+  date: string
+  kind: import('@/lib/debts/escrow').EscrowEntryKind
+  /** Positive magnitude; signed for ADJUSTMENT. */
+  amountCents: Cents
+}
+
 export type LeaseInput = {
   id: string
   workspaceId: string
@@ -449,6 +467,12 @@ export type IncomeStatement = {
    * because stored snapshots predating R2 have no such field (renders as 0).
    */
   disposalGainLossCents?: Cents
+  /**
+   * Non-cash servicer escrow disbursements in the period (signed, negative;
+   * already inside `operatingExpenses` as the escrow group). Optional because
+   * stored snapshots predating R3 have no such field (renders as absent).
+   */
+  escrowDisbursementsCents?: Cents
   netIncomeCents: Cents
   unclassified: { netCents: Cents; count: number }
   memo: {
@@ -477,6 +501,15 @@ export type FixedAssetRow = {
   netCents: Cents
 }
 
+/** One debt's escrow reserve balance at a date (R3 balance-sheet asset). */
+export type EscrowReserveRow = {
+  debtId: string
+  creditor: string
+  workspaceId: string | null
+  /** Signed reserve balance; negative only when entries over-disburse (warned). */
+  balanceCents: Cents
+}
+
 export type OtherItemRow = {
   label: string
   workspaceId: string | null
@@ -491,6 +524,8 @@ export type OpeningBalanceSheet = {
   cardLiabilitiesCents: Cents
   fixedAssets: FixedAssetRow[]
   fixedAssetsNetCents: Cents
+  escrowReserves?: EscrowReserveRow[]
+  escrowReservesCents?: Cents
   otherAssets: OtherItemRow[]
   otherAssetsCents: Cents
   debts: { debtId: string; creditor: string; isCard: boolean; balanceCents: Cents }[]
@@ -528,6 +563,12 @@ export type DifferenceAttribution = {
   debtCents: Cents
   depositsCents: Cents
   fixedAssetsCents: Cents
+  /**
+   * R3 8th bucket: `ΔEscrow + Σ ESCROW + Σ disbursements`. Optional because
+   * stored snapshots predating R3 have no such component (renders absent and
+   * the stored total still ties without it).
+   */
+  escrowCents?: Cents
   otherItemsCents: Cents
   totalCents: Cents
   /** Accounts/debts/properties behind each non-zero component. */
@@ -549,6 +590,8 @@ export type BalanceSheet = {
   cardLiabilitiesCents: Cents
   fixedAssets: FixedAssetRow[]
   fixedAssetsNetCents: Cents
+  escrowReserves?: EscrowReserveRow[]
+  escrowReservesCents?: Cents
   otherAssets: OtherItemRow[]
   otherAssetsCents: Cents
   debts: DebtScheduleRow[]

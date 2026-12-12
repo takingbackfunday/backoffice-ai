@@ -182,6 +182,7 @@ export function statementInputFingerprints(loaded: LoadedStatements) {
     balanceActivity: engine.balanceRows,
     anchors: engine.anchors, debts: engine.debts, balanceItems: engine.balanceItems,
     ...(engine.fixedAssets?.length ? { fixedAssets: engine.fixedAssets } : {}),
+    ...(engine.escrowEntries?.length ? { escrowEntries: engine.escrowEntries } : {}),
     taxonomy: [engine.groups, categories], properties: engine.properties, deposits: [engine.leases, engine.depositEvents?.filter(event => event.date <= set.asOfDate) ?? []],
     allocations: [...(engine.allocationsByLineId ?? [])], movements: [...(engine.movementMatchesByLineId ?? [])],
   })
@@ -390,6 +391,7 @@ export function createFinancialStatementsService(db: Db) {
         .map(([lineId, portions]) => [lineId, portions.map(portion => [portion.amountCents, portion.treatment])]),
       movements: [...(loaded.engine.movementMatchesByLineId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>())],
       ...(loaded.engine.fixedAssets?.length ? { fixedAssets: loaded.engine.fixedAssets } : {}),
+      ...(loaded.engine.escrowEntries?.length ? { escrowEntries: loaded.engine.escrowEntries } : {}),
       ...(hasDepositEvents ? { depositEvents: loaded.engine.depositEvents?.filter(event => event.date <= set.asOfDate) } : {}),
     }
     return {
