@@ -46,12 +46,14 @@ import {
 } from './tax1099-data'
 import {
   getDebtPaymentSplitBatchSchema, getDebtPaymentSplitBatchTool,
+  getEscrowRollforwardSchema, getEscrowRollforwardTool,
   previewDebtPaymentSplitsSchema, previewDebtPaymentSplitsTool,
   proposeDebtPaymentSplitsSchema, proposeDebtPaymentSplitsTool,
   resolveDebtPaymentSplitBatchSchema, resolveDebtPaymentSplitBatchTool,
 } from './debt-splits-data'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { propertyAccountingEnabled } from '@/lib/tax-close/proration-service'
+import { debtEscrowEnabled } from '@/lib/debts/escrow-config'
 import {
   createFixedAssetSchema, createFixedAssetTool,
   listFixedAssetsSchema, listFixedAssetsTool,
@@ -64,6 +66,7 @@ import {
 } from './mileage-data'
 import { FixedAssetServiceError } from '@/lib/fixed-assets/service'
 import { MileageServiceError } from '@/lib/mileage/service'
+import { EscrowServiceError } from '@/lib/debts/escrow-service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
 import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
 import {
@@ -135,6 +138,7 @@ const groupFields = {
 const statementRole = z.enum([
   'TRANSFER', 'CARD_PAYMENT', 'OWNER_DRAW', 'OWNER_CONTRIBUTION', 'LOAN_PROCEEDS',
   'LOAN_PRINCIPAL', 'DEPOSIT_HELD', 'DEPOSIT_RETURNED', 'CAPITAL_PURCHASE',
+  'ASSET_SALE_PROCEEDS', 'ESCROW',
 ]).nullable().optional()
 const categoryFields = { name, groupId: id, sortOrder: groupFields.sortOrder }
 const categoryUpdateFields = { ...categoryFields, statementRole, is1099Trackable: z.boolean().optional() }
@@ -278,7 +282,7 @@ export function registerFinanceTools(server: McpServer) {
         const lockedDate = lockedDateFromError(cause)
         if (lockedDate) return error(`PERIOD_LOCKED: ${periodLockedMessage(lockedDate)}`)
         if (cause instanceof PeriodLockError) return error(cause.message)
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError || cause instanceof PayeeMergeError || cause instanceof FixedAssetServiceError || cause instanceof MileageServiceError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError || cause instanceof PayeeMergeError || cause instanceof FixedAssetServiceError || cause instanceof MileageServiceError || cause instanceof EscrowServiceError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -447,8 +451,12 @@ export function registerFinanceTools(server: McpServer) {
       getTransactionSplitsSchema, false, getTransactionSplitsTool)
     tool('set_transaction_splits', 'Owner-stated ledger split: replace one owned transaction’s split lines in a single write. 2–50 non-zero lines must sum to the transaction amount exactly (mixed signs allowed); one line unsplits when it equals the transaction amount. Pass expectedSplitRevision from get_transaction_splits; a stale revision conflicts and writes nothing. Category and project edits to split parents go through this tool.',
       setTransactionSplitsSchema, true, setTransactionSplitsTool)
-    tool('preview_debt_payment_splits', 'Preview statement-driven principal/interest splits for one owned debt from its payment rule and dated lender balances. Read only: never invents a balance, and refuses windows that do not reconcile. Requires the debt payment rule to exist (app/API).',
+    tool('preview_debt_payment_splits', 'Preview statement-driven principal/interest splits for one owned debt from its payment rule and dated lender balances. Read only: never invents a balance, and refuses windows that do not reconcile. Requires the debt payment rule to exist (app/API). When the rule configures PITI escrow and DEBT_ESCROW_ENABLED is on, previews carve escrow out of each payment first (principal stays lender-anchor-derived; the Form 1098 true-up touches interest only).',
       previewDebtPaymentSplitsSchema, false, previewDebtPaymentSplitsTool)
+    if (debtEscrowEnabled()) {
+      tool('get_escrow_rollforward', 'Calendar-year PITI escrow roll-forward for one owned debt: opening reserve, contributions, servicer disbursements by kind (tax/insurance/PMI/HOA/other), refunds, signed adjustments and closing reserve, from the escrow entry ledger including split-linked contributions. Read-only; recording entries stays in the app.',
+        getEscrowRollforwardSchema, false, getEscrowRollforwardTool)
+    }
     tool('propose_debt_payment_splits', 'Save a debt payment-split proposal for browser approval (or MCP resolution when enabled). This writes only a proposal; no ledger rows change until it is applied. Present the relative review path so the owner can approve it there. Requires finance:write.',
       proposeDebtPaymentSplitsSchema, true, proposeDebtPaymentSplitsTool)
     if (mcpDirectApprovalEnabled()) {

@@ -1,3 +1,4 @@
+import { NextResponse } from 'next/server'
 import { unauthorized } from '@/lib/api-response'
 
 export function isBrowserSessionRequest(request: Request) {
@@ -9,7 +10,7 @@ export function checkAttendedRequest(request: Request, sessionId: string | null 
   if (!sessionId || !isBrowserSessionRequest(request)) return unauthorized()
   const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? (process.env.NODE_ENV === 'development' ? request.url : 'https://backoffice.cv')
   if (request.headers.get('origin') !== new URL(appUrl).origin) {
-    return Response.json({ data: null, error: 'Forbidden.' }, { status: 403 })
+    return NextResponse.json({ data: null, error: 'Forbidden.' }, { status: 403 })
   }
   return null
 }

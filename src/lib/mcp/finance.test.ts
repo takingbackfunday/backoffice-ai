@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   listFixedAssets: vi.fn(), findFixedAssetRow: vi.fn(), createFixedAssetRow: vi.fn(),
   listMileageTrips: vi.fn(), createMileageTripRow: vi.fn(),
   findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(), countTransactions: vi.fn(),
+  findDebt: vi.fn(), listEscrowEntries: vi.fn(),
 }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
 vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch, apply: mocks.applyRoleBatch } }))
@@ -62,7 +63,8 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
     findMany: mocks.splitFindMany, count: mocks.splitCount,
     createMany: mocks.splitCreateMany, deleteMany: mocks.splitDeleteMany,
   },
-  debt: { findMany: mocks.listDebts },
+  debt: { findMany: mocks.listDebts, findFirst: mocks.findDebt },
+  escrowEntry: { findMany: mocks.listEscrowEntries },
   fixedAsset: { findMany: mocks.listFixedAssets, findFirst: mocks.findFixedAssetRow, create: mocks.createFixedAssetRow },
   mileageTrip: { findMany: mocks.listMileageTrips, create: mocks.createMileageTripRow },
   workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject, update: mocks.updateProject },
@@ -1154,6 +1156,42 @@ describe('finance MCP', () => {
     })
     expect(JSON.parse(createdTrip.result.content[0].text)).toMatchObject({ id: 'trip-new', provenance: 'OWNER_STATED', recordedAs: 'RECONSTRUCTED' })
     expect(mocks.createMileageTripRow.mock.calls[0][0].data).toMatchObject({ provenance: 'OWNER_STATED', recordedAs: 'RECONSTRUCTED' })
+  })
+
+  it('exposes get_escrow_rollforward only with LEDGER_SPLITS_ENABLED + DEBT_ESCROW_ENABLED and rolls entries forward', async () => {
+    grant(FINANCE_READ)
+    const names = async () => ((await rpcBody(await rpc('tools/list'))).result.tools as { name: string }[]).map(tool => tool.name)
+    vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+    vi.stubEnv('DEBT_ESCROW_ENABLED', undefined)
+    expect(await names()).not.toContain('get_escrow_rollforward')
+
+    vi.stubEnv('DEBT_ESCROW_ENABLED', '1')
+    const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; title?: string; outputSchema?: unknown; annotations: object }[]
+    expect(tools.find(tool => tool.name === 'get_escrow_rollforward')).toMatchObject({
+      title: 'Get escrow rollforward', annotations: { readOnlyHint: true, destructiveHint: false },
+    })
+    expect(tools.find(tool => tool.name === 'get_escrow_rollforward')?.outputSchema).toBeDefined()
+
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+    const day = (value: string) => new Date(`${value}T00:00:00Z`)
+    const stamp = new Date('2026-01-01T00:00:00.000Z')
+    mocks.findDebt.mockResolvedValue({ id: 'debt-1', creditor: 'Big Bank', workspaceId: 'prop-1', currency: 'USD' })
+    mocks.listEscrowEntries.mockResolvedValue([
+      { id: 'e-open', userId, debtId: 'debt-1', workspaceId: 'prop-1', date: day('2025-06-01'), kind: 'OPENING_BALANCE', amount: money('1000.00'), currency: 'USD', sourceSplitId: null, evidence: null, provenance: 'APP', createdAt: stamp, updatedAt: stamp },
+      { id: 'e-tax', userId, debtId: 'debt-1', workspaceId: 'prop-1', date: day('2026-04-01'), kind: 'TAX_DISBURSEMENT', amount: money('600.00'), currency: 'USD', sourceSplitId: null, evidence: 'Servicer stmt', provenance: 'APP', createdAt: stamp, updatedAt: stamp },
+    ])
+    const reply = await rpcBodyForTool('get_escrow_rollforward', { debtId: 'debt-1', taxYear: 2026 })
+    expect(JSON.parse(reply.result.content[0].text)).toMatchObject({
+      debtId: 'debt-1', debtLabel: 'Big Bank', taxYear: 2026, opening: '1000.00',
+      disbursements: '600.00', disbursementsByKind: { tax: '600.00' }, closing: '400.00',
+      negativeClosing: false, entryCount: 1,
+    })
+
+    mocks.findDebt.mockResolvedValue(null)
+    const foreign = await rpcBodyForTool('get_escrow_rollforward', { debtId: 'foreign-debt', taxYear: 2026 })
+    expect(foreign.result.isError).toBe(true)
+    expect(JSON.stringify(foreign.result.content)).toContain('Record not found.')
   })
 
   it('shares owned checklist progress over MCP without returning review notes', async () => {

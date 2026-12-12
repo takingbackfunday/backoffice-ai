@@ -412,7 +412,7 @@ export function debtSplitBatches() {
                 !used.has(candidate.id) &&
                 candidate.categoryId === line.categoryId &&
                 candidate.debtId === payload.debtId &&
-                candidate.amountCents === -line.amountCents)
+                candidate.amountCents === line.amountCents)
               if (!split) throw staleBatch()
               used.add(split.id)
               await recordSplitContributions(tx, userId, {

@@ -83,17 +83,23 @@ const tax1099Preview = z.object({
   totals: z.object({ candidate: money, excludedNetwork: money, atOrAboveThreshold: money, ready: money }),
 })
 const debtSplitPreviewLine = z.object({
-  transactionId: text, date: day, amount: money, principal: money, interest: money, flags: z.array(text),
+  transactionId: text, date: day, amount: money, principal: money, interest: money, escrow: money, flags: z.array(text),
 })
 const debtSplitPreview = z.object({
   debtId: text, debtLabel: text, mode: z.enum(['ANCHORED', 'FIXED']),
   window: z.object({
     anchorFromDate: text, anchorToDate: text, openingBalance: money, closingBalance: money,
-    principal: money, payments: money, interest: money,
+    principal: money, payments: money, interest: money, escrow: money,
   }).nullable(),
   payments: z.array(debtSplitPreviewLine),
   trueUp: z.object({ interest1098: money, adjustment: money, appliedToTransactionId: text }).nullable(),
-  totals: z.object({ principal: money, interest: money, payments: money }),
+  totals: z.object({ principal: money, interest: money, escrow: money, payments: money }),
+})
+const escrowRollforward = z.object({
+  debtId: text, debtLabel: text, taxYear: z.number().int(), currency: text, workspaceId: text.nullable(),
+  opening: money, increases: money, disbursements: money, refunds: money, adjustments: money, closing: money,
+  disbursementsByKind: z.object({ tax: money, insurance: money, pmi: money, hoa: money, other: money }),
+  negativeClosing: z.boolean(), entryCount: z.number().int(),
 })
 const debtSplitBatchSummary = z.object({
   id: text, debtId: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
@@ -109,11 +115,14 @@ const debtSplitBatchReview = z.object({
     windowPrincipalCents: z.number().int().nullable(), windowInterestCents: z.number().int().nullable(),
     interest1098Cents: z.number().int().nullable(), trueUpAdjustmentCents: z.number().int().nullable(),
     excessAsPrincipal: z.boolean(),
+    escrowMode: z.enum(['FIXED_MONTHLY', 'PER_PAYMENT_OVERRIDE']).optional(),
+    scheduledEscrowCents: z.number().int().nullable().optional(),
+    escrowCategoryId: text.nullable().optional(),
   }),
   rows: z.array(z.object({
     transactionId: text, date: day, amount: money, description: text, odd: z.boolean(),
     lines: z.array(z.object({
-      kind: z.enum(['PRINCIPAL', 'INTEREST']), amount: money,
+      kind: z.enum(['PRINCIPAL', 'INTEREST', 'ESCROW']), amount: money,
       categoryName: text.nullable(), projectName: text.nullable(),
     })),
   })),
@@ -612,6 +621,7 @@ export const toolTitles: Record<string, string> = {
   get_transaction_splits: 'Get transaction splits',
   set_transaction_splits: 'Set transaction splits',
   preview_debt_payment_splits: 'Preview debt payment splits',
+  get_escrow_rollforward: 'Get escrow rollforward',
   propose_debt_payment_splits: 'Propose debt payment splits',
   get_debt_payment_split_batch: 'Get debt payment split batch',
   resolve_debt_payment_split_batch: 'Resolve debt payment split batch',
@@ -738,6 +748,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
   get_transaction_splits: transactionSplitsState,
   set_transaction_splits: transactionSplitsState,
   preview_debt_payment_splits: debtSplitPreview,
+  get_escrow_rollforward: escrowRollforward,
   propose_debt_payment_splits: debtSplitBatchSummary,
   get_debt_payment_split_batch: debtSplitBatchReview,
   resolve_debt_payment_split_batch: debtSplitBatchSummary,

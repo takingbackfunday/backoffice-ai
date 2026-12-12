@@ -14,6 +14,7 @@ const BodySchema = z.strictObject({
     transactionId: z.string().min(1).max(128),
     principalCents: z.number().int().min(0).max(1_000_000_000_000),
     interestCents: z.number().int().min(0).max(1_000_000_000_000),
+    escrowCents: z.number().int().min(0).max(1_000_000_000_000).optional(),
   })).min(1).max(200).optional(),
   /** Return the matched payments only (fixed-split entry list); skips the preview math. */
   matchedOnly: z.boolean().optional(),

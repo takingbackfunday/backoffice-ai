@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import type { StatementAccountOption, StatementWorkspaceOption } from './statements-rail'
 import { ApiError, formatCents, parseMoneyToCents, statementsApi } from './fmt'
 
+type EscrowMode = 'NONE' | 'FIXED_MONTHLY' | 'PER_PAYMENT_OVERRIDE'
 type Rule = {
   id: string
   matchAccountId: string | null
@@ -12,14 +13,17 @@ type Rule = {
   scheduledPayment: string
   principalCategoryId: string
   interestCategoryId: string
+  escrowMode: EscrowMode
+  scheduledEscrowCents: number | null
+  escrowCategoryId: string | null
   workspaceId: string | null
   isActive: boolean
 }
 type CategoryGroupOption = { id: string; name: string; categories: { id: string; name: string }[] }
 type PayeeOption = { id: string; name: string }
 type MatchedPayment = { transactionId: string; date: string; amountCents: number; description: string }
-type PreviewPayment = { transactionId: string; date: string; amountCents: number; principalCents: number; interestCents: number; flags: string[] }
-type Preview = { mode: string; payments: PreviewPayment[]; totals: { principalCents: number; interestCents: number; paymentsCents: number } }
+type PreviewPayment = { transactionId: string; date: string; amountCents: number; principalCents: number; interestCents: number; escrowCents: number; flags: string[] }
+type Preview = { mode: string; payments: PreviewPayment[]; totals: { principalCents: number; interestCents: number; escrowCents: number; paymentsCents: number } }
 type Receipt = { id: string; status: string }
 
 const rulePath = (debtId: string) => `/api/finance/debts/${debtId}/payment-rule`
@@ -62,11 +66,15 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
   const [scheduledPayment, setScheduledPayment] = useState('')
   const [principalCategoryId, setPrincipalCategoryId] = useState('')
   const [interestCategoryId, setInterestCategoryId] = useState('')
+  const [escrowMode, setEscrowMode] = useState<EscrowMode>('NONE')
+  const [scheduledEscrow, setScheduledEscrow] = useState('')
+  const [escrowCategoryId, setEscrowCategoryId] = useState('')
   const [workspaceId, setWorkspaceId] = useState('')
   const [excessAsPrincipal, setExcessAsPrincipal] = useState(true)
   const [mode, setMode] = useState<'ANCHORED' | 'FIXED'>('ANCHORED')
   const [matched, setMatched] = useState<MatchedPayment[]>([])
   const [fixedPrincipal, setFixedPrincipal] = useState<Record<string, string>>({})
+  const [fixedEscrow, setFixedEscrow] = useState<Record<string, string>>({})
   const [preview, setPreview] = useState<Preview | null>(null)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
   const [busy, setBusy] = useState(false)
@@ -89,7 +97,8 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
   useEffect(() => {
     if (!debtId) return
     let cancelled = false
-    setPreview(null); setReceipt(null); setMatched([]); setFixedPrincipal({}); setNotice(null); setError(null)
+    setPreview(null); setReceipt(null); setMatched([]); setFixedPrincipal({}); setFixedEscrow({}); setNotice(null); setError(null)
+    setEscrowMode('NONE'); setScheduledEscrow(''); setEscrowCategoryId('')
     statementsApi<{ rule: Rule | null }>(rulePath(debtId))
       .then(({ rule }) => {
         if (cancelled || !rule) return
@@ -99,6 +108,9 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
         setScheduledPayment(rule.scheduledPayment)
         setPrincipalCategoryId(rule.principalCategoryId)
         setInterestCategoryId(rule.interestCategoryId)
+        setEscrowMode(rule.escrowMode ?? 'NONE')
+        setScheduledEscrow(rule.scheduledEscrowCents === null ? '' : (rule.scheduledEscrowCents / 100).toFixed(2))
+        setEscrowCategoryId(rule.escrowCategoryId ?? '')
         setWorkspaceId(rule.workspaceId ?? '')
       })
       .catch(err => { if (!cancelled) setError(err instanceof ApiError ? err.message : 'Could not load the payment rule.') })
@@ -118,6 +130,13 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
     if (!principalCategoryId || !interestCategoryId) { setError('Choose principal and interest categories.'); return }
     const scheduledPaymentCents = parseMoneyToCents(scheduledPayment)
     if (scheduledPaymentCents <= 0) { setError('Scheduled payment must be positive.'); return }
+    let scheduledEscrowCents: number | null = null
+    if (escrowMode !== 'NONE') {
+      if (!escrowCategoryId) { setError('Choose an escrow category, or set escrow to None.'); return }
+      scheduledEscrowCents = scheduledEscrow.trim() ? parseMoneyToCents(scheduledEscrow) : 0
+      if (scheduledEscrowCents < 0) { setError('Scheduled escrow must be zero or positive.'); return }
+      if (escrowMode === 'FIXED_MONTHLY' && scheduledEscrowCents <= 0) { setError('Fixed monthly escrow needs a positive scheduled amount.'); return }
+    }
     await run(async () => {
       await statementsApi(rulePath(debtId), {
         method: 'PUT',
@@ -128,6 +147,9 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
           scheduledPaymentCents,
           principalCategoryId,
           interestCategoryId,
+          escrowMode,
+          scheduledEscrowCents,
+          escrowCategoryId: escrowCategoryId || null,
           workspaceId: workspaceId || null,
         },
       })
@@ -138,9 +160,12 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
   function fixedSplits() {
     return matched.map(payment => {
       const principalCents = parseMoneyToCents(fixedPrincipal[payment.transactionId] ?? '')
+      const escrowCents = escrowMode === 'NONE' ? 0 : parseMoneyToCents(fixedEscrow[payment.transactionId] ?? '')
       const magnitude = -payment.amountCents
-      if (principalCents < 0 || principalCents > magnitude) throw new Error(`Principal for ${payment.date} must be between 0 and ${formatCents(magnitude)}.`)
-      return { transactionId: payment.transactionId, principalCents, interestCents: magnitude - principalCents }
+      if (principalCents < 0 || escrowCents < 0 || principalCents + escrowCents > magnitude) {
+        throw new Error(`Principal + escrow for ${payment.date} must be between 0 and ${formatCents(magnitude)}.`)
+      }
+      return { transactionId: payment.transactionId, principalCents, interestCents: magnitude - principalCents - escrowCents, escrowCents }
     })
   }
 
@@ -224,6 +249,19 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
         <CategorySelect label="Principal category" value={principalCategoryId} onChange={setPrincipalCategoryId} groups={groups} />
         <CategorySelect label="Interest category" value={interestCategoryId} onChange={setInterestCategoryId} groups={groups} />
         <label className="text-xs space-y-1">
+          <span className="font-medium">Escrow (PITI)</span>
+          <select value={escrowMode} onChange={event => setEscrowMode(event.target.value as EscrowMode)} className="w-full rounded-md border px-2 py-1.5 text-sm">
+            <option value="NONE">None — principal/interest only</option>
+            <option value="FIXED_MONTHLY">Fixed monthly escrow</option>
+            <option value="PER_PAYMENT_OVERRIDE">Per-payment escrow (fixed entry)</option>
+          </select>
+        </label>
+        <label className="text-xs space-y-1">
+          <span className="font-medium">Scheduled escrow ($)</span>
+          <input value={scheduledEscrow} onChange={event => setScheduledEscrow(event.target.value)} placeholder="350.00" disabled={escrowMode === 'NONE'} className="w-full rounded-md border px-2 py-1.5 text-sm disabled:opacity-50" />
+        </label>
+        <CategorySelect label="Escrow category" value={escrowCategoryId} onChange={setEscrowCategoryId} groups={groups} />
+        <label className="text-xs space-y-1">
           <span className="font-medium">Project (optional)</span>
           <select value={workspaceId} onChange={event => setWorkspaceId(event.target.value)} className="w-full rounded-md border px-2 py-1.5 text-sm">
             <option value="">Unassigned</option>
@@ -255,7 +293,7 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
 
       {mode === 'FIXED' && matched.length > 0 && (
         <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">Enter the principal portion of each payment exactly as the lender statement shows it; interest is the remainder.</p>
+          <p className="text-xs text-muted-foreground">Enter the principal{escrowMode === 'NONE' ? '' : ' and escrow'} portion{escrowMode === 'NONE' ? '' : 's'} of each payment exactly as the lender statement shows it; interest is the remainder.</p>
           <div className="overflow-auto rounded-md border">
             <table className="w-full text-xs">
               <thead className="bg-muted/40"><tr>
@@ -263,13 +301,17 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
                 <th className="px-3 py-1.5 text-left font-medium">Description</th>
                 <th className="px-3 py-1.5 text-right font-medium">Payment</th>
                 <th className="px-3 py-1.5 text-right font-medium">Principal ($)</th>
+                {escrowMode !== 'NONE' && <th className="px-3 py-1.5 text-right font-medium">Escrow ($)</th>}
                 <th className="px-3 py-1.5 text-right font-medium">Interest</th>
               </tr></thead>
               <tbody>
                 {matched.map(payment => {
                   const entered = fixedPrincipal[payment.transactionId]
+                  const enteredEscrow = fixedEscrow[payment.transactionId]
                   let interest = '—'
-                  if (entered) { try { interest = formatCents(-payment.amountCents - parseMoneyToCents(entered)) } catch { interest = 'invalid' } }
+                  if (entered) {
+                    try { interest = formatCents(-payment.amountCents - parseMoneyToCents(entered) - (escrowMode === 'NONE' ? 0 : parseMoneyToCents(enteredEscrow ?? ''))) } catch { interest = 'invalid' }
+                  }
                   return (
                     <tr key={payment.transactionId} className="border-t">
                       <td className="px-3 py-1.5">{payment.date}</td>
@@ -280,6 +322,13 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
                           onChange={event => setFixedPrincipal(previous => ({ ...previous, [payment.transactionId]: event.target.value }))}
                           className="w-24 rounded border px-1.5 py-0.5 text-right" />
                       </td>
+                      {escrowMode !== 'NONE' && (
+                        <td className="px-3 py-1.5 text-right">
+                          <input value={enteredEscrow ?? ''} placeholder="0.00" aria-label={`Escrow for ${payment.date}`}
+                            onChange={event => setFixedEscrow(previous => ({ ...previous, [payment.transactionId]: event.target.value }))}
+                            className="w-24 rounded border px-1.5 py-0.5 text-right" />
+                        </td>
+                      )}
                       <td className="px-3 py-1.5 text-right tabular-nums">{interest}</td>
                     </tr>
                   )
@@ -294,7 +343,7 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
       {preview && (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            {preview.mode === 'FIXED' ? 'Owner-entered fixed splits' : 'Anchored on statement balances'} — principal {formatCents(preview.totals.principalCents)}, interest {formatCents(preview.totals.interestCents)}.
+            {preview.mode === 'FIXED' ? 'Owner-entered fixed splits' : 'Anchored on statement balances'} — principal {formatCents(preview.totals.principalCents)}, interest {formatCents(preview.totals.interestCents)}{preview.totals.escrowCents ? `, escrow ${formatCents(preview.totals.escrowCents)}` : ''}.
           </p>
           <div className="overflow-auto rounded-md border">
             <table className="w-full text-xs">
@@ -303,6 +352,7 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
                 <th className="px-3 py-1.5 text-right font-medium">Payment</th>
                 <th className="px-3 py-1.5 text-right font-medium">Principal</th>
                 <th className="px-3 py-1.5 text-right font-medium">Interest</th>
+                {preview.totals.escrowCents !== 0 && <th className="px-3 py-1.5 text-right font-medium">Escrow</th>}
                 <th className="px-3 py-1.5 text-left font-medium">Flags</th>
               </tr></thead>
               <tbody>
@@ -312,6 +362,7 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
                     <td className="px-3 py-1.5 text-right tabular-nums">{formatCents(-payment.amountCents)}</td>
                     <td className="px-3 py-1.5 text-right tabular-nums">{formatCents(payment.principalCents)}</td>
                     <td className="px-3 py-1.5 text-right tabular-nums">{formatCents(payment.interestCents)}</td>
+                    {preview.totals.escrowCents !== 0 && <td className="px-3 py-1.5 text-right tabular-nums">{formatCents(payment.escrowCents)}</td>}
                     <td className="px-3 py-1.5 text-[10px] text-muted-foreground">{payment.flags.join(', ')}</td>
                   </tr>
                 ))}

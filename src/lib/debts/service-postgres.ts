@@ -5,7 +5,9 @@
  * rule CRUD + owner isolation, anchored preview from real anchor/payment
  * rows, lease-memo refusal, propose → review → resolve apply through the
  * shared split core (principal lines carry the debtId), stale rejection
- * writing nothing, request-id replay, and discard.
+ * writing nothing, request-id replay, and discard. R3 escrow: rule-config
+ * validation, batch-apply split-linked CONTRIBUTION entries, generic
+ * re-split cascade, and the period-lock trigger on EscrowEntry.
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -19,8 +21,9 @@ vi.mock('@/lib/prisma', async () => {
 })
 
 import { prisma as db } from '@/lib/prisma'
-import { getTransactionSplits } from '@/lib/ledger/splits-service'
+import { getTransactionSplits, setTransactionSplits } from '@/lib/ledger/splits-service'
 import { deletePaymentRule, getPaymentRule, previewForDebt, upsertPaymentRule } from './service'
+import { createEscrowService } from './escrow-service'
 import { debtSplitBatchStore } from './batch-server'
 import { DebtSplitError } from './policy'
 
@@ -50,6 +53,7 @@ async function seed() {
   const interestGroup = await db.categoryGroup.create({ data: { userId, name: 'Mortgage interest', taxType: 'expense', scheduleRef: 'E' } })
   const principalCat = await db.category.create({ data: { userId, groupId: principalGroup.id, name: 'Loan principal', statementRole: 'LOAN_PRINCIPAL' } })
   const interestCat = await db.category.create({ data: { userId, groupId: interestGroup.id, name: 'Mortgage interest' } })
+  const escrowCat = await db.category.create({ data: { userId, groupId: interestGroup.id, name: 'Mortgage escrow', statementRole: 'ESCROW' } })
   const foreignCat = await db.category.create({
     data: {
       userId: foreign,
@@ -78,7 +82,7 @@ async function seed() {
     await pay('p2', '2026-02-15'),
     await pay('p3', '2026-03-15'),
   ]
-  return { token, userId, foreign, account, property, principalCat, interestCat, foreignCat, debt, payments }
+  return { token, userId, foreign, account, property, principalCat, interestCat, escrowCat, foreignCat, debt, payments }
 }
 
 let f: Awaited<ReturnType<typeof seed>>
@@ -190,7 +194,7 @@ it('proposes owner-entered fixed splits in FIXED mode and applies them', async (
   const review = await debtSplitBatchStore.review(f.userId, receipt.id)
   expect(review.isStale).toBe(false)
   expect(review.payload.meta.mode).toBe('FIXED')
-  expect(review.payload.meta.fixedSplits).toEqual(fixedSplits)
+  expect(review.payload.meta.fixedSplits).toEqual(fixedSplits.map((split) => ({ ...split, escrowCents: 0 })))
 
   const applied = await debtSplitBatchStore.resolve(f.userId, receipt.id, review.reviewVersion, 'apply')
   expect(applied.status).toBe('applied')
@@ -225,4 +229,130 @@ it('discards without writing, and hides foreign batches', async () => {
   expect(await getTransactionSplits(f.userId, f.payments[0].id)).toMatchObject({ splits: [] })
   await expect(debtSplitBatchStore.review(f.foreign, receipt.id)).rejects.toBeInstanceOf(DebtSplitError)
   await expect(debtSplitBatchStore.review(f.foreign, receipt.id)).rejects.toMatchObject({ status: 404 })
+})
+
+// ── R3 PITI escrow ───────────────────────────────────────────────────────────
+
+function escrowRuleInput() {
+  return {
+    ...ruleInput(),
+    escrowMode: 'FIXED_MONTHLY' as const,
+    scheduledEscrowCents: 20_000,
+    escrowCategoryId: f.escrowCat.id,
+  }
+}
+
+it('validates escrow rule config on upsert (R3)', async () => {
+  await expect(upsertPaymentRule(f.userId, f.debt.id, {
+    ...ruleInput(), escrowMode: 'FIXED_MONTHLY', scheduledEscrowCents: 20_000,
+  })).rejects.toMatchObject({ status: 400 })
+  await expect(upsertPaymentRule(f.userId, f.debt.id, {
+    ...ruleInput(), escrowMode: 'FIXED_MONTHLY', escrowCategoryId: f.escrowCat.id,
+  })).rejects.toMatchObject({ status: 400 })
+  await expect(upsertPaymentRule(f.userId, f.debt.id, {
+    ...ruleInput(), escrowMode: 'FIXED_MONTHLY', scheduledEscrowCents: 0, escrowCategoryId: f.escrowCat.id,
+  })).rejects.toMatchObject({ status: 400 })
+  await expect(upsertPaymentRule(f.userId, f.debt.id, {
+    ...escrowRuleInput(), escrowCategoryId: f.foreignCat.id,
+  })).rejects.toMatchObject({ status: 404 })
+
+  const created = await upsertPaymentRule(f.userId, f.debt.id, escrowRuleInput())
+  expect(created).toMatchObject({
+    escrowMode: 'FIXED_MONTHLY', scheduledEscrowCents: 20_000, escrowCategoryId: f.escrowCat.id,
+  })
+})
+
+it('batch apply with escrow writes split-linked CONTRIBUTION entries (R3)', async () => {
+  vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+  vi.stubEnv('DEBT_ESCROW_ENABLED', '1')
+  await upsertPaymentRule(f.userId, f.debt.id, escrowRuleInput())
+
+  // Anchored preview carves escrow first: principal stays anchor-derived,
+  // interest is the remainder of payment − escrow.
+  const { preview } = await previewForDebt(db, f.userId, f.debt.id)
+  expect(preview.payments.map((p) => p.escrowCents)).toEqual([20_000, 20_000, 20_000])
+  expect(preview.payments.map((p) => p.principalCents)).toEqual([38_884, 38_948, 39_013])
+  expect(preview.totals).toMatchObject({ principalCents: 116_845, escrowCents: 60_000, paymentsCents: 300_000 })
+
+  const receipt = await debtSplitBatchStore.propose(f.userId, { requestId: randomUUID(), debtId: f.debt.id })
+  const review = await debtSplitBatchStore.review(f.userId, receipt.id)
+  expect(review.isStale).toBe(false)
+  expect(review.payload.meta).toMatchObject({ escrowMode: 'FIXED_MONTHLY', scheduledEscrowCents: 20_000 })
+
+  const applied = await debtSplitBatchStore.resolve(f.userId, receipt.id, review.reviewVersion, 'apply')
+  expect(applied.status).toBe('applied')
+
+  const state = await getTransactionSplits(f.userId, f.payments[0].id)
+  const escrowLine = state.splits.find((line) => line.categoryId === f.escrowCat.id)
+  expect(state.splits).toHaveLength(3)
+  expect(escrowLine).toMatchObject({ amountCents: -20_000, debtId: f.debt.id })
+
+  const entries = await db.escrowEntry.findMany({ where: { userId: f.userId, debtId: f.debt.id }, orderBy: { date: 'asc' } })
+  expect(entries).toHaveLength(3)
+  for (const entry of entries) {
+    expect(entry).toMatchObject({
+      kind: 'CONTRIBUTION', provenance: 'SPLIT_APPLY', workspaceId: f.property.id, currency: 'USD',
+    })
+    expect(entry.amount.toFixed(2)).toBe('200.00')
+    expect(entry.sourceSplitId).not.toBeNull()
+  }
+  expect(entries[0].sourceSplitId).toBe(escrowLine!.id)
+})
+
+it('generic re-split cascade-deletes the linked escrow entry, leaving no orphans (R3)', async () => {
+  vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+  vi.stubEnv('DEBT_ESCROW_ENABLED', '1')
+  await upsertPaymentRule(f.userId, f.debt.id, escrowRuleInput())
+  const receipt = await debtSplitBatchStore.propose(f.userId, { requestId: randomUUID(), debtId: f.debt.id })
+  const review = await debtSplitBatchStore.review(f.userId, receipt.id)
+  await debtSplitBatchStore.resolve(f.userId, receipt.id, review.reviewVersion, 'apply')
+
+  const before = await db.escrowEntry.findMany({ where: { userId: f.userId, debtId: f.debt.id } })
+  expect(before).toHaveLength(3)
+  const linkedToFirst = before.find((entry) => entry.date.toISOString().startsWith('2026-01-15'))!
+
+  const resplit = await setTransactionSplits(f.userId, f.payments[0].id, {
+    expectedSplitRevision: 1,
+    idempotencyKey: `resplit-${f.token}`,
+    lines: [
+      { amountCents: -60_000, categoryId: f.principalCat.id },
+      { amountCents: -40_000, categoryId: f.interestCat.id },
+    ],
+  })
+  expect(resplit.splitRevision).toBe(2)
+
+  const after = await db.escrowEntry.findMany({ where: { userId: f.userId, debtId: f.debt.id } })
+  expect(after).toHaveLength(2)
+  expect(after.map((entry) => entry.id)).not.toContain(linkedToFirst.id)
+  expect(await db.escrowEntry.findFirst({ where: { sourceSplitId: linkedToFirst.sourceSplitId! } })).toBeNull()
+
+  // No orphaned entries: every survivor still points at a live split line.
+  const liveSplitIds = new Set((await db.transactionSplit.findMany({ where: { userId: f.userId }, select: { id: true } })).map((row) => row.id))
+  for (const entry of after) expect(liveSplitIds.has(entry.sourceSplitId!)).toBe(true)
+})
+
+it('period-lock guard and trigger reject locked-period escrow inserts (R3)', async () => {
+  vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+  vi.stubEnv('DEBT_ESCROW_ENABLED', '1')
+  await db.periodLock.create({ data: {
+    userId: f.userId, lockedThroughDate: day('2026-01-31'), reason: 'Fixture lock', source: 'TEST',
+  } })
+
+  const service = createEscrowService(db)
+  await expect(service.createEscrowEntry(f.userId, f.debt.id, {
+    date: '2026-01-15', kind: 'TAX_DISBURSEMENT', amountCents: 10_000,
+  })).rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED' })
+
+  // A direct write bypassing the service must still fail inside the trigger.
+  await expect(db.escrowEntry.create({ data: {
+    userId: f.userId, debtId: f.debt.id, workspaceId: f.property.id,
+    date: day('2026-01-15'), kind: 'TAX_DISBURSEMENT', amount: '100.00', currency: 'USD', provenance: 'APP',
+  } })).rejects.toThrow(/PERIOD_LOCKED:2026-01-15/)
+  expect(await db.escrowEntry.count({ where: { userId: f.userId } })).toBe(0)
+
+  // The lock is date-scoped: a February entry records fine.
+  const february = await service.createEscrowEntry(f.userId, f.debt.id, {
+    date: '2026-02-15', kind: 'TAX_DISBURSEMENT', amountCents: 10_000,
+  })
+  expect(february).toMatchObject({ kind: 'TAX_DISBURSEMENT', amountCents: 10_000 })
 })

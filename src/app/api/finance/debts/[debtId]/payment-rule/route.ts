@@ -1,6 +1,8 @@
 import { z } from 'zod'
+import { auth } from '@clerk/nextjs/server'
 import { authedRoute } from '@/lib/api-handler'
-import { notFound, ok } from '@/lib/api-response'
+import { notFound, ok, unauthorized } from '@/lib/api-response'
+import { checkAttendedRequest, isBrowserSessionRequest } from '@/lib/attended-request'
 import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
 import { deletePaymentRule, getPaymentRule, upsertPaymentRule } from '@/lib/debts/service'
 import { debtSplitErrorResponse } from '@/lib/debts/http-errors'
@@ -16,6 +18,11 @@ const RuleBodySchema = z.strictObject({
   interestCategoryId: z.string().min(1).max(128),
   workspaceId: z.string().min(1).max(128).nullable().optional(),
   isActive: z.boolean().optional(),
+  // PITI escrow config (R3). Touching any of these makes the PUT attended
+  // (browser session + same origin) — escrow config is human-only (SDD §5).
+  escrowMode: z.enum(['NONE', 'FIXED_MONTHLY', 'PER_PAYMENT_OVERRIDE']).optional(),
+  scheduledEscrowCents: z.number().int().min(0).max(1_000_000_000_000).nullable().optional(),
+  escrowCategoryId: z.string().min(1).max(128).nullable().optional(),
 })
 
 export const GET = authedRoute<{ debtId: string }>({
@@ -35,8 +42,16 @@ export const GET = authedRoute<{ debtId: string }>({
 export const PUT = authedRoute<{ debtId: string }, z.infer<typeof RuleBodySchema>>({
   paramsSchema: ParamsSchema,
   bodySchema: RuleBodySchema,
-  handler: async ({ userId, params, body }) => {
+  handler: async ({ userId, params, body, request }) => {
     if (!ledgerSplitsEnabled()) return notFound()
+    const touchesEscrow = body.escrowMode !== undefined || body.scheduledEscrowCents !== undefined || body.escrowCategoryId !== undefined
+    if (touchesEscrow) {
+      if (!isBrowserSessionRequest(request)) return unauthorized()
+      const { sessionId } = await auth({ acceptsToken: 'session_token' })
+      if (!sessionId) return unauthorized()
+      const refusal = checkAttendedRequest(request, sessionId)
+      if (refusal) return refusal
+    }
     try {
       return ok(await upsertPaymentRule(userId, params.debtId, body))
     } catch (err) {

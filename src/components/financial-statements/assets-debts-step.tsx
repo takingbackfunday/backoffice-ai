@@ -6,6 +6,7 @@ import type { StatementAccountOption, StatementWorkspaceOption } from './stateme
 import { BlockerList } from './blocker-list'
 import { DebtForm } from './debt-form'
 import { DebtPaymentRulePanel } from './debt-payment-rule-panel'
+import { DebtEscrowPanel } from './debt-escrow-panel'
 import { BalanceItemForm } from './balance-item-form'
 import { ApiError, formatCents, parseMoneyToCents, statementsApi } from './fmt'
 
@@ -169,6 +170,10 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
         debts={sheet.debts.filter(row => !row.isCard).map(row => ({ debtId: row.debtId, label: row.creditor }))}
         accounts={accounts}
         workspaces={workspaces}
+      />
+
+      <DebtEscrowPanel
+        debts={sheet.debts.filter(row => !row.isCard).map(row => ({ debtId: row.debtId, label: row.creditor }))}
       />
 
       <div className="space-y-2">

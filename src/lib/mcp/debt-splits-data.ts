@@ -11,6 +11,7 @@ import { z } from 'zod/v4'
 import { centsToString } from '@/lib/tax-close/types'
 import { debtSplitBatchStore } from '@/lib/debts/batch-server'
 import { previewForDebt } from '@/lib/debts/service'
+import { escrow } from '@/lib/debts/escrow-server'
 import { prisma } from '@/lib/prisma'
 import { id } from './finance-data'
 
@@ -18,8 +19,9 @@ const fixedSplitsField = z.array(z.strictObject({
   transactionId: id,
   principalCents: z.number().int().min(0).max(1_000_000_000_000),
   interestCents: z.number().int().min(0).max(1_000_000_000_000),
+  escrowCents: z.number().int().min(0).max(1_000_000_000_000).optional(),
 })).min(1).max(200).optional()
-  .describe('Owner-entered fixed splits (positive magnitude cents per payment, must sum to each payment). When supplied the preview/proposal runs in FIXED mode instead of anchored.')
+  .describe('Owner-entered fixed splits (positive magnitude cents per payment, must sum to each payment). When supplied the preview/proposal runs in FIXED mode instead of anchored. escrowCents is the PITI escrow portion and requires the rule to configure escrow.')
 
 export const previewDebtPaymentSplitsSchema = z.strictObject({
   debtId: id,
@@ -32,6 +34,11 @@ export const proposeDebtPaymentSplitsSchema = z.strictObject({
   debtId: id,
   excessAsPrincipal: z.boolean().optional(),
   fixedSplits: fixedSplitsField,
+})
+
+export const getEscrowRollforwardSchema = z.strictObject({
+  debtId: id,
+  taxYear: z.number().int().min(1900).max(2100),
 })
 
 export const getDebtPaymentSplitBatchSchema = z.strictObject({ batchId: z.uuid() })
@@ -62,6 +69,7 @@ export async function previewDebtPaymentSplitsTool(
       principal: centsToString(preview.window.principalCents),
       payments: centsToString(preview.window.paymentsCents),
       interest: centsToString(preview.window.interestCents),
+      escrow: centsToString(preview.window.escrowCents),
     } : null,
     payments: preview.payments.map((p) => ({
       transactionId: p.transactionId,
@@ -69,6 +77,7 @@ export async function previewDebtPaymentSplitsTool(
       amount: centsToString(p.amountCents),
       principal: centsToString(p.principalCents),
       interest: centsToString(p.interestCents),
+      escrow: centsToString(p.escrowCents),
       flags: p.flags,
     })),
     trueUp: preview.trueUp ? {
@@ -79,6 +88,7 @@ export async function previewDebtPaymentSplitsTool(
     totals: {
       principal: centsToString(preview.totals.principalCents),
       interest: centsToString(preview.totals.interestCents),
+      escrow: centsToString(preview.totals.escrowCents),
       payments: centsToString(preview.totals.paymentsCents),
     },
   }
@@ -115,6 +125,41 @@ export async function getDebtPaymentSplitBatchTool(
         projectName: line.projectName,
       })),
     })),
+  }
+}
+
+/**
+ * Calendar-year escrow roll-forward for one owned debt (R3, read-only):
+ * opening + increases − disbursements − refunds ± adjustments = closing.
+ * Recording entries stays app-only; split-linked contributions already in
+ * the ledger are included.
+ */
+export async function getEscrowRollforwardTool(
+  userId: string,
+  input: z.output<typeof getEscrowRollforwardSchema>,
+) {
+  const roll = await escrow.getEscrowRollforward(userId, input.debtId, input.taxYear)
+  return {
+    debtId: roll.debtId,
+    debtLabel: roll.debtLabel,
+    taxYear: roll.taxYear,
+    currency: roll.currency,
+    workspaceId: roll.workspaceId,
+    opening: centsToString(roll.openingCents),
+    increases: centsToString(roll.increasesCents),
+    disbursements: centsToString(roll.disbursementsCents),
+    refunds: centsToString(roll.refundsCents),
+    adjustments: centsToString(roll.adjustmentsCents),
+    closing: centsToString(roll.closingCents),
+    disbursementsByKind: {
+      tax: centsToString(roll.disbursementsByKind.TAX_DISBURSEMENT),
+      insurance: centsToString(roll.disbursementsByKind.INSURANCE_DISBURSEMENT),
+      pmi: centsToString(roll.disbursementsByKind.PMI_DISBURSEMENT),
+      hoa: centsToString(roll.disbursementsByKind.HOA_DISBURSEMENT),
+      other: centsToString(roll.disbursementsByKind.OTHER_DISBURSEMENT),
+    },
+    negativeClosing: roll.negativeClosing,
+    entryCount: roll.entryCount,
   }
 }
 
