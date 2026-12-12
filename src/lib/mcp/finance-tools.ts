@@ -102,7 +102,8 @@ import {
   accountSelect, amountFilters, categorySelect, createTransaction, currencyCode, dateFilters, FinanceInputError, groupSelect, id,
   institutionWhere, ledgerLineScopeWhere, name, paged, pagination, payeeSelect, projectSelect, requireCategory, requireGroup,
   requireOwnedAccount, requireOwnedCategoryFilter, requireOwnedGroup, requireOwnedPayee, requireOwnedProject,
-  serializeTransactionList, transactionFields, transactionFilter, transactionListSelect, updateTransaction,
+  replaceDatesWithIsoStrings, serializeAccount, serializeTransactionList, transactionFields, transactionFilter,
+  transactionListSelect, updateTransaction,
 } from './finance-data'
 import {
   getJob, getQuote, jobListSchema, listJobs, listQuotes, listTimeEntries, quoteListSchema, studioReadsEnabled,
@@ -246,10 +247,12 @@ export function registerFinanceTools(server: McpServer) {
         const client = typeof (server as unknown as { getClientVersion?: () => { name: string; version: string } | undefined }).getClientVersion === 'function'
           ? (server as unknown as { getClientVersion: () => { name: string; version: string } | undefined }).getClientVersion()
           : undefined
-        const data = await run(userId, args, {
+        const rawData = await run(userId, args, {
           elicit: typeof elicitation === 'function' ? elicitation : undefined,
           clientName: client?.name ?? null, clientVersion: client?.version ?? null,
         })
+        // No raw Date may cross the MCP boundary (output schemas are strings).
+        const data = replaceDatesWithIsoStrings(rawData)
         const structured = output && data && typeof data === 'object' && !Array.isArray(data)
           ? data as Record<string, unknown>
           : undefined
@@ -282,18 +285,20 @@ export function registerFinanceTools(server: McpServer) {
   tool('list_institutions', 'List institutions available when creating a bookkeeping account.', pageSchema, false, (userId, input) =>
     paged(input, window => prisma.institutionSchema.findMany({ where: institutionWhere(userId), select: institutionSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window })))
 
-  tool('list_accounts', 'List your finance accounts and their currencies. Does not return bank credentials.', pageSchema, false, (userId, input) =>
-    paged(input, window => prisma.account.findMany({ where: { userId }, select: accountSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window })))
+  tool('list_accounts', 'List your finance accounts and their currencies. Does not return bank credentials.', pageSchema, false, async (userId, input) => {
+    const result = await paged(input, window => prisma.account.findMany({ where: { userId }, select: accountSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window }))
+    return { ...result, items: result.items.map(serializeAccount) }
+  })
 
   tool('create_account', 'Create a bookkeeping account, not a live bank connection.', z.strictObject({ name, type, currency, institutionSchemaId: id }), true, async (userId, input) => {
     if (!await prisma.institutionSchema.findFirst({ where: { ...institutionWhere(userId), id: input.institutionSchemaId }, select: { id: true } })) {
       throw new FinanceInputError('Institution not found.')
     }
-    return prisma.account.create({ data: { ...input, userId }, select: accountSelect })
+    return serializeAccount(await prisma.account.create({ data: { ...input, userId }, select: accountSelect }))
   })
 
-  edit('update_account', 'Rename a bookkeeping account without changing its currency or bank connection.', { name }, (userId, { id, changes }) =>
-    prisma.account.update({ where: { id, userId }, data: changes, select: accountSelect }))
+  edit('update_account', 'Rename a bookkeeping account without changing its currency or bank connection.', { name }, async (userId, { id, changes }) =>
+    serializeAccount(await prisma.account.update({ where: { id, userId }, data: changes, select: accountSelect })))
 
   tool('list_import_batches', 'List recorded transaction import batches for one owned account, newest first. Returns import timestamps and stored row/skip counts, not filenames, statement coverage, or reconciliation evidence.',
     z.strictObject({ ...pagination, accountId: id }), false, async (userId, input) => {

@@ -28,6 +28,33 @@ export async function paged<T>({ page, limit }: Page, query: (window: { skip: nu
 export const accountSelect = {
   id: true, name: true, type: true, currency: true, institutionSchemaId: true, lastImportAt: true,
 } satisfies Prisma.AccountSelect
+
+type AccountRow = Prisma.AccountGetPayload<{ select: typeof accountSelect }>
+
+/** Prisma returns `lastImportAt` as a Date; the account output schema expects an ISO string or null. */
+export function serializeAccount(row: AccountRow) {
+  return { ...row, lastImportAt: row.lastImportAt?.toISOString() ?? null }
+}
+
+/**
+ * MCP boundary guard: every output schema declares timestamps/days as
+ * strings, while Prisma rows carry Date instances. Explicit serializers stay
+ * responsible for field formatting (full ISO vs `YYYY-MM-DD`); this deep pass
+ * only guarantees no raw Date crosses the boundary when a tool forgets.
+ * Non-plain objects (Decimal and the like) are left untouched.
+ */
+export function replaceDatesWithIsoStrings(value: unknown): unknown {
+  if (value instanceof Date) return value.toISOString()
+  if (Array.isArray(value)) return value.map(replaceDatesWithIsoStrings)
+  if (value && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) return value
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, replaceDatesWithIsoStrings(entry)]),
+    )
+  }
+  return value
+}
 export const categorySelect = { id: true, name: true, groupId: true, sortOrder: true, statementRole: true, is1099Trackable: true } satisfies Prisma.CategorySelect
 export const groupSelect = { id: true, name: true, sortOrder: true, scheduleRef: true, taxType: true } satisfies Prisma.CategoryGroupSelect
 export const payeeSelect = { id: true, name: true, defaultCategoryId: true, vendorId: true, networkDisposition: true } satisfies Prisma.PayeeSelect

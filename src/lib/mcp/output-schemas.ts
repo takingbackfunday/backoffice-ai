@@ -629,6 +629,8 @@ export const toolTitles: Record<string, string> = {
 export const toolOutputs: Record<string, z.ZodType> = {
   list_institutions: page(institution),
   list_accounts: page(account),
+  create_account: account,
+  update_account: account,
   list_import_batches: page(importBatch),
   list_projects: page(project),
   suggest_property_attribution: attributionPreviewOutput,

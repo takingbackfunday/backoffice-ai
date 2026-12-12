@@ -16,6 +16,7 @@ import { RULE_PREVIEW_ROW_LIMIT } from './finance-rule-preview'
 
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
+  createAccount: vi.fn(), updateAccount: vi.fn(), findInstitution: vi.fn(),
   findAccount: vi.fn(), findCategory: vi.fn(), updateCategory: vi.fn(), findPayee: vi.fn(), findGroup: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
   listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), updateProject: vi.fn(), listImportBatches: vi.fn(),
   proposeChangeSet: vi.fn(), proposeRuleChangeSet: vi.fn(), getChangeSet: vi.fn(), reviewChangeSet: vi.fn(), resolveChangeSet: vi.fn(),
@@ -46,7 +47,8 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   $transaction: mocks.readTransaction,
   $queryRaw: async () => [{ acquired: 1 }],
   periodLock: { findUnique: async () => null },
-  account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount },
+  account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount, create: mocks.createAccount, update: mocks.updateAccount },
+  institutionSchema: { findFirst: mocks.findInstitution },
   payee: { findFirst: mocks.findPayee, findMany: mocks.listPayees, update: mocks.updatePayee },
   category: { findFirst: mocks.findCategory, findMany: mocks.findCategories, update: mocks.updateCategory },
   categoryGroup: { findFirst: mocks.findGroup }, transaction: {
@@ -251,7 +253,7 @@ describe('finance MCP', () => {
       await new Promise(resolve => setTimeout(resolve, where.userId === users[0] ? 10 : 1))
       return [{
         id: `account_${where.userId}`, name: 'Checking', type: 'CHECKING', currency: 'USD',
-        institutionSchemaId: 'inst', lastImportAt: null,
+        institutionSchemaId: 'inst', lastImportAt: new Date('2026-04-25T13:01:39.039Z'),
       }]
     })
     const tokens = users.map(sub => signedToken({ sub }))
@@ -263,12 +265,39 @@ describe('finance MCP', () => {
       expect(reply.id).toBe(id)
       expect(JSON.parse(reply.result.content[0].text).items).toEqual([{
         id: `account_${users[index]}`, name: 'Checking', type: 'CHECKING', currency: 'USD',
-        institutionSchemaId: 'inst', lastImportAt: null,
+        institutionSchemaId: 'inst', lastImportAt: '2026-04-25T13:01:39.039Z',
       }])
+      expect(reply.result.structuredContent.items).toEqual(JSON.parse(reply.result.content[0].text).items)
     }
     await checkCall(0, 11)
     await Promise.all([checkCall(0, 12), checkCall(1, 13), checkCall(0, 14)])
     await checkCall(1, 15)
+  })
+
+  it('serializes a non-null lastImportAt Date on list_accounts, create_account and update_account', async () => {
+    const account = {
+      id: 'acc-1', name: 'Checking', type: 'CHECKING', currency: 'USD',
+      institutionSchemaId: 'inst', lastImportAt: new Date('2026-04-25T13:01:39.039Z'),
+    }
+    const serialized = { ...account, lastImportAt: '2026-04-25T13:01:39.039Z' }
+    mocks.listAccounts.mockResolvedValue([account])
+    mocks.findInstitution.mockResolvedValue({ id: 'inst' })
+    mocks.createAccount.mockResolvedValue(account)
+    mocks.updateAccount.mockResolvedValue(account)
+
+    const listed = await rpcBodyForTool('list_accounts', {})
+    expect(listed.result.isError).not.toBe(true)
+    expect(listed.result.structuredContent).toEqual({ items: [serialized], nextPage: null })
+
+    const created = await rpcBodyForTool('create_account', {
+      name: 'Checking', type: 'CHECKING', currency: 'USD', institutionSchemaId: 'inst',
+    })
+    expect(created.result.isError).not.toBe(true)
+    expect(created.result.structuredContent).toEqual(serialized)
+
+    const updated = await rpcBodyForTool('update_account', { id: 'acc-1', changes: { name: 'Checking' } })
+    expect(updated.result.isError).not.toBe(true)
+    expect(updated.result.structuredContent).toEqual(serialized)
   })
 
   it('negotiates legacy MCP and advertises strict finance-only tools', async () => {
