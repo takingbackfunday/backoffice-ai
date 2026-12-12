@@ -1,6 +1,6 @@
 # PRD: Accounting Depth, Close Velocity & Compliance Suite
 
-**Status:** Phase 1 shipped (2026-12-05; flags enabled, pilot ceremony skipped — see [verification and rollout](./accounting-depth-phase-one-verification.md)); Phases 2–3 proposed · rev. 2, 2026-12-04 · **Users:** Rental owner & solo business owner (single-owner primary persona: GMAS Properties — 15 properties, 26 USD accounts, ~1,100 txns/yr), plus their lender and tax preparer as downstream consumers · **Assistant:** AI agent via Backoffice MCP (reads, previews and proposes; never approves a batch, signs, unlocks, or files) · **Companion:** [SDD](./sdd-accounting-depth-and-close-velocity.md) · **Siblings:** [Tax-Year Close PRD](./prd-rental-tax-close.md) (cited as TC-), [Interim Financial Statements PRD](./prd-interim-financial-statements.md) (cited as FS-)
+**Status:** Phase 1 shipped (2026-12-05; flags enabled, pilot ceremony skipped — see [verification and rollout](../archive/accounting-depth-phase-one-verification.md)); Phase 2 shipped except email-in D2 (`INBOUND_RECEIPTS_ENABLED` off); **Phase 3 (Tracks I–J: cash flow statement, fixed assets, mileage, proration) is unbuilt / proposed** · rev. 2, 2026-12-04 · **Users:** Rental owner & solo business owner (single-owner primary persona: GMAS Properties — 15 properties, 26 USD accounts, ~1,100 txns/yr), plus their lender and tax preparer as downstream consumers · **Assistant:** AI agent via Backoffice MCP (reads, previews and proposes; never approves a batch, signs, unlocks, or files) · **Companion:** [SDD](./sdd-accounting-depth-and-close-velocity.md) · **Siblings:** [Tax-Year Close Proposal](../proposals/prd-rental-tax-close.md) (cited as TC-), [Interim Financial Statements PRD](./prd-interim-financial-statements.md) (cited as FS-)
 
 Requirement IDs (R1.1 …) are local to this PRD. Sibling requirements are cited with their prefix, e.g. FS-R8 or TC-R4.
 
@@ -15,7 +15,7 @@ Requirement IDs (R1.1 …) are local to this PRD. Sibling requirements are cited
 
 ## 1. Problem
 
-Backoffice already differentiates itself from REI Hub and Xero in three areas: unified property operations + bookkeeping + freelance studio, an AI/MCP-first "second interface," and audit-grade financial statement / tax-close honesty (no invented balances, no plugged equity, content-hashed snapshots).
+Backoffice combines single-owner property operations, bookkeeping, and freelance studio tools with an MCP interface and explicit workpaper guardrails (no invented balances, no plugged equity, content-hashed snapshots).
 
 Running the real 2025 books (`GMAS Properties`, verified read-only via MCP on 2026-12-04) shows where the workflow and the accounting model fall short:
 

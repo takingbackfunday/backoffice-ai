@@ -4,7 +4,7 @@
 
 **Scope:** Milestone A — read-only jobs, time entries and quotes. Milestone B sketches receipt attach/unlink but is not implemented in this slice.
 
-**Read first:** [Product parity inventory](mcp-product-parity.md), [finance MCP contract](finance-mcp.md), [obligations reads SDD](sdd-mcp-obligations-reads.md), and [expansion SDD](sdd-backoffice-mcp-expansion.md).
+**Read first:** [Product parity inventory](../mcp-product-parity.md), [finance MCP contract](../finance-mcp.md), [obligations reads SDD](sdd-mcp-obligations-reads.md), and [expansion SDD](sdd-backoffice-mcp-expansion.md).
 
 ## 1. Handoff and acceptance story
 

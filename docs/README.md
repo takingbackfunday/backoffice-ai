@@ -1,0 +1,39 @@
+# Documentation Index
+
+This directory separates **active contracts and runbooks** from **feature specs**, **unbuilt proposals**, and **archived development logs** so it is clear what is actually built and running versus what is aspirational or historical.
+
+## Active contracts & operator runbooks (`docs/`)
+
+| Document | Purpose | Current state |
+|---|---|---|
+| [`finance-mcp.md`](finance-mcp.md) | Live `/mcp` tool contract, schemas, flags, and guardrails | Active |
+| [`mcp-product-parity.md`](mcp-product-parity.md) | Page-to-MCP tool inventory (checked by `src/lib/mcp/finance.test.ts`) and remaining gaps | Active (partial parity) |
+| [`sse-contract.md`](sse-contract.md) | Streaming SSE event contract for in-app agent routes | Active |
+| [`api-migration.md`](api-migration.md) | Migration tracker for moving API routes onto `authedRoute` | In progress (~23% migrated) |
+| [`c2-release-review.md`](c2-release-review.md) | Ledger change-set retention, erasure, and manual CLI operator workflow | Active (`MCP_FINANCE_CHANGE_SETS_ENABLED=1`) |
+| [`phase-c-design.md`](phase-c-design.md) | Approved design for owner-attested statement periods and payee merge | Implemented (`MCP_STATEMENT_ATTESTATION_ENABLED=1`) |
+| [`tax-close-final-approval.md`](tax-close-final-approval.md) | Rental tax-close final approval pilot rules & disposable-PG validation record | **Flag off in prod** (`TAX_CLOSE_FINAL_APPROVAL_ENABLED` unset); coverage waivers unbuilt |
+| [`arrival-runbook.md`](arrival-runbook.md) | Staged intake runbook for incoming real 2026 records | Ready for owner use |
+| [`c2-rehearsal-runbook.md`](c2-rehearsal-runbook.md), [`staging-mcp-preview.md`](staging-mcp-preview.md), [`mcp-test-account.md`](mcp-test-account.md) | Isolated rehearsal and test-account setup guides | Active operator guides |
+| [`bank-import/PRD-agent-bank-import.md`](bank-import/PRD-agent-bank-import.md) & [`SDD-agent-bank-import.md`](bank-import/SDD-agent-bank-import.md) | Attended Chase/N26 cloud-browser bank import | Experimental, gated (`BANK_IMPORT_ENABLED=1`, single-user allow-list) |
+| [`sql/`](sql/) | Idempotent DB views/guards (used by CI and Postgres test suites) and prod expand DDL | Active |
+
+## Feature specs & roadmaps (`docs/specs/`)
+
+Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipped:
+
+- **Accounting Depth & Close Velocity** (`prd-accounting-depth-and-close-velocity.md`, `sdd-accounting-depth-and-close-velocity.md`, `roadmap-accounting-depth-phase-two.md`):
+  - Phase 1 (project roles, bulk attribution/allocation, deposit lifecycle, tax warnings, period locks, comparative P&L): **shipped**
+  - Phase 2 (ledger splits, debt payment splits, direct bills, 1099 readiness): **shipped**; email-in receipts (D2) **built but off in prod** (`INBOUND_RECEIPTS_ENABLED` unset)
+  - Phase 3 (statement of cash flows, fixed-asset depreciation schedule, mileage log, shared-overhead proration): **unbuilt / proposed**
+- **Interim Financial Statements** (`prd-interim-financial-statements.md`, `sdd-interim-financial-statements.md`, `roadmap-interim-financial-statements.md`): **shipped** behind `FINANCIAL_STATEMENTS_ENABLED` (owner-declared balances; no real lender package issued yet)
+- **MCP-First Tax Experience** (`prd-mcp-first-tax-experience.md`, `sdd-mcp-first-tax-experience.md`): Phases A–C **implemented**; real TY2025 completion waived by owner decision
+- **MCP subsystem SDDs** (`sdd-backoffice-mcp-expansion.md`, `sdd-mcp-ledger-change-sets.md`, `sdd-mcp-obligations-reads.md`, `sdd-mcp-studio-reads.md`, `sdd-mcp-transaction-property-reassignment.md`): **implemented** behind their respective feature flags (see `finance-mcp.md`)
+
+## Unbuilt proposals (`docs/proposals/`)
+
+- [`prd-rental-tax-close.md`](proposals/prd-rental-tax-close.md) & [`sdd-rental-tax-close.md`](proposals/sdd-rental-tax-close.md) — Multi-regime tax close proposal adding a **Schedule C (freelance)** regime alongside Schedule E. **Schedule C is not implemented** (0 references in `src/`); the rental (`SCHEDULE_E`) close core shipped separately and is documented under `docs/finance-mcp.md` and `docs/tax-close-final-approval.md`.
+
+## Archived development logs (`docs/archive/`)
+
+Point-in-time session handovers (`handover-*.md`), checkpoint reports (`checkpoint-*-report.md`), and historical verification/audit records (`accounting-depth-phase-one-verification.md`, `gate-7-connection-preflight.md`, `h5-splits-review-2026-12-08.md`, `mcp-live-audit-2026-11-29.md`, `mcp-pass-record-2026-12-10.md`). Kept for traceability; do not treat them as current product status.

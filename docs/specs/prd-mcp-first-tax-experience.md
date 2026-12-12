@@ -1,6 +1,6 @@
 # PRD: MCP-First Tax Experience & Close Completion
 
-**Status:** Proposed · rev. 1, 2026-12-11 · **Users:** Solo business / rental property owner — specifically designed for an elderly, financially sharp owner who prefers guided conversation over clicking through accounting screens (primary benchmark: GMAS Properties — 15 properties, 26 USD accounts, 1,101 transactions in TY2025, TX + PR footprint), plus their CPA as downstream consumer · **Assistant:** AI agent via Backoffice MCP · **Companion:** [SDD](./sdd-mcp-first-tax-experience.md) · **Siblings:** [Tax-Year Close PRD](./prd-rental-tax-close.md) (`TC-`), [Interim Financial Statements PRD](./prd-interim-financial-statements.md) (`FS-`), [Accounting Depth & Close Velocity PRD](./prd-accounting-depth-and-close-velocity.md) (`AD-`), [MCP Product Parity](./mcp-product-parity.md)
+**Status:** Phases A–C implemented and flagged on (2026-12-12); further TY2025 real-data completion waived by owner decision (see [`docs/c2-release-review.md`](../c2-release-review.md)) · rev. 1, 2026-12-11 · **Users:** Solo business / rental property owner — specifically designed for an elderly, financially sharp owner who prefers guided conversation over clicking through accounting screens (primary benchmark: GMAS Properties — 15 properties, 26 USD accounts, 1,101 transactions in TY2025, TX + PR footprint), plus their CPA as downstream consumer · **Assistant:** AI agent via Backoffice MCP · **Companion:** [SDD](./sdd-mcp-first-tax-experience.md) · **Siblings:** [Tax-Year Close Proposal](../proposals/prd-rental-tax-close.md) (`TC-`), [Interim Financial Statements PRD](./prd-interim-financial-statements.md) (`FS-`), [Accounting Depth & Close Velocity PRD](./prd-accounting-depth-and-close-velocity.md) (`AD-`), [MCP Product Parity](../mcp-product-parity.md)
 
 Requirement IDs (`MX-R1.1` …) are local to this PRD. Sibling requirements are cited with their prefix.
 
@@ -8,7 +8,7 @@ Requirement IDs (`MX-R1.1` …) are local to this PRD. Sibling requirements are 
 
 ## 1. Problem
 
-Backoffice's accounting engine is unusually honest: it refuses to fabricate Schedule E numbers, maintains a mathematically tied integer-cent cash bridge, and detects real, expensive tax-classification traps.
+Backoffice's accounting engine refuses to fabricate Schedule E numbers, ties its integer-cent cash bridge, and flags common tax-classification traps.
 
 However, a live read-only UX audit of the active Backoffice MCP against the real TY2025 dataset (2026-12-11) shows that **an MCP-first user cannot actually finish their tax prep in conversation**. Worse, the current responses overwhelm and discourage a sharp, elderly owner whose transactions are already imported and categorized.
 

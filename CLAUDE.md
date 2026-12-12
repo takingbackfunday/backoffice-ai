@@ -35,11 +35,9 @@ EOF
 - **`RETURNING` clauses return `[]`** — Neon serverless silently drops returned rows from `DELETE … RETURNING`. Run a `SELECT` first to confirm, then delete
 - **FK constraints** — check `information_schema.table_constraints` and delete child records before parent
 
-## Development Credentials (rotate before production)
+## Database Credentials
 
-```
-DIRECT_URL=postgresql://neondb_owner:npg_NGJVWsFuk58h@ep-super-wave-alq120gl.c-3.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require
-```
+Store `DATABASE_URL` (pooled) and `DIRECT_URL` (non-pooled, no `-pooler` in hostname) in `.env.local` or your secret manager — never commit live connection strings to the repository. Get the current values from the Neon dashboard.
 
 ## Commands
 
@@ -72,7 +70,7 @@ pnpm test                     # Run all Vitest tests
 pnpm test:watch               # Run tests in watch mode
 ```
 
-Tests are colocated as `*.test.ts` siblings of the module under test (e.g. `src/lib/money.ts` → `src/lib/money.test.ts`). No jsdom or React Testing Library yet — pure-logic Vitest coverage only. CI runs `pnpm lint && pnpm test && pnpm build` on PRs (`.github/workflows/ci.yml`).
+Tests are colocated as `*.test.ts` / `*.browser.test.tsx` siblings of the module under test (e.g. `src/lib/money.ts` → `src/lib/money.test.ts`), alongside disposable-Postgres integration suites (`pnpm test:*-postgres`). Coverage is mostly unit/pure-logic plus a small number of React render tests — there is no full Playwright browser E2E suite against the web app yet. CI runs lint, tests, Postgres suites, `validate:sql`, and build on PRs (`.github/workflows/ci.yml`).
 
 ## Environment Variables
 
@@ -228,7 +226,7 @@ All entity picker `<select>` elements in the modals (`NewWorkOrderModal`, `Intak
 Maintenance request creation is intentionally absent from the modals — the API requires `unitId`, unavailable in modal context.
 
 ### Never nest `<form>` — JobSelect inline adder uses div + type="button"
-`JobSelect` (`src/components/projects/job-select.tsx`) renders inside parent `<form>`s in at least five places (`new-quote-form`, `client-quick-actions`, `time-tracker`, `invoice-form-fields`, `estimate-editor`). Its inline "Add job" row must stay a `<div>` with a `type="button"` submit and Enter handled via `onKeyDown` (`e.preventDefault()` + add) — it was previously a `<form>`, and the nested submit bubbled to the outer form's `onSubmit`, creating a quote against the wrong job and navigating away before the new job appeared. Apply the same rule to any inline-creation UI: no `<form>` inside a component that may sit within another form.
+`JobSelect` (`src/components/projects/job-select.tsx`) renders inside parent `<form>`s in multiple places (`new-quote-form`, `client-quick-actions`, `time-tracker`, `invoice-form-fields`). Its inline "Add job" row must stay a `<div>` with a `type="button"` submit and Enter handled via `onKeyDown` (`e.preventDefault()` + add) — it was previously a `<form>`, and the nested submit bubbled to the outer form's `onSubmit`, creating a quote against the wrong job and navigating away before the new job appeared. Apply the same rule to any inline-creation UI: no `<form>` inside a component that may sit within another form.
 
 ### Job detail — margin is server-computed
 The Costs and Margin summary cards on the job detail page (`/projects/[slug]/jobs/[jobId]`) are calculated at server render time. `WorkOrderPanel` mutates its own local state after creating work orders/bills, but the summary cards don't update until the page is hard-reloaded. If you add live margin tracking, move the calculation into a client-side derived value from the panel's state.
@@ -259,9 +257,9 @@ Every AI/agent write path (`applyEditorAction` or any future editor dispatch) **
 1. Keep a `stateRef` synced via `useEffect` so the snapshot can be captured without adding state to `useCallback` deps.
 2. Call `markPending(fieldName, stateRef.current)` before each state change in `applyEditorAction`.
 3. Apply the `ai-changed` CSS class (defined in `globals.css` — throb animation) to the affected UI regions when `pendingFields.has(fieldName)`.
-4. Render a Confirm / Undo banner when `hasPendingChanges` is true (copy the JSX from any of the three existing editors — invoice, estimate, quote).
+4. Render a Confirm / Undo banner when `hasPendingChanges` is true (copy the JSX from the existing invoice or quote editor).
 
-Canonical implementations: `use-invoice-form.ts` (inline), `estimate-editor.tsx` and `quote-generator.tsx` (use the hook).
+Canonical implementations: `use-invoice-form.ts` (inline) and `quote-generator.tsx` (uses the hook).
 
 Upload column mapping: `use-mapping-validation.ts` auto-applies ≥99% suggestions but marks them pending (highlight plus Undo/Keep banner, `ai-mapping-banner.tsx`); decision logic lives in `src/lib/ai-mapping-changes.ts`.
 
@@ -294,8 +292,8 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof BodySchema>>({
 
 Ownership lookups live in `src/lib/authz.ts` — always scope by `userId`. Routes with complex includes (e.g. invoices) should cast the result with `Prisma.WorkspaceGetPayload<{ include: ... }>`. Migration checklist: `docs/api-migration.md`.
 
-### Component size cap — 400 lines + shared PortalDropdown
-No component file may exceed 400 lines. Extract non-visual logic into `use*` hooks (sibling `hooks/` folder) and leaf JSX into their own files. Any dropdown/popover rendered inside a scroll container (`overflow-auto`) must use `src/components/ui/portal-dropdown.tsx` (renders via `createPortal` into `document.body`, positions with `position: fixed`, and stamps `data-portal-dropdown`) plus `src/hooks/use-outside-click.ts` with `ignoreSelector: '[data-portal-dropdown]'`. Do not hand-roll `useAnchorRect` or `mousedown` capture listeners.
+### Component size cap — target ≤ 400 lines + shared PortalDropdown
+Target ≤ 400 lines for new and refactored component files (several legacy components still exceed this and should be split when touched). Extract non-visual logic into `use*` hooks (sibling `hooks/` folder) and leaf JSX into their own files. Any dropdown/popover rendered inside a scroll container (`overflow-auto`) must use `src/components/ui/portal-dropdown.tsx` (renders via `createPortal` into `document.body`, positions with `position: fixed`, and stamps `data-portal-dropdown`) plus `src/hooks/use-outside-click.ts` with `ignoreSelector: '[data-portal-dropdown]'`. Do not hand-roll `useAnchorRect` or `mousedown` capture listeners.
 
 ### Content width — use the shells' `contentWidth` prop, not ad-hoc wrappers
 `ProjectPageShell` and `PageShell` accept `contentWidth?: 'md' | 'lg'` (`md` = `max-w-3xl`, `lg` = `max-w-4xl`, left-aligned; logic in `src/components/layout/content-width.ts`). Constrain form/detail-style pages with it; leave data-dense pages (full-width tables, side-by-side layouts like the quote generator) fluid. Never add inner `max-w-*` wrapper divs on shell-based pages — migrate them to the prop.

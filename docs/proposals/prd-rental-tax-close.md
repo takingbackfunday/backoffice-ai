@@ -1,6 +1,8 @@
-# PRD: Tax-Year Close — Impressive Handoff (Rental + Freelance, 2025)
+# PRD: Tax-Year Close — Multi-Regime Proposal (Rental + Freelance)
 
-**Status:** Proposed for implementation · **Users:** Rental owner, freelancer (Studio/Client), and their tax preparer · **Assistant:** AI agent via Backoffice MCP (proposer only, never decision-maker) · **Companion:** [SDD](./SDD.md)
+> **Proposal status (unbuilt):** The **Schedule C / freelance tax-close regime** and pluggable regime registry described here are **not implemented** (`0` references in `src/`). The rental (`SCHEDULE_E`) tax-close core shipped separately and is documented in [`docs/finance-mcp.md`](../finance-mcp.md) and [`docs/tax-close-final-approval.md`](../tax-close-final-approval.md).
+
+**Status:** Proposed (unbuilt for Schedule C) · **Users:** Rental owner, freelancer (Studio/Client), and their tax preparer · **Assistant:** AI agent via Backoffice MCP (proposer only, never decision-maker) · **Companion:** [SDD](./sdd-rental-tax-close.md)
 
 ## 1. Problem
 
@@ -12,7 +14,7 @@ Today only half of that exists, and only for rental:
 
 **Freelance (Studio foundation shipped, tax integration absent):** `Job`, `TimeEntry`, `Quote`, `Invoice`, `ClientProfile` models and read-only MCP tools (`list_jobs`, `get_job`, `list_time_entries`, `list_quotes`, `get_quote` behind `MCP_STUDIO_READS_ENABLED`; `list_invoices`, `list_bills`, `list_work_orders`, `list_receipts` behind `MCP_OBLIGATIONS_READS_ENABLED`) all exist with strict ownership and cost/margin redaction. But there is no Schedule C tax map, no invoice↔bank matching, no receivables view, and no way to compute unbilled work (time entries have no invoice link in the schema). **Crucially, Studio amounts are deliberately not added to bank activity** — cash and accrual records stay separate, so a freelancer's handoff cannot be a simple ledger export.
 
-**Goal:** one tax-close engine with **pluggable regimes** — `SCHEDULE_E` (rental) and `SCHEDULE_C` (freelance) — producing a dated, frozen, per-unit workpaper package (per property *or* per client/project) where every reported dollar traces to a source record, its treatment, and supporting evidence, in a state a preparer calls impressive without opening a spreadsheet of their own.
+**Goal:** one tax-close engine with **pluggable regimes** — `SCHEDULE_E` (rental) and `SCHEDULE_C` (freelance) — producing a dated, frozen, per-unit workpaper package (per property *or* per client/project) where every reported dollar traces to a source record, its treatment, and supporting evidence.
 
 ## 2. Extensibility principle (this revision)
 
@@ -34,7 +36,7 @@ Rules that make this robust:
 4. **Domain totals never merge.** Bank activity, invoice balances, and Studio time/quotes are three measures that reconcile *to each other* through links — they are never summed into one number. (This is already an invariant in the Studio and obligations SDDs; the tax close inherits it.)
 5. **New regimes must pass the same release gates** (§8 of the SDD) before any user can freeze under them.
 
-## 3. Definition of "impressive" (acceptance metrics)
+## 3. Target acceptance metrics
 
 Per regime, the handoff is done when **all** hold:
 
@@ -120,7 +122,7 @@ Each requirement answers one preparer question; together they cover the handoff.
 | **B (new bulk tool)** | R3 bulk apply (both regimes) with batch preview + exception queue | Unresolved → $0 in hours |
 | **C (new ingest/match tools)** | R2 statement verify + invoice↔payment matching | "Complete and verified" becomes provable in both regimes |
 | **D (new evidence tools)** | R6 retrieval + linking; rent roll; freelance contracts/1099s/mileage flags | Substantiation tier |
-| **E (close-out)** | R8 freeze gates per regime + memo, per-unit packages | The impressive handoff, twice (E + C) |
+| **E (close-out)** | R8 freeze gates per regime + memo, per-unit packages | Complete handoff for both Schedule E and Schedule C |
 
 ## 9. Risks
 

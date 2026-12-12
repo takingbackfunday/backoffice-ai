@@ -1,6 +1,6 @@
 # API Migration Checklist — Workstream 4
 
-Tracks migration of API routes from inline auth/validation boilerplate to `authedRoute` + `authz` helpers.
+Tracks migration of API routes from inline auth/validation boilerplate to `authedRoute` + `authz` helpers. **Status:** partial (~52 of 226 API routes currently use `authedRoute`; new routes should adopt it and legacy routes migrate opportunistically).
 
 ## New modules
 
@@ -13,7 +13,6 @@ Tracks migration of API routes from inline auth/validation boilerplate to `authe
 ## Migrated routes
 
 - [x] `src/app/api/projects/[id]/work-orders/route.ts`
-- [x] `src/app/api/projects/[id]/estimates/route.ts`
 - [x] `src/app/api/projects/[id]/quotes/route.ts`
 - [x] `src/app/api/projects/[id]/quotes/[quoteId]/route.ts`
 - [x] `src/app/api/projects/[id]/invoices/route.ts`
@@ -46,13 +45,7 @@ Tracks migration of API routes from inline auth/validation boilerplate to `authe
 - [ ] `src/app/api/projects/[id]/quotes/[quoteId]/amend/route.ts`
 - [ ] `src/app/api/projects/[id]/quotes/[quoteId]/revise/route.ts`
 
-### Tier 3: Estimate sub-routes
-- [ ] `src/app/api/projects/[id]/estimates/[estId]/route.ts`
-- [ ] `src/app/api/projects/[id]/estimates/[estId]/duplicate/route.ts`
-- [ ] `src/app/api/projects/[id]/estimates/[estId]/revise/route.ts`
-- [ ] `src/app/api/projects/[id]/estimates/[estId]/finalize/route.ts`
-
-### Tier 4: Work order / bill sub-routes
+### Tier 3: Work order / bill sub-routes
 - [ ] `src/app/api/projects/[id]/work-orders/[woId]/route.ts`
 - [ ] `src/app/api/projects/[id]/work-orders/[woId]/bills/route.ts`
 - [ ] `src/app/api/projects/[id]/work-orders/[woId]/bills/[billId]/route.ts`

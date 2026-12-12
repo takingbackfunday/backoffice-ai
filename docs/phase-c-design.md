@@ -2,7 +2,7 @@
 
 **Status:** Design decisions approved by the owner on 2026-12-12 (all 8 below). Local build committed `55644a5`; **Gate 3 executed 2026-12-12** (DDL applied to prod, code deployed dark, then `MCP_STATEMENT_ATTESTATION_ENABLED=1` flipped on the owner's explicit word — see the execution record at the end).
 
-Sources: [PRD](prd-mcp-first-tax-experience.md) (§3 Track M2/M4, §7 open question #1) and [SDD](sdd-mcp-first-tax-experience.md) (§2.2, §2.3, §3.5B, §3.9, §7 Gate 3). Where this doc differs from the SDD, this doc wins — the differences are the approved decisions in the table below.
+Sources: [PRD](specs/prd-mcp-first-tax-experience.md) (§3 Track M2/M4, §7 open question #1) and [SDD](specs/sdd-mcp-first-tax-experience.md) (§2.2, §2.3, §3.5B, §3.9, §7 Gate 3). Where this doc differs from the SDD, this doc wins — the differences are the approved decisions in the table below.
 
 ## The idea in plain terms
 
@@ -30,7 +30,7 @@ Phase C also adds **payee merge**: combining duplicate payee names (e.g. "HOME D
 
 ## Data model (queued DDL — Gate 3, not yet approved)
 
-All additive; no existing rows change meaning [SDD §2.2/§2.3](sdd-mcp-first-tax-experience.md#2-data-model-additive-ddl-only):
+All additive; no existing rows change meaning [SDD §2.2/§2.3](specs/sdd-mcp-first-tax-experience.md#2-data-model-additive-ddl-only):
 
 - `ALTER TYPE "StatementPeriodStatus" ADD VALUE 'OWNER_ATTESTED'` — additive enum value. Postgres cannot always add an enum value inside a transaction that also uses it; verify the exact mechanism on a throwaway Postgres before any prod DDL.
 - New enum `StatementAttestationKind`: `ZERO_ACTIVITY | CLOSED_ACCOUNT | BALANCE_DECLARED`.

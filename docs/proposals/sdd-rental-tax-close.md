@@ -1,6 +1,8 @@
-# SDD: Tax-Year Close — Rental + Freelance (Extensible Engine)
+# SDD: Tax-Year Close — Rental + Freelance (Extensible Engine Proposal)
 
-**Status:** Proposed for implementation · **Companion:** [PRD](./PRD.md) · **Repo:** `~/backoffice-ai` (docs mirror: `docs/prd-rental-tax-close.md`, `docs/sdd-rental-tax-close.md`)
+> **Proposal status (unbuilt):** The **Schedule C / freelance regime**, `TaxRegime` / `TaxMapVersion` registry, `InvoiceMatch`, `TimeInvoiceLink`, and `CoverageWaiver` models described below are **not implemented**. The rental (`SCHEDULE_E`) close core shipped separately (see `docs/finance-mcp.md` and `docs/tax-close-final-approval.md`).
+
+**Status:** Proposed (unbuilt for Schedule C) · **Companion:** [PRD](./prd-rental-tax-close.md) · **Repo:** `~/backoffice-ai`
 
 This document describes *how* one tax-close engine serves two regimes without duplicating the reconciliation, allocation, bridge, and freeze machinery. It does not relitigate the PRD's goals or the human-in-the-loop principle (PRD §5), which binds every tool below.
 

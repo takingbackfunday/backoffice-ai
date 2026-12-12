@@ -136,4 +136,4 @@ writes; the catalog change lands only on deploy.
 - **Reconnect verified same day:** after the owner reconnected the MCP
   client, `list_vendors({})` returned `{"items":[],"nextPage":null}` (0
   owned vendors, as expected) and `get_vendor` on a bogus id returned the
-  generic not-found error with no data exposed. MCP parity is fully live.
+  generic not-found error with no data exposed. The 1099 vendor/category/payee MCP additions are live (note: overall app-wide MCP parity remains partial — see `docs/mcp-product-parity.md`).

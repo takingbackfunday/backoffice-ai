@@ -1,6 +1,6 @@
 # SDD: Accounting Depth, Close Velocity & Compliance Suite
 
-**Status:** Phase 1 shipped (2026-12-05 — see [verification and rollout](./accounting-depth-phase-one-verification.md)); rev. 2, 2026-12-04 · **Companion:** [PRD](./prd-accounting-depth-and-close-velocity.md) · **Repo:** `~/backoffice-ai` · **Constraint:** Single-owner (`userId`-scoped), additive DDL (two multi-step backfills in §2.4), pure integer-cent cores, no live bank feeds, no multi-user/multi-entity
+**Status:** Phase 1 shipped (2026-12-05 — see [verification and rollout](../archive/accounting-depth-phase-one-verification.md)); rev. 2, 2026-12-04 · **Companion:** [PRD](./prd-accounting-depth-and-close-velocity.md) · **Repo:** `~/backoffice-ai` · **Constraint:** Single-owner (`userId`-scoped), additive DDL (two multi-step backfills in §2.4), pure integer-cent cores, no live bank feeds, no multi-user/multi-entity
 
 This document specifies the data model, pure computation modules, service contracts, API routes, UI surfaces, MCP tools and release gates for PRD Phases 1–3. It extends the existing `tax-close` and `financial-statements` engines. For approvals it reuses the change-set and property-change patterns ([C2 SDD](./sdd-mcp-ledger-change-sets.md), [property reassignment SDD](./sdd-mcp-transaction-property-reassignment.md)) rather than adding parallel machinery.
 

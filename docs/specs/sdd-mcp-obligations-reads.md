@@ -4,7 +4,7 @@
 
 **Scope:** Read-only invoice summaries, bills, work orders, and receipt metadata. No writes, no files, no OCR text, no aggregation across bank and obligation records.
 
-**Read first:** [Product parity inventory](mcp-product-parity.md), [current finance MCP contract](finance-mcp.md), [C2 change-set SDD](sdd-mcp-ledger-change-sets.md), and [expansion SDD](sdd-backoffice-mcp-expansion.md). This is the next product slice after C1/C2; it does not reopen C2 or authorize Milestone D.
+**Read first:** [Product parity inventory](../mcp-product-parity.md), [current finance MCP contract](../finance-mcp.md), [C2 change-set SDD](sdd-mcp-ledger-change-sets.md), and [expansion SDD](sdd-backoffice-mcp-expansion.md). This is the next product slice after C1/C2; it does not reopen C2 or authorize Milestone D.
 
 ## 1. Handoff and acceptance story
 
@@ -229,7 +229,7 @@ No tool in this slice takes a record ID and returns a single record, so “not f
 - Gate registration on `MCP_OBLIGATIONS_READS_ENABLED=1`, evaluated at request time, exactly like the C2 flag pattern in `finance-tools.ts`. Any other value (including unset) means all four tools are absent from `tools/list` and calls are rejected as unknown tools.
 - Also require the existing `MCP_RESOURCE_URL` configuration; when the connector is off, the whole MCP endpoint is already disabled.
 - No new HTTP route, page, or capability entry. No changes to `MCP_FINANCE_CHANGE_SETS_ENABLED`.
-- When the flag is on, all four tools appear in the **Ledger/Receivables/Payables/Receipt evidence** rows of [the parity inventory](mcp-product-parity.md). The existing inventory test must compare the enabled catalog; add a separate assertion that the disabled catalog is exactly the current 22 tools.
+- When the flag is on, all four tools appear in the **Ledger/Receivables/Payables/Receipt evidence** rows of [the parity inventory](../mcp-product-parity.md). The existing inventory test must compare the enabled catalog; add a separate assertion that the disabled catalog is exactly the current 22 tools.
 
 ## 9. Tests
 
@@ -277,12 +277,12 @@ These were product/privacy choices, accepted as proposed on 2026-11-28 before im
    git diff --check
    ```
 
-4. Report code paths, test counts, the confirmed decisions, and anything not verified. **Stop after this slice.** Do not deploy, do not set the flag in Fly, do not modify Clerk, and do not run production DDL. Enabling reads with real financial data is a separate authorization, and the C2 gates in [the C2 release review](c2-release-review.md) are unaffected.
+4. Report code paths, test counts, the confirmed decisions, and anything not verified. **Stop after this slice.** Do not deploy, do not set the flag in Fly, do not modify Clerk, and do not run production DDL. Enabling reads with real financial data is a separate authorization, and the C2 gates in [the C2 release review](../c2-release-review.md) are unaffected.
 
 ## 12. Implementation record
 
 - Code: `src/lib/mcp/obligations-data.ts` (ownership predicates, schemas, serializers) and gated registration in `src/lib/mcp/finance-tools.ts`.
 - Tests: eight obligation cases added to `src/lib/mcp/finance.test.ts`, including the enabled-catalog inventory check and the disabled-catalog count.
 - Integration: `src/lib/mcp/obligations-data.postgres.ts` with `vitest.obligations-postgres.config.ts`, run via `pnpm test:obligations-postgres`; CI provisions a disposable database. It covers strict ownership across all four invoice paths, bill/work-order/vendor ownership, receipt link redaction, money/void/overdue parity, and foreign filter rejection against real SQL.
-- Docs: [finance MCP contract](finance-mcp.md#obligations-and-evidence-opt-in-read-only) and the [parity inventory](mcp-product-parity.md) rows for Receivables, Payables, and Receipt evidence.
+- Docs: [finance MCP contract](../finance-mcp.md#obligations-and-evidence-opt-in-read-only) and the [parity inventory](../mcp-product-parity.md) rows for Receivables, Payables, and Receipt evidence.
 - Not done: no production deployment, no flag set in Fly, no Clerk change, no schema change, no write path.
