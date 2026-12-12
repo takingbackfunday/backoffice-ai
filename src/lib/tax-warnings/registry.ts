@@ -60,16 +60,31 @@ const guidance = {
   NET_RENT_RECEIPT: 'Check whether the tenant paid an expense out of rent; report gross rent and the expense separately if substantiated.',
   PROPERTY_TAX_UNATTRIBUTED: 'Confirm the property for this tax payment.',
   PROPERTY_TAX_TIMING: 'Similar property tax payments fell in the same calendar year. Verify bill periods and tell the preparer.',
+  MID_QUARTER_REQUIRED: 'More than 40% of the basis of non-real-property assets placed in service this year was placed in the fourth quarter; those assets may be required to use the mid-quarter convention. Recommended schedule — preparer’s Form 4562 governs.',
+}
+
+/** Canonical vehicle key for matching logged trips to warning rows. */
+export function normalizeMileageVehicleKey(label: string): string {
+  return label.trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
 type Code = keyof typeof legacyMessages | 'CAPITAL_CANDIDATE' | keyof typeof guidance
 export type TaxWarning = { code: Code; severity: 'warning' | 'info'; transactionIds: string[]; totalCents: number; currency: string; message: string; deepLink: string }
 const month = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i
 
+export type MidQuarterWarningInput = {
+  currency: string
+  taxYear: number
+  q4BasisCents: number
+  totalNonRealBasisCents: number
+}
+
 export function evaluateWarnings(input: {
   rows: readonly WarningRow[]
   mileageCategoryIds?: ReadonlySet<string>
   mileageVehicleYears?: readonly { vehicleKey: string; year: string }[]
+  /** Precomputed >40% Q4 test results (fixed-assets engine), one per currency. */
+  midQuarter?: readonly MidQuarterWarningInput[]
 }): TaxWarning[] {
   const warnings: TaxWarning[] = []
   function emit(code: Code, rows: WarningRow[], message: string) {
@@ -115,9 +130,12 @@ export function evaluateWarnings(input: {
     if (input.mileageCategoryIds?.has(category.id) || /standard\s*(?:mileage|rate)/i.test(name) || /mileage\s*\(standard rate\)/i.test(name)) {
       warn('STANDARD_MILEAGE_CASH_ROW')
       if (vehicle) mileageVehicle.add(vehicle)
-    } else if (vehicle && groupTaxType === 'expense' && /^auto\s*(?:&|and)\s*travel$/i.test(groupName.trim()) &&
+    } else if (groupTaxType === 'expense' && /^auto\s*(?:&|and)\s*travel$/i.test(groupName.trim()) &&
       /\b(?:insurance|fuel|gas|repair\w*|maintenance|lease)\b/i.test(name) && !/\b(?:parking|tolls?)\b/i.test(name)) {
-      append(actualVehicle, vehicle, row)
+      // Ledger rows carry no vehicle field, so vehicle-less actual-auto rows
+      // collect under a per-year wildcard: they warn when any mileage was
+      // logged that year (the service layer names the vehicle/amounts).
+      append(actualVehicle, vehicle ?? JSON.stringify(['', year]), row)
     }
     if (groupTaxType === 'expense' && /\bproperty\s+tax(?:es)?\b/i.test(`${name} ${groupName}`)) {
       if (!isScheduleUnit(row.project)) warn('PROPERTY_TAX_UNATTRIBUTED')
@@ -126,8 +144,19 @@ export function evaluateWarnings(input: {
     }
   }
 
+  const mileageYears = new Set((input.mileageVehicleYears ?? []).map(({ year }) => year))
   for (const [vehicle, rows] of actualVehicle) {
-    if (mileageVehicle.has(vehicle)) for (const row of rows) emit('MIXED_MILEAGE_AND_ACTUAL_AUTO', [row], guidance.MIXED_MILEAGE_AND_ACTUAL_AUTO)
+    const [vehicleKey, year] = JSON.parse(vehicle) as [string, string]
+    const hit = vehicleKey ? mileageVehicle.has(vehicle) : mileageYears.has(year)
+    if (hit) for (const row of rows) emit('MIXED_MILEAGE_AND_ACTUAL_AUTO', [row], guidance.MIXED_MILEAGE_AND_ACTUAL_AUTO)
+  }
+  for (const midQuarter of input.midQuarter ?? []) {
+    warnings.push({
+      code: 'MID_QUARTER_REQUIRED', severity: 'warning', transactionIds: [],
+      totalCents: midQuarter.q4BasisCents, currency: midQuarter.currency,
+      message: `${guidance.MID_QUARTER_REQUIRED} (Q4 basis $${(midQuarter.q4BasisCents / 100).toFixed(2)} of $${(midQuarter.totalNonRealBasisCents / 100).toFixed(2)} non-real-property basis placed in ${midQuarter.taxYear}.)`,
+      deepLink: '/fixed-assets',
+    })
   }
   for (const [key, rows] of taxGroups) {
     if (rows.length < 2) continue

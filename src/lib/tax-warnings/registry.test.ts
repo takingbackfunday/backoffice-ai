@@ -48,6 +48,29 @@ describe('tax warning registry', () => {
     expect(warnings.flatMap(warning => warning.transactionIds)).not.toEqual(expect.arrayContaining(['irrelevant']))
   })
 
+  it('fires MIXED_MILEAGE_AND_ACTUAL_AUTO for vehicle-less actual rows when trips are logged that year', () => {
+    const insurance = row('insurance-2', -20_000, 'Insurance', category('Vehicle insurance', 'Auto & travel'))
+    const hits = (warnings: ReturnType<typeof evaluateWarnings>) =>
+      warnings.filter(warning => warning.code === 'MIXED_MILEAGE_AND_ACTUAL_AUTO').flatMap(warning => warning.transactionIds)
+    // Logged trips for the year (service-fed vehicle-years) trigger the guardrail.
+    expect(hits(evaluateWarnings({ rows: [insurance], mileageVehicleYears: [{ vehicleKey: 'truck', year: '2025' }] }))).toEqual(['insurance-2'])
+    // No trips logged that year, or trips in another year: silent.
+    expect(hits(evaluateWarnings({ rows: [insurance] }))).toEqual([])
+    expect(hits(evaluateWarnings({ rows: [insurance], mileageVehicleYears: [{ vehicleKey: 'truck', year: '2024' }] }))).toEqual([])
+    // Per-vehicle rows still match only their own vehicle.
+    const own = row('insurance-3', -20_000, 'Insurance', category('Vehicle insurance', 'Auto & travel'), { vehicleKey: 'car' })
+    expect(hits(evaluateWarnings({ rows: [own], mileageVehicleYears: [{ vehicleKey: 'truck', year: '2025' }] }))).toEqual([])
+    expect(hits(evaluateWarnings({ rows: [own], mileageVehicleYears: [{ vehicleKey: 'car', year: '2025' }] }))).toEqual(['insurance-3'])
+  })
+
+  it('emits MID_QUARTER_REQUIRED from the precomputed convention test', () => {
+    const warnings = evaluateWarnings({ rows: [], midQuarter: [{ currency: 'USD', taxYear: 2025, q4BasisCents: 41_000, totalNonRealBasisCents: 101_000 }] })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toMatchObject({ code: 'MID_QUARTER_REQUIRED', severity: 'warning', transactionIds: [], totalCents: 41_000, currency: 'USD', deepLink: '/fixed-assets' })
+    expect(warnings[0].message).toContain('410.00')
+    expect(evaluateWarnings({ rows: [] })).toEqual([])
+  })
+
   it('preserves statement warning precedence where personal and matched activity overlap', () => {
     const input = row('matched', -13000, 'transfer', category('Repairs', 'Expenses'), { matchedMovement: true, personalProject: true })
     expect(evaluateWarnings({ rows: [input] }).map(hit => hit.code)).toEqual(['MATCHED_MOVEMENT_ON_PL'])
