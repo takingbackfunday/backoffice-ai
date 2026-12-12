@@ -21,6 +21,8 @@ export const GET = taxCloseRoute(async ({ userId, params }) => {
     taxWarnings: report.taxWarnings,
     periodLockAvailable: periodLocksEnabled(),
     candidateTaxLines: report.candidateTaxLines,
+    scheduleE: report.scheduleE,
+    prorationSchedule: report.prorationSchedule ?? null,
     unresolvedItems: report.unresolvedItems.slice(0, 100),
     unresolvedCount: report.unresolvedItems.length,
     allocationVersions: report.allocationVersions,

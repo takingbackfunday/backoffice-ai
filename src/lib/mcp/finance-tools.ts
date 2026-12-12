@@ -51,6 +51,7 @@ import {
   resolveDebtPaymentSplitBatchSchema, resolveDebtPaymentSplitBatchTool,
 } from './debt-splits-data'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
+import { propertyAccountingEnabled } from '@/lib/tax-close/proration-service'
 import { getTaxIntake, saveTaxIntake, taxIntakeEnabled } from './tax-intake-data'
 import { getTaxIntakeSchema, saveTaxIntakeSchema } from './tax-intake-policy'
 import {
@@ -87,6 +88,7 @@ import {
   listCloseUnresolvedItemsSchema, listCloseUnresolvedItemsTool,
   listTaxClosesSchema, listTaxClosesTool, triageTaxCloseScopeSchema, triageTaxCloseScopeTool,
   previewAllocationSchema, previewAllocationTool, previewTaxCloseSchema, previewTaxCloseTool,
+  previewScheduleESchema, previewScheduleETool, previewOverheadProrationSchema, previewOverheadProrationTool,
   proposeCloseMovementsSchema, proposeCloseMovementsTool,
   setCloseReviewStageSchema, setCloseReviewStageTool,
   statementAttestationEnabled, taxCloseEnabled, updateTaxCloseSchema, updateTaxCloseTool,
@@ -665,6 +667,8 @@ export function registerFinanceTools(server: McpServer) {
       previewAllocationSchema, false, previewAllocationTool)
     tool('preview_tax_close', 'Read-only assessment for preparing a rental tax-year handoff. Returns reconciliation, bridge, property and deposit totals, candidate tax lines, unresolved items, the owner-attested period count (separate from reconciled), and a prioritized nextActions queue with a statement target and possible card-payment refund label conflicts. Surface the first concrete evidence requests; proposals are not verified matches. Does not approve, reconcile, or write.',
       previewTaxCloseSchema, false, previewTaxCloseTool)
+    tool('preview_schedule_e', 'Read-only per-property IRS Schedule E Part I workpaper (Lines 3–21, itemized Line 19 detail, cash vs non-cash split) for one owned rental close, including any saved shared-overhead proration. Candidate figures before Form 8582 / PAL limitations — the preparer verifies; never present as filing figures. Does not write.',
+      previewScheduleESchema, false, previewScheduleETool)
     tool('get_tax_close_workflow', 'One guided view for a rental tax-close handoff: saved checklist progress, live per-stage blockers, readiness (unreconciled counts exclude owner-attested periods, which are reported separately), unresolved counts, and the prioritized next actions. Saved stage completion never suppresses a live blocker. Read-only.',
       getTaxCloseWorkflowSchema, false, getTaxCloseWorkflowTool)
     tool('triage_tax_close_scope', 'Read-only pre-close scope triage for a tax year: partitions owned accounts into active (at least 5 rows), low-activity (1-4 rows, with sample dates) and zero-activity, recommends the active accounts as the close scope, and flags workspace hygiene clues. Clues only — never auto-excludes an account. Writes nothing.',
@@ -695,6 +699,11 @@ export function registerFinanceTools(server: McpServer) {
       applyMovementMatchSchema, true, applyMovementMatchTool)
     tool('delete_tax_close', 'Permanently delete one owned rental tax close and its dependent rows. Refuses when frozen snapshots exist unless force is true, because snapshots are immutable evidence. Requires finance:write.',
       deleteTaxCloseSchema, true, deleteTaxCloseTool)
+  }
+
+  if (propertyAccountingEnabled()) {
+    tool('preview_overhead_proration', 'Read-only simulation of shared-overhead proration for one owned rental close: preview the saved policy, or pass a method (EQUAL, UNIT_COUNT, SQUARE_FOOTAGE, GROSS_RENT_SHARE, CUSTOM_WEIGHTS) with targetWorkspaceIds to simulate ad hoc. Returns exact cent allocations, weights, days owned and warnings. Writes nothing — saving a policy is app-only in Backoffice.',
+      previewOverheadProrationSchema, false, previewOverheadProrationTool)
   }
 
   if (process.env.FINANCIAL_STATEMENTS_ENABLED === '1') {

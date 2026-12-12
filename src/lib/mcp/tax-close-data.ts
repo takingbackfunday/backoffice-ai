@@ -11,6 +11,8 @@ import { id } from './finance-data'
 import { withAppUrl } from './app-url'
 import { summarizeReviewProgress } from '@/lib/tax-close/review-progress'
 import { getReviewProgress, setReviewStage } from '@/lib/tax-close/review-progress-data'
+import { previewProration } from '@/lib/tax-close/proration-service'
+import { PRORATION_METHODS } from '@/lib/tax-close/proration'
 import { deriveLiveReview } from '@/lib/tax-close/review-live'
 import { assertStageHasNoLiveBlockers, liveReviewInput, loadLiveReview } from '@/lib/tax-close/review-live-data'
 
@@ -67,6 +69,16 @@ export const applyAllocationSchema = z.strictObject({
   idempotencyKey: z.string().trim().min(1).max(200).describe('Unique per intended change; a repeat returns the applied set.'),
 })
 export const previewTaxCloseSchema = z.strictObject({ closeId: id })
+export const previewScheduleESchema = z.strictObject({ closeId: id })
+export const previewOverheadProrationSchema = z.strictObject({
+  closeId: id,
+  method: z.enum(PRORATION_METHODS).optional()
+    .describe('Simulate this method instead of the saved policy. Omit to preview the saved policy.'),
+  targetWorkspaceIds: z.array(id).min(1).max(200).optional(),
+  customWeights: z.record(z.string(), z.number().int().positive()).optional(),
+  timeWeighted: z.boolean().optional(),
+  includeLand: z.boolean().optional(),
+})
 export const listCloseTransactionsSchema = z.strictObject({
   closeId: id, limit: z.number().int().min(1).max(500).optional(),
   offset: z.number().int().min(0).max(200_000).optional(),
@@ -222,6 +234,8 @@ export function summarizeTaxClose(report: TaxCloseReport, limit = 100) {
     ...(report.nonCashAdjustments ? { nonCashAdjustments: report.nonCashAdjustments } : {}),
     ...(report.depositUnsubstantiatedCount ? { depositUnsubstantiatedCount: report.depositUnsubstantiatedCount } : {}),
     ...(report.taxWarnings ? { taxWarnings: report.taxWarnings } : {}),
+    scheduleE: report.scheduleE,
+    ...(report.prorationSchedule ? { prorationSchedule: report.prorationSchedule } : {}),
     candidateTaxLines: report.candidateTaxLines,
     unresolvedItems: report.unresolvedItems.slice(0, limit),
     unresolvedCount: report.unresolvedItems.length,
@@ -231,6 +245,38 @@ export function summarizeTaxClose(report: TaxCloseReport, limit = 100) {
 export async function previewTaxCloseTool(userId: string, input: z.infer<typeof previewTaxCloseSchema>) {
   const { report, ...assessment } = await assessTaxClose(userId, input.closeId)
   return { ...summarizeTaxClose(report), ...assessment }
+}
+
+/** Per-property IRS Schedule E Lines 3–21 workpaper (candidate; preparer verifies). */
+export async function previewScheduleETool(userId: string, input: z.infer<typeof previewScheduleESchema>) {
+  const report = await buildTaxCloseReport(userId, input.closeId)
+  return {
+    closeId: report.closeId,
+    taxYear: report.taxYear,
+    scheduleE: report.scheduleE,
+    ...(report.prorationSchedule ? { prorationSchedule: report.prorationSchedule } : {}),
+  }
+}
+
+/**
+ * Simulate shared-overhead proration (saved policy or an ad-hoc method)
+ * without writing. Saving a policy stays app-only.
+ */
+export async function previewOverheadProrationTool(
+  userId: string,
+  input: z.infer<typeof previewOverheadProrationSchema>,
+) {
+  const override = input.method
+    ? {
+        method: input.method,
+        targetWorkspaceIds: input.targetWorkspaceIds ?? [],
+        customWeights: input.customWeights ?? null,
+        timeWeighted: input.timeWeighted,
+        includeLand: input.includeLand,
+      }
+    : undefined
+  const { policy, result, error } = await previewProration(userId, input.closeId, override)
+  return { closeId: input.closeId, policy, result, error }
 }
 
 /**

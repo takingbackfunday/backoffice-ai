@@ -5,6 +5,7 @@ import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { TaxCloseDetailClient } from '@/components/tax-close/tax-close-detail-client'
 import { BulkAllocationPreview } from '@/components/tax-close/bulk-allocation-preview'
+import { ScheduleEPanel } from '@/components/tax-close/schedule-e-panel'
 import { prisma } from '@/lib/prisma'
 import { getCloseStatus, TaxCloseServiceError } from '@/lib/tax-close/service'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
@@ -50,6 +51,7 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
             workspaces={workspaces}
           />
           {velocityEnabled && <BulkAllocationPreview closeId={closeId} workspaces={workspaces} />}
+          <ScheduleEPanel closeId={closeId} />
           {batches.length > 0 && <section className="mt-4 space-y-2 rounded-lg border p-4 text-sm">
             <h2 className="font-semibold">Recent allocation batches</h2>
             <ul>{batches.map(batch => <li className="py-1" key={batch.id}>

@@ -278,6 +278,44 @@ const projectedCloseSummary = z.object({
   unlockableWithFilingOwnerCount: z.number().int(), blockedByUnattributedProjectCount: z.number().int(),
   blockedByGuardrailCount: z.number().int(),
 })
+const scheduleELineRow = z.object({
+  lineCode: text, lineNumber: z.number().int(), label: text,
+  directCashCents: z.number().int(), directNonCashCents: z.number().int(),
+  proratedOverheadCents: z.number().int(), totalCents: z.number().int(),
+})
+const line19DetailRow = z.object({
+  workspaceId: text, description: text,
+  directCashCents: z.number().int(), directNonCashCents: z.number().int(),
+  proratedOverheadCents: z.number().int(), totalCents: z.number().int(),
+})
+const propertyScheduleE = z.object({
+  workspaceId: text, lines: z.array(scheduleELineRow), line19Detail: z.array(line19DetailRow),
+  line20TotalExpensesCents: z.number().int(), line21CandidateNetCents: z.number().int(),
+})
+const scheduleEWorkpaper = z.object({
+  disclaimer: text, properties: z.array(propertyScheduleE), sharedOverhead: propertyScheduleE.nullable(),
+})
+const prorationPoolEntry = z.object({
+  lineCode: text, description: text.nullable(), totalCents: z.number().int(),
+})
+const prorationAllocation = z.object({
+  workspaceId: text, lineCode: text, description: text.nullable(), amountCents: z.number().int(),
+})
+const prorationResult = z.object({
+  method: text, timeWeighted: z.boolean(), includeLand: z.boolean(),
+  weights: z.array(z.object({ workspaceId: text, weight: text, daysOwned: z.number().int() })),
+  allocations: z.array(prorationAllocation), pool: z.array(prorationPoolEntry), warnings: z.array(text),
+})
+const prorationScheduleOutput = z.union([
+  prorationResult.extend({ revision: z.number().int() }),
+  z.object({ revision: z.number().int(), method: text, error: text }),
+])
+const prorationPolicyOutput = z.looseObject({
+  method: text, targetWorkspaceIds: z.array(text),
+  customWeights: z.record(text, z.number()).nullable().optional(),
+  timeWeighted: z.boolean().optional(), includeLand: z.boolean().optional(),
+  revision: z.number().int().optional(),
+})
 const triageAccount = z.object({
   accountId: text, name: text, type: text, currency: text, rowCount: z.number().int(),
   totalInflowCents: z.number().int(), totalOutflowCents: z.number().int(),
@@ -581,6 +619,8 @@ export const toolTitles: Record<string, string> = {
   get_deposit_rollforward: 'Get deposit roll-forward',
   get_period_lock: 'Get period lock',
   preview_tax_close: 'Preview tax close',
+  preview_schedule_e: 'Preview Schedule E',
+  preview_overhead_proration: 'Preview overhead proration',
   export_tax_close: 'Export tax close',
   apply_allocation: 'Apply allocation',
   freeze_tax_close: 'Freeze tax close',
@@ -756,6 +796,8 @@ export const toolOutputs: Record<string, z.ZodType> = {
       amountCents: z.number().int(), currency: text, label: text })).optional(),
     taxWarnings: groupedScopedTaxWarningsOutput.optional(),
     projectedSummary: projectedCloseSummary.optional(),
+    scheduleE: scheduleEWorkpaper.optional(),
+    prorationSchedule: prorationScheduleOutput.optional(),
     candidateTaxLines: z.object({ rentIncomeCents: z.number().int(), expenseCents: z.number().int() }),
     ownerAttestedPeriods: z.number().int(),
     unresolvedItems: z.array(unresolvedItem), unresolvedCount: z.number().int(),
@@ -767,6 +809,16 @@ export const toolOutputs: Record<string, z.ZodType> = {
       proposedCount: z.number().int(), refundLabelConflictCount: z.number().int(),
       refundLabelConflicts: z.array(proposedMatch.extend({ creditAccountId: text, creditDate: day, category: text })),
     }),
+  }),
+  preview_schedule_e: z.object({
+    closeId: text, taxYear: z.number().int(), scheduleE: scheduleEWorkpaper,
+    prorationSchedule: prorationScheduleOutput.optional(),
+  }),
+  preview_overhead_proration: z.object({
+    closeId: text,
+    policy: prorationPolicyOutput.nullable(),
+    result: prorationResult.nullable(),
+    error: text.nullable(),
   }),
   preview_transaction_property_change: z.object({
     intentId: text, expiresAt: timestamp, before: propertySide, after: propertySide,
