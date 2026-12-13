@@ -1,6 +1,8 @@
 # SDD: Schedule E Workpapers, Phase 3 Property Accounting & MCP Hardening
 
-**Status:** Proposed · **Date:** 2026-12-12 · **Companion:** [PRD](./prd-schedule-e-phase3-and-mcp-hardening.md) · **Builds on:** [`sdd-accounting-depth-and-close-velocity.md`](../specs/sdd-accounting-depth-and-close-velocity.md), [`finance-mcp.md`](../finance-mcp.md), [`tax-close-final-approval.md`](../tax-close-final-approval.md).
+> **Implementation status (shipped):** R0–R3 were implemented and deployed 2026-12-13 (commits `7537b39`…`73138f9`; companion PRD/SDD committed in `01ebb20`). ES-R4's servicer-balance anchor comparison, open at ship time, is implemented in §4.4 below (`EscrowBalanceAnchor`, `compareEscrowAnchors`, `ESCROW_ANCHOR_MISMATCH`, attended `/escrow/anchors` routes; commits `4ba1e89` core, `8a2f434` wiring). The §5.2 `get_escrow_rollforward` "mismatch flags" are now delivered as `anchor` / `anchorComparisons`. Prod DDL + deploy for the new table remain the only step before the anchor surfaces go live.
+
+**Status:** Implemented · **Date:** 2026-12-12 · **Companion:** [PRD](./prd-schedule-e-phase3-and-mcp-hardening.md) · **Builds on:** [`sdd-accounting-depth-and-close-velocity.md`](../specs/sdd-accounting-depth-and-close-velocity.md), [`finance-mcp.md`](../finance-mcp.md), [`tax-close-final-approval.md`](../tax-close-final-approval.md).
 
 ---
 
@@ -482,6 +484,7 @@ When `resolveDebtPaymentSplitBatch` applies a PITI batch:
     * Servicer disbursement `D`: `ΔB = 0`, `Σ ESCROW_bucket = 0`, `ΔEscrow = −D`, `NI = −D`, `Disbursements = +D` → `Δ = (−D) − (−D) = 0` and `escrow = (−D) + 0 + (+D) = 0`.
     * Escrow surplus refund `R`: `ΔB = +R`, `Σ ESCROW_bucket = +R`, `ΔEscrow = −R`, `Disbursements = 0` → `Δ = 0` and `escrow = (−R) + (+R) + 0 = 0`.
     * Unrecorded cash escrow outflow `C`: `ΔB = −C`, `Σ ESCROW_bucket = −C`, `ΔEscrow = 0` → `Δ = −C` and `escrow = −C === Δ` (surfaced cleanly in difference attribution, never hidden).
+* **Servicer-balance anchors (ES-R4):** `EscrowBalanceAnchor` stores dated servicer-stated balances (one per debt + date; re-recording a date corrects it). `compareEscrowAnchors` compares the ledger balance computed **at the anchor date** with the stated balance (`mismatch = computed − servicer`), so later activity never creates a false mismatch. Balance Sheet emits `ESCROW_ANCHOR_MISMATCH` for a debt's latest anchor ≤ as-of when it disagrees (readiness warning carries amounts); recording stays attended/app-only (`/escrow/anchors`), while `get_escrow_rollforward` exposes `anchor` + `anchorComparisons` read-only. Anchors are period-lock checked in the service and covered by the `period-lock-guard.sql` trigger (the `requirePeriodLockGuard` count list is intentionally unchanged, as for the other R2/R3 tables).
 
 ---
 
@@ -559,7 +562,8 @@ Every release gate must pass in CI (`pnpm lint`, `pnpm test`, `pnpm validate:sql
    * `principal + interest + escrow === payment` to the cent across anchored windows, odd payments, and Form 1098 true-ups.
    * Replacing or deleting `TransactionSplit` lines cascades deletion of linked `EscrowEntry` rows in disposable Postgres (zero orphans).
    * Balance Sheet 8-bucket attribution (`rollForward + transfers + unclassified + debt + deposits + fixedAssets + escrow + otherItems === Δ`) holds across random fixtures including contributions, disbursements, refunds, and period-crossing payments.
+   * ES-R4 anchors: a tied anchor (ledger-at-anchor-date = servicer) emits no warning; a 1-cent drift emits `ESCROW_ANCHOR_MISMATCH` with the signed difference and leaves the equity tie at 0; same-date upsert corrects without duplicating; the period-lock trigger rejects locked-date anchor inserts in disposable Postgres.
 5. **Period Lock & Security Gate (R1–R3):**
-   * Disposable Postgres suite verifies `docs/sql/period-lock-guard.sql` rejects locked-period mutations on `FixedAsset`, `DepreciationEntry`, `EscrowEntry`, and `MileageTrip`.
+   * Disposable Postgres suite verifies `docs/sql/period-lock-guard.sql` rejects locked-period mutations on `FixedAsset`, `DepreciationEntry`, `EscrowEntry`, `EscrowBalanceAnchor`, and `MileageTrip`.
    * Owner-isolation tests confirm foreign IDs return `404` across every new API route and MCP tool.
    * `attendedRoute` rejects `Authorization: Bearer ...` and cross-origin requests on all human-only endpoints.
