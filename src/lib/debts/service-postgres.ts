@@ -382,8 +382,11 @@ it('servicer balance anchors upsert per date, compare in the rollforward, and ob
   })
   expect(after.anchorComparisons).toHaveLength(1)
 
-  // The fixture lock through 2026-01-31 (from the R3 test above) blocks anchors
-  // in that window at both the service layer and the Postgres trigger.
+  // A lock through 2026-01-31 blocks anchors in that window at both the
+  // service layer and the Postgres trigger.
+  await db.periodLock.create({ data: {
+    userId: f.userId, lockedThroughDate: day('2026-01-31'), reason: 'Fixture lock', source: 'TEST',
+  } })
   await expect(service.upsertEscrowAnchor(f.userId, f.debt.id, {
     date: '2026-01-15', balanceCents: 0,
   })).rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED' })
