@@ -95,11 +95,17 @@ const debtSplitPreview = z.object({
   trueUp: z.object({ interest1098: money, adjustment: money, appliedToTransactionId: text }).nullable(),
   totals: z.object({ principal: money, interest: money, escrow: money, payments: money }),
 })
+const escrowAnchorComparison = z.object({
+  date: day, servicerBalance: money, computedBalance: money, mismatch: money, matches: z.boolean(),
+})
 const escrowRollforward = z.object({
   debtId: text, debtLabel: text, taxYear: z.number().int(), currency: text, workspaceId: text.nullable(),
   opening: money, increases: money, disbursements: money, refunds: money, adjustments: money, closing: money,
   disbursementsByKind: z.object({ tax: money, insurance: money, pmi: money, hoa: money, other: money }),
   negativeClosing: z.boolean(), entryCount: z.number().int(),
+  /** ES-R4: latest servicer anchor on/before the tax-year end, compared at its own date; null when none recorded. */
+  anchor: escrowAnchorComparison.nullable(),
+  anchorComparisons: z.array(escrowAnchorComparison),
 })
 const debtSplitBatchSummary = z.object({
   id: text, debtId: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),

@@ -49,6 +49,7 @@ const WARNING_STEP: Record<StatementWarningCode, StatementStep> = {
   PRINCIPAL_NOT_RECORDED: 'assets_debts',
   DEPOSIT_MISMATCH: 'assets_debts',
   ESCROW_NEGATIVE: 'assets_debts',
+  ESCROW_ANCHOR_MISMATCH: 'assets_debts',
   OVERDRAFT: 'review',
 }
 
@@ -309,6 +310,15 @@ export function buildReadiness(input: ReadinessInput): Readiness {
         code: 'ESCROW_NEGATIVE', step: 'assets_debts', subjectKey: row.debtId,
         message: `${row.creditor} escrow reserve is negative (${(row.balanceCents / 100).toFixed(2)}); disbursements exceed recorded escrow — check for a missing contribution or opening balance.`,
         amountCents: Math.abs(row.balanceCents),
+      })
+    }
+  }
+  if (input.balanceSheet.warnings.includes('ESCROW_ANCHOR_MISMATCH')) {
+    for (const row of input.balanceSheet.escrowAnchorMismatches ?? []) {
+      warnings.push({
+        code: 'ESCROW_ANCHOR_MISMATCH', step: 'assets_debts', subjectKey: row.debtId,
+        message: `${row.creditor} escrow reserve at ${row.anchorDate} differs from the servicer balance: ledger ${(row.computedBalanceCents / 100).toFixed(2)} vs servicer ${(row.servicerBalanceCents / 100).toFixed(2)} (difference ${(row.mismatchCents / 100).toFixed(2)}); check for a missing or misdated escrow entry.`,
+        amountCents: Math.abs(row.mismatchCents),
       })
     }
   }

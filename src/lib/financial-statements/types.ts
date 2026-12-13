@@ -79,6 +79,7 @@ export type StatementWarningCode =
   | 'MATCHED_MOVEMENT_ON_PL'
   | 'ALLOCATION_IGNORES_SPLITS'
   | 'ESCROW_NEGATIVE'
+  | 'ESCROW_ANCHOR_MISMATCH'
 
 export type StatementBlockerCode =
   | 'SCOPE_INCOMPLETE'
@@ -324,6 +325,9 @@ export type EscrowEntryInput = {
   amountCents: Cents
 }
 
+/** One servicer-stated escrow balance anchor (ES-R4); see `src/lib/debts/escrow.ts`. */
+export type EscrowAnchorInput = import('@/lib/debts/escrow').EscrowBalanceAnchorInput
+
 export type LeaseInput = {
   id: string
   workspaceId: string
@@ -510,6 +514,21 @@ export type EscrowReserveRow = {
   balanceCents: Cents
 }
 
+/**
+ * Latest servicer anchor for one debt whose ledger-at-anchor-date balance
+ * disagrees with the stated balance (ES-R4). Optional on the sheet because
+ * stored snapshots predating ES-R4 have no anchor comparison.
+ */
+export type EscrowAnchorMismatchRow = {
+  debtId: string
+  creditor: string
+  anchorDate: string
+  servicerBalanceCents: Cents
+  computedBalanceCents: Cents
+  /** `computed − servicer` at the anchor date. */
+  mismatchCents: Cents
+}
+
 export type OtherItemRow = {
   label: string
   workspaceId: string | null
@@ -592,6 +611,8 @@ export type BalanceSheet = {
   fixedAssetsNetCents: Cents
   escrowReserves?: EscrowReserveRow[]
   escrowReservesCents?: Cents
+  /** ES-R4: debts whose latest servicer anchor disagrees with the ledger at that date. */
+  escrowAnchorMismatches?: EscrowAnchorMismatchRow[]
   otherAssets: OtherItemRow[]
   otherAssetsCents: Cents
   debts: DebtScheduleRow[]

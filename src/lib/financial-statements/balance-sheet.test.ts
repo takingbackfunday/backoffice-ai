@@ -524,6 +524,37 @@ describe('escrow reserves — contribution / disbursement / refund algebra', () 
     expect(preview.balanceSheet.unreconciledDifferenceCents).toBe(0)
   })
 
+  it('servicer anchor ties at its date: no ES-R4 warning; a mismatch warns with the signed difference', () => {
+    const rows = [...baseRows, row('escrow-out', 'checking', '2026-02-01', -20_000, escrowCat, 'prop-a')]
+    const entries = [escrowEntry({ id: 'e1', date: '2026-02-01', kind: 'CONTRIBUTION', amountCents: 20_000 })]
+    const tied = build({
+      ...withClose(rows, 1_145_000),
+      escrowEntries: entries,
+      escrowAnchors: [{ id: 'a1', debtId: 'debt-1', date: '2026-02-01', balanceCents: 20_000 }],
+    })
+    expect(tied.balanceSheet.warnings).not.toContain('ESCROW_ANCHOR_MISMATCH')
+    expect(tied.balanceSheet.escrowAnchorMismatches).toBeUndefined()
+
+    const drifted = build({
+      ...withClose(rows, 1_145_000),
+      escrowEntries: entries,
+      escrowAnchors: [{ id: 'a1', debtId: 'debt-1', date: '2026-02-01', balanceCents: 19_000 }],
+    })
+    expect(drifted.balanceSheet.warnings).toContain('ESCROW_ANCHOR_MISMATCH')
+    expect(drifted.balanceSheet.escrowAnchorMismatches).toEqual([
+      {
+        debtId: 'debt-1', creditor: 'Big Bank', anchorDate: '2026-02-01',
+        servicerBalanceCents: 19_000, computedBalanceCents: 20_000, mismatchCents: 1_000,
+      },
+    ])
+    const warning = drifted.readiness.steps.assets_debts.warnings.find(w => w.code === 'ESCROW_ANCHOR_MISMATCH')
+    expect(warning).toMatchObject({ subjectKey: 'debt-1', amountCents: 1_000 })
+    expect(warning?.message).toContain('2026-02-01')
+    // An anchor disagreement surfaces as a warning; it never moves the equity tie.
+    expect(drifted.balanceSheet.unreconciledDifferenceCents).toBe(0)
+    expect(drifted.balanceSheet.attribution.totalCents).toBe(0)
+  })
+
   it('recorded refund: cash inflow mirrors the reserve decrease', () => {
     const rows = [...baseRows, row('escrow-refund', 'checking', '2026-05-01', 5_000, escrowCat, 'prop-a')]
     const preview = build({

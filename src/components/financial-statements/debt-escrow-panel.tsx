@@ -16,6 +16,14 @@ type EscrowEntry = {
   provenance: string
 }
 
+type EscrowAnchor = {
+  id: string
+  debtId: string
+  date: string
+  balanceCents: number
+  evidence: string | null
+}
+
 const KIND_LABELS: Record<string, string> = {
   OPENING_BALANCE: 'Opening balance',
   INITIAL_FUNDING: 'Initial funding',
@@ -49,6 +57,10 @@ export function DebtEscrowPanel({ debts }: {
 }) {
   const [debtId, setDebtId] = useState(debts[0]?.debtId ?? '')
   const [entries, setEntries] = useState<EscrowEntry[]>([])
+  const [anchors, setAnchors] = useState<EscrowAnchor[]>([])
+  const [anchorDate, setAnchorDate] = useState('')
+  const [anchorBalance, setAnchorBalance] = useState('')
+  const [anchorEvidence, setAnchorEvidence] = useState('')
   const [disabled, setDisabled] = useState(false)
   const [date, setDate] = useState('')
   const [kind, setKind] = useState('TAX_DISBURSEMENT')
@@ -64,10 +76,17 @@ export function DebtEscrowPanel({ debts }: {
       const result = await statementsApi<{ entries: EscrowEntry[] }>(escrowPath(id))
       setEntries(result.entries)
       setDisabled(false)
+      try {
+        const anchorResult = await statementsApi<{ anchors: EscrowAnchor[] }>(`${escrowPath(id)}/anchors`)
+        setAnchors(anchorResult.anchors)
+      } catch {
+        setAnchors([]) // Anchors are additive (ES-R4); the entry ledger above still stands.
+      }
     } catch (err) {
       if (err instanceof ApiError && /record not found/i.test(err.message)) {
         setDisabled(true)
         setEntries([])
+        setAnchors([])
         return
       }
       setError(err instanceof ApiError ? err.message : 'Could not load escrow entries.')
@@ -107,6 +126,27 @@ export function DebtEscrowPanel({ debts }: {
     await run(async () => {
       await statementsApi(`${escrowPath(debtId)}/${entryId}`, { method: 'DELETE' })
       setNotice('Escrow entry deleted.')
+    })
+  }
+
+  async function addAnchor() {
+    if (!debtId || !anchorDate) { setError('Choose the servicer statement date.'); return }
+    if (!anchorBalance.trim()) { setError('Enter the servicer-stated balance.'); return }
+    const balanceCents = parseMoneyToCents(anchorBalance)
+    await run(async () => {
+      await statementsApi(`${escrowPath(debtId)}/anchors`, {
+        method: 'POST',
+        body: { date: anchorDate, balanceCents, evidence: anchorEvidence.trim() || null },
+      })
+      setAnchorBalance(''); setAnchorEvidence('')
+      setNotice('Servicer balance recorded.')
+    })
+  }
+
+  async function deleteAnchor(anchorId: string) {
+    await run(async () => {
+      await statementsApi(`${escrowPath(debtId)}/anchors/${anchorId}`, { method: 'DELETE' })
+      setNotice('Servicer balance deleted.')
     })
   }
 
@@ -169,6 +209,54 @@ export function DebtEscrowPanel({ debts }: {
             Reserve balance: <span className="font-medium text-foreground">{formatCents(balanceCents)}</span>
             {balanceCents < 0 && ' — negative: disbursements exceed recorded escrow.'}
           </p>
+
+          <div className="space-y-2">
+            <p className="text-xs font-medium">Servicer balances (escrow analysis statements)</p>
+            {anchors.length === 0 ? (
+              <p className="text-xs text-muted-foreground">No servicer balance recorded yet — the ledger is not tied to a statement.</p>
+            ) : (
+              <ul className="space-y-1 text-xs">
+                {anchors.map(anchor => {
+                  const computedCents = entries
+                    .filter(entry => entry.date <= anchor.date)
+                    .reduce((sum, entry) => sum + signedCents(entry), 0)
+                  const mismatchCents = computedCents - anchor.balanceCents
+                  return (
+                    <li key={anchor.id} className="flex flex-wrap items-baseline gap-x-3">
+                      <span className="tabular-nums">{anchor.date}</span>
+                      <span>Servicer <span className="font-medium">{formatCents(anchor.balanceCents)}</span></span>
+                      <span>Ledger <span className="font-medium">{formatCents(computedCents)}</span></span>
+                      {mismatchCents === 0 ? (
+                        <span className="text-green-700">Ties</span>
+                      ) : (
+                        <span className="text-red-600">Difference {formatCents(mismatchCents)}</span>
+                      )}
+                      <button type="button" onClick={() => void deleteAnchor(anchor.id)} disabled={busy}
+                        className="text-red-600 underline underline-offset-2 disabled:opacity-50">Delete</button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <label className="text-xs space-y-1">
+                <span className="font-medium">Statement date</span>
+                <input type="date" value={anchorDate} onChange={event => setAnchorDate(event.target.value)} className="w-full rounded-md border px-2 py-1.5 text-sm" />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="font-medium">Servicer balance ($)</span>
+                <input value={anchorBalance} onChange={event => setAnchorBalance(event.target.value)} placeholder="0.00" className="w-full rounded-md border px-2 py-1.5 text-sm" />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className="font-medium">Evidence (optional)</span>
+                <input value={anchorEvidence} onChange={event => setAnchorEvidence(event.target.value)} placeholder="Escrow analysis" className="w-full rounded-md border px-2 py-1.5 text-sm" />
+              </label>
+            </div>
+            <button type="button" onClick={() => void addAnchor()} disabled={busy || !debtId}
+              className="rounded-md border px-3 py-1.5 text-xs font-medium disabled:opacity-50">
+              {busy ? 'Working…' : 'Record servicer balance'}
+            </button>
+          </div>
 
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <label className="text-xs space-y-1">

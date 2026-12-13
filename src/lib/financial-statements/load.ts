@@ -26,7 +26,7 @@ import { anchorsFromStatementPeriods } from './balances'
 import { FinancialStatementsError } from './errors'
 import {
   AccountAnchorInput, AccountInfo, AllocationPortionInput, BalanceItemInput, CategoryGroupInfo,
-  CategoryInfo, ComparativeId, COMPARATIVE_IDS, DebtInput, DebtKind, DebtStatus, EscrowEntryInput, FixedAssetInput, LeaseInput,
+  CategoryInfo, ComparativeId, COMPARATIVE_IDS, DebtInput, DebtKind, DebtStatus, EscrowAnchorInput, EscrowEntryInput, FixedAssetInput, LeaseInput,
   PropertyInput, StatementRole, StatementPeriodInput, StatementRowInput, WaiverInput,
 } from './types'
 import type { EscrowEntryKind } from '@/lib/debts/escrow'
@@ -254,6 +254,20 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     id: entry.id, debtId: entry.debtId, workspaceId: entry.workspaceId,
     date: iso(entry.date), kind: entry.kind as EscrowEntryKind,
     amountCents: centsFromDecimal(entry.amount),
+  }))
+
+  // Servicer escrow balance anchors (ES-R4), guarded the same way.
+  const escrowAnchorsRaw = typeof db.escrowBalanceAnchor?.findMany === 'function'
+    ? await db.escrowBalanceAnchor.findMany({
+        where: { userId },
+        select: { id: true, debtId: true, date: true, balance: true },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      })
+    : []
+  const escrowAnchors: EscrowAnchorInput[] = escrowAnchorsRaw.map(anchor => ({
+    id: anchor.id, debtId: anchor.debtId,
+    date: iso(anchor.date),
+    balanceCents: centsFromDecimal(anchor.balance),
   }))
 
   const leasesRaw = await db.lease.findMany({
@@ -489,6 +503,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     balanceItems,
     ...(fixedAssets.length ? { fixedAssets } : {}),
     ...(escrowEntries.length ? { escrowEntries } : {}),
+    ...(escrowAnchors.length ? { escrowAnchors } : {}),
     properties,
     leases,
     ...(depositEvents.length ? { depositEvents } : {}),

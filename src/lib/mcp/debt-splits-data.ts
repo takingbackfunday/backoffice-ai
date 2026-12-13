@@ -160,6 +160,20 @@ export async function getEscrowRollforwardTool(
     },
     negativeClosing: roll.negativeClosing,
     entryCount: roll.entryCount,
+    anchor: roll.latestAnchorComparison ? {
+      date: roll.latestAnchorComparison.date,
+      servicerBalance: centsToString(roll.latestAnchorComparison.servicerBalanceCents),
+      computedBalance: centsToString(roll.latestAnchorComparison.computedBalanceCents),
+      mismatch: centsToString(roll.latestAnchorComparison.mismatchCents),
+      matches: roll.latestAnchorComparison.matches,
+    } : null,
+    anchorComparisons: roll.anchorComparisons.map(comparison => ({
+      date: comparison.date,
+      servicerBalance: centsToString(comparison.servicerBalanceCents),
+      computedBalance: centsToString(comparison.computedBalanceCents),
+      mismatch: centsToString(comparison.mismatchCents),
+      matches: comparison.matches,
+    })),
   }
 }
 

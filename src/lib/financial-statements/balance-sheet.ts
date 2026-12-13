@@ -48,7 +48,7 @@
  */
 
 import { rollDepositForward, type DepositEvent } from '@/lib/deposits/rollforward'
-import { escrowBalancesAt, escrowDisbursementsInWindow } from '@/lib/debts/escrow'
+import { compareEscrowAnchors, escrowBalancesAt, escrowDisbursementsInWindow } from '@/lib/debts/escrow'
 import { groupBy } from '@/lib/group-by'
 import {
   AccountAnchorInput,
@@ -62,6 +62,8 @@ import {
   DebtInput,
   DebtScheduleRow,
   DifferenceAttribution,
+  EscrowAnchorInput,
+  EscrowAnchorMismatchRow,
   EscrowEntryInput,
   EscrowReserveRow,
   FixedAssetInput,
@@ -95,6 +97,8 @@ export type BalanceSheetInput = {
   fixedAssets?: FixedAssetInput[]
   /** PITI escrow reserve entries (R3); absent = no escrow asset. */
   escrowEntries?: EscrowEntryInput[]
+  /** Servicer-stated escrow balances (ES-R4); absent = no anchor comparison. */
+  escrowAnchors?: EscrowAnchorInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
   depositEvents?: DepositEvent[]
@@ -295,6 +299,34 @@ export function escrowReservesAt(
     .sort((a, b) => a.creditor.localeCompare(b.creditor) || a.debtId.localeCompare(b.debtId))
 }
 
+/**
+ * ES-R4: one mismatch row per debt whose latest servicer anchor on/before
+ * `asOf` disagrees with the ledger balance computed at the anchor date.
+ */
+export function escrowAnchorMismatchesAt(
+  entries: readonly EscrowEntryInput[],
+  anchors: readonly EscrowAnchorInput[],
+  debts: readonly DebtInput[],
+  asOf: string,
+): EscrowAnchorMismatchRow[] {
+  const latestByDebt = new Map<string, ReturnType<typeof compareEscrowAnchors>[number]>()
+  for (const comparison of compareEscrowAnchors(entries, anchors, undefined, asOf)) {
+    latestByDebt.set(comparison.debtId, comparison)
+  }
+  const debtById = new Map(debts.map(debt => [debt.id, debt]))
+  return [...latestByDebt.values()]
+    .filter(comparison => !comparison.matches)
+    .map(comparison => ({
+      debtId: comparison.debtId,
+      creditor: debtById.get(comparison.debtId)?.creditor ?? comparison.debtId,
+      anchorDate: comparison.date,
+      servicerBalanceCents: comparison.servicerBalanceCents,
+      computedBalanceCents: comparison.computedBalanceCents,
+      mismatchCents: comparison.mismatchCents,
+    }))
+    .sort((a, b) => a.creditor.localeCompare(b.creditor) || a.debtId.localeCompare(b.debtId))
+}
+
 export function otherItemsAt(items: BalanceItemInput[], kind: 'OTHER_ASSET' | 'OTHER_LIABILITY', date: string): OtherItemRow[] {
   const keys = [...new Set(items
     .filter(item => item.kind === kind)
@@ -456,6 +488,8 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
   const escrowReservesAtOpening = escrowReservesAt(escrowEntries, debts, opening)
   const escrowReservesAtOpeningCents = sumCents(escrowReservesAtOpening.map(row => row.balanceCents))
   if (escrowReserves.some(row => row.balanceCents < 0)) warnings.add('ESCROW_NEGATIVE')
+  const escrowAnchorMismatches = escrowAnchorMismatchesAt(escrowEntries, input.escrowAnchors ?? [], debts, asOf)
+  if (escrowAnchorMismatches.length) warnings.add('ESCROW_ANCHOR_MISMATCH')
 
   // ── Net assets and the equity tie ────────────────────────────────────────
   const totalAssetsCents = cashCents + fixedAssetsNetCents + escrowReservesCents + otherAssetsCents
@@ -571,6 +605,7 @@ export function buildBalanceSheet(input: BalanceSheetInput): BalanceSheet {
     fixedAssetsNetCents,
     escrowReserves,
     escrowReservesCents,
+    ...(escrowAnchorMismatches.length ? { escrowAnchorMismatches } : {}),
     otherAssets,
     otherAssetsCents,
     debts: schedule,

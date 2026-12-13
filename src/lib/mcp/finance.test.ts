@@ -1185,7 +1185,7 @@ describe('finance MCP', () => {
     expect(JSON.parse(reply.result.content[0].text)).toMatchObject({
       debtId: 'debt-1', debtLabel: 'Big Bank', taxYear: 2026, opening: '1000.00',
       disbursements: '600.00', disbursementsByKind: { tax: '600.00' }, closing: '400.00',
-      negativeClosing: false, entryCount: 1,
+      negativeClosing: false, entryCount: 1, anchor: null, anchorComparisons: [],
     })
 
     mocks.findDebt.mockResolvedValue(null)

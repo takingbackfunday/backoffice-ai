@@ -17,6 +17,7 @@ import {
   CategoryGroupInfo,
   Cents,
   DebtInput,
+  EscrowAnchorInput,
   EscrowEntryInput,
   FixedAssetInput,
   LeaseInput,
@@ -60,6 +61,8 @@ export type StatementsEngineInput = {
   fixedAssets?: FixedAssetInput[]
   /** PITI escrow reserve entries (R3); absent = no escrow asset or disbursements. */
   escrowEntries?: EscrowEntryInput[]
+  /** Servicer-stated escrow balances (ES-R4); absent = no anchor comparison. */
+  escrowAnchors?: EscrowAnchorInput[]
   properties: PropertyInput[]
   leases: LeaseInput[]
   depositEvents?: DepositEvent[]
@@ -150,6 +153,7 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     balanceItems: input.balanceItems,
     fixedAssets: input.fixedAssets,
     escrowEntries: input.escrowEntries,
+    escrowAnchors: input.escrowAnchors,
     properties: input.properties,
     leases: input.leases,
     depositEvents: input.depositEvents,
