@@ -356,3 +356,41 @@ it('period-lock guard and trigger reject locked-period escrow inserts (R3)', asy
   })
   expect(february).toMatchObject({ kind: 'TAX_DISBURSEMENT', amountCents: 10_000 })
 })
+
+it('servicer balance anchors upsert per date, compare in the rollforward, and obey the period lock (ES-R4)', async () => {
+  vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+  vi.stubEnv('DEBT_ESCROW_ENABLED', '1')
+  const service = createEscrowService(db)
+
+  const before = await service.getEscrowRollforward(f.userId, f.debt.id, 2026)
+  const anchor = await service.upsertEscrowAnchor(f.userId, f.debt.id, {
+    date: '2026-12-31', balanceCents: before.closingCents, evidence: 'Servicer escrow analysis',
+  })
+  expect(anchor).toMatchObject({ debtId: f.debt.id, date: '2026-12-31', balanceCents: before.closingCents })
+
+  // Same-date re-record corrects the stated balance instead of duplicating the row.
+  const corrected = await service.upsertEscrowAnchor(f.userId, f.debt.id, {
+    date: '2026-12-31', balanceCents: before.closingCents + 1,
+  })
+  expect(corrected.id).toBe(anchor.id)
+  expect(await db.escrowBalanceAnchor.count({ where: { userId: f.userId, debtId: f.debt.id } })).toBe(1)
+
+  const after = await service.getEscrowRollforward(f.userId, f.debt.id, 2026)
+  expect(after.latestAnchorComparison).toMatchObject({
+    anchorId: anchor.id, date: '2026-12-31', computedBalanceCents: before.closingCents,
+    mismatchCents: -1, matches: false,
+  })
+  expect(after.anchorComparisons).toHaveLength(1)
+
+  // The fixture lock through 2026-01-31 (from the R3 test above) blocks anchors
+  // in that window at both the service layer and the Postgres trigger.
+  await expect(service.upsertEscrowAnchor(f.userId, f.debt.id, {
+    date: '2026-01-15', balanceCents: 0,
+  })).rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED' })
+  await expect(db.escrowBalanceAnchor.create({ data: {
+    userId: f.userId, debtId: f.debt.id, date: day('2026-01-15'), balance: '0.00',
+  } })).rejects.toThrow(/PERIOD_LOCKED:2026-01-15/)
+
+  await expect(service.deleteEscrowAnchor(f.userId, f.debt.id, anchor.id)).resolves.toEqual({ id: anchor.id, deleted: true })
+  expect(await db.escrowBalanceAnchor.count({ where: { userId: f.userId } })).toBe(0)
+})

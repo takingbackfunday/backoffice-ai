@@ -195,6 +195,72 @@ export function escrowRollforward(
   }
 }
 
+export type EscrowBalanceAnchorInput = {
+  id: string
+  debtId: string
+  /** UTC calendar day, `YYYY-MM-DD` the servicer balance is stated at. */
+  date: string
+  /** Servicer-stated reserve balance, signed cents (a stated shortfall can be negative). */
+  balanceCents: Cents
+}
+
+export type EscrowAnchorComparison = {
+  anchorId: string
+  debtId: string
+  date: string
+  /** Balance the servicer stated at `date`. */
+  servicerBalanceCents: Cents
+  /** Ledger reserve balance computed at `date` (entries ≤ date). */
+  computedBalanceCents: Cents
+  /** `computed − servicer`; zero means the ledger ties to the servicer statement. */
+  mismatchCents: Cents
+  matches: boolean
+}
+
+/**
+ * ES-R4 anchor comparison: for each servicer anchor (optionally one debt,
+ * optionally only anchors on/before `asOf`), compare the ledger balance
+ * computed at the anchor date against the stated balance. Comparing at the
+ * anchor date — not at the preview date — isolates drift to the period the
+ * statement covers; later activity never creates a false mismatch.
+ */
+export function compareEscrowAnchors(
+  entries: readonly EscrowEntryInput[],
+  anchors: readonly EscrowBalanceAnchorInput[],
+  debtId?: string,
+  asOf?: string,
+): EscrowAnchorComparison[] {
+  return anchors
+    .filter(anchor => (debtId === undefined || anchor.debtId === debtId) && (asOf === undefined || anchor.date <= asOf))
+    .slice()
+    .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
+    .map(anchor => {
+      assertCents(anchor.balanceCents, 'escrow anchor balance')
+      const computedBalanceCents = escrowBalanceAt(entries, anchor.date, anchor.debtId)
+      const mismatchCents = computedBalanceCents - anchor.balanceCents
+      return {
+        anchorId: anchor.id,
+        debtId: anchor.debtId,
+        date: anchor.date,
+        servicerBalanceCents: anchor.balanceCents,
+        computedBalanceCents,
+        mismatchCents,
+        matches: mismatchCents === 0,
+      }
+    })
+}
+
+/** Latest anchor comparison for one debt on/before `asOf`, or null when none exists. */
+export function latestEscrowAnchorComparison(
+  entries: readonly EscrowEntryInput[],
+  anchors: readonly EscrowBalanceAnchorInput[],
+  debtId: string,
+  asOf: string,
+): EscrowAnchorComparison | null {
+  const comparisons = compareEscrowAnchors(entries, anchors, debtId, asOf)
+  return comparisons.length ? comparisons[comparisons.length - 1] : null
+}
+
 /** Schedule E line a disbursement lands on (SDD §4.1/§4.4): PMI follows insurance. */
 export function scheduleELineForEscrowDisbursement(kind: EscrowDisbursementKind): 'LINE_9_INSURANCE' | 'LINE_16_TAXES' | 'LINE_19_OTHER' {
   if (kind === 'TAX_DISBURSEMENT') return 'LINE_16_TAXES'

@@ -21,15 +21,32 @@ function entryRow(overrides: Partial<FakeEntry> = {}): FakeEntry {
   }
 }
 
+type FakeAnchor = {
+  id: string; userId: string; debtId: string
+  date: Date; balance: string; evidence: string | null
+  createdAt: Date; updatedAt: Date
+}
+
+function anchorRow(overrides: Partial<FakeAnchor> = {}): FakeAnchor {
+  return {
+    id: 'anchor-1', userId: 'owner', debtId: 'debt-1',
+    date: day('2026-04-01'), balance: '400.00', evidence: 'Servicer statement',
+    createdAt: day('2026-04-02'), updatedAt: day('2026-04-02'),
+    ...overrides,
+  }
+}
+
 function fakeDb(overrides: {
   lockThrough?: string | null
   entries?: FakeEntry[]
+  anchors?: FakeAnchor[]
   debts?: string[]
   workspaces?: string[]
 } = {}) {
   const state = {
     lockThrough: overrides.lockThrough ?? null,
     entries: [...(overrides.entries ?? [])] as FakeEntry[],
+    anchors: [...(overrides.anchors ?? [])] as FakeAnchor[],
     debts: new Set(overrides.debts ?? ['debt-1']),
     workspaces: new Set(overrides.workspaces ?? ['prop-1']),
     seq: 0,
@@ -78,6 +95,46 @@ function fakeDb(overrides: {
       delete: vi.fn(async ({ where }: { where: { id: string } }) => {
         state.entries = state.entries.filter(row => row.id !== where.id)
         return entryRow()
+      }),
+    },
+    escrowBalanceAnchor: {
+      findMany: vi.fn(async ({ where }: { where: { userId?: string; debtId?: string } }) =>
+        state.anchors.filter(row =>
+          (!where.userId || row.userId === where.userId) &&
+          (!where.debtId || row.debtId === where.debtId))),
+      findFirst: vi.fn(async ({ where }: { where: { id?: string; debtId?: string; userId?: string } }) =>
+        state.anchors.find(row =>
+          (!where.id || row.id === where.id) &&
+          (!where.debtId || row.debtId === where.debtId) &&
+          (!where.userId || row.userId === where.userId)) ?? null),
+      upsert: vi.fn(async ({ where, create, update }: {
+        where: { debtId_date: { debtId: string; date: Date } }
+        create: Record<string, unknown>
+        update: Record<string, unknown>
+      }) => {
+        const { debtId, date } = where.debtId_date
+        const dayOf = (value: Date) => value.toISOString().slice(0, 10)
+        const existing = state.anchors.find(row => row.debtId === debtId && dayOf(row.date) === dayOf(date))
+        if (existing) {
+          existing.balance = update.balance as string
+          existing.evidence = (update.evidence as string | null) ?? null
+          return existing
+        }
+        state.seq += 1
+        const row = anchorRow({
+          id: `anchor-new-${state.seq}`,
+          userId: create.userId as string,
+          debtId: create.debtId as string,
+          date: create.date as Date,
+          balance: create.balance as string,
+          evidence: (create.evidence as string | null) ?? null,
+        })
+        state.anchors.push(row)
+        return row
+      }),
+      delete: vi.fn(async ({ where }: { where: { id: string } }) => {
+        state.anchors = state.anchors.filter(row => row.id !== where.id)
+        return anchorRow()
       }),
     },
   }
@@ -170,5 +227,67 @@ describe('rollforward + split contributions', () => {
       debtId: 'debt-1', workspaceId: null, date: '2026-01-15', currency: 'USD',
       contributions: [{ sourceSplitId: 'split-2', amountCents: 0 }],
     })).rejects.toThrow(/must be positive/)
+  })
+})
+
+describe('escrow balance anchors (ES-R4)', () => {
+  it('upserts per debt+date: re-recording the same date corrects the stated balance', async () => {
+    const { db, state } = fakeDb()
+    const service = createEscrowService(db)
+    const created = await service.upsertEscrowAnchor('owner', 'debt-1', {
+      date: '2026-04-01', balanceCents: 40_000, evidence: '  Servicer stmt  ',
+    })
+    expect(created).toMatchObject({
+      debtId: 'debt-1', date: '2026-04-01', balanceCents: 40_000, balance: '400.00', evidence: 'Servicer stmt',
+    })
+    const corrected = await service.upsertEscrowAnchor('owner', 'debt-1', {
+      date: '2026-04-01', balanceCents: 39_500,
+    })
+    expect(corrected.id).toBe(created.id)
+    expect(corrected.balanceCents).toBe(39_500)
+    expect(state.anchors).toHaveLength(1)
+    await expect(service.listEscrowAnchors('owner', 'debt-1')).resolves.toMatchObject([
+      { id: created.id, balanceCents: 39_500 },
+    ])
+  })
+
+  it('refuses foreign debts, bad dates and locked dates; deletes owned anchors only', async () => {
+    const seeded = anchorRow({ id: 'anchor-1' })
+    const { db, state } = fakeDb({ anchors: [seeded] })
+    const service = createEscrowService(db)
+    await expect(service.upsertEscrowAnchor('owner', 'foreign-debt', {
+      date: '2026-04-01', balanceCents: 1,
+    })).rejects.toMatchObject({ status: 404 })
+    await expect(service.upsertEscrowAnchor('owner', 'debt-1', {
+      date: '2026-13-01', balanceCents: 1,
+    })).rejects.toThrow(/valid YYYY-MM-DD/)
+    await expect(service.deleteEscrowAnchor('owner', 'debt-1', 'missing')).rejects.toMatchObject({ status: 404 })
+    await expect(service.deleteEscrowAnchor('owner', 'debt-1', 'anchor-1')).resolves.toEqual({ id: 'anchor-1', deleted: true })
+    expect(state.anchors).toHaveLength(0)
+
+    const locked = createEscrowService(fakeDb({ lockThrough: '2026-12-31' }).db)
+    await expect(locked.upsertEscrowAnchor('owner', 'debt-1', {
+      date: '2026-04-01', balanceCents: 1,
+    })).rejects.toThrow(/PERIOD_LOCKED|locked/i)
+  })
+
+  it('rollforward attaches anchor comparisons as of the tax-year end', async () => {
+    const entries = [
+      entryRow({ id: 'open', date: day('2025-12-01'), kind: 'OPENING_BALANCE', amount: '1000.00' }),
+      entryRow({ id: 'tax', date: day('2026-04-01'), kind: 'TAX_DISBURSEMENT', amount: '600.00' }),
+    ]
+    const anchors = [
+      anchorRow({ id: 'a-match', date: day('2026-12-31'), balance: '400.00' }),
+      anchorRow({ id: 'a-next-year', date: day('2027-06-30'), balance: '1.00' }),
+    ]
+    const { db } = fakeDb({ entries, anchors })
+    const roll = await createEscrowService(db).getEscrowRollforward('owner', 'debt-1', 2026)
+    expect(roll.anchors).toHaveLength(2)
+    expect(roll.anchorComparisons).toEqual([
+      expect.objectContaining({
+        anchorId: 'a-match', servicerBalanceCents: 40_000, computedBalanceCents: 40_000, mismatchCents: 0, matches: true,
+      }),
+    ])
+    expect(roll.latestAnchorComparison).toMatchObject({ anchorId: 'a-match', matches: true })
   })
 })

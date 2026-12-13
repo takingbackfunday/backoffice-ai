@@ -2096,6 +2096,7 @@ model Debt {
   balances        DebtBalance[]
   splits          TransactionSplit[]
   escrowEntries   EscrowEntry[]
+  escrowBalanceAnchors EscrowBalanceAnchor[]
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
@@ -2181,6 +2182,26 @@ model EscrowEntry {
 
   @@index([userId, debtId, date])
   @@index([workspaceId, date])
+}
+
+// ES-R4 servicer-balance anchors: dated escrow balances stated by the loan
+// servicer (e.g. annual escrow analysis). The ledger balance computed at the
+// anchor date is compared against the stated balance; a difference warns
+// (ESCROW_ANCHOR_MISMATCH) instead of silently drifting. One anchor per
+// debt + date — re-recording a date corrects the stated balance.
+model EscrowBalanceAnchor {
+  id        String   @id @default(cuid())
+  userId    String
+  debtId    String
+  debt      Debt     @relation(fields: [debtId], references: [id], onDelete: Cascade)
+  date      DateTime @db.Date
+  balance   Decimal  @db.Decimal(14, 2)
+  evidence  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([debtId, date])
+  @@index([userId, debtId, date])
 }
 
 // Checkpoint C (tree only — prod DDL pending H2 confirmation): stored

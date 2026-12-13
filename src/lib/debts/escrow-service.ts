@@ -6,14 +6,17 @@
  * (real cascading FK to `TransactionSplit`), never through manual creation.
  * Period-lock checked here, Postgres trigger as backstop.
  */
-import type { EscrowEntry, Prisma, PrismaClient } from '@/generated/prisma/client'
+import type { EscrowBalanceAnchor, EscrowEntry, Prisma, PrismaClient } from '@/generated/prisma/client'
 import { assertDatesUnlocked } from '@/lib/period-locks/guard'
-import { centsFromDecimal, centsToString, type Cents } from '@/lib/tax-close/types'
+import { assertCents, centsFromDecimal, centsToString, type Cents } from '@/lib/tax-close/types'
 import {
   ESCROW_ENTRY_KINDS,
   EscrowError,
   assertEscrowAmount,
+  compareEscrowAnchors,
   escrowRollforward,
+  latestEscrowAnchorComparison,
+  type EscrowAnchorComparison,
   type EscrowEntryKind,
   type EscrowRollforward,
 } from './escrow'
@@ -57,6 +60,26 @@ export type EscrowEntryRecord = {
   updatedAt: string
 }
 
+/** ES-R4: a dated balance stated by the loan servicer (escrow analysis statement). */
+export type EscrowAnchorInputData = {
+  /** YYYY-MM-DD */
+  date: string
+  /** Servicer-stated reserve balance in cents (signed; a stated shortfall can be negative). */
+  balanceCents: Cents
+  evidence?: string | null
+}
+
+export type EscrowAnchorRecord = {
+  id: string
+  debtId: string
+  date: string
+  balanceCents: Cents
+  balance: string
+  evidence: string | null
+  createdAt: string
+  updatedAt: string
+}
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const isoDay = (date: Date): string => date.toISOString().slice(0, 10)
 const utcDay = (day: string): Date => new Date(`${day}T00:00:00Z`)
@@ -89,6 +112,20 @@ export function serializeEscrowEntry(row: EscrowEntry): EscrowEntryRecord {
     sourceSplitId: row.sourceSplitId,
     evidence: row.evidence,
     provenance: row.provenance,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }
+}
+
+export function serializeEscrowAnchor(row: EscrowBalanceAnchor): EscrowAnchorRecord {
+  const balanceCents = centsFromDecimal(row.balance)
+  return {
+    id: row.id,
+    debtId: row.debtId,
+    date: isoDay(row.date),
+    balanceCents,
+    balance: centsToString(balanceCents),
+    evidence: row.evidence,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -237,11 +274,80 @@ export function createEscrowService(db: Db) {
     })
   }
 
+  /** Guarded like the loaders: narrower test doubles without the anchor model read as no anchors. */
+  async function fetchEscrowAnchors(tx: Tx, userId: string, debtId: string): Promise<EscrowBalanceAnchor[]> {
+    if (typeof tx.escrowBalanceAnchor?.findMany !== 'function') return []
+    const rows = await tx.escrowBalanceAnchor.findMany({
+      where: { userId, debtId },
+      orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      take: 1001,
+    })
+    if (rows.length > 1000) {
+      throw new EscrowServiceError('Too many escrow balance anchors to summarize.', 400)
+    }
+    return rows
+  }
+
+  async function listEscrowAnchors(userId: string, debtId: string): Promise<EscrowAnchorRecord[]> {
+    return db.$transaction(async tx => {
+      await requireOwnedDebt(tx, userId, debtId)
+      const rows = await fetchEscrowAnchors(tx, userId, debtId)
+      return rows.map(serializeEscrowAnchor)
+    })
+  }
+
+  /** Record (or correct, for the same date) a servicer-stated escrow balance. Attended, period-lock checked. */
+  async function upsertEscrowAnchor(userId: string, debtId: string, input: EscrowAnchorInputData): Promise<EscrowAnchorRecord> {
+    assertDay(input.date)
+    try {
+      assertCents(input.balanceCents, 'escrow anchor balance')
+    } catch (error) {
+      return mapEscrowError(error)
+    }
+    const evidence = normalizeEvidence(input.evidence)
+    return db.$transaction(async tx => {
+      await requireOwnedDebt(tx, userId, debtId)
+      await assertDatesUnlocked(tx, userId, [utcDay(input.date)])
+      const row = await tx.escrowBalanceAnchor.upsert({
+        where: { debtId_date: { debtId, date: utcDay(input.date) } },
+        create: {
+          userId,
+          debtId,
+          date: utcDay(input.date),
+          balance: centsToString(input.balanceCents),
+          evidence,
+        },
+        update: {
+          balance: centsToString(input.balanceCents),
+          evidence,
+        },
+      })
+      return serializeEscrowAnchor(row)
+    })
+  }
+
+  async function deleteEscrowAnchor(userId: string, debtId: string, anchorId: string) {
+    return db.$transaction(async tx => {
+      await requireOwnedDebt(tx, userId, debtId)
+      const existing = await tx.escrowBalanceAnchor.findFirst({ where: { id: anchorId, debtId, userId } })
+      if (!existing) throw notFound()
+      await assertDatesUnlocked(tx, userId, [existing.date])
+      await tx.escrowBalanceAnchor.delete({ where: { id: anchorId } })
+      return { id: anchorId, deleted: true as const }
+    })
+  }
+
   async function getEscrowRollforward(
     userId: string,
     debtId: string,
     taxYear: number,
-  ): Promise<EscrowRollforward & { debtId: string; debtLabel: string; workspaceId: string | null; currency: string; entries: EscrowEntryRecord[] }> {
+  ): Promise<EscrowRollforward & {
+    debtId: string; debtLabel: string; workspaceId: string | null; currency: string; entries: EscrowEntryRecord[]
+    /** ES-R4: servicer anchors on/before the tax-year end, each compared at its own date. */
+    anchors: EscrowAnchorRecord[]
+    anchorComparisons: EscrowAnchorComparison[]
+    latestAnchorComparison: EscrowAnchorComparison | null
+  }> {
     if (!Number.isSafeInteger(taxYear) || taxYear < 1900 || taxYear > 2100) {
       throw new EscrowServiceError('Tax year must be a four-digit year.', 400)
     }
@@ -255,18 +361,23 @@ export function createEscrowService(db: Db) {
       if (rows.length > 5000) {
         throw new EscrowServiceError('Too many escrow entries to summarize.', 400)
       }
-      const rollforward = escrowRollforward(
-        rows.map(row => ({
-          id: row.id,
-          debtId: row.debtId,
-          workspaceId: row.workspaceId,
-          date: isoDay(row.date),
-          kind: row.kind,
-          amountCents: centsFromDecimal(row.amount),
-        })),
-        debtId,
-        taxYear,
-      )
+      const entryInputs = rows.map(row => ({
+        id: row.id,
+        debtId: row.debtId,
+        workspaceId: row.workspaceId,
+        date: isoDay(row.date),
+        kind: row.kind,
+        amountCents: centsFromDecimal(row.amount),
+      }))
+      const rollforward = escrowRollforward(entryInputs, debtId, taxYear)
+      const anchorRows = await fetchEscrowAnchors(tx, userId, debtId)
+      const anchorInputs = anchorRows.map(row => ({
+        id: row.id,
+        debtId: row.debtId,
+        date: isoDay(row.date),
+        balanceCents: centsFromDecimal(row.balance),
+      }))
+      const asOf = `${taxYear}-12-31`
       return {
         ...rollforward,
         debtId,
@@ -274,11 +385,17 @@ export function createEscrowService(db: Db) {
         workspaceId: debt.workspaceId,
         currency: debt.currency,
         entries: rows.map(serializeEscrowEntry),
+        anchors: anchorRows.map(serializeEscrowAnchor),
+        anchorComparisons: compareEscrowAnchors(entryInputs, anchorInputs, debtId, asOf),
+        latestAnchorComparison: latestEscrowAnchorComparison(entryInputs, anchorInputs, debtId, asOf),
       }
     })
   }
 
-  return { listEscrowEntries, createEscrowEntry, deleteEscrowEntry, getEscrowRollforward }
+  return {
+    listEscrowEntries, createEscrowEntry, deleteEscrowEntry, getEscrowRollforward,
+    listEscrowAnchors, upsertEscrowAnchor, deleteEscrowAnchor,
+  }
 }
 
 export type EscrowService = ReturnType<typeof createEscrowService>
