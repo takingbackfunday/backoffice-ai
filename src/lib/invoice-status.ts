@@ -1,7 +1,6 @@
 import Decimal from 'decimal.js'
-import { prisma } from '@/lib/prisma'
-import { InvoiceStatus } from '@/generated/prisma/client'
-import { money, gte, gt, toDisplay, Money, computeInvoiceTotals } from '@/lib/money'
+import type { Prisma, InvoiceStatus } from '@/generated/prisma/client'
+import { computeInvoiceTotals } from '@/lib/money'
 
 export { computeInvoiceTotals } from '@/lib/money'
 
@@ -38,24 +37,35 @@ export function deriveInvoiceStatus(
   return 'SENT'
 }
 
-export async function recalcInvoiceStatus(invoiceId: string) {
-  const invoice = await prisma.invoice.findUniqueOrThrow({
+/**
+ * Recalculate and persist an invoice's derived status using the active
+ * transaction client (never the global prisma client, so callers stay inside
+ * their Serializable transaction). Uses UTC calendar-day comparison through
+ * deriveInvoiceStatus.
+ *
+ * DRAFT and VOID invoices keep their stored status unless `activateDraft` is
+ * set (used when a human records/accepts a payment on a draft invoice).
+ */
+export async function recalcInvoiceStatus(
+  db: Prisma.TransactionClient,
+  invoiceId: string,
+  options: { activateDraft?: boolean } = {},
+): Promise<void> {
+  const invoice = await db.invoice.findUniqueOrThrow({
     where: { id: invoiceId },
     include: { lineItems: true, payments: true },
   })
 
-  if (invoice.status === 'VOID' || invoice.status === 'DRAFT') return
+  if (invoice.status === 'VOID') return
+  if (invoice.status === 'DRAFT' && !options.activateDraft) return
 
-  const { total, paid } = computeInvoiceTotals(invoice)
-
-  let newStatus: InvoiceStatus
-  if (total.lte(0)) newStatus = 'VOID'
-  else if (paid.gte(total)) newStatus = 'PAID'
-  else if (paid.gt(0)) newStatus = 'PARTIAL'
-  else if (new Date(invoice.dueDate) < new Date()) newStatus = 'OVERDUE'
-  else newStatus = 'SENT'
+  const newStatus: InvoiceStatus = deriveInvoiceStatus(
+    invoice.status === 'DRAFT' && options.activateDraft
+      ? { lineItems: invoice.lineItems, payments: invoice.payments, status: 'SENT', dueDate: invoice.dueDate }
+      : invoice,
+  )
 
   if (newStatus !== invoice.status) {
-    await prisma.invoice.update({ where: { id: invoiceId }, data: { status: newStatus } })
+    await db.invoice.update({ where: { id: invoiceId }, data: { status: newStatus } })
   }
 }

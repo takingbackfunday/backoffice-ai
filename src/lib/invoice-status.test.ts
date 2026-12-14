@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { deriveInvoiceStatus } from '@/lib/invoice-status'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { deriveInvoiceStatus, recalcInvoiceStatus } from '@/lib/invoice-status'
 import { computeInvoiceTotals } from '@/lib/money'
 
 describe('computeInvoiceTotals', () => {
@@ -206,5 +206,77 @@ describe('deriveInvoiceStatus', () => {
       dueDate: new Date('2024-12-31'),
     }
     expect(deriveInvoiceStatus(invoice)).toBe('PAID')
+  })
+})
+
+describe('recalcInvoiceStatus tx-aware UTC date-only', () => {
+  const makeDb = () => ({
+    invoice: {
+      findUniqueOrThrow: vi.fn(),
+      update: vi.fn(),
+    },
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('uses the supplied transaction client and UTC calendar-day comparison (today-due is SENT, not OVERDUE)', async () => {
+    vi.useFakeTimers({ now: new Date('2025-06-15T23:30:00.000Z') })
+    const db = makeDb()
+    db.invoice.findUniqueOrThrow.mockResolvedValue({
+      id: 'inv-1',
+      status: 'SENT',
+      dueDate: new Date('2025-06-15T00:00:00.000Z'),
+      lineItems: [{ quantity: 1, unitPrice: 100 }],
+      payments: [],
+    })
+    await recalcInvoiceStatus(db as never, 'inv-1')
+    expect(db.invoice.findUniqueOrThrow).toHaveBeenCalledWith({
+      where: { id: 'inv-1' },
+      include: { lineItems: true, payments: true },
+    })
+    // Same UTC calendar day -> SENT (old `new Date(dueDate) < new Date()` wrongly said OVERDUE)
+    expect(db.invoice.update).not.toHaveBeenCalled()
+
+    db.invoice.findUniqueOrThrow.mockResolvedValue({
+      id: 'inv-2',
+      status: 'SENT',
+      dueDate: new Date('2025-06-14T00:00:00.000Z'),
+      lineItems: [{ quantity: 1, unitPrice: 100 }],
+      payments: [],
+    })
+    await recalcInvoiceStatus(db as never, 'inv-2')
+    expect(db.invoice.update).toHaveBeenCalledWith({ where: { id: 'inv-2' }, data: { status: 'OVERDUE' } })
+  })
+
+  it('respects forgiven lines and voided payments via shared totals', async () => {
+    const db = makeDb()
+    db.invoice.findUniqueOrThrow.mockResolvedValue({
+      id: 'inv-3',
+      status: 'SENT',
+      dueDate: new Date('2020-01-01T00:00:00.000Z'),
+      lineItems: [{ quantity: 1, unitPrice: 100 }, { quantity: 1, unitPrice: 50, forgivenAt: new Date() }],
+      payments: [{ amount: 100, voidedAt: new Date() }],
+    })
+    await recalcInvoiceStatus(db as never, 'inv-3')
+    expect(db.invoice.update).toHaveBeenCalledWith({ where: { id: 'inv-3' }, data: { status: 'OVERDUE' } })
+  })
+
+  it('preserves DRAFT unless activateDraft is explicitly requested', async () => {
+    const db = makeDb()
+    const draft = {
+      id: 'inv-4',
+      status: 'DRAFT',
+      dueDate: new Date('2099-01-01T00:00:00.000Z'),
+      lineItems: [{ quantity: 1, unitPrice: 100 }],
+      payments: [{ amount: 100 }],
+    }
+    db.invoice.findUniqueOrThrow.mockResolvedValue(draft)
+    await recalcInvoiceStatus(db as never, 'inv-4')
+    expect(db.invoice.update).not.toHaveBeenCalled()
+
+    await recalcInvoiceStatus(db as never, 'inv-4', { activateDraft: true })
+    expect(db.invoice.update).toHaveBeenCalledWith({ where: { id: 'inv-4' }, data: { status: 'PAID' } })
   })
 })

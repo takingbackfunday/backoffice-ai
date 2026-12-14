@@ -157,18 +157,19 @@ export async function POST(request: Request) {
       // Check if late fee already exists on this invoice
       if (inv.lineItems.length > 0) continue
 
-      await prisma.invoiceLineItem.create({
-        data: {
-          invoiceId: inv.id,
-          description: `Late fee — ${format(inv.dueDate, 'MMMM yyyy')}`,
-          quantity: 1,
-          unitPrice: inv.lease!.lateFeeAmount!,
-          isTaxLine: false,
-          chargeType: 'LATE_FEE',
-        },
+      await prisma.$transaction(async tx => {
+        await tx.invoiceLineItem.create({
+          data: {
+            invoiceId: inv.id,
+            description: `Late fee — ${format(inv.dueDate, 'MMMM yyyy')}`,
+            quantity: 1,
+            unitPrice: inv.lease!.lateFeeAmount!,
+            isTaxLine: false,
+            chargeType: 'LATE_FEE',
+          },
+        })
+        await recalcInvoiceStatus(tx, inv.id)
       })
-
-      await recalcInvoiceStatus(inv.id)
     }
 
     return Response.json({ generated, skipped, failed })

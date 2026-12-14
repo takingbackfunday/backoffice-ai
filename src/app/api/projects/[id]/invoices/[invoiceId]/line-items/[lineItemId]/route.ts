@@ -46,32 +46,36 @@ export async function PATCH(req: Request, { params }: RouteParams) {
 
     if (parsed.data.action === 'forgive') {
       if (lineItem.forgivenAt) return badRequest('Line item is already forgiven')
-
-      await prisma.invoiceLineItem.update({
-        where: { id: lineItemId },
-        data: {
-          forgivenAt: new Date(),
-          forgivenBy: userId,
-          forgivenReason: parsed.data.reason ?? null,
-        },
-      })
     } else {
       if (!lineItem.forgivenAt) return badRequest('Line item is not forgiven')
-
-      await prisma.invoiceLineItem.update({
-        where: { id: lineItemId },
-        data: { forgivenAt: null, forgivenBy: null, forgivenReason: null },
-      })
     }
 
-    // If all line items are now forgiven, set invoice to VOID
-    const updatedLineItems = await prisma.invoiceLineItem.findMany({ where: { invoiceId } })
-    const allForgiven = updatedLineItems.every(li => li.forgivenAt !== null)
-    if (allForgiven) {
-      await prisma.invoice.update({ where: { id: invoiceId }, data: { status: 'VOID' } })
-    } else {
-      await recalcInvoiceStatus(invoiceId)
-    }
+    await prisma.$transaction(async tx => {
+      if (parsed.data.action === 'forgive') {
+        await tx.invoiceLineItem.update({
+          where: { id: lineItemId },
+          data: {
+            forgivenAt: new Date(),
+            forgivenBy: userId,
+            forgivenReason: parsed.data.reason ?? null,
+          },
+        })
+      } else {
+        await tx.invoiceLineItem.update({
+          where: { id: lineItemId },
+          data: { forgivenAt: null, forgivenBy: null, forgivenReason: null },
+        })
+      }
+
+      // If all line items are now forgiven, set invoice to VOID
+      const updatedLineItems = await tx.invoiceLineItem.findMany({ where: { invoiceId } })
+      const allForgiven = updatedLineItems.every(li => li.forgivenAt !== null)
+      if (allForgiven) {
+        await tx.invoice.update({ where: { id: invoiceId }, data: { status: 'VOID' } })
+      } else {
+        await recalcInvoiceStatus(tx, invoiceId)
+      }
+    })
 
     return ok({ id: lineItemId, action: parsed.data.action })
   } catch {

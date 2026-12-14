@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   leaseFindMany: vi.fn(),
   invoiceFindMany: vi.fn(),
   recalc: vi.fn(),
+  runTransaction: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({
@@ -11,6 +12,7 @@ vi.mock('@/lib/prisma', () => ({
     lease: { findMany: mocks.leaseFindMany },
     invoice: { create: vi.fn(), findMany: mocks.invoiceFindMany },
     invoiceLineItem: { create: vi.fn() },
+    $transaction: mocks.runTransaction,
   },
 }))
 vi.mock('@/lib/invoice-status', () => ({ recalcInvoiceStatus: mocks.recalc }))
@@ -31,6 +33,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.leaseFindMany.mockResolvedValue([])
   mocks.invoiceFindMany.mockResolvedValue([])
+  mocks.runTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb({}))
 })
 
 afterEach(() => {

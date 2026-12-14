@@ -1,7 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse, cashRowConflictResponse } from '@/lib/api-response'
+import { assertCashRowUnlinked } from '@/lib/cash-row-exclusivity'
 
 const UpdateBillSchema = z.object({
   status: z.enum(['RECEIVED', 'APPROVED', 'PAID', 'VOID']).optional(),
@@ -26,32 +27,32 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     const body = await request.json()
     const parsed = UpdateBillSchema.safeParse(body)
     if (!parsed.success) return badRequest(parsed.error.errors.map(e => e.message).join(', '))
-    // Validate transactionId uniqueness
-    if (parsed.data.transactionId) {
-      const existing = await prisma.bill.findFirst({
-        where: { transactionId: parsed.data.transactionId, id: { not: billId } },
+    const updated = await prisma.$transaction(async tx => {
+      // Linking a different transaction must respect mutual exclusion across
+      // InvoicePayment / SecurityDepositEvent / Bill (409 CASH_ROW_ALREADY_LINKED).
+      if (parsed.data.transactionId && parsed.data.transactionId !== bill.transactionId) {
+        await assertCashRowUnlinked(tx, parsed.data.transactionId)
+      }
+      return tx.bill.update({
+        where: { id: billId },
+        data: {
+          ...(parsed.data.status !== undefined && { status: parsed.data.status }),
+          ...(parsed.data.transactionId !== undefined && { transactionId: parsed.data.transactionId }),
+          ...(parsed.data.paidDate !== undefined && {
+            paidDate: parsed.data.paidDate ? new Date(parsed.data.paidDate) : null,
+          }),
+          ...(parsed.data.notes !== undefined && { notes: parsed.data.notes }),
+          ...(parsed.data.billNumber !== undefined && { billNumber: parsed.data.billNumber }),
+          ...(parsed.data.dueDate !== undefined && {
+            dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : null,
+          }),
+        },
+        include: {
+          vendor: { select: { id: true, name: true } },
+          transaction: { select: { id: true, date: true, amount: true, description: true } },
+        },
       })
-      if (existing) return badRequest('This transaction is already linked to another bill')
-    }
-    const updated = await prisma.bill.update({
-      where: { id: billId },
-      data: {
-        ...(parsed.data.status !== undefined && { status: parsed.data.status }),
-        ...(parsed.data.transactionId !== undefined && { transactionId: parsed.data.transactionId }),
-        ...(parsed.data.paidDate !== undefined && {
-          paidDate: parsed.data.paidDate ? new Date(parsed.data.paidDate) : null,
-        }),
-        ...(parsed.data.notes !== undefined && { notes: parsed.data.notes }),
-        ...(parsed.data.billNumber !== undefined && { billNumber: parsed.data.billNumber }),
-        ...(parsed.data.dueDate !== undefined && {
-          dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : null,
-        }),
-      },
-      include: {
-        vendor: { select: { id: true, name: true } },
-        transaction: { select: { id: true, date: true, amount: true, description: true } },
-      },
-    })
+    }, { isolationLevel: 'Serializable' })
     // If marked PAID, update work order to PAID if all bills are paid
     if (parsed.data.status === 'PAID') {
       const unpaidBills = await prisma.bill.count({
@@ -62,8 +63,8 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       }
     }
     return ok(updated)
-  } catch {
-    return serverError('Failed to update bill')
+  } catch (err) {
+    return periodLockResponse(err) ?? cashRowConflictResponse(err) ?? serverError('Failed to update bill')
   }
 }
 

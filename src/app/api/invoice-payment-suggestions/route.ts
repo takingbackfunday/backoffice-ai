@@ -1,8 +1,9 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
-import { toDisplay, money, gte } from '@/lib/money'
+import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse, cashRowConflictResponse } from '@/lib/api-response'
+import { recalcInvoiceStatus } from '@/lib/invoice-status'
+import { assertCashRowUnlinked } from '@/lib/cash-row-exclusivity'
 
 const ReviewSchema = z.object({
   suggestionId: z.string().min(1),
@@ -73,12 +74,12 @@ export async function POST(request: Request) {
     if (existingPayment) return badRequest('Transaction is already linked to a payment')
 
     await prisma.$transaction(async tx => {
-      const inv = suggestion.invoice
-      const txAmount = money(suggestion.transaction.amount)
+      // Mutual exclusion: one cash row cannot back multiple obligations.
+      await assertCashRowUnlinked(tx, suggestion.transactionId)
 
       await tx.invoicePayment.create({
         data: {
-          invoiceId: inv.id,
+          invoiceId: suggestion.invoice.id,
           amount: suggestion.transaction.amount,
           paidDate: suggestion.transaction.date,
           transactionId: suggestion.transactionId,
@@ -86,16 +87,8 @@ export async function POST(request: Request) {
         },
       })
 
-      // Recompute status — DRAFT invoices are implicitly activated when a payment is accepted
-      const total = inv.lineItems.reduce((s, i) => s.plus(money(i.quantity).times(i.unitPrice)), money(0))
-      const alreadyPaid = inv.payments.reduce((s, p) => s.plus(p.amount), money(0))
-      const newTotalPaid = alreadyPaid.plus(txAmount)
-      const newStatus = gte(newTotalPaid, total) ? 'PAID' : 'PARTIAL'
-
-      await tx.invoice.update({
-        where: { id: inv.id },
-        data: { status: newStatus },
-      })
+      // DRAFT invoices are implicitly activated when a payment is accepted.
+      await recalcInvoiceStatus(tx, suggestion.invoice.id, { activateDraft: true })
 
       await tx.invoicePaymentSuggestion.update({
         where: { id: suggestionId },
@@ -107,10 +100,10 @@ export async function POST(request: Request) {
         where: { transactionId: suggestion.transactionId, status: 'PENDING', id: { not: suggestionId } },
         data: { status: 'DISMISSED' },
       })
-    })
+    }, { isolationLevel: 'Serializable' })
 
     return ok({ status: 'ACCEPTED' })
-  } catch {
-    return serverError('Failed to review suggestion')
+  } catch (err) {
+    return periodLockResponse(err) ?? cashRowConflictResponse(err) ?? serverError('Failed to review suggestion')
   }
 }

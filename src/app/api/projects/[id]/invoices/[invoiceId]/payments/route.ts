@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma'
 import { ok, badRequest } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
 import { computeInvoiceTotals, money } from '@/lib/money'
+import { recalcInvoiceStatus } from '@/lib/invoice-status'
+import { assertCashRowUnlinked } from '@/lib/cash-row-exclusivity'
 
 const ParamsSchema = z.object({ id: z.string(), invoiceId: z.string() })
 
@@ -51,6 +53,11 @@ export const POST = authedRoute<{ id: string; invoiceId: string }, z.infer<typeo
     }
 
     const payment = await prisma.$transaction(async tx => {
+      if (txId) {
+        // Serialize cash-row claims with deposits and bills inside the same tx.
+        await assertCashRowUnlinked(tx, txId)
+      }
+
       const p = await tx.invoicePayment.create({
         data: {
           invoiceId: params.invoiceId,
@@ -62,12 +69,7 @@ export const POST = authedRoute<{ id: string; invoiceId: string }, z.infer<typeo
         },
       })
 
-      const newPaid = alreadyPaid.plus(body.amount)
-      const newStatus = newPaid.gte(invoiceTotal.minus(money('0.001'))) ? 'PAID' : 'PARTIAL'
-      await tx.invoice.update({
-        where: { id: params.invoiceId },
-        data: { status: newStatus },
-      })
+      await recalcInvoiceStatus(tx, params.invoiceId, { activateDraft: true })
 
       if (txId) {
         await tx.invoicePaymentSuggestion.updateMany({
@@ -77,7 +79,7 @@ export const POST = authedRoute<{ id: string; invoiceId: string }, z.infer<typeo
       }
 
       return p
-    })
+    }, { isolationLevel: 'Serializable' })
 
     return ok(payment)
   },

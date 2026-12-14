@@ -6,6 +6,7 @@ import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { centsFromDecimal, centsToString } from '@/lib/tax-close/types'
 import { DEPOSIT_KINDS, rollDepositForward, type DepositEvent } from './rollforward'
 import { isSerializationConflict } from '@/lib/db-conflicts'
+import { assertCashRowUnlinked, CashRowConflictError } from '@/lib/cash-row-exclusivity'
 
 export const depositLifecycleEnabled = () => process.env.DEPOSIT_LIFECYCLE_ENABLED === '1'
 const cashKind = z.enum(['HELD', 'RETURNED'])
@@ -74,6 +75,7 @@ function verifyTimeline(events: readonly DepositEvent[]) {
 }
 
 function mapConflict(error: unknown): never {
+  if (error instanceof CashRowConflictError) throw new TaxCloseServiceError(error.message, 409, error.code)
   const code = error && typeof error === 'object' && 'code' in error ? error.code : null
   if (code === 'P2002' || isSerializationConflict(error)) throw conflict('Deposit history changed or this cash row is already linked. Refresh and try again.')
   throw error
@@ -132,6 +134,8 @@ export function depositService(db: Db) {
           date: true, amount: true, description: true, workspaceId: true, account: { select: { currency: true } },
         } })
         if (!source) throw notFound()
+        // One cash row cannot back multiple obligations (InvoicePayment / deposit / Bill).
+        await assertCashRowUnlinked(tx, input.transactionId)
         if (day(source.date) !== input.date || source.account.currency !== lease.currency ||
           (source.workspaceId !== null && source.workspaceId !== workspaceId) || centsFromDecimal(source.amount) !== amountCents * (input.kind === 'HELD' ? 1 : -1)) {
           throw conflict('The cash row must match the lease property, date, currency, sign and full amount.')

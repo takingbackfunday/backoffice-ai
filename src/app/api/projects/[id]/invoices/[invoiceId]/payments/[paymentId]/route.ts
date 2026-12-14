@@ -1,7 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse, cashRowConflictResponse } from '@/lib/api-response'
 import { recalcInvoiceStatus } from '@/lib/invoice-status'
 import { computeInvoiceTotals, money } from '@/lib/money'
 
@@ -36,12 +36,14 @@ export async function DELETE(_req: Request, { params }: RouteParams) {
     const payment = invoice.payments.find(p => p.id === paymentId)
     if (!payment) return notFound('Payment not found')
 
-    await prisma.invoicePayment.delete({ where: { id: paymentId } })
-    await recalcInvoiceStatus(invoiceId)
+    await prisma.$transaction(async tx => {
+      await tx.invoicePayment.delete({ where: { id: paymentId } })
+      await recalcInvoiceStatus(tx, invoiceId)
+    })
 
     return ok({ id: paymentId })
-  } catch {
-    return serverError('Failed to remove payment')
+  } catch (err) {
+    return periodLockResponse(err) ?? cashRowConflictResponse(err) ?? serverError('Failed to remove payment')
   }
 }
 
@@ -76,11 +78,13 @@ export async function PATCH(req: Request, { params }: RouteParams) {
       if (!payment) return notFound('Payment not found')
       if (payment.voidedAt) return badRequest('Payment is already voided')
 
-      await prisma.invoicePayment.update({
-        where: { id: paymentId },
-        data: { voidedAt: new Date(), voidedBy: userId, voidReason: data.reason ?? null },
+      await prisma.$transaction(async tx => {
+        await tx.invoicePayment.update({
+          where: { id: paymentId },
+          data: { voidedAt: new Date(), voidedBy: userId, voidReason: data.reason ?? null },
+        })
+        await recalcInvoiceStatus(tx, invoiceId)
       })
-      await recalcInvoiceStatus(invoiceId)
       return ok({ id: paymentId, action: 'void' })
     }
 
@@ -91,11 +95,13 @@ export async function PATCH(req: Request, { params }: RouteParams) {
       if (!payment) return notFound('Payment not found')
       if (!payment.voidedAt) return badRequest('Payment is not voided')
 
-      await prisma.invoicePayment.update({
-        where: { id: paymentId },
-        data: { voidedAt: null, voidedBy: null, voidReason: null },
+      await prisma.$transaction(async tx => {
+        await tx.invoicePayment.update({
+          where: { id: paymentId },
+          data: { voidedAt: null, voidedBy: null, voidReason: null },
+        })
+        await recalcInvoiceStatus(tx, invoiceId)
       })
-      await recalcInvoiceStatus(invoiceId)
       return ok({ id: paymentId, action: 'restore' })
     }
 
@@ -104,8 +110,8 @@ export async function PATCH(req: Request, { params }: RouteParams) {
     }
 
     return badRequest('Invalid action')
-  } catch {
-    return serverError('Failed to update payment')
+  } catch (err) {
+    return periodLockResponse(err) ?? cashRowConflictResponse(err) ?? serverError('Failed to update payment')
   }
 }
 
@@ -163,11 +169,11 @@ async function handleMove(
     )
   }
 
-  await prisma.invoicePayment.update({ where: { id: paymentId }, data: { invoiceId: targetInvoiceId } })
-  await Promise.all([
-    recalcInvoiceStatus(invoiceId),
-    recalcInvoiceStatus(targetInvoiceId),
-  ])
+  await prisma.$transaction(async tx => {
+    await tx.invoicePayment.update({ where: { id: paymentId }, data: { invoiceId: targetInvoiceId } })
+    await recalcInvoiceStatus(tx, invoiceId)
+    await recalcInvoiceStatus(tx, targetInvoiceId)
+  })
 
   return ok({ id: paymentId, targetInvoiceId })
 }
