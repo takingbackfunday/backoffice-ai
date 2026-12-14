@@ -1,0 +1,44 @@
+# Feature-flag audit (Stage A)
+
+Date: 2026-12-14 · Scope: every `process.env.*_ENABLED*` read in `src/` (22 vars).
+Audit command:
+
+```bash
+grep -rhoE "process\.env\.[A-Z0-9_]*_ENABLED[A-Z0-9_]*" src --include='*.ts' --include='*.tsx' | sort -u
+```
+
+Decisions:
+- **Keep** — still useful rollout/experimental/MCP consent gate; keep as-is.
+- **Graduate** — shipped core behaviour; recommended default-on and flag removal in a follow-up code/tests PR (no flag changes made in Stage A; production changes require owner authorization).
+- **Delete** — dead code; none found in this audit.
+
+| Flag | Where read | Decision | Rationale |
+|---|---|---|---|
+| `BANK_IMPORT_ENABLED` | `src/lib/bank-import/flags.ts` | Keep | Experimental attended bank-import worker; also needs `BANK_IMPORT_ENABLED_USER_IDS`. |
+| `BANK_IMPORT_ENABLED_USER_IDS` | `src/lib/bank-import/flags.ts` | Keep | Gradual allow-list for the experimental bank-import rollout. |
+| `CLOSE_VELOCITY_ENABLED` | `src/lib/workspaces/close-velocity-config.ts` | Graduate | Shipped Phase 1/3 tax-close velocity features; no longer a dark gate. |
+| `DEBT_ESCROW_ENABLED` | `src/lib/debts/escrow-config.ts` | Graduate | Shipped PITI escrow ledger/splits (Schedule E Phase 3). |
+| `DEPOSIT_LIFECYCLE_ENABLED` | `src/lib/deposits/service.ts` | Graduate | Shipped Phase 1 deposit lifecycle; service is covered by Postgres suites. |
+| `FINANCIAL_STATEMENTS_ENABLED` | `src/lib/financial-statements/config.ts`, `src/lib/mcp/finance-tools.ts` | Keep | Interim statements feature + allow-list gate for partial rollout. |
+| `FINANCIAL_STATEMENTS_ENABLED_USER_IDS` | `src/lib/financial-statements/config.ts` | Keep | Companion allow-list for the same rollout gate. |
+| `INBOUND_RECEIPTS_ENABLED` | `src/lib/inbound-receipts/config.ts` | Keep | Email-in receipts built but intentionally off in production (Checkpoint D2). |
+| `LEDGER_SPLITS_ENABLED` | `src/lib/ledger/splits-config.ts`, `src/app/transactions/page.tsx` | Graduate | Shipped ledger splits (SDD §3.9) with Postgres parity coverage. |
+| `MCP_DIRECT_APPROVAL_ENABLED` | `src/lib/mcp/finance-access.ts` | Keep | Delegation ceiling: direct MCP write approvals must stay opt-in. |
+| `MCP_FINANCE_CHANGE_SETS_ENABLED` | `src/lib/finance/ledger-change-sets/config.ts` | Keep | MCP change-set channel rollout gate (C2). |
+| `MCP_FINANCE_EXPORT_READS_ENABLED` | `src/lib/mcp/finance-report.ts` | Keep | MCP finance export read gate. |
+| `MCP_FINANCE_PROPERTY_CHANGE_ENABLED` | `src/lib/finance/property-changes/config.ts` | Keep | MCP property-reassignment channel gate. |
+| `MCP_OBLIGATIONS_READS_ENABLED` | `src/lib/mcp/obligations-data.ts` | Keep | MCP obligations read expansion gate. |
+| `MCP_STATEMENT_ATTESTATION_ENABLED` | `src/lib/mcp/tax-close-data.ts` | Keep | Phase C owner-attested statement periods gate (requires `MCP_TAX_CLOSE_ENABLED`). |
+| `MCP_STUDIO_READS_ENABLED` | `src/lib/mcp/studio-data.ts` | Keep | MCP Studio reads expansion gate. |
+| `MCP_TAX_CLOSE_ENABLED` | `src/lib/mcp/tax-close-data.ts` | Keep | MCP tax-close read gate. |
+| `MCP_TAX_INTAKE_ENABLED` | `src/lib/mcp/tax-intake-data.ts` | Keep | Only flag explicitly enabled in `fly.toml`; MCP tax intake gate. |
+| `PERIOD_LOCKS_ENABLED` | `src/lib/period-locks/guard.ts` | Graduate | Shipped period locks; DB triggers are already installed via `docs/sql/period-lock-guard.sql`. |
+| `PROPERTY_ACCOUNTING_ENABLED` | `src/lib/tax-close/proration-service.ts` | Graduate | Shipped Schedule E Phase 3 property accounting/proration. |
+| `TAX_1099_ENABLED` | `src/lib/tax-1099/config.ts` | Graduate | Shipped Phase 2 1099 readiness service with dedicated Postgres suite. |
+| `TAX_CLOSE_FINAL_APPROVAL_ENABLED` | `src/app/api/finance/tax-close/[closeId]/approve/route.ts`, `.../report/route.ts` | Keep | Tax-close final approval pilot; explicitly off in prod per `docs/tax-close-final-approval.md`. |
+
+## Notes for the owner
+
+- No production flags were changed in Stage A. `fly.toml` still sets only `MCP_TAX_INTAKE_ENABLED = '1'`; Fly secrets/env remain the source of truth for the rest.
+- Graduating a flag (default-on + deleting the branch) changes production behaviour; schedule with the owner alongside the relevant deploy.
+- MCP gates are authorization/rollout controls, not dead flags; keep them until the Stage B/C MCP parity plan explicitly retires them.

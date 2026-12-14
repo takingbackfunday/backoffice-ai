@@ -28,12 +28,14 @@ const PROJECT_TYPES = [
 
 interface Props {
   onSelect: (type: 'CLIENT' | 'PROPERTY' | 'OTHER') => void
+  allowedTypes?: ('CLIENT' | 'PROPERTY' | 'OTHER')[]
 }
 
-export function ProjectTypePicker({ onSelect }: Props) {
+export function ProjectTypePicker({ onSelect, allowedTypes }: Props) {
+  const types = allowedTypes ? PROJECT_TYPES.filter(pt => allowedTypes.includes(pt.type)) : PROJECT_TYPES
   return (
     <div className="grid gap-4 md:grid-cols-3 max-w-4xl">
-      {PROJECT_TYPES.map((pt) => (
+      {types.map((pt) => (
         <button
           key={pt.type}
           onClick={() => onSelect(pt.type)}

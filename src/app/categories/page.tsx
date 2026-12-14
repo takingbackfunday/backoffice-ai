@@ -6,7 +6,7 @@ import { CategoryManager } from '@/components/categories/category-manager'
 import { BusinessTypePicker } from '@/components/categories/business-type-picker'
 import { prisma } from '@/lib/prisma'
 import { getCategoryCounts } from '@/lib/seed-categories'
-import { parsePreferences } from '@/types/preferences'
+import { isBusinessType } from '@/lib/business-type'
 import { ResetCategoriesButton } from '@/components/categories/reset-categories-button'
 
 export default async function CategoriesPage() {
@@ -27,9 +27,8 @@ export default async function CategoriesPage() {
     prisma.userPreference.findUnique({ where: { userId } }),
   ])
 
-  const data = parsePreferences(prefs?.data)
-  const hasBusinessType = typeof data.businessType === 'string'
-  const needsOnboarding = groups.length === 0 && !hasBusinessType
+  const businessType = isBusinessType(prefs?.businessType) ? prefs.businessType : null
+  const hasBusinessType = businessType !== null
 
   return (
     <div className="flex min-h-screen">
@@ -37,22 +36,27 @@ export default async function CategoriesPage() {
       <div className="flex flex-1 flex-col">
         <Header title="Categories" />
         <main className="flex-1 p-3" role="main">
-          {needsOnboarding ? (
-            <BusinessTypePicker counts={getCategoryCounts()} />
+          {!hasBusinessType ? (
+            <>
+              {groups.length > 0 && (
+                <p className="mx-auto max-w-2xl text-xs text-muted-foreground pt-4">
+                  Choose how you use Backoffice to continue. Your existing categories, transactions and projects are preserved.
+                </p>
+              )}
+              <BusinessTypePicker counts={getCategoryCounts()} />
+            </>
           ) : (
             <>
               <div className="mb-2 flex items-center justify-between">
                 <p className="text-xs text-muted-foreground">
                   Manage your category groups and categories. Click a name to rename it.
-                  {hasBusinessType && (
-                    <span className="ml-2 text-xs text-muted-foreground/70">
-                      ({data.businessType === 'freelance'
-                        ? 'Schedule C'
-                        : data.businessType === 'property'
-                          ? 'Schedule E'
-                          : 'Personal finance'})
-                    </span>
-                  )}
+                  <span className="ml-2 text-xs text-muted-foreground/70">
+                    ({businessType === 'freelance'
+                      ? 'Schedule C'
+                      : businessType === 'property'
+                        ? 'Schedule E'
+                        : 'Personal finance'})
+                  </span>
                 </p>
                 <ResetCategoriesButton />
               </div>

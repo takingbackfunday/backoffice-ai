@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), workspaceFindFirst: vi.fn(), splitCount: vi.fn() }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), workspaceFindFirst: vi.fn(), splitCount: vi.fn(), prefFindUnique: vi.fn() }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   transaction: { findFirst: mocks.findFirst, update: mocks.update },
   transactionSplit: { count: mocks.splitCount },
   workspace: { findFirst: mocks.workspaceFindFirst },
+  userPreference: { findUnique: mocks.prefFindUnique },
 } }))
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: mocks.match }))
 
@@ -22,8 +23,9 @@ beforeEach(() => {
   storedDate = originalDate
   mocks.auth.mockResolvedValue({ userId: 'synthetic-owner' })
   mocks.findFirst.mockResolvedValue({ id: 'synthetic-row', date: storedDate, workspaceId: null })
-  mocks.workspaceFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner' })
+  mocks.workspaceFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner', type: 'CLIENT' })
   mocks.splitCount.mockResolvedValue(0)
+  mocks.prefFindUnique.mockResolvedValue({ businessType: 'freelance' })
   mocks.update.mockImplementation(async ({ data }) => {
     storedDate = data.date ?? storedDate
     return { id: 'synthetic-row', date: storedDate }
@@ -77,5 +79,21 @@ describe('PATCH transaction calendar date with mocked storage', () => {
     expect(response.status).toBe(200)
     expect(mocks.update.mock.calls[0][0].data).toEqual({ workspaceId: 'proj-1' })
     expect(mocks.match).not.toHaveBeenCalled()
+  })
+
+  it('rejects assigning a project type incompatible with the typed business type (T30)', async () => {
+    mocks.workspaceFindFirst.mockResolvedValue({ id: 'prop-1', userId: 'synthetic-owner', type: 'PROPERTY' })
+    const response = await patch({ workspaceId: 'prop-1' })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ meta: { code: 'PROJECT_TYPE_NOT_ALLOWED' } })
+    expect(mocks.update).not.toHaveBeenCalled()
+  })
+
+  it('blocks project assignment while the business type is unresolved (T30)', async () => {
+    mocks.prefFindUnique.mockResolvedValue({ businessType: null })
+    const response = await patch({ workspaceId: 'proj-1' })
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ meta: { code: 'BUSINESS_TYPE_REQUIRED' } })
+    expect(mocks.update).not.toHaveBeenCalled()
   })
 })

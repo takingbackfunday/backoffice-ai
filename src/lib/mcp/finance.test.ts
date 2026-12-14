@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
   listFixedAssets: vi.fn(), findFixedAssetRow: vi.fn(), createFixedAssetRow: vi.fn(),
   listMileageTrips: vi.fn(), createMileageTripRow: vi.fn(),
   findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(), countTransactions: vi.fn(),
-  findDebt: vi.fn(), listEscrowEntries: vi.fn(),
+  findDebt: vi.fn(), listEscrowEntries: vi.fn(), findUserPreference: vi.fn(),
 }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
 vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch, apply: mocks.applyRoleBatch } }))
@@ -68,6 +68,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   fixedAsset: { findMany: mocks.listFixedAssets, findFirst: mocks.findFixedAssetRow, create: mocks.createFixedAssetRow },
   mileageTrip: { findMany: mocks.listMileageTrips, create: mocks.createMileageTripRow },
   workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject, update: mocks.updateProject },
+  userPreference: { findUnique: mocks.findUserPreference },
   importBatch: { findMany: mocks.listImportBatches },
   invoice: { findMany: mocks.listInvoices },
   bill: { findMany: mocks.listBills },
@@ -900,7 +901,8 @@ describe('finance MCP', () => {
       mocks.findTransaction.mockResolvedValue(splitParent())
       mocks.findMatchedMovement.mockResolvedValue(null)
       mocks.findCategories.mockResolvedValue([{ id: 'cat-rent' }])
-      mocks.listProjects.mockResolvedValue([{ id: 'ws-property' }])
+      mocks.findUserPreference.mockResolvedValue({ businessType: 'property' })
+      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY' }])
       mocks.updateManyTransactions.mockResolvedValue({ count: 1 })
       mocks.splitDeleteMany.mockResolvedValue({ count: 1 })
       mocks.splitCreateMany.mockResolvedValue({ count: 2 })
@@ -943,6 +945,8 @@ describe('finance MCP', () => {
     it('converges an identical retry that still carries the previous revision', async () => {
       await runThroughPrisma()
       mocks.findTransaction.mockResolvedValue(splitParent({ splitRevision: 3 }))
+      mocks.findUserPreference.mockResolvedValue({ businessType: 'property' })
+      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY' }])
       mocks.splitFindMany.mockResolvedValue([
         storedLine(),
         storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', workspaceId: null, sortOrder: 1 }),
@@ -968,7 +972,8 @@ describe('finance MCP', () => {
       mocks.findTransaction.mockResolvedValue(splitParent())
       mocks.findMatchedMovement.mockResolvedValue(null)
       mocks.findCategories.mockResolvedValue([{ id: 'cat-rent' }])
-      mocks.listProjects.mockResolvedValue([{ id: 'ws-property' }])
+      mocks.findUserPreference.mockResolvedValue({ businessType: 'property' })
+      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY' }])
       mocks.updateManyTransactions.mockResolvedValue({ count: 1 })
       mocks.splitDeleteMany.mockResolvedValue({ count: 1 })
       mocks.splitFindMany.mockResolvedValue([])

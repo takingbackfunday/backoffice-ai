@@ -81,9 +81,6 @@ export function BusinessTypePicker({ counts }: Props) {
         return
       }
 
-      // Store businessType in localStorage for sidebar
-      localStorage.setItem('businessType', selected)
-
       const target = json.data.redirectTo ?? '/bank-accounts?onboarding=1'
       setRedirectTarget(target)
 

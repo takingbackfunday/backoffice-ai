@@ -10,7 +10,10 @@ export async function GET() {
     if (!userId) return unauthorized()
 
     const row = await prisma.userPreference.findUnique({ where: { userId } })
-    return ok(parsePreferences(row?.data))
+    const data = parsePreferences(row?.data)
+    // Serve businessType from the typed column only (ignore legacy JSON copy).
+    delete (data as Record<string, unknown>).businessType
+    return ok({ ...data, businessType: row?.businessType ?? null })
   } catch (err) {
     logger.error('preferences', 'GET error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to load preferences')
@@ -25,6 +28,10 @@ export async function POST(request: Request) {
     const patch = await request.json()
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
       return badRequest('Invalid preferences payload')
+    }
+
+    if ('businessType' in patch) {
+      return badRequest('businessType can only be set once via /api/setup/business-type')
     }
 
     if (patch.aiSettings !== undefined && patch.aiSettings !== null) {
@@ -43,9 +50,11 @@ export async function POST(request: Request) {
       }
     }
 
-    // Merge patch into existing preferences (shallow merge of top-level keys)
+    // Merge patch into existing preferences (shallow merge of top-level keys),
+    // stripping the retired legacy JSON businessType copy.
     const existing = await prisma.userPreference.findUnique({ where: { userId } })
-    const current = parsePreferences(existing?.data)
+    const current = { ...parsePreferences(existing?.data) }
+    delete (current as Record<string, unknown>).businessType
     const merged = { ...current, ...patch }
     // null means "user cleared this field" — remove it entirely so fallbacks work
     for (const k of Object.keys(merged)) {
@@ -60,7 +69,8 @@ export async function POST(request: Request) {
       update: { data: merged },
     })
 
-    return ok(merged)
+    const row = await prisma.userPreference.findUnique({ where: { userId } })
+    return ok({ ...merged, businessType: row?.businessType ?? null })
   } catch (err) {
     logger.error('preferences', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to save preferences')

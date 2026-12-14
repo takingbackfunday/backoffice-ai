@@ -2,11 +2,34 @@
 
 Tracks migration of API routes from inline auth/validation boilerplate to `authedRoute` + `authz` helpers. **Status:** partial (~52 of 226 API routes currently use `authedRoute`; new routes should adopt it and legacy routes migrate opportunistically).
 
+## Stage A contract changes (2026-12-14)
+
+- **Tenant-role boundary:** `middleware.ts` no longer blanket-bypasses `/api/*`; only
+  public/token paths (`/api/webhooks/*`, `/api/auth/callback`, `/api/public/*`,
+  `/api/health`, `/api/portal/*`, `/api/internal/*`, `/api/rent/generate`, uploadthing)
+  skip the role check. Other APIs return JSON `403` for tenant sessions; unauth requests
+  fall through to the route's own JSON `401`. Tenant pages outside `/portal` redirect
+  to `/portal`.
+- `authedRoute` rejects tenants by default (`allowTenant: true` opt-in), returns `400`
+  for Zod params errors and malformed JSON bodies, and maps period-lock / cash-row /
+  business-type conflicts to `409`.
+- `create_invoice`, `send_invoice`, `record_payment`, `send_reminder`,
+  `compute_runway`, `get_tax_estimate` were removed from Omni tools.
+- `GET /api/agent/analyze` is retired (`410 Gone`).
+- `GET /api/preferences` serves `businessType` from the typed `UserPreference.businessType`
+  column; `POST /api/preferences` rejects `businessType` (use `/api/setup/business-type`).
+- `POST /api/setup/business-type` is atomic/idempotent: same-choice retry succeeds without
+  reseeding, different choice returns `409`, legacy owners resolve without destructive
+  seeding.
+
 ## New modules
 
 | Module | Purpose |
 |--------|---------|
-| `src/lib/api-handler.ts` | `authedRoute()` wrapper — auth, params, Zod body, try/catch, NotFoundError |
+| `src/lib/api-handler.ts` | `authedRoute()` wrapper — auth + tenant 403, params, Zod body (400 on bad JSON/params), try/catch, NotFoundError |
+| `src/lib/role-guard.ts` | `isTenantRole(sessionClaims)` shared by middleware/authedRoute/taxCloseRoute/raw-auth AI routes |
+| `src/lib/business-type.ts` | Typed business-type project creation/assignment guards |
+| `src/lib/cash-row-exclusivity.ts` | `assertCashRowUnlinked(tx, transactionId)` — 409 CASH_ROW_ALREADY_LINKED |
 | `src/lib/authz.ts` | Canonical ownership lookups — `requireWorkspace`, `requireInvoice`, `requireQuote`, `requireVendor`, etc. |
 | `src/lib/not-found-error.ts` | Error class thrown by authz, caught by authedRoute → 404 |
 
@@ -112,7 +135,7 @@ Tracks migration of API routes from inline auth/validation boilerplate to `authe
 ### Tier 7: AI/agent, LLM, widget, setup, misc
 - [ ] `src/app/api/agent/omni/route.ts`
 - [ ] `src/app/api/agent/search-transactions/route.ts`
-- [ ] `src/app/api/agent/analyze/route.ts`
+- [x] `src/app/api/agent/analyze/route.ts` — retired in Stage A (`410 Gone`; no data or auth dependency)
 - [ ] `src/app/api/invoice-payment-suggestions/route.ts`
 - [ ] `src/app/api/llm/validate-mapping/route.ts`
 - [ ] `src/app/api/llm/suggest-category/route.ts`

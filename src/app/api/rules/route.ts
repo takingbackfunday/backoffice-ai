@@ -2,8 +2,9 @@ import { auth } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, serverError, type ApiResponse } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, serverError, businessTypeErrorResponse, type ApiResponse } from '@/lib/api-response'
 import { resolveRulePayee, conflictsForSavedRule } from '@/lib/rules/rule-write'
+import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
 
 const ConditionDefSchema = z.object({
   field: z.enum([
@@ -74,10 +75,14 @@ export async function POST(request: Request) {
 
     const { workspaceId, payeeName, payeeId: rawPayeeId, categoryId, setNotes, addTags, ...rest } = parsed.data
 
-    // Verify project belongs to user if provided
+    // Verify project belongs to user and is allowed by their business type
     if (workspaceId) {
-      const project = await prisma.workspace.findFirst({ where: { id: workspaceId, userId } })
+      const project = await prisma.workspace.findFirst({
+        where: { id: workspaceId, userId },
+        select: { id: true, type: true },
+      })
       if (!project) return badRequest('Project not found or does not belong to you')
+      await assertWorkspaceAssignmentAllowed(userId, project.type)
     }
 
     // Payees are never created implicitly — resolve an existing one or reject.
@@ -105,7 +110,9 @@ export async function POST(request: Request) {
     // Informational conflict warnings (defense in depth — never blocks the write)
     const conflicts = await conflictsForSavedRule(userId, rule)
     return NextResponse.json<ApiResponse<typeof rule>>({ data: rule, error: null, meta: { conflicts } }, { status: 201 })
-  } catch {
+  } catch (err) {
+    const mapped = businessTypeErrorResponse(err)
+    if (mapped) return mapped
     return serverError('Failed to create rule')
   }
 }

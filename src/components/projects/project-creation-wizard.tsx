@@ -8,28 +8,25 @@ import { PropertyProfileForm } from './property-profile-form'
 import { cn } from '@/lib/utils'
 
 type ProjectType = 'CLIENT' | 'PROPERTY' | 'OTHER'
+type WizardBusinessType = 'freelance' | 'property' | 'personal'
 type Step = 1 | 2 | 3
 
-export function ProjectCreationWizard() {
+function allowedTypeForBusinessType(bt: WizardBusinessType): ProjectType {
+  return bt === 'freelance' ? 'CLIENT' : bt === 'property' ? 'PROPERTY' : 'OTHER'
+}
+
+export function ProjectCreationWizard({ businessType }: { businessType: WizardBusinessType }) {
   const router = useRouter()
   const searchParams = useSearchParams()
+  const allowedType = allowedTypeForBusinessType(businessType)
   const rawType = searchParams.get('type')
   const validInitialType: ProjectType | null = rawType && ['CLIENT', 'PROPERTY', 'OTHER'].includes(rawType)
     ? (rawType as ProjectType)
     : null
 
-  // If no type from URL, infer from businessType in localStorage
-  function inferType(): ProjectType | null {
-    if (validInitialType) return validInitialType
-    if (typeof window === 'undefined') return null
-    const bt = localStorage.getItem('businessType')
-    if (bt === 'freelance') return 'CLIENT'
-    if (bt === 'property') return 'PROPERTY'
-    if (bt === 'personal') return 'OTHER'
-    return null // 'both' or unknown — show step 1
-  }
-
-  const initialType = inferType()
+  // Type comes from the typed server preference (never stale localStorage).
+  // A contradictory ?type= hint is ignored; the server enforces the same rule.
+  const initialType = validInitialType === allowedType ? validInitialType : allowedType
   const [step, setStep] = useState<Step>(initialType ? 2 : 1)
   const [type, setType] = useState<ProjectType | null>(initialType)
   const [error, setError] = useState<string | null>(null)
@@ -180,7 +177,7 @@ export function ProjectCreationWizard() {
       {step === 1 && (
         <div>
           <h2 className="text-lg font-semibold mb-4">What kind of project is this?</h2>
-          <ProjectTypePicker onSelect={handleTypeSelect} />
+          <ProjectTypePicker onSelect={handleTypeSelect} allowedTypes={[allowedType]} />
         </div>
       )}
 

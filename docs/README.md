@@ -9,7 +9,10 @@ This directory separates **active contracts and runbooks** from **feature specs*
 | [`finance-mcp.md`](finance-mcp.md) | Live `/mcp` tool contract, schemas, flags, and guardrails | Active |
 | [`mcp-product-parity.md`](mcp-product-parity.md) | Page-to-MCP tool inventory (checked by `src/lib/mcp/finance.test.ts`) and remaining gaps | Active (partial parity) |
 | [`sse-contract.md`](sse-contract.md) | Streaming SSE event contract for in-app agent routes | Active |
-| [`api-migration.md`](api-migration.md) | Migration tracker for moving API routes onto `authedRoute` | In progress (~23% migrated) |
+| [`api-migration.md`](api-migration.md) | Migration tracker for moving API routes onto `authedRoute` | In progress (~23% migrated); central tenant guard + `authedRoute` hardening landed in Stage A |
+| [`feature-flags.md`](feature-flags.md) | Audit of all `*_ENABLED` flags with Keep / Graduate / Delete decisions | Active (Stage A M6) |
+| [`migrations.md`](migrations.md) | Tracked Prisma migration baseline, additive migrations, and `db:guards` ownership | Active (Stage A M6) |
+| [`playwright-e2e.md`](playwright-e2e.md) | Playwright smoke suite and Clerk test-instance auth fixture plan (T29/T13/T14/T01/T30 + dashboard) | Active (requires owner-provisioned Clerk test instance) |
 | [`c2-release-review.md`](c2-release-review.md) | Ledger change-set retention, erasure, and manual CLI operator workflow | Active (`MCP_FINANCE_CHANGE_SETS_ENABLED=1`) |
 | [`phase-c-design.md`](phase-c-design.md) | Approved design for owner-attested statement periods and payee merge | Implemented (`MCP_STATEMENT_ATTESTATION_ENABLED=1`) |
 | [`tax-close-final-approval.md`](tax-close-final-approval.md) | Rental tax-close final approval pilot rules & disposable-PG validation record | **Flag off in prod** (`TAX_CLOSE_FINAL_APPROVAL_ENABLED` unset); coverage waivers unbuilt |

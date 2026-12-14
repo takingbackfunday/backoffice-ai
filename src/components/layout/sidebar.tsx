@@ -113,41 +113,33 @@ export function Sidebar() {
     if (stored === 'true') setCollapsed(true)
   }, [])
 
-
+  // Always read the single typed preference from the server; never cache or
+  // trust a stale localStorage['businessType'] value.
   useEffect(() => {
-    const stored = localStorage.getItem('businessType')
-    if (stored) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setBusinessType(stored)
-      return
-    }
+    let active = true
     fetch('/api/preferences')
       .then(r => r.json())
       .then(json => {
+        if (!active) return
         const bt = (json.data as UserPreferenceData)?.businessType
-        if (bt) {
-          localStorage.setItem('businessType', bt)
-          setBusinessType(bt)
-        }
+        setBusinessType(bt === 'freelance' || bt === 'property' || bt === 'personal' ? bt : null)
       })
       .catch(() => {})
+    return () => { active = false }
   }, [])
 
   const projectsItems = useMemo(() => {
     const items: { href: string; label: string; icon: string }[] = []
 
-    if (businessType === 'freelance' || businessType === 'both') {
+    if (businessType === 'freelance') {
       items.push({ href: '/studio', label: 'Client Hub', icon: '🎯' })
-    }
-    if (businessType === 'property' || businessType === 'both') {
-      items.push({ href: '/portfolio', label: 'Properties', icon: '🏘️' })
-    }
-    if (businessType === 'personal' || !businessType) {
-      items.push({ href: '/projects', label: 'Projects', icon: '📁' })
-    }
-
-    if (businessType === 'freelance' || businessType === 'both' || businessType === 'property') {
       items.push({ href: '/vendors', label: 'Vendors', icon: '🔧' })
+    } else if (businessType === 'property') {
+      items.push({ href: '/portfolio', label: 'Properties', icon: '🏘️' })
+      items.push({ href: '/vendors', label: 'Vendors', icon: '🔧' })
+    } else {
+      // personal or unresolved (legacy): generic project list keeps history accessible.
+      items.push({ href: '/projects', label: 'Projects', icon: '📁' })
     }
     items.push({ href: '/receipts', label: 'Receipts', icon: '🧾' })
     items.push({ href: '/settings', label: 'Settings', icon: '⚙️' })
@@ -156,7 +148,7 @@ export function Sidebar() {
   }, [businessType])
 
   const sectionLabel = businessType
-    ? getTerminology(businessType as BusinessType).sidebarSectionLabel
+    ? getTerminology(businessType as BusinessType)?.sidebarSectionLabel ?? 'Projects'
     : 'Projects'
 
   const isTaxRoute = pathname === '/tax' || pathname.startsWith('/tax-close') || pathname.startsWith('/tax-1099') || pathname.startsWith('/financial-statements') || pathname.startsWith('/fixed-assets') || pathname.startsWith('/mileage')

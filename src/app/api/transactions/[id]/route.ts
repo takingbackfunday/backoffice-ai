@@ -4,6 +4,7 @@ import { ok, badRequest, conflict } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
 import { hasSplitsRefusal } from '@/lib/ledger/splits'
 import { transactionHasSplits } from '@/lib/ledger/splits-service'
+import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
 
 const ParamsSchema = z.object({ id: z.string() })
 
@@ -46,8 +47,12 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
       if (!payee) return badRequest('Payee not found or does not belong to you')
     }
     if (body.workspaceId) {
-      const project = await prisma.workspace.findFirst({ where: { id: body.workspaceId, userId } })
+      const project = await prisma.workspace.findFirst({
+        where: { id: body.workspaceId, userId },
+        select: { id: true, type: true },
+      })
       if (!project) return badRequest('Project not found or does not belong to you')
+      await assertWorkspaceAssignmentAllowed(userId, project.type)
     }
 
     const updated = await prisma.transaction.update({

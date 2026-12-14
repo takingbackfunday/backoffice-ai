@@ -1,6 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
-import { ok, created, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, created, badRequest, unauthorized, notFound, serverError, businessTypeErrorResponse } from '@/lib/api-response'
+import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
 import { buildDuplicateHash } from '@/lib/dedup'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
@@ -139,6 +140,15 @@ export async function POST(request: Request) {
     const account = await prisma.account.findUnique({ where: { id: accountId } })
     if (!account || account.userId !== userId) return notFound('Account not found')
 
+    if (workspaceId) {
+      const project = await prisma.workspace.findFirst({
+        where: { id: workspaceId, userId },
+        select: { id: true, type: true },
+      })
+      if (!project) return badRequest('Project not found or does not belong to you')
+      await assertWorkspaceAssignmentAllowed(userId, project.type)
+    }
+
     const parsedAmount = parseFloat(String(amount))
     if (isNaN(parsedAmount)) return badRequest('Invalid amount')
 
@@ -177,6 +187,8 @@ export async function POST(request: Request) {
       throw e
     }
   } catch (e: unknown) {
+    const mapped = businessTypeErrorResponse(e)
+    if (mapped) return mapped
     if (e && typeof e === 'object' && 'code' in e && (e as { code: string }).code === 'P2002') {
       return badRequest('Duplicate transaction')
     }

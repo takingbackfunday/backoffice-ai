@@ -2,17 +2,21 @@
  * Invoice-first migration: migrate TenantCharge + TenantPayment → Invoice / InvoiceLineItem / InvoicePayment
  *
  * Run with:
- *   DIRECT_URL="<neon-direct-url>" npx tsx prisma/migrations/invoice-first/migrate.ts
+ *   DIRECT_URL="<database-url>" pnpm exec tsx prisma/legacy-migrations/invoice-first.ts
  *
- * This script is idempotent — safe to re-run.
+ * This script is idempotent — safe to re-run. Kept outside prisma/migrations/
+ * because it is a legacy data script, not a Prisma schema migration.
  */
 
+import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '../../src/generated/prisma/client'
 import { randomUUID } from 'crypto'
 
 function createId() { return randomUUID().replace(/-/g, '').slice(0, 20) }
 
-const prisma = new PrismaClient()
+const connectionString = process.env.DIRECT_URL ?? process.env.DATABASE_URL
+if (!connectionString) throw new Error('DIRECT_URL or DATABASE_URL is required')
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
 
 function yyyyMM(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`

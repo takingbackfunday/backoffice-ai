@@ -7,6 +7,7 @@ import type { TransactionFact } from '@/lib/rules/categorization'
 import { toDisplay } from '@/lib/money'
 import { logger } from '@/lib/log'
 import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/period-locks/guard'
+import { canAssignWorkspaceType, getUserBusinessType } from '@/lib/business-type'
 
 export async function POST() {
   try {
@@ -15,6 +16,18 @@ export async function POST() {
 
     const userRules = await loadUserRules(userId)
     if (userRules.length === 0) return ok({ updated: 0, total: 0 })
+
+    // Rules can only assign projects allowed by the owner's typed business type.
+    const businessType = await getUserBusinessType(userId)
+    const workspaces = businessType
+      ? await prisma.workspace.findMany({ where: { userId }, select: { id: true, type: true } })
+      : []
+    const allowedWorkspaceIds = new Set(
+      workspaces
+        .filter(w => businessType && canAssignWorkspaceType(businessType, w.type))
+        .map(w => w.id),
+    )
+    const canAssignRuleWorkspace = (id: string) => allowedWorkspaceIds.has(id)
 
     // Fetch all transactions for this user with their payee and account.
     // Split parents carry their category/project on the lines: category and
@@ -53,7 +66,9 @@ export async function POST() {
         patch.category = match.categoryName
       }
       if (match.payeeId && match.payeeId !== tx.payeeId) patch.payeeId = match.payeeId
-      if (match.workspaceId && match.workspaceId !== tx.workspaceId) patch.workspaceId = match.workspaceId
+      if (match.workspaceId && match.workspaceId !== tx.workspaceId && canAssignRuleWorkspace(match.workspaceId)) {
+        patch.workspaceId = match.workspaceId
+      }
       if (match.notes && match.notes !== tx.notes) patch.notes = match.notes
       if (match.addTags?.length) {
         const merged = [...new Set([...tx.tags, ...match.addTags])]

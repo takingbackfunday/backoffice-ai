@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { lockedDateFromError, LockedClassificationImpact, PeriodLockError, periodLockedMessage } from '@/lib/period-locks/guard'
 import { CashRowConflictError } from '@/lib/cash-row-exclusivity'
+import { BusinessTypeError } from '@/lib/business-type'
 
 export interface ApiResponse<T = unknown> {
   data: T | null
@@ -54,6 +55,13 @@ export function periodLockResponse(error: unknown) {
 
 export function cashRowConflictResponse(error: unknown) {
   if (error instanceof CashRowConflictError) {
+    return conflict(error.message, { meta: { code: error.code } })
+  }
+  return null
+}
+
+export function businessTypeErrorResponse(error: unknown) {
+  if (error instanceof BusinessTypeError) {
     return conflict(error.message, { meta: { code: error.code } })
   }
   return null

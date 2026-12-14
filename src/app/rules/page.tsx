@@ -8,6 +8,7 @@ import { prisma } from '@/lib/prisma'
 import { seedDefaultCategories } from '@/lib/seed-categories'
 import { parsePreferences } from '@/types/preferences'
 import { resolveAiSettings } from '@/lib/ai-settings'
+import { isBusinessType } from '@/lib/business-type'
 
 export const metadata = { title: 'Rules — Backoffice AI' }
 
@@ -52,10 +53,10 @@ export default async function RulesPage() {
     prisma.userPreference.findUnique({ where: { userId } }),
   ])
 
-  // Seed categories if first visit
+  // Seed categories if first visit, only for the stored typed choice.
   let categoryGroups = categoryGroupsRaw
-  if (categoryGroups.length === 0) {
-    await seedDefaultCategories(userId, prisma)
+  if (categoryGroups.length === 0 && isBusinessType(prefRow?.businessType)) {
+    await seedDefaultCategories(userId, prisma, prefRow.businessType)
     categoryGroups = await prisma.categoryGroup.findMany({
       where: { userId },
       include: { categories: { orderBy: { sortOrder: 'asc' } } },

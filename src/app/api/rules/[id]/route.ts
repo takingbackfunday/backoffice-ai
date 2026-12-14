@@ -1,8 +1,9 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, notFound, serverError, businessTypeErrorResponse } from '@/lib/api-response'
 import { resolveRulePayee, conflictsForSavedRule } from '@/lib/rules/rule-write'
+import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
 
 const ConditionDefSchema = z.object({
   field: z.enum([
@@ -55,6 +56,15 @@ export async function PATCH(
 
     const { payeeName, payeeId: rawPayeeId, ...rest } = parsed.data
 
+    if (rest.workspaceId) {
+      const project = await prisma.workspace.findFirst({
+        where: { id: rest.workspaceId, userId },
+        select: { id: true, type: true },
+      })
+      if (!project) return badRequest('Project not found or does not belong to you')
+      await assertWorkspaceAssignmentAllowed(userId, project.type)
+    }
+
     // Payees are never created implicitly — resolve an existing one or reject.
     // Tri-state: payeeId/payeeName both absent → untouched; resolves → set;
     // explicit null with no name → clear.
@@ -76,7 +86,9 @@ export async function PATCH(
     })
     const conflicts = await conflictsForSavedRule(userId, rule)
     return ok(rule, { conflicts })
-  } catch {
+  } catch (err) {
+    const mapped = businessTypeErrorResponse(err)
+    if (mapped) return mapped
     return serverError('Failed to update rule')
   }
 }

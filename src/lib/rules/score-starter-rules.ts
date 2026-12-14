@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import { STARTER_RULES, resolveCategoryName, type StarterRuleDef } from './seed-rules'
-import { parsePreferences } from '@/types/preferences'
+import type { BusinessType } from '@/lib/business-type'
 
 export interface ScoredStarterRule {
   def: StarterRuleDef
@@ -9,10 +9,12 @@ export interface ScoredStarterRule {
   alreadyInstalled: boolean
 }
 
-async function getUserBusinessType(userId: string): Promise<string> {
-  const pref = await prisma.userPreference.findUnique({ where: { userId } })
-  if (!pref) return 'personal'
-  return parsePreferences(pref.data).businessType ?? 'personal'
+async function getUserBusinessType(userId: string): Promise<BusinessType | null> {
+  const pref = await prisma.userPreference.findUnique({
+    where: { userId },
+    select: { businessType: true },
+  })
+  return pref?.businessType ?? null
 }
 
 export async function scoreStarterRules(userId: string): Promise<ScoredStarterRule[]> {
@@ -27,6 +29,9 @@ export async function scoreStarterRules(userId: string): Promise<ScoredStarterRu
       select: { id: true, name: true },
     }),
   ])
+
+  // Unresolved owners must choose a type before type-specific starter rules apply.
+  if (!businessType) return []
 
   // Build a case-insensitive name → id map for fast lookups
   const categoryByName = new Map<string, string>()

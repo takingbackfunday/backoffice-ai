@@ -1,6 +1,7 @@
 import type { PaymentMethods } from '@/lib/pdf/invoice-pdf'
 import type { InvoiceTemplateId } from '@/lib/pdf/invoice-templates'
 import type { PivotConfig } from '@/lib/pivot/types'
+import type { BusinessType } from '@/lib/business-type'
 
 export interface AiSettings {
   enabled: boolean
@@ -20,7 +21,8 @@ export interface UserPreferenceData {
   businessName?: string
   yourName?: string
   displayName?: string
-  businessType?: string
+  /** Read-only in preferences responses; sourced from UserPreference.businessType. */
+  businessType?: BusinessType | null
   logoUrl?: string
 
   // Invoice sender details

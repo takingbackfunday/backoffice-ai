@@ -64,7 +64,19 @@ jobs:
           DIRECT_URL: postgresql://postgres:postgres@localhost:5432/backoffice_ci
         run: |
           pnpm prisma db push --accept-data-loss
-          psql "$DIRECT_URL" -v ON_ERROR_STOP=1 -f docs/sql/ledger-line-view.sql
+          pnpm db:guards
+          pnpm validate:sql
+
+      # Tracked migrations own durable schema changes; db push + db:guards stay
+      # on disposable CI databases only. Rehearse `prisma migrate deploy` here.
+      - name: Rehearse tracked Prisma migrations on disposable PostgreSQL
+        env:
+          DIRECT_URL: postgresql://postgres:postgres@localhost:5432/backoffice_migrate_test
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/backoffice_migrate_test
+        run: |
+          psql "postgresql://postgres:postgres@localhost:5432/postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE backoffice_migrate_test"
+          pnpm prisma migrate deploy
+          pnpm db:guards
           pnpm validate:sql
 
       - name: Verify atomic ledger proposals on disposable PostgreSQL
@@ -157,3 +169,19 @@ jobs:
           DATABASE_URL: postgresql://x:x@localhost/x
           DIRECT_URL: postgresql://x:x@localhost/x
         run: pnpm build
+
+      # Runs only when an owner-provisioned Clerk TEST instance + disposable
+      # staging test DB are configured (see docs/playwright-e2e.md).
+      - name: Playwright smoke (Clerk test instance)
+        if: ${{ vars.E2E_SMOKE_ENABLED == 'true' }}
+        env:
+          E2E_BASE_URL: ${{ vars.E2E_BASE_URL }}
+          E2E_CLERK_PUBLISHABLE_KEY: ${{ secrets.E2E_CLERK_PUBLISHABLE_KEY }}
+          E2E_CLERK_SECRET_KEY: ${{ secrets.E2E_CLERK_SECRET_KEY }}
+          E2E_OWNER_EMAIL: ${{ secrets.E2E_OWNER_EMAIL }}
+          E2E_TENANT_EMAIL: ${{ secrets.E2E_TENANT_EMAIL }}
+          E2E_FRESH_USER_EMAIL: ${{ secrets.E2E_FRESH_USER_EMAIL }}
+          E2E_DATABASE_URL: ${{ secrets.E2E_DATABASE_URL }}
+        run: |
+          pnpm exec playwright install chromium
+          pnpm test:e2e

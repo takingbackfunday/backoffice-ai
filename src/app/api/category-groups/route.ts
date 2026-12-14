@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, created, badRequest, unauthorized, serverError } from '@/lib/api-response'
 import { seedDefaultCategories } from '@/lib/seed-categories'
+import { isBusinessType } from '@/lib/business-type'
 import { logger } from '@/lib/log'
 
 export async function GET() {
@@ -21,19 +22,23 @@ export async function GET() {
       orderBy: { sortOrder: 'asc' },
     })
 
-    // Seed defaults on first visit
+    // Seed defaults on first visit for the stored typed choice only; unresolved
+    // owners pick a type first (no implicit 'both'/personal default).
     if (groups.length === 0) {
-      await seedDefaultCategories(userId, prisma)
-      groups = await prisma.categoryGroup.findMany({
-        where: { userId },
-        include: {
-          categories: {
-            orderBy: { sortOrder: 'asc' },
-            include: { _count: { select: { transactions: true } } },
+      const pref = await prisma.userPreference.findUnique({ where: { userId }, select: { businessType: true } })
+      if (isBusinessType(pref?.businessType)) {
+        await seedDefaultCategories(userId, prisma, pref.businessType)
+        groups = await prisma.categoryGroup.findMany({
+          where: { userId },
+          include: {
+            categories: {
+              orderBy: { sortOrder: 'asc' },
+              include: { _count: { select: { transactions: true } } },
+            },
           },
-        },
-        orderBy: { sortOrder: 'asc' },
-      })
+          orderBy: { sortOrder: 'asc' },
+        })
+      }
     }
 
     return ok(groups)

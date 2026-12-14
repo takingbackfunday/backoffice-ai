@@ -1,8 +1,9 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, created, badRequest, unauthorized, serverError } from '@/lib/api-response'
+import { ok, created, badRequest, unauthorized, serverError, businessTypeErrorResponse } from '@/lib/api-response'
 import { generateSlug } from '@/lib/slug'
+import { assertProjectCreationAllowed } from '@/lib/business-type'
 import { logger } from '@/lib/log'
 
 const CreateProjectSchema = z.object({
@@ -88,6 +89,9 @@ export async function POST(request: Request) {
 
     const { name, type, description, isActive, isDefault, client, property, units } = parsed.data
 
+    // Authenticated userId first; one typed business type controls allowed project types.
+    await assertProjectCreationAllowed(userId, type)
+
     if (type === 'PROPERTY' && !property?.address) {
       return badRequest('Property address is required')
     }
@@ -156,6 +160,8 @@ export async function POST(request: Request) {
 
     return created(project)
   } catch (err) {
+    const mapped = businessTypeErrorResponse(err)
+    if (mapped) return mapped
     logger.error('projects', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to create project')
   }

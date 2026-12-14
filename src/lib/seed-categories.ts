@@ -1,7 +1,18 @@
-import type { PrismaClient } from '@/generated/prisma/client'
+import type { Prisma, PrismaClient } from '@/generated/prisma/client'
 import type { StatementRole } from '@/lib/financial-statements/types'
+import type { BusinessType } from '@/lib/business-type'
 
-export type BusinessType = 'freelance' | 'property' | 'both' | 'personal'
+export type { BusinessType } from '@/lib/business-type'
+
+type SeedDb = {
+  categoryGroup: {
+    deleteMany(args?: Prisma.CategoryGroupDeleteManyArgs): Promise<{ count: number }>
+    createMany(args: Prisma.CategoryGroupCreateManyArgs): Promise<{ count: number }>
+  }
+  category: {
+    createMany(args: Prisma.CategoryCreateManyArgs): Promise<{ count: number }>
+  }
+}
 
 /**
  * Statement roles seeded on the "Transfers & non-deductible" and personal
@@ -642,14 +653,12 @@ const PERSONAL_CATEGORIES: GroupDef[] = [
  *               Management fees, Mortgage interest, Other interest, Repairs, Supplies, Taxes,
  *               Utilities, Depreciation & Section 179, Other expenses, Office expense,
  *               HOA & condo fees, Landscaping & grounds, Tenant-related expenses)
- * 'both'      → everything
  * 'personal'  → PERSONAL_CATEGORIES (entirely separate list)
  */
 function getGroupsForType(type: BusinessType): GroupDef[] {
   if (type === 'personal') return PERSONAL_CATEGORIES
   return ALL_CATEGORIES.filter((g) => {
     if (g.scheduleRef === 'none' || g.scheduleRef === 'C,E') return true
-    if (type === 'both') return true
     if (type === 'freelance' && g.scheduleRef === 'C') return true
     if (type === 'property' && g.scheduleRef === 'E') return true
     return false
@@ -658,8 +667,8 @@ function getGroupsForType(type: BusinessType): GroupDef[] {
 
 export async function seedDefaultCategories(
   userId: string,
-  db: PrismaClient,
-  businessType: BusinessType = 'both'
+  db: SeedDb | PrismaClient,
+  businessType: BusinessType
 ) {
   const groups = getGroupsForType(businessType)
 

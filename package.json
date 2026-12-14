@@ -12,6 +12,8 @@
     "lint": "eslint",
     "build:capabilities": "tsx scripts/build-site-capabilities.ts",
     "db:push": "prisma db push",
+    "db:guards": "node scripts/apply-sql-guards.mjs",
+    "db:migrate:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "seed:mcp-test": "tsx scripts/seed-mcp-test-account.ts",
     "db:studio": "prisma studio",
@@ -29,6 +31,7 @@
     "test:phase-c-postgres": "vitest run --config vitest.phase-c-postgres.config.ts",
     "ledger:retention": "tsx scripts/ledger-change-set-retention.ts",
     "test:watch": "vitest",
+    "test:e2e": "playwright test",
     "test:tz": "TZ=America/Los_Angeles vitest run src/lib/excel.test.ts src/lib/csv-processor.test.ts src/lib/csv-structure.test.ts src/lib/date-format.test.ts src/lib/dedup.test.ts && TZ=Pacific/Auckland vitest run src/lib/excel.test.ts src/lib/csv-processor.test.ts src/lib/csv-structure.test.ts src/lib/date-format.test.ts src/lib/dedup.test.ts",
     "eval:deepseek": "tsx --env-file=.env.local scripts/evaluate-deepseek.ts",
     "validate:sql": "node scripts/validate-sql.mjs",
@@ -77,6 +80,8 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
+    "@clerk/testing": "2.3.19",
+    "@playwright/test": "1.58.2",
     "@prisma/adapter-pg": "7.6.0",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",

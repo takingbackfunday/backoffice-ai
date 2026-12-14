@@ -22,12 +22,13 @@ export interface StarterRuleDef {
  */
 export function resolveCategoryName(
   def: StarterRuleDef,
-  businessType: string
+  businessType: string | null
 ): string | null {
+  if (!businessType) return null
   if (businessType === 'personal') {
     return def.categoryTargets.personal
   }
-  // For freelance, property, both — prefer business target, fall back to personal
+  // For freelance/property — prefer business target, fall back to personal
   return def.categoryTargets.business ?? def.categoryTargets.personal
 }
 

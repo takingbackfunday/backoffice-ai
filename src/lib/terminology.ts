@@ -1,4 +1,4 @@
-export type BusinessType = 'freelance' | 'property' | 'both' | 'personal'
+export type BusinessType = 'freelance' | 'property' | 'personal'
 
 export interface TerminologySet {
   sidebarSectionLabel: string
@@ -38,18 +38,6 @@ const TERM_MAP: Record<BusinessType, TerminologySet> = {
     entitySingular: 'property',
     entityPlural: 'properties',
   },
-  both: {
-    sidebarSectionLabel: 'Clients & Properties',
-    hubLabel: 'Client Hub',
-    hubIcon: '🎯',
-    hubHref: '/studio',
-    addLabel: 'Add Client / Property',
-    addHref: '/projects/new',
-    hubPageTitle: 'Client Hub',
-    hubPageSubtitle: 'Overview of your clients, jobs, and invoices',
-    entitySingular: 'client or property',
-    entityPlural: 'clients and properties',
-  },
   personal: {
     sidebarSectionLabel: 'Projects',
     hubLabel: 'Projects',
@@ -64,8 +52,10 @@ const TERM_MAP: Record<BusinessType, TerminologySet> = {
   },
 }
 
-export function getTerminology(bt: BusinessType | null): TerminologySet {
-  return TERM_MAP[bt ?? 'personal'] ?? TERM_MAP.personal
+/** Null/unresolved owners get no type-specific terminology (never defaults to personal). */
+export function getTerminology(bt: BusinessType | null | undefined): TerminologySet | null {
+  if (!bt) return null
+  return TERM_MAP[bt] ?? null
 }
 
 export function getEntityLabel(workspaceType: string, bt?: BusinessType | null): string {

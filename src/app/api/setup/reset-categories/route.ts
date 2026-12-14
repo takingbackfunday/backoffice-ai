@@ -1,7 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
 import { ok, unauthorized, serverError, periodLockResponse } from '@/lib/api-response'
-import { parsePreferences } from '@/types/preferences'
+import { seedDefaultCategories } from '@/lib/seed-categories'
+import { isBusinessType } from '@/lib/business-type'
 import { logger } from '@/lib/log'
 
 export async function POST() {
@@ -34,18 +35,14 @@ export async function POST() {
     // 5. Delete category groups
     await prisma.categoryGroup.deleteMany({ where: { userId } })
 
-    // 6. Clear businessType from preferences so picker appears
+    // 6. Re-seed defaults for the stored typed choice; never clear/switch the
+    //    choice itself. Unresolved legacy owners (null) keep history and pick first.
     const prefs = await prisma.userPreference.findUnique({ where: { userId } })
-    if (prefs) {
-      const data = parsePreferences(prefs.data)
-      delete data.businessType
-      await prisma.userPreference.update({
-        where: { userId },
-        data: { data: data as never },
-      })
+    if (prefs && isBusinessType(prefs.businessType)) {
+      await seedDefaultCategories(userId, prisma, prefs.businessType)
     }
 
-    return ok({ reset: true })
+    return ok({ reset: true, businessType: prefs?.businessType ?? null })
   } catch (err) {
     const locked = periodLockResponse(err)
     if (locked) return locked

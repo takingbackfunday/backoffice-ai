@@ -22,8 +22,9 @@ export default async function DashboardPage() {
   if (!userId) redirect('/sign-in')
 
   const prefs = await prisma.userPreference.findUnique({ where: { userId } })
-  const data = parsePreferences(prefs?.data)
-  if (!data.businessType) redirect('/categories')
+  if (!prefs?.businessType) redirect('/categories')
+  const data = parsePreferences(prefs.data)
+  delete (data as Record<string, unknown>).businessType
 
   let currency = data.dashboardCurrency
   if (!currency) {
@@ -31,7 +32,7 @@ export default async function DashboardPage() {
     // Persist the detected default so subsequent loads skip the account query
     await prisma.userPreference.upsert({
       where: { userId },
-      update: { data: { ...(prefs?.data as object ?? {}), dashboardCurrency: currency } as never },
+      update: { data: { ...data, dashboardCurrency: currency } as never },
       create: { userId, data: { dashboardCurrency: currency } as never },
     })
   }

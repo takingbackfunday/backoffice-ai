@@ -11,6 +11,8 @@
 
 import { z } from 'zod/v4'
 import { parseCents } from '@/lib/tax-close/types'
+import { prisma } from '@/lib/prisma'
+import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
 import {
   getTransactionSplits,
   setTransactionSplits,
@@ -60,6 +62,18 @@ export async function getTransactionSplitsTool(userId: string, input: z.output<t
 }
 
 export async function setTransactionSplitsTool(userId: string, input: z.output<typeof setTransactionSplitsSchema>) {
+  const workspaceIds = [...new Set(input.lines.flatMap(line => line.workspaceId ? [line.workspaceId] : []))]
+  if (workspaceIds.length > 0) {
+    const workspaces = await prisma.workspace.findMany({
+      where: { userId, id: { in: workspaceIds } },
+      select: { id: true, type: true },
+    })
+    const workspaceTypes = new Map(workspaces.map(w => [w.id, w.type]))
+    for (const workspaceId of workspaceIds) {
+      const type = workspaceTypes.get(workspaceId)
+      if (type) await assertWorkspaceAssignmentAllowed(userId, type)
+    }
+  }
   return serializeSplitState(await setTransactionSplits(userId, input.transactionId, {
     lines: input.lines.map(line => ({
       amountCents: parseCents(line.amount),

@@ -325,10 +325,17 @@ model CategorizationRule {
   @@index([userId])
 }
 
+enum BusinessType {
+  personal
+  property
+  freelance
+}
+
 model UserPreference {
-  userId    String   @id
-  data      Json     @default("{}")
-  updatedAt DateTime @updatedAt
+  userId       String        @id
+  businessType BusinessType?
+  data         Json          @default("{}")
+  updatedAt    DateTime      @updatedAt
 }
 
 model RuleSuggestion {

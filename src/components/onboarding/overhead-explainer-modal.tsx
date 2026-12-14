@@ -1,14 +1,12 @@
 'use client'
 
 interface Props {
-  businessType: 'freelance' | 'property' | 'both'
+  businessType: 'freelance' | 'property'
   onDismiss: () => void
 }
 
 export function OverheadExplainerModal({ businessType, onDismiss }: Props) {
-  const entityWord =
-    businessType === 'freelance' ? 'client' :
-    businessType === 'property' ? 'property' : 'client or property'
+  const entityWord = businessType === 'freelance' ? 'client' : 'property'
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">

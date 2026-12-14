@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import { NextResponse } from 'next/server'
+import { prisma } from '@/lib/prisma'
 import { authedRoute } from '@/lib/api-handler'
 import { badRequest, notFound, ok, periodLockResponse } from '@/lib/api-response'
+import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
 import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
 import {
   SplitServiceError,
@@ -66,6 +68,18 @@ export const PUT = authedRoute<{ id: string }, z.infer<typeof PutSchema>>({
   handler: async ({ userId, params, body }) => {
     if (!ledgerSplitsEnabled()) return notFound()
     try {
+      const workspaceIds = [...new Set(body.lines.flatMap(line => line.workspaceId ? [line.workspaceId] : []))]
+      if (workspaceIds.length > 0) {
+        const workspaces = await prisma.workspace.findMany({
+          where: { userId, id: { in: workspaceIds } },
+          select: { id: true, type: true },
+        })
+        const byId = new Map(workspaces.map(w => [w.id, w.type]))
+        for (const workspaceId of workspaceIds) {
+          const workspaceType = byId.get(workspaceId)
+          if (workspaceType) await assertWorkspaceAssignmentAllowed(userId, workspaceType)
+        }
+      }
       return ok(await setTransactionSplits(userId, params.id, {
         lines: body.lines,
         expectedSplitRevision: body.expectedSplitRevision,

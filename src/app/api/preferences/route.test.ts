@@ -14,7 +14,7 @@ vi.mock('@/lib/prisma', () => ({
 }))
 vi.mock('@/lib/log', () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } }))
 
-import { POST } from './route'
+import { GET, POST } from './route'
 
 function request(body: unknown) {
   return new Request('http://localhost/api/preferences', {
@@ -44,5 +44,23 @@ describe('POST /api/preferences aiSettings (T14)', () => {
     const res = await POST(request({ aiSettings: { enabled: 'yes', csvMappingValidation: true } }))
     expect(res.status).toBe(400)
     expect(mocks.upsert).not.toHaveBeenCalled()
+  })
+
+  it('rejects businessType changes through the generic preferences patch (T30)', async () => {
+    const res = await POST(request({ businessType: 'property' }))
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ error: expect.stringContaining('/api/setup/business-type') })
+    expect(mocks.upsert).not.toHaveBeenCalled()
+  })
+
+  it('GET serves businessType from the typed column, ignoring the legacy JSON copy (T30)', async () => {
+    mocks.findUnique.mockResolvedValue({
+      businessType: 'property',
+      data: { businessType: 'both', displayName: 'Legacy' },
+    })
+    const res = await GET()
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.data).toMatchObject({ businessType: 'property', displayName: 'Legacy' })
   })
 })
