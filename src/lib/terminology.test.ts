@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { getEntityLabel, getTerminology, getVendorLabel } from '@/lib/terminology'
+import { assignmentLabel, getEntityLabel, getTerminology, getVendorLabel } from '@/lib/terminology'
 
 describe('terminology (T30)', () => {
+  it('uses the owner terminology only for an unambiguous list', () => {
+    expect(assignmentLabel('property', [{ type: 'PROPERTY' }])).toBe('Property')
+    expect(assignmentLabel('freelance', [])).toBe('Client')
+    expect(assignmentLabel('personal', [{ type: 'OTHER' }])).toBe('Project')
+    expect(assignmentLabel('personal', [{ type: 'OTHER' }, { type: 'CLIENT' }])).toBe('Assigned to')
+    expect(assignmentLabel('property', [{ type: 'PROPERTY' }, { type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' }])).toBe('Assigned to')
+    expect(assignmentLabel(null, [])).toBe('Assigned to')
+    expect(getEntityLabel('OTHER', 'property', 'PERSONAL')).toBe('Personal')
+    expect(getEntityLabel('OTHER', 'property', 'UNATTRIBUTED')).toBe('Unassigned')
+  })
   it('has no legacy both mode and does not default null to personal', () => {
     expect(getTerminology(null)).toBeNull()
     expect(getTerminology(undefined)).toBeNull()

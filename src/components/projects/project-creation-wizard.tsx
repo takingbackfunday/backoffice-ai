@@ -61,7 +61,7 @@ export function ProjectCreationWizard({ businessType }: { businessType: WizardBu
   function handleNext() {
     setError(null)
     if (!name.trim()) {
-      setError('Project name is required')
+      setError(`${typeLabels[allowedType]} name is required`)
       return
     }
     if (type === 'PROPERTY' && !propertyData.address.trim()) {
@@ -142,7 +142,7 @@ export function ProjectCreationWizard({ businessType }: { businessType: WizardBu
   const typeLabels: Record<ProjectType, string> = {
     CLIENT: 'Client',
     PROPERTY: 'Property',
-    OTHER: 'Other',
+    OTHER: 'Project',
   }
 
   return (
@@ -162,7 +162,7 @@ export function ProjectCreationWizard({ businessType }: { businessType: WizardBu
         ))}
         <span className="ml-2 text-sm text-muted-foreground">
           {step === 1 && 'Choose type'}
-          {step === 2 && 'Project details'}
+          {step === 2 && `${typeLabels[allowedType]} details`}
           {step === 3 && 'Confirm'}
         </span>
       </div>
@@ -176,7 +176,7 @@ export function ProjectCreationWizard({ businessType }: { businessType: WizardBu
       {/* Step 1: Type picker */}
       {step === 1 && (
         <div>
-          <h2 className="text-lg font-semibold mb-4">What kind of project is this?</h2>
+          <h2 className="text-lg font-semibold mb-4">New {typeLabels[allowedType].toLowerCase()}</h2>
           <ProjectTypePicker onSelect={handleTypeSelect} allowedTypes={[allowedType]} />
         </div>
       )}

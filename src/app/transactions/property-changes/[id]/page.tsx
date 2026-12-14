@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic'
 
 function ProjectName({ projectId, projectName }: { projectId: string | null; projectName: string | null }) {
   return <>
-    {projectName ?? 'No project'}
+    {projectName ?? 'Unassigned'}
     {projectId !== null && <code className="block text-xs break-all">{projectId}</code>}
   </>
 }

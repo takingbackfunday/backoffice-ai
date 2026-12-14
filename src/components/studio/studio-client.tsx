@@ -258,7 +258,7 @@ export function StudioClient({ clients, pickerClients, flatInvoices, flatQuotes,
         <ActionBanner
           icon="📌"
           label="Track business overhead"
-          detail="Set up a shared workspace for expenses not tied to a specific client — subscriptions, equipment, office costs."
+          detail="Use Business Overhead for expenses not tied to a specific client — subscriptions, equipment, office costs."
           color="blue"
           onClick={async () => {
             if (creatingOverhead) return

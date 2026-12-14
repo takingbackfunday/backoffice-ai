@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import type { Workspace } from '@/generated/prisma/client'
 import { CategoryCombobox } from '@/components/ui/category-combobox'
 import { PayeeCombobox } from '@/components/ui/payee-combobox'
@@ -18,7 +19,7 @@ const OUTPUT_STYLES: Record<OutputActionType, { bg: string; label: string; text:
 const OUTPUT_LABELS: Record<OutputActionType, string> = {
   category: 'Category',
   payee:    'Payee',
-  project:  'Workspace',
+  project:  'Assigned to',
   notes:    'Notes',
 }
 
@@ -29,16 +30,17 @@ export function OutputRow({
   onChange: (a: OutputAction) => void; onRemove: () => void; canRemove: boolean
   onPayeeCreated?: (p: Payee) => void
 }) {
+  const assignment = useAssignmentLabel()
   const s = OUTPUT_STYLES[action.type]
   const pillInput = `bg-transparent text-[13px] ${s.text} ${s.value} border-none outline-none flex-1 min-w-0`
 
   return (
     <div className={`flex items-center gap-1.5 ${s.bg} rounded px-2 py-1`}>
-      <span className={`text-[10px] ${s.label} shrink-0 w-12`}>{OUTPUT_LABELS[action.type]}</span>
+      <span className={`text-[10px] ${s.label} shrink-0 w-16`}>{action.type === 'project' ? assignment : OUTPUT_LABELS[action.type]}</span>
       {action.type === 'project' ? (
         <select value={action.value} onChange={(e) => onChange({ ...action, value: e.target.value })}
           className={`bg-transparent text-[13px] ${s.text} ${s.value} border-none outline-none cursor-pointer flex-1`}
-          aria-label="Workspace">
+          aria-label={assignment}>
           <option value="">— None —</option>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
@@ -77,7 +79,7 @@ export function OutputRow({
       {canRemove && (
         <button type="button" onClick={onRemove}
           className="text-[#bbb] hover:text-red-500 text-base leading-none px-0.5 shrink-0"
-          aria-label={`Remove ${OUTPUT_LABELS[action.type]}`}>×</button>
+          aria-label={`Remove ${action.type === 'project' ? assignment : OUTPUT_LABELS[action.type]}`}>×</button>
       )}
     </div>
   )

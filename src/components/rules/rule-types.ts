@@ -96,7 +96,7 @@ export const OPERATOR_OPTIONS: { value: ConditionOperator; label: string; forAmo
 export const OUTPUT_TYPE_LABELS: Record<OutputActionType, string> = {
   category: 'Set category',
   payee:    'Assign payee',
-  project:  'Assign project',
+  project:  'Set assignment',
   notes:    'Set notes',
 }
 

@@ -1,3 +1,5 @@
+import { AssignmentLabelProvider } from '@/components/assignment-label'
+import { assignmentLabel } from '@/lib/terminology'
 import { Suspense } from 'react'
 import { auth } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
@@ -72,28 +74,30 @@ export default async function RulesPage() {
       <div className="flex flex-1 flex-col">
         <Header title="Rules" />
         <main className="flex-1 p-6 max-w-4xl" role="main">
-          <div className="mb-6">
-            <h1 className="text-2xl font-bold">Rules</h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              Rules automatically categorize transactions on import. Define conditions and the category, payee, or project to apply when they match.
-            </p>
-          </div>
-          <Suspense>
-            <RulesManager
-              initialRules={rules as never}
-              initialWorkspaces={projects}
-              initialPayees={payees}
-              initialAccounts={accounts}
-              initialPendingSuggestions={pendingSuggestions as never}
-              initialCategoryGroups={categoryGroups.map((g) => ({
-                id: g.id,
-                name: g.name,
-                categories: g.categories.map((c) => ({ id: c.id, name: c.name })),
-              }))}
-              aiSuggestionsEnabled={resolveAiSettings(prefs).ruleSuggestions}
-              aiNudgeDismissed={!!prefs.aiSuggestionsNudgeDismissed}
-            />
-          </Suspense>
+          <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)}>
+            <div className="mb-6">
+              <h1 className="text-2xl font-bold">Rules</h1>
+              <p className="text-sm text-muted-foreground mt-1">
+                Rules automatically categorize transactions on import. Define conditions and the category, payee, or assignment to apply when they match.
+              </p>
+            </div>
+            <Suspense>
+              <RulesManager
+                initialRules={rules as never}
+                initialWorkspaces={projects}
+                initialPayees={payees}
+                initialAccounts={accounts}
+                initialPendingSuggestions={pendingSuggestions as never}
+                initialCategoryGroups={categoryGroups.map((g) => ({
+                  id: g.id,
+                  name: g.name,
+                  categories: g.categories.map((c) => ({ id: c.id, name: c.name })),
+                }))}
+                aiSuggestionsEnabled={resolveAiSettings(prefs).ruleSuggestions}
+                aiNudgeDismissed={!!prefs.aiSuggestionsNudgeDismissed}
+              />
+            </Suspense>
+          </AssignmentLabelProvider>
         </main>
       </div>
     </div>

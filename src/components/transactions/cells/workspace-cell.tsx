@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import { useEffect, useRef } from 'react'
 import type { Workspace } from '@/generated/prisma/client'
 
@@ -16,6 +17,7 @@ export function WorkspaceCell({
   onCancel: () => void
   autoFocus?: boolean
 }) {
+  const assignment = useAssignmentLabel()
   const ref = useRef<HTMLSelectElement>(null)
 
   useEffect(() => { if (autoFocus) ref.current?.focus() }, [])
@@ -31,9 +33,9 @@ export function WorkspaceCell({
       }}
       onKeyDown={(e) => { if (e.key === 'Escape') onCancel() }}
       className="w-full rounded border border-blue-400 bg-white px-1 py-0 text-sm outline-none focus:ring-1 focus:ring-blue-400"
-      aria-label="Select project"
+      aria-label={assignment}
     >
-      <option value="">— None —</option>
+      <option value="">— Unassigned —</option>
       {projects.map((p) => (
         <option key={p.id} value={p.id}>{p.name}</option>
       ))}

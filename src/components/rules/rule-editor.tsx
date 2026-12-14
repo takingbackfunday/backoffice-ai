@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Workspace } from '@/generated/prisma/client'
 import { detectRuleConflicts, type UserRuleLike } from '@/lib/rules/rule-conflicts'
@@ -71,6 +72,7 @@ export function RuleEditor({
   /** Called when the user explicitly creates a payee inside the editor. */
   onPayeeCreated?: (p: Payee) => void
 }) {
+  const assignment = useAssignmentLabel()
   const initialConditions = (): ConditionDef[] => {
     if (!editingRule) return [defaultCondition()]
     const defs = editingRule.conditions.all ?? editingRule.conditions.any ?? []
@@ -322,7 +324,7 @@ export function RuleEditor({
                     <button key={t} type="button"
                       onClick={() => { setOutputs((prev) => [...prev, { type: t, value: '' }]); setAddOutputOpen(false) }}
                       className="block w-full text-left px-3 py-1 text-[12px] hover:bg-muted">
-                      {OUTPUT_TYPE_LABELS[t]}
+                      {t === 'project' && assignment !== 'Assigned to' ? `Assign ${assignment.toLowerCase()}` : OUTPUT_TYPE_LABELS[t]}
                     </button>
                   ))}
                 </div>

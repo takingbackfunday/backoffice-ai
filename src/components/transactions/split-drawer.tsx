@@ -209,7 +209,7 @@ export function SplitDrawer({
       setLines(draftFromState(data))
       setSurvivorId(data.splits.length === 1 ? data.splits[0].id : null)
       setConflict(false)
-      setNotice(data.splits.length === 0 ? 'Split removed — the line now carries the transaction’s category and project.' : 'Split saved.')
+      setNotice(data.splits.length === 0 ? 'Split removed — the line now carries the transaction’s category and assignment.' : 'Split saved.')
       onSaved()
     } catch {
       setError('Failed to save split lines.')
@@ -243,7 +243,7 @@ export function SplitDrawer({
       setLines(draftFromState(data))
       setSurvivorId(null)
       setConflict(false)
-      setNotice('Split removed — the kept line now carries the transaction\u2019s category and project.')
+      setNotice('Split removed — the kept line now carries the transaction\u2019s category and assignment.')
       onSaved()
     } catch {
       setError('Failed to remove the split.')
@@ -341,7 +341,7 @@ export function SplitDrawer({
                 >
                   Reset
                 </button>
-                <p className="ml-auto text-[10px] text-muted-foreground">2–50 non-zero lines, mixed signs allowed — or a single line equal to the amount to remove the split. Saving a split clears the transaction&apos;s own category and project.</p>
+                <p className="ml-auto text-[10px] text-muted-foreground">2–50 non-zero lines, mixed signs allowed — or a single line equal to the amount to remove the split. Saving a split clears the transaction&apos;s own category and assignment.</p>
               </div>
 
               {state.splits.length > 0 && (

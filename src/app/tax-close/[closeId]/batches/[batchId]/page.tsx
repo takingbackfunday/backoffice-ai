@@ -61,7 +61,7 @@ export default async function AllocationBatchPage({ params }: { params: Promise<
       <p className="text-sm">{review.summary.resolvedAt ? `Resolved: ${review.summary.resolvedAt}` : `Expires: ${review.summary.expiresAt}`}{review.summary.revertedAt && ` · Reverted: ${review.summary.revertedAt}`}</p>
       <ul className="list-disc space-y-1 pl-5" aria-label="Batch totals">
         {review.groups.map(group => <li key={JSON.stringify([group.treatment, group.workspaceId, group.categoryId, group.currency, group.offset])}>
-          {label(group.treatment)}{group.offset ? ' (offset)' : ''} · {group.workspaceId ? names?.project.get(group.workspaceId) ?? '—' : 'No project'} · <span title={group.categoryId}>Category {names?.category.get(group.categoryId) ?? '—'}</span> · {group.count} rows · {group.currency} {centsToString(group.signedCents)}
+          {label(group.treatment)}{group.offset ? ' (offset)' : ''} · {group.workspaceId ? names?.project.get(group.workspaceId) ?? '—' : 'Unassigned'} · <span title={group.categoryId}>Category {names?.category.get(group.categoryId) ?? '—'}</span> · {group.count} rows · {group.currency} {centsToString(group.signedCents)}
         </li>)}
       </ul>
       <div className="overflow-x-auto rounded border" tabIndex={0} role="region" aria-label="Reviewed allocation rows">

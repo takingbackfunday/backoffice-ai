@@ -1,3 +1,5 @@
+import { AssignmentLabelProvider } from '@/components/assignment-label'
+import { assignmentLabel } from '@/lib/terminology'
 import { auth } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
 import { Sidebar } from '@/components/layout/sidebar'
@@ -69,23 +71,25 @@ export default async function TransactionsPage({
       <div className="flex flex-1 flex-col">
         <Header title="Transactions" />
         <main className="flex-1 p-6" role="main">
-          <TransactionTable
-            initialRows={transactions as never}
-            initialTotal={total}
-            initialWorkspaces={projects}
-            initialCategoryGroups={categoryGroups.map((g) => ({
-              id: g.id,
-              name: g.name,
-              categories: g.categories.map((c) => ({ id: c.id, name: c.name })),
-            }))}
-            initialPayees={payees}
-            initialAccounts={accounts}
-            aiSuggestionsEnabled={aiSuggestionsEnabled}
-            splitsEnabled={process.env.LEDGER_SPLITS_ENABLED === '1'}
-            initialFilters={Object.keys(initialFilters).length > 0 ? initialFilters : undefined}
-            initialDateFrom={params.dateFrom}
-            initialDateTo={params.dateTo}
-          />
+          <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)}>
+            <TransactionTable
+              initialRows={transactions as never}
+              initialTotal={total}
+              initialWorkspaces={projects}
+              initialCategoryGroups={categoryGroups.map((g) => ({
+                id: g.id,
+                name: g.name,
+                categories: g.categories.map((c) => ({ id: c.id, name: c.name })),
+              }))}
+              initialPayees={payees}
+              initialAccounts={accounts}
+              aiSuggestionsEnabled={aiSuggestionsEnabled}
+              splitsEnabled={process.env.LEDGER_SPLITS_ENABLED === '1'}
+              initialFilters={Object.keys(initialFilters).length > 0 ? initialFilters : undefined}
+              initialDateFrom={params.dateFrom}
+              initialDateTo={params.dateTo}
+            />
+          </AssignmentLabelProvider>
         </main>
       </div>
     </div>

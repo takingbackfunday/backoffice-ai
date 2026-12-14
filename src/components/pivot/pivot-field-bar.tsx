@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import { useState } from 'react'
 import { FIELD_DEFINITIONS } from '@/lib/pivot/field-definitions'
 import { FieldPill } from './field-pill'
@@ -41,10 +42,12 @@ export function PivotFieldBar({
   aggregation,
   onAggregation,
 }: PivotFieldBarProps) {
+  const assignment = useAssignmentLabel()
   const [fieldsOpen, setFieldsOpen] = useState(true)
 
   const usedKeys = new Set([...rows, ...cols, ...reportFilters])
-  const availableFields = FIELD_DEFINITIONS.filter(f => !usedKeys.has(f.key))
+  const fields = FIELD_DEFINITIONS.map(f => f.key === 'project' ? { ...f, label: assignment } : f)
+  const availableFields = fields.filter(f => !usedKeys.has(f.key))
 
   const grouped: Record<string, FieldDef[]> = {}
   for (const f of availableFields) {
@@ -78,7 +81,7 @@ export function PivotFieldBar({
               <div className="flex gap-4 overflow-x-auto">
                 {FIELD_GROUP_ORDER.filter(g => grouped[g]?.length).map(groupName => (
                   <div key={groupName} className="flex flex-col gap-1 shrink-0">
-                    <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">{groupName}</span>
+                    <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">{groupName === 'Projects' ? 'Assignments' : groupName}</span>
                     <div className="flex flex-col gap-1">
                       {grouped[groupName].map(f => (
                         <FieldPill
@@ -107,7 +110,7 @@ export function PivotFieldBar({
             zone="rows"
             label="Rows"
             fields={rows}
-            fieldDefs={FIELD_DEFINITIONS}
+            fieldDefs={fields}
             filterValues={filterValues}
             uniqueValues={uniqueValues}
             onDrop={(key, from) => onDrop(key, from, 'rows')}
@@ -122,7 +125,7 @@ export function PivotFieldBar({
             zone="cols"
             label="Columns"
             fields={cols}
-            fieldDefs={FIELD_DEFINITIONS}
+            fieldDefs={fields}
             filterValues={filterValues}
             uniqueValues={uniqueValues}
             onDrop={(key, from) => onDrop(key, from, 'cols')}
@@ -137,7 +140,7 @@ export function PivotFieldBar({
             zone="reportFilters"
             label="Report Filters"
             fields={reportFilters}
-            fieldDefs={FIELD_DEFINITIONS}
+            fieldDefs={fields}
             filterValues={filterValues}
             uniqueValues={uniqueValues}
             onDrop={(key, from) => onDrop(key, from, 'reportFilters')}

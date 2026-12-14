@@ -23,7 +23,7 @@ function Category({ value }: { value: Values }) {
 
 function Project({ value }: { value: Values }) {
   return <>
-    {value.projectName ?? 'No project'}
+    {value.projectName ?? 'Unassigned'}
     {value.workspaceId !== null && <code className="block text-xs break-all">{value.workspaceId}</code>}
   </>
 }

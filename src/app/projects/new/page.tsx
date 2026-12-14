@@ -1,3 +1,4 @@
+import { getTerminology } from '@/lib/terminology'
 import { auth } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
@@ -18,7 +19,7 @@ export default async function NewProjectPage() {
     <div className="flex min-h-screen">
       <Sidebar />
       <div className="flex flex-1 flex-col">
-        <Header title="New Project" />
+        <Header title={`New ${getTerminology(prefs.businessType)?.entitySingular ?? 'project'}`} />
         <main className="flex-1 p-6" role="main">
           <Suspense fallback={<div className="text-sm text-muted-foreground">Loading…</div>}>
             <ProjectCreationWizard businessType={prefs.businessType} />

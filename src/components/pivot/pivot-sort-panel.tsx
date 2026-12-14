@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import { useState, useRef, useEffect } from 'react'
 import type { SortRule, SortDirection } from '@/lib/pivot/types'
 import { FIELD_DEFINITIONS } from '@/lib/pivot/field-definitions'
@@ -11,7 +12,8 @@ interface PivotSortPanelProps {
   onSortRulesChange: (rules: SortRule[]) => void
 }
 
-function getLabel(key: string) {
+function getLabel(key: string, assignment: string) {
+  if (key === 'project') return assignment
   if (key === '__value__') return 'Value (Total)'
   return FIELD_DEFINITIONS.find(f => f.key === key)?.label ?? key
 }
@@ -21,6 +23,7 @@ function isValueField(key: string) {
 }
 
 export function PivotSortPanel({ rows, cols, sortRules, onSortRulesChange }: PivotSortPanelProps) {
+  const assignment = useAssignmentLabel()
   const [open, setOpen] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -36,8 +39,8 @@ export function PivotSortPanel({ rows, cols, sortRules, onSortRulesChange }: Piv
   }, [open])
 
   const fieldOptions = [
-    ...rows.map(k => ({ key: k, label: getLabel(k), group: 'Rows' })),
-    ...cols.map(k => ({ key: k, label: getLabel(k), group: 'Columns' })),
+    ...rows.map(k => ({ key: k, label: getLabel(k, assignment), group: 'Rows' })),
+    ...cols.map(k => ({ key: k, label: getLabel(k, assignment), group: 'Columns' })),
     { key: '__value__', label: 'Value (Total)', group: 'Values' },
   ]
 

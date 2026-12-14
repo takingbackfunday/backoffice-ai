@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import React from 'react'
 import type { Workspace } from '@/generated/prisma/client'
 import type { CategoryGroup } from '@/components/rules/rule-types'
@@ -42,6 +43,7 @@ export function SplitLineRow({
   onRemove: () => void
   canRemove: boolean
 }) {
+  const assignment = useAssignmentLabel()
   return (
     <div className="space-y-1.5 rounded-lg border border-black/10 p-2" data-testid={`split-line-${index}`}>
       <div className="flex items-center gap-2">
@@ -74,11 +76,11 @@ export function SplitLineRow({
         <select
           value={line.workspaceId ?? ''}
           onChange={(e) => onChange({ workspaceId: e.target.value || null })}
-          aria-label={`Split line ${index + 1} project`}
+          aria-label={`Split line ${index + 1}: ${assignment}`}
           title={line.workspaceId ?? undefined}
           className={`${inputClass} min-w-0 flex-1`}
         >
-          <option value="">— No project —</option>
+          <option value="">— Unassigned —</option>
           {projects.map((project) => (
             <option key={project.id} value={project.id}>{project.name}</option>
           ))}

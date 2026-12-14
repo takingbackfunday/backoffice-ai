@@ -102,7 +102,7 @@ export function BulkAllocationPreview({ closeId, workspaces }: { closeId: string
       </fieldset>}
       <Button size="sm" disabled={!selectedCount || staging} onClick={() => void stage()}>{staging ? 'Saving…' : `Save ${selectedCount} selected rows for review`}</Button>
       {result.groups.length > 0 && <ul className="space-y-1" aria-label="Candidate groups">{result.groups.map((group, index) => <li key={offset + index} className="break-words">
-        {readable(group.treatment)}{group.offset ? ' (offset)' : ''} · {group.workspaceId ? workspaces.find(project => project.id === group.workspaceId)?.name ?? '—' : 'No project'} · {group.currency} {group.signedAmount} · {group.count} rows
+        {readable(group.treatment)}{group.offset ? ' (offset)' : ''} · {group.workspaceId ? workspaces.find(project => project.id === group.workspaceId)?.name ?? '—' : 'Unassigned'} · {group.currency} {group.signedAmount} · {group.count} rows
         <p className="text-xs text-muted-foreground">Category: <span title={group.categoryId}>{result.labels?.categories[group.categoryId] ?? '—'}</span> · Examples: {group.exampleIds.map(id => result.labels?.transactions[id] ?? '—').join(', ')}</p>
       </li>)}</ul>}
       {result.exceptions.length > 0 && <details><summary>Exceptions on this page ({result.exceptions.length})</summary>

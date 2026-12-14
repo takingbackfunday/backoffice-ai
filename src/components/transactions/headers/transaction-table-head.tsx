@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import type { CategoryGroup } from '@/components/rules/rule-editor'
 import type { ColumnFilters } from '../hooks/use-transaction-data'
 import { DateFilterHeader } from './date-filter-header'
@@ -57,6 +58,7 @@ export function TransactionTableHead({
   someChecked: boolean
   toggleAll: () => void
 }) {
+  const assignment = useAssignmentLabel()
   return (
     <thead className="bg-muted text-[10px] uppercase tracking-wide">
       <tr>
@@ -90,7 +92,7 @@ export function TransactionTableHead({
         <FilterableSortHeader label="Category" field="category" sortBy={sortBy} sortDir={sortDir} onSort={onSort} filterCol="categoryId" openFilterCol={openFilterCol} setOpenFilterCol={setOpenFilterCol} filterValue={filters.categoryId ?? ''} onFilterChange={(v) => setFilters((f) => ({ ...f, categoryId: v }))} filterType="optgroup-select" filterGroups={categoryGroups} />
         <FilterableSortHeader label="Group" field="category" sortBy={sortBy} sortDir={sortDir} onSort={onSort} filterCol="categoryGroupId" openFilterCol={openFilterCol} setOpenFilterCol={setOpenFilterCol} filterValue={filters.categoryGroupId ?? ''} onFilterChange={(v) => setFilters((f) => ({ ...f, categoryGroupId: v }))} filterType="select" filterOptions={categoryGroups.map((g) => ({ value: g.id, label: g.name }))} sortable={false} />
         <FilterableSortHeader label="Notes" field="notes" sortBy={sortBy} sortDir={sortDir} onSort={onSort} filterCol="notes" openFilterCol={openFilterCol} setOpenFilterCol={setOpenFilterCol} filterValue={filters.notes ?? ''} onFilterChange={(v) => setFilters((f) => ({ ...f, notes: v }))} filterType="text" sortable={false} />
-        <FilterableSortHeader label="Workspace" field="project" sortBy={sortBy} sortDir={sortDir} onSort={onSort} filterCol="projectId" openFilterCol={openFilterCol} setOpenFilterCol={setOpenFilterCol} filterValue={filters.projectId ?? ''} onFilterChange={(v) => setFilters((f) => ({ ...f, projectId: v }))} filterType="select" filterOptions={projects.map((p) => ({ value: p.id, label: p.name }))} sortable={false} />
+        <FilterableSortHeader label={assignment} field="project" sortBy={sortBy} sortDir={sortDir} onSort={onSort} filterCol="projectId" openFilterCol={openFilterCol} setOpenFilterCol={setOpenFilterCol} filterValue={filters.projectId ?? ''} onFilterChange={(v) => setFilters((f) => ({ ...f, projectId: v }))} filterType="select" filterOptions={projects.map((p) => ({ value: p.id, label: p.name }))} sortable={false} />
         <th className="w-16" />
       </tr>
     </thead>

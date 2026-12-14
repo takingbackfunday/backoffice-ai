@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import { useRef, useState, useEffect, useCallback } from 'react'
 import type { Workspace } from '@/generated/prisma/client'
 import type { CategoryGroup, ConditionDef, ConditionOp, OutputAction, Payee } from './rule-types'
@@ -36,6 +37,7 @@ export function LivePreview({ conditions, op, outputs, categoryGroups, projects,
   projects: Workspace[]
   payees: Payee[]
 }) {
+  const assignment = useAssignmentLabel()
   const [results, setResults] = useState<PreviewTx[]>([])
   const [matchCount, setMatchCount] = useState(0)
   const [loading, setLoading] = useState(false)
@@ -143,7 +145,7 @@ export function LivePreview({ conditions, op, outputs, categoryGroups, projects,
                   <th className="px-1.5 py-1 text-left font-medium text-[#999]">Account</th>
                   <th className="px-1.5 py-1 text-left font-medium text-[#999]">Category</th>
                   <th className="px-1.5 py-1 text-left font-medium text-[#999]">Payee</th>
-                  <th className="px-1.5 py-1 text-left font-medium text-[#999]">Workspace</th>
+                  <th className="px-1.5 py-1 text-left font-medium text-[#999]">{assignment}</th>
                 </tr>
               </thead>
               <tbody className="bg-white">

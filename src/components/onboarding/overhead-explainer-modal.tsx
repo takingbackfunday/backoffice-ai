@@ -16,7 +16,7 @@ export function OverheadExplainerModal({ businessType, onDismiss }: Props) {
           <h2 className="text-lg font-semibold">Business Overhead</h2>
         </div>
         <p className="text-sm text-muted-foreground mb-4">
-          {`We've created a "Business Overhead" workspace for you. This is where you can tag expenses that aren't tied to a specific ${entityWord} — things like:`}
+          {`Use Business Overhead for expenses that aren't tied to a specific ${entityWord} — things like:`}
         </p>
         <ul className="text-sm text-muted-foreground mb-5 space-y-1.5 ml-4">
           <li className="flex items-center gap-2"><span>•</span> Software subscriptions</li>

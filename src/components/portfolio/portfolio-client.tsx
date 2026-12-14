@@ -426,7 +426,7 @@ export function PortfolioClient({ properties, kpis, isOnboarding = false, hasOve
         <ActionBanner
           icon="📌"
           label="Track property overhead"
-          detail="Set up a shared workspace for expenses not tied to a specific property — insurance, management fees, shared maintenance costs."
+          detail="Use Business Overhead for expenses not tied to a specific property — insurance, management fees, shared maintenance costs."
           color="blue"
           onClick={async () => {
             if (creatingOverhead) return

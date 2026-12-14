@@ -1,5 +1,6 @@
 'use client'
 
+import { useAssignmentLabel } from '@/components/assignment-label'
 import { useState, useRef, useLayoutEffect } from 'react'
 import type { PivotResult, PivotConfig, AggregationType } from '@/lib/pivot/types'
 import { FIELD_DEFINITIONS } from '@/lib/pivot/field-definitions'
@@ -11,7 +12,8 @@ interface PivotTableProps {
   symbol?: string
 }
 
-function getLabel(key: string) {
+function getLabel(key: string, assignment: string) {
+  if (key === 'project') return assignment
   return FIELD_DEFINITIONS.find(f => f.key === key)?.label ?? key
 }
 
@@ -22,6 +24,7 @@ function cellClass(value: number): string {
 }
 
 export function PivotTable({ result, config, symbol = '$' }: PivotTableProps) {
+  const assignment = useAssignmentLabel()
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
   const tableRef = useRef<HTMLTableElement>(null)
   const [stickyOffsets, setStickyOffsets] = useState<number[]>([])
@@ -86,7 +89,7 @@ export function PivotTable({ result, config, symbol = '$' }: PivotTableProps) {
             className="sticky z-10 bg-background px-3 py-2 text-left text-sm font-semibold border-b border-r whitespace-nowrap"
             style={stickyStyle(i)}
           >
-            {getLabel(rowField)}
+            {getLabel(rowField, assignment)}
           </th>
         ))}
         {hasColData ? (

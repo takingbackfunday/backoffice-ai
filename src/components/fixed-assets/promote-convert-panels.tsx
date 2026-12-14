@@ -148,8 +148,8 @@ export function ConvertPanel({ workspaces, busy, setBusy, onDone, onError }: {
     <form onSubmit={submit} className="space-y-3 rounded-md border border-black/10 p-4">
       <h2 className="text-sm font-semibold">Convert legacy balance items</h2>
       <p className="text-xs text-muted-foreground">
-        One-time migration: the workspace&apos;s legacy cost/improvements split into a LAND asset plus a residential-rental building.
-        Runs once per workspace and verifies net book value against the legacy items.
+        One-time migration: the property&apos;s legacy cost/improvements split into a LAND asset plus a residential-rental building.
+        Runs once per property and verifies net book value against the legacy items.
       </p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
