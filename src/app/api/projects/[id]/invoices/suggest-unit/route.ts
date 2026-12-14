@@ -1,7 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { DEEPSEEK_MODEL, openrouterChat } from '@/lib/llm/openrouter'
-import { ok, badRequest, unauthorized, serverError } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
+import { isTenantRole } from '@/lib/role-guard'
 
 const Schema = z.object({
   description: z.string().min(1),
@@ -9,8 +10,9 @@ const Schema = z.object({
 
 export async function POST(request: Request) {
   try {
-    const { userId } = await auth()
+    const { userId, sessionClaims } = await auth()
     if (!userId) return unauthorized()
+    if (isTenantRole(sessionClaims)) return forbidden()
 
     const body = await request.json()
     const parsed = Schema.safeParse(body)

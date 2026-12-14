@@ -1,5 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
-import { unauthorized, serverError, periodLockResponse } from '@/lib/api-response'
+import { unauthorized, forbidden, serverError, periodLockResponse } from '@/lib/api-response'
+import { isTenantRole } from '@/lib/role-guard'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { checkAttendedRequest, isBrowserSessionRequest } from '@/lib/attended-request'
 
@@ -15,8 +16,9 @@ export function taxCloseRoute(handler: Handler, options: { attended?: boolean } 
   return async (request: Request, route?: { params: Promise<Record<string, string>> }) => {
     try {
       if (options.attended && !isBrowserSessionRequest(request)) return unauthorized()
-      const { userId, sessionId } = await auth({ acceptsToken: 'session_token' })
+      const { userId, sessionId, sessionClaims } = await auth({ acceptsToken: 'session_token' })
       if (!userId) return unauthorized()
+      if (isTenantRole(sessionClaims)) return forbidden()
       if (options.attended) {
         const refusal = checkAttendedRequest(request, sessionId)
         if (refusal) return refusal

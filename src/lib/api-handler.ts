@@ -1,7 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
-import { badRequest, unauthorized, notFound, serverError, periodLockResponse, depositEvidenceResponse } from '@/lib/api-response'
+import { badRequest, unauthorized, forbidden, notFound, serverError, periodLockResponse, depositEvidenceResponse } from '@/lib/api-response'
 import { NotFoundError } from '@/lib/not-found-error'
+import { isTenantRole } from '@/lib/role-guard'
 
 type HandlerCtx<P = void, B = void> = {
   userId: string
@@ -18,7 +19,7 @@ type NextRouteCtx = { params: Promise<unknown> }
  * Wraps a Next.js App Router handler with auth, Zod validation, and error handling.
  *
  * Eliminates per-route boilerplate:
- *   - Auth extraction (Clerk)
+ *   - Auth extraction (Clerk) + tenant-role rejection
  *   - Params awaiting
  *   - Body parsing + Zod validation
  *   - Try/catch → error responses
@@ -40,21 +41,36 @@ type NextRouteCtx = { params: Promise<unknown> }
 export function authedRoute<P = void, B = void>(opts: {
   paramsSchema?: z.ZodType<P>
   bodySchema?: z.ZodType<unknown>
+  /** Routes that tenants are allowed to call (e.g. shared portal endpoints). Default false. */
+  allowTenant?: boolean
   handler: HandlerFn<P, B>
 }) {
   return async (request: Request, route?: NextRouteCtx) => {
     try {
-      const { userId } = await auth()
+      const { userId, sessionClaims } = await auth()
       if (!userId) return unauthorized()
+      if (opts.allowTenant !== true && isTenantRole(sessionClaims)) return forbidden()
 
       const rawParams = route ? await route.params : {}
-      const params = opts.paramsSchema
-        ? opts.paramsSchema.parse(rawParams)
-        : (rawParams as P)
+      let params: P
+      if (opts.paramsSchema) {
+        const parsedParams = opts.paramsSchema.safeParse(rawParams)
+        if (!parsedParams.success) {
+          return badRequest(parsedParams.error.issues.map(i => `${i.path.join('.') || 'params'}: ${i.message}`).join('; '))
+        }
+        params = parsedParams.data as P
+      } else {
+        params = rawParams as P
+      }
 
       let body = undefined as B
       if (opts.bodySchema) {
-        const raw = await request.json().catch(() => ({}))
+        let raw: unknown
+        try {
+          raw = await request.json()
+        } catch {
+          return badRequest('Invalid JSON body')
+        }
         const parsed = opts.bodySchema.safeParse(raw)
         if (!parsed.success) {
           return badRequest(parsed.error.issues.map(i => i.message).join('; '))

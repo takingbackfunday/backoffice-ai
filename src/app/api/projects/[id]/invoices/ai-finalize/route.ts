@@ -1,7 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, forbidden, notFound, serverError } from '@/lib/api-response'
+import { isTenantRole } from '@/lib/role-guard'
 import { DEEPSEEK_MODEL, openrouterChat } from '@/lib/llm/openrouter'
 import { logger } from '@/lib/log'
 
@@ -29,8 +30,9 @@ interface RouteParams { params: Promise<{ id: string }> }
 
 export async function POST(request: Request, { params }: RouteParams) {
   try {
-    const { userId } = await auth()
+    const { userId, sessionClaims } = await auth()
     if (!userId) return unauthorized()
+    if (isTenantRole(sessionClaims)) return forbidden()
     const { id } = await params
 
     const project = await prisma.workspace.findFirst({

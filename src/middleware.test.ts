@@ -27,6 +27,7 @@ vi.mock('@clerk/nextjs/server', () => ({
 const origin = 'https://auth.example'
 const userId = 'user_owner'
 const event = {} as NextFetchEvent
+const tenantClaims = { metadata: { role: 'tenant' } }
 
 const page = (path: string, method = 'GET') => new NextRequest(`${origin}${path}`, { method })
 
@@ -50,22 +51,61 @@ describe('middleware edge auth', () => {
     },
   )
 
-  it('does not protect public pages or public API paths', async () => {
+  it('does not protect public pages or allowlisted public/token API paths', async () => {
     mocks.protect.mockRejectedValue(new Error('should not be called'))
-    for (const path of ['/sign-in', '/sign-up', '/apply/tok123', '/api/health']) {
+    for (const path of [
+      '/sign-in',
+      '/sign-up',
+      '/apply/tok123',
+      '/sign/doc123',
+      '/api/health',
+      '/api/webhooks/clerk',
+      '/api/auth/callback',
+      '/api/public/doc-token',
+      '/api/portal/messages',
+      '/api/internal/sweep-overdue',
+      '/api/rent/generate',
+      '/api/uploadthing',
+    ]) {
       mocks.protect.mockClear()
-      // Public paths must resolve without calling protect.
+      // Public/allowlisted paths must resolve without calling protect.
       await run(path)
       expect(mocks.protect).not.toHaveBeenCalled()
     }
   })
 
-  it.each(['/api/transactions', '/api/finance/tax-close', '/api/internal/sweep-overdue', '/api/rent/generate'])(
-    'lets API route %s through to its own JSON auth',
+  it.each([
+    '/api/transactions',
+    '/api/finance/tax-close',
+    '/api/agent/omni',
+    '/api/llm/validate-mapping',
+  ])('lets owner API route %s through for an authenticated owner without protect', async path => {
+    const response = await run(path)
+    expect(response?.headers.get('x-middleware-rewrite')).toBeNull()
+    expect(mocks.protect).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    '/api/transactions',
+    '/api/finance/tax-close',
+    '/api/agent/omni',
+    '/api/projects/abc/messages',
+    '/api/finance/change-sets/123/apply',
+  ])('rejects a tenant session on owner API %s with JSON 403', async path => {
+    mocks.middlewareAuth.mockResolvedValue({ userId, sessionClaims: tenantClaims })
+    mocks.protect.mockRejectedValue(new Error('should not be called'))
+    const response = await run(path, 'POST')
+    expect(response?.status).toBe(403)
+    expect(await response?.json()).toEqual({ error: 'Forbidden' })
+    expect(mocks.protect).not.toHaveBeenCalled()
+  })
+
+  it.each(['/api/transactions', '/api/agent/omni', '/api/finance/tax-close'])(
+    'does not redirect unauthenticated API %s (route owns its JSON 401)',
     async path => {
-      mocks.protect.mockRejectedValue(new Error('should not be called'))
-      const response = await run(path)
-      expect(response?.headers.get('x-middleware-rewrite')).toBeNull()
+      mocks.middlewareAuth.mockResolvedValue({ userId: null, sessionClaims: null })
+      const response = await run(path, 'POST')
+      expect(response?.headers.get('location')).toBeNull()
       expect(mocks.protect).not.toHaveBeenCalled()
     },
   )
@@ -110,10 +150,27 @@ describe('middleware edge auth', () => {
     expect(response?.headers.get('location')).toBe(`${origin}/dashboard`)
   })
 
-  it('redirects tenants away from owner dashboard', async () => {
-    mocks.middlewareAuth.mockResolvedValue({ userId, sessionClaims: { metadata: { role: 'tenant' } } })
-    const response = await run('/dashboard')
+  it.each(['/dashboard', '/transactions', '/tax', '/tax-close', '/projects/abc', '/settings'])(
+    'redirects tenants away from owner page %s to /portal',
+    async path => {
+      mocks.middlewareAuth.mockResolvedValue({ userId, sessionClaims: tenantClaims })
+      const response = await run(path)
+      expect(mocks.protect).toHaveBeenCalledTimes(1)
+      expect(response?.status).toBe(307)
+      expect(response?.headers.get('location')).toBe(`${origin}/portal`)
+    },
+  )
+
+  it('allows a tenant to load /portal', async () => {
+    mocks.middlewareAuth.mockResolvedValue({ userId, sessionClaims: tenantClaims })
+    const response = await run('/portal')
     expect(mocks.protect).toHaveBeenCalledTimes(1)
+    expect(response).toBeUndefined()
+  })
+
+  it('redirects tenants away from sign-in to /portal', async () => {
+    mocks.middlewareAuth.mockResolvedValue({ userId, sessionClaims: tenantClaims })
+    const response = await run('/sign-in')
     expect(response?.status).toBe(307)
     expect(response?.headers.get('location')).toBe(`${origin}/portal`)
   })

@@ -1,53 +1,71 @@
 import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
+import { isTenantRole } from '@/lib/role-guard'
 
-const isPublicRoute = createRouteMatcher([
+// Public pages: no Clerk session required.
+const isPublicPage = createRouteMatcher([
   '/sign-in(.*)',
   '/sign-up(.*)',
-  '/api/webhooks/(.*)',
-  '/api/auth/callback',
   '/apply/(.*)',
   '/sign/(.*)',
+])
+
+// API paths whose handlers own their auth contract (webhooks, token routes,
+// portal session guard, cron secrets, health, uploadthing). Everything else
+// under /api/* is an owner API and rejects a tenant session with 403 here;
+// unauthenticated requests fall through so the route returns its own JSON 401.
+const isAllowedApi = createRouteMatcher([
+  '/api/webhooks/(.*)',
+  '/api/auth/callback',
   '/api/public/(.*)',
   '/api/health',
+  '/api/portal/(.*)',
+  '/api/internal/(.*)',
+  '/api/rent/generate',
+  '/api/uploadthing(.*)',
 ])
 
 export default clerkMiddleware(async (auth, req) => {
   const path = req.nextUrl.pathname
-  // API routes perform their own auth and return JSON 401s: authedRoute /
-  // taxCloseRoute session checks, change-set actions, cron secrets
-  // (/api/internal/*, /api/rent/generate), webhooks, public tokens, and
-  // uploadthing. Let them through untouched so Clerk's page redirect/404
-  // never replaces the JSON contract.
-  if (path === '/api' || path.startsWith('/api/')) return NextResponse.next()
-  if (/^\/transactions\/(change-sets|property-changes)\/[^/]+$/.test(path)) {
-    await auth.protect()
-    const response = NextResponse.next()
-    response.headers.set('Cache-Control', 'private, no-store')
-    return response
+
+  if (path === '/api' || path.startsWith('/api/')) {
+    if (isAllowedApi(req)) return NextResponse.next()
+
+    const { userId, sessionClaims } = await auth()
+    if (userId && isTenantRole(sessionClaims)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    // Authenticated owners and unauthenticated callers continue to the route
+    // handler; API handlers must return their own JSON 401 when signed out.
+    return NextResponse.next()
   }
+
+  const isChangeSetPage = /^\/transactions\/(change-sets|property-changes)\/[^/]+$/.test(path)
+
   // Pages: enforce at the edge so unauthenticated requests get Clerk's 307
   // to /sign-in instead of a 200 skeleton plus meta-refresh redirect.
-  if (!isPublicRoute(req)) await auth.protect()
+  if (!isPublicPage(req)) await auth.protect()
 
   const { userId, sessionClaims } = await auth()
   const url = req.nextUrl
 
   // After sign-in/sign-up, route tenants to portal, everyone else to dashboard
   if (userId && (url.pathname === '/sign-in' || url.pathname === '/sign-up')) {
-    const role = (sessionClaims?.metadata as Record<string, string> | undefined)?.role
-    if (role === 'tenant') {
+    if (isTenantRole(sessionClaims)) {
       return NextResponse.redirect(new URL('/portal', req.url))
     }
     return NextResponse.redirect(new URL('/dashboard', req.url))
   }
 
-  // Prevent tenants from accessing owner routes
-  if (userId && url.pathname.startsWith('/dashboard')) {
-    const role = (sessionClaims?.metadata as Record<string, string> | undefined)?.role
-    if (role === 'tenant') {
-      return NextResponse.redirect(new URL('/portal', req.url))
-    }
+  // Prevent tenants from accessing any owner page (everything outside /portal).
+  if (userId && isTenantRole(sessionClaims) && !isPublicPage(req) && !path.startsWith('/portal')) {
+    return NextResponse.redirect(new URL('/portal', req.url))
+  }
+
+  if (isChangeSetPage) {
+    const response = NextResponse.next()
+    response.headers.set('Cache-Control', 'private, no-store')
+    return response
   }
 })
 

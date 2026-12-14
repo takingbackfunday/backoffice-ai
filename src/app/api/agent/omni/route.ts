@@ -1,5 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
 import { runOmniAgent } from '@/lib/agent/omni-agent'
+import { isTenantRole } from '@/lib/role-guard'
+import { forbidden } from '@/lib/api-response'
 import { logger } from '@/lib/log'
 import type { SseEvent, ConversationTurn } from '@/lib/agent/types'
 import type { SerializablePageContext } from '@/lib/agent/page-context'
@@ -9,8 +11,9 @@ function encode(event: SseEvent): Uint8Array {
 }
 
 export async function POST(request: Request) {
-  const { userId } = await auth()
+  const { userId, sessionClaims } = await auth()
   if (!userId) return new Response('Unauthorized', { status: 401 })
+  if (isTenantRole(sessionClaims)) return forbidden()
 
   let question: string
   let conversationHistory: ConversationTurn[]

@@ -23,6 +23,10 @@ export function unauthorized(message = 'Unauthorized'): NextResponse<ApiResponse
   return NextResponse.json({ data: null, error: message }, { status: 401 })
 }
 
+export function forbidden(message = 'Forbidden'): NextResponse<ApiResponse<null>> {
+  return NextResponse.json({ data: null, error: message }, { status: 403 })
+}
+
 export function notFound(message = 'Resource not found'): NextResponse<ApiResponse<null>> {
   return NextResponse.json({ data: null, error: message }, { status: 404 })
 }

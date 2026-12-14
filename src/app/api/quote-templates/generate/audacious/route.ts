@@ -1,4 +1,5 @@
 import { auth } from '@clerk/nextjs/server'
+import { isTenantRole } from '@/lib/role-guard'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { runAudaciousQuotePipeline, type PipelineEvent } from '@/lib/quote-generator/audacious-pipeline'
@@ -37,8 +38,9 @@ function encode(event: PipelineEvent): Uint8Array {
 }
 
 export async function POST(request: Request) {
-  const { userId } = await auth()
+  const { userId, sessionClaims } = await auth()
   if (!userId) return new Response('Unauthorized', { status: 401 })
+  if (isTenantRole(sessionClaims)) return new Response('Forbidden', { status: 403 })
 
   // Budget gate — fail early
   const budget = await checkDailyBudget(userId)

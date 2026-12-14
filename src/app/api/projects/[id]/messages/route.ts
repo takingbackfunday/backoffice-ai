@@ -30,9 +30,12 @@ export async function GET(request: Request, { params }: RouteParams) {
     if (!project || !project.propertyProfile) return notFound('Property project not found')
 
     const unitIds = project.propertyProfile.units.map(u => u.id)
+    if (unitId && !unitIds.includes(unitId)) {
+      return notFound('Unit not found in this property')
+    }
     const where: Record<string, unknown> = { unitId: { in: unitIds } }
     if (tenantId) where.tenantId = tenantId
-    if (unitId && unitIds.includes(unitId)) where.unitId = unitId
+    if (unitId) where.unitId = unitId
 
     const messages = await prisma.message.findMany({
       where,
@@ -69,10 +72,16 @@ export async function POST(request: Request, { params }: RouteParams) {
       return badRequest('Unit does not belong to this property')
     }
 
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: parsed.data.tenantId },
-      select: { email: true, name: true },
+    const tenant = await prisma.tenant.findFirst({
+      where: {
+        id: parsed.data.tenantId,
+        leases: { some: { unit: { propertyProfile: { workspaceId: project.id } } } },
+      },
+      select: { id: true, email: true, name: true },
     })
+    if (!tenant) {
+      return notFound('Tenant not found in this property')
+    }
 
     const message = await prisma.message.create({
       data: {

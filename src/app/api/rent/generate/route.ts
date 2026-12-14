@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { prisma } from '@/lib/prisma'
 import { format } from 'date-fns'
 import { recalcInvoiceStatus } from '@/lib/invoice-status'
@@ -5,10 +6,18 @@ import { toDisplay } from '@/lib/money'
 import { logger } from '@/lib/log'
 
 export async function POST(request: Request) {
-  const authHeader = request.headers.get('Authorization')
-  const expectedToken = process.env.CRON_SECRET
-  if (expectedToken && authHeader !== `Bearer ${expectedToken}`) {
-    return new Response('Unauthorized', { status: 401 })
+  const expected = process.env.INTERNAL_CRON_SECRET
+  if (!expected) {
+    return Response.json({ error: 'Cron secret not configured' }, { status: 500 })
+  }
+  const provided = request.headers.get('x-cron-secret') ?? ''
+  const providedBuf = Buffer.from(provided)
+  const expectedBuf = Buffer.from(expected)
+  if (
+    providedBuf.length !== expectedBuf.length ||
+    !timingSafeEqual(providedBuf, expectedBuf)
+  ) {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   try {
@@ -62,7 +71,7 @@ export async function POST(request: Request) {
         })
         if (existingInvoice) { skipped++; continue }
 
-        const invoiceNumber = `RENT-${Date.now().toString(36).toUpperCase()}`
+        const invoiceNumber = `RENT-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString('hex').toUpperCase()}`
         const autoSend = lease.unit.propertyProfile.autoGenerateRentInvoice
 
         const lineItems: Array<{ description: string; quantity: number; unitPrice: number; chargeType: string }> = [
@@ -122,13 +131,13 @@ export async function POST(request: Request) {
       }
     }
 
-    // Late fee assessment: find overdue invoices with RENT line items
-    const graceBuffer = 5 // max grace days to check
+    // Late fee assessment: query all open overdue invoices with RENT line
+    // items, then evaluate each lease's own lateFeeGraceDays below.
     const overdueInvoices = await prisma.invoice.findMany({
       where: {
         status: { in: ['SENT', 'PARTIAL', 'OVERDUE'] },
         lineItems: { some: { chargeType: 'RENT' } },
-        dueDate: { lt: new Date(today.getTime() - graceBuffer * 86400000) },
+        dueDate: { lt: today },
         lease: {
           lateFeeAmount: { not: null },
           status: { in: ['ACTIVE', 'MONTH_TO_MONTH'] },
