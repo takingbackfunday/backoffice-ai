@@ -2,7 +2,7 @@ import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { badRequest, unauthorized, forbidden, notFound, serverError, periodLockResponse, depositEvidenceResponse, cashRowConflictResponse, businessTypeErrorResponse } from '@/lib/api-response'
 import { NotFoundError } from '@/lib/not-found-error'
-import { isTenantRole } from '@/lib/role-guard'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 
 type HandlerCtx<P = void, B = void> = {
   userId: string
@@ -49,7 +49,7 @@ export function authedRoute<P = void, B = void>(opts: {
     try {
       const { userId, sessionClaims } = await auth()
       if (!userId) return unauthorized()
-      if (opts.allowTenant !== true && isTenantRole(sessionClaims)) return forbidden()
+      if (opts.allowTenant !== true && await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
 
       const rawParams = route ? await route.params : {}
       let params: P

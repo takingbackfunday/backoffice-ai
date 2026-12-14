@@ -1,5 +1,5 @@
 import { auth } from '@clerk/nextjs/server'
-import { isTenantRole } from '@/lib/role-guard'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 import { forbidden } from '@/lib/api-response'
 import { prisma } from '@/lib/prisma'
 import { parsePreferences } from '@/types/preferences'
@@ -18,7 +18,7 @@ export async function GET() {
   if (!userId) {
     return new Response('Unauthorized', { status: 401 })
   }
-  if (isTenantRole(sessionClaims)) return forbidden()
+  if (await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
 
   // AI rule suggestions are opt-in — refuse to run when off.
   const pref = await prisma.userPreference.findUnique({ where: { userId } })

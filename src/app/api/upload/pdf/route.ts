@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import Papa from 'papaparse'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
-import { isTenantRole } from '@/lib/role-guard'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 import { extractStatementRowsFromPdf, STATEMENT_CSV_HEADERS, STATEMENT_MODEL } from '@/lib/ocr/extract-statement'
 import { logger } from '@/lib/log'
 import { checkDailyBudget, recordAgentUsage } from '@/lib/agent/usage'
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
   try {
     const { userId, sessionClaims } = await auth()
     if (!userId) return unauthorized()
-    if (isTenantRole(sessionClaims)) return forbidden()
+    if (await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
 
     const budget = await checkDailyBudget(userId)
     if (!budget.ok) {

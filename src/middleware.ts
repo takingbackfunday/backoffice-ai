@@ -1,6 +1,6 @@
 import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
-import { isTenantRole } from '@/lib/role-guard'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 
 // Public pages: no Clerk session required.
 const isPublicPage = createRouteMatcher([
@@ -32,7 +32,7 @@ export default clerkMiddleware(async (auth, req) => {
     if (isAllowedApi(req)) return NextResponse.next()
 
     const { userId, sessionClaims } = await auth()
-    if (userId && isTenantRole(sessionClaims)) {
+    if (userId && await resolveIsTenantRole(userId, sessionClaims)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     // Authenticated owners and unauthenticated callers continue to the route
@@ -51,14 +51,14 @@ export default clerkMiddleware(async (auth, req) => {
 
   // After sign-in/sign-up, route tenants to portal, everyone else to dashboard
   if (userId && (url.pathname === '/sign-in' || url.pathname === '/sign-up')) {
-    if (isTenantRole(sessionClaims)) {
+    if (await resolveIsTenantRole(userId, sessionClaims)) {
       return NextResponse.redirect(new URL('/portal', req.url))
     }
     return NextResponse.redirect(new URL('/dashboard', req.url))
   }
 
   // Prevent tenants from accessing any owner page (everything outside /portal).
-  if (userId && isTenantRole(sessionClaims) && !isPublicPage(req) && !path.startsWith('/portal')) {
+  if (userId && await resolveIsTenantRole(userId, sessionClaims) && !isPublicPage(req) && !path.startsWith('/portal')) {
     return NextResponse.redirect(new URL('/portal', req.url))
   }
 

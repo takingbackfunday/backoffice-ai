@@ -2,7 +2,7 @@ import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { DEEPSEEK_MODEL, openrouterChat } from '@/lib/llm/openrouter'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
-import { isTenantRole } from '@/lib/role-guard'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 import { logger } from '@/lib/log'
 
 const BodySchema = z.object({
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
   try {
     const { userId, sessionClaims } = await auth()
     if (!userId) return unauthorized()
-    if (isTenantRole(sessionClaims)) return forbidden()
+    if (await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
 
     const body = await request.json()
     const parsed = BodySchema.safeParse(body)

@@ -54,3 +54,16 @@ provisioning** until the above secrets/accounts exist; run locally/against stagi
 
 The CI workflow runs this only when test-instance secrets are configured; otherwise the gate is
 tracked as pending owner provisioning rather than silently green.
+
+## Local verification record (2026-12-14)
+
+- Provisioned an isolated disposable Neon project (`backoffice-stage-a-e2e`, database
+  `backoffice_e2e_test`) and three Clerk development-instance test users (owner,
+  tenant with `publicMetadata.role='tenant'`, fresh owner) — no production data or keys.
+- Applied tracked migrations and `pnpm db:guards` to the disposable database, ran the local
+  app against it with Clerk testing tokens, and executed `pnpm test:e2e`: **7 passed**
+  (auth setup + T29, T13, T14, T01, dashboard console errors, T30) in ~31s.
+- Smoke testing surfaced a real auth gap: default Clerk session tokens omit `metadata`.
+  `resolveIsTenantRole()` now falls back to Clerk Backend `publicMetadata` when the session
+  token lacks a role claim, used by middleware, `authedRoute`, `taxCloseRoute` and raw-auth
+  AI routes; unit tests cover the fallback.

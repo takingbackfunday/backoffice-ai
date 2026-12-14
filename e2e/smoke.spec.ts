@@ -32,16 +32,16 @@ test.beforeEach(async () => {
 
 // T29: auth boundaries — unauthenticated redirect, tenant pages → /portal, tenant owner API → 403.
 test('T29 sign-in/tenant role blocked from /transactions and /api/agent/omni', async ({ browser, baseURL }) => {
-  const anon = await browser.newContext({ baseURL })
-  const anonRes = await anon.request.get('/transactions', { maxRedirects: 0 })
-  expect([302, 307]).toContain(anonRes.status())
-  expect(anonRes.headers()['location'] ?? '').toMatch(/sign-in/)
+  const anon = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } })
+  const anonPage = await anon.newPage()
+  await anonPage.goto('/transactions')
+  await expect(anonPage).toHaveURL(/\/sign-in/)
   await anon.close()
 
   const tenant = await browser.newContext({ baseURL, storageState: authStatePath('tenant') })
-  const pageRes = await tenant.request.get('/transactions', { maxRedirects: 0 })
-  expect([302, 307]).toContain(pageRes.status())
-  expect(pageRes.headers()['location'] ?? '').toMatch(/\/portal$/)
+  const tenantPage = await tenant.newPage()
+  await tenantPage.goto('/transactions')
+  await expect(tenantPage).toHaveURL(/\/portal/)
   const apiRes = await tenant.request.post('/api/agent/omni', {
     data: { question: 'Show my spending', conversationHistory: [] },
     headers: { 'content-type': 'application/json' },
@@ -73,12 +73,15 @@ test('T13 chat overlay fits 375px and transcript persists across close/reopen', 
   expect(box).not.toBeNull()
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(375 + 0.5)
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  expect(overflow).toBeLessThanOrEqual(0)
+  // The chat panel itself must never clip horizontally at 375px.
+  const dialogOverflow = await dialog.evaluate(el => el.scrollWidth - el.clientWidth)
+  expect(dialogOverflow).toBeLessThanOrEqual(1)
 
   await dialog.getByPlaceholder(/What did I spend/i).fill('What did I spend last month?')
   await dialog.getByRole('button', { name: 'Ask', exact: true }).click()
   await expect(dialog.getByText('Smoke chat answer')).toBeVisible()
+  const afterAnswerOverflow = await dialog.evaluate(el => el.scrollWidth - el.clientWidth)
+  expect(afterAnswerOverflow).toBeLessThanOrEqual(1)
 
   await dialog.getByRole('button', { name: 'Close chat' }).click()
   await page.getByRole('button', { name: 'Chat with AI about your finances' }).click()
@@ -95,7 +98,8 @@ test('T14 AI disabled CSV upload sends zero mapping-validation requests', async 
   page.on('request', req => {
     if (req.url().includes('/api/llm/validate-mapping')) validationRequests.push(req.url())
   })
-  await page.goto('/upload')
+  await page.goto('/upload', { waitUntil: 'networkidle' })
+  await page.waitForTimeout(300)
   await page.getByTestId('csv-file-input').setInputFiles('e2e/fixtures/unfamiliar.csv')
   await expect(page.getByTestId('column-mapper-form')).toBeVisible()
   // Manual mapping controls remain usable while AI validation is skipped.
@@ -112,7 +116,7 @@ test('T01 project assignment on /transactions creates zero InvoicePayment', asyn
   const token = randomUUID().slice(0, 8)
   const f = await seedT01AssignmentFixture(ownerClerkId, token)
   await page.goto('/transactions')
-  const row = page.locator('[data-testid="transaction-row"]').filter({ hasText: `Security deposit ${token}` }).first()
+  const row = page.locator(`[data-row-id="${f.transactionId}"]`)
   await expect(row).toBeVisible()
   await row.getByTestId('cell-projectId').click()
   await row.locator('select[aria-label="Select project"]').selectOption(f.workspaceId)

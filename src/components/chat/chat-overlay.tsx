@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { usePathname } from 'next/navigation'
 import { useAuth } from '@clerk/nextjs'
 import { Sparkles } from 'lucide-react'
@@ -14,10 +14,17 @@ export function ChatOverlay() {
   const clearHistory = useChatStore((s) => s.clearHistory)
 
   // Clear the chat transcript/session on sign-out and owner switches so no
-  // previous owner's context leaks into the next session.
+  // previous owner's context leaks into the next session. Do not clear on the
+  // initial Clerk hydration (prev === undefined) so an in-flight conversation
+  // isn't wiped if the user interacts before Clerk finishes loading.
+  const previousUserIdRef = useRef<string | null | undefined>(undefined)
   useEffect(() => {
     if (!isLoaded) return
-    clearHistory()
+    const previous = previousUserIdRef.current
+    if (previous !== undefined && previous !== userId) {
+      clearHistory()
+    }
+    previousUserIdRef.current = userId
   }, [isLoaded, userId, clearHistory])
 
   // Close on Escape

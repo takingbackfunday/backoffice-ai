@@ -2,14 +2,14 @@ import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
 import { DEEPSEEK_MODEL, openrouterChat } from '@/lib/llm/openrouter'
 import { ok, unauthorized, forbidden, serverError, badRequest } from '@/lib/api-response'
-import { isTenantRole } from '@/lib/role-guard'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 import { checkDailyBudget, recordAgentUsage } from '@/lib/agent/usage'
 import { logger } from '@/lib/log'
 
 export async function POST(request: Request) {
   const { userId, sessionClaims } = await auth()
   if (!userId) return unauthorized()
-  if (isTenantRole(sessionClaims)) return forbidden()
+  if (await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
 
   // Budget gate
   const budget = await checkDailyBudget(userId)

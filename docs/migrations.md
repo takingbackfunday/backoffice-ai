@@ -47,3 +47,18 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
   then authorize `prisma migrate resolve --applied 20261214000000_baseline` on the
   existing production database before `prisma migrate deploy` for the additive
   migration and `pnpm db:guards`. Do not point tests or `db push` at production.
+
+## Production application record (2026-12-14, owner-approved)
+
+- Read-only introspection of the production Neon `neondb` branch: 92 base tables,
+  92-table columns hash identical to the baseline (`4d292f045f15abc333fb8c8dd905c0cc`),
+  267 indexes identical; the only pre-existing drift was the intentional `docs/sql`
+  objects (`LedgerLine` view, guard functions/triggers incl. two split-sum constraint
+  triggers).
+- Applied `prisma migrate resolve --applied 20261214000000_baseline`, then
+  `prisma migrate deploy` for `20261214000100_user_preference_business_type`, then
+  `pnpm db:guards` on production. Verified both `_prisma_migrations` rows finished,
+  `UserPreference.businessType` enum column present, `backoffice_period_guard`
+  installed on `Invoice`/`InvoicePayment`, and backfill counts recorded
+  (NULL=3, personal=5, freelance=3; unresolved legacy owners left NULL).
+- No application deploy/push or Fly flag changes were part of this step.
