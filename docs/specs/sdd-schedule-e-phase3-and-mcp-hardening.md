@@ -1,8 +1,8 @@
 # SDD: Schedule E Workpapers, Phase 3 Property Accounting & MCP Hardening
 
-> **Implementation status (shipped):** R0–R3 were implemented and deployed 2026-12-13 (commits `7537b39`…`73138f9`; companion PRD/SDD committed in `01ebb20`). ES-R4's servicer-balance anchor comparison, open at ship time, is implemented in §4.4 below (`EscrowBalanceAnchor`, `compareEscrowAnchors`, `ESCROW_ANCHOR_MISMATCH`, attended `/escrow/anchors` routes; commits `4ba1e89` core, `8a2f434` wiring). The §5.2 `get_escrow_rollforward` "mismatch flags" are now delivered as `anchor` / `anchorComparisons`. Prod DDL + deploy for the new table remain the only step before the anchor surfaces go live.
+> **Implementation status (shipped):** R0–R3 were implemented and deployed 2026-12-13 (commits `7537b39`…`73138f9`; companion PRD/SDD committed in `01ebb20`). ES-R4's servicer-balance anchor comparison, open at ship time, is implemented in §4.4 below (`EscrowBalanceAnchor`, `compareEscrowAnchors`, `ESCROW_ANCHOR_MISMATCH`, attended `/escrow/anchors` routes; commits `4ba1e89` core, `8a2f434` wiring). The §5.2 `get_escrow_rollforward` "mismatch flags" are now delivered as `anchor` / `anchorComparisons`. Prod DDL for the new table was applied 2026-12-13 (Neon prepare/complete flow, purely additive), the period-lock guard was reapplied (20 guarded tables), and the full stack was deployed in `cf2dcf0` (CI + Fly Deploy `completed/success`; `/api/health` ok) — no part of this SDD remains unimplemented.
 
-**Status:** Implemented · **Date:** 2026-12-12 · **Companion:** [PRD](./prd-schedule-e-phase3-and-mcp-hardening.md) · **Builds on:** [`sdd-accounting-depth-and-close-velocity.md`](../specs/sdd-accounting-depth-and-close-velocity.md), [`finance-mcp.md`](../finance-mcp.md), [`tax-close-final-approval.md`](../tax-close-final-approval.md).
+**Status:** Implemented · **Date:** 2026-12-12 · **Companion:** [PRD](./prd-schedule-e-phase3-and-mcp-hardening.md) · **Builds on:** [`sdd-accounting-depth-and-close-velocity.md`](./sdd-accounting-depth-and-close-velocity.md), [`finance-mcp.md`](../finance-mcp.md), [`tax-close-final-approval.md`](../tax-close-final-approval.md).
 
 ---
 

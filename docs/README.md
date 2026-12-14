@@ -25,8 +25,9 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 - **Accounting Depth & Close Velocity** (`prd-accounting-depth-and-close-velocity.md`, `sdd-accounting-depth-and-close-velocity.md`, `roadmap-accounting-depth-phase-two.md`):
   - Phase 1 (project roles, bulk attribution/allocation, deposit lifecycle, tax warnings, period locks, comparative P&L): **shipped**
   - Phase 2 (ledger splits, debt payment splits, direct bills, 1099 readiness): **shipped**; email-in receipts (D2) **built but off in prod** (`INBOUND_RECEIPTS_ENABLED` unset)
-  - Phase 3 (statement of cash flows, fixed-asset depreciation schedule, mileage log, shared-overhead proration): **unbuilt / proposed**
+  - Phase 3 property accounting (fixed-asset depreciation schedule, mileage log, shared-overhead proration, PITI escrow): **shipped** under Schedule E Phase 3 below; statement of cash flows: **unbuilt / proposed**
 - **Interim Financial Statements** (`prd-interim-financial-statements.md`, `sdd-interim-financial-statements.md`, `roadmap-interim-financial-statements.md`): **shipped** behind `FINANCIAL_STATEMENTS_ENABLED` (owner-declared balances; no real lender package issued yet)
+- **Schedule E Phase 3 & MCP Hardening** (`prd-schedule-e-phase3-and-mcp-hardening.md`, `sdd-schedule-e-phase3-and-mcp-hardening.md`): **shipped** R0–R3 (2026-12-13, `cf2dcf0`) — MCP `lastImportAt` Date serialization fix + all-tool contract test, per-property Schedule E Lines 3–21 with Line 19 detail and shared-overhead proration (`2026.1` snapshots; `2025.1` byte-identical), fixed-asset register + MACRS depreciation, mileage log, and PITI escrow splits/reserve ledger including ES-R4 servicer-balance anchors
 - **MCP-First Tax Experience** (`prd-mcp-first-tax-experience.md`, `sdd-mcp-first-tax-experience.md`): Phases A–C **implemented**; real TY2025 completion waived by owner decision
 - **MCP subsystem SDDs** (`sdd-backoffice-mcp-expansion.md`, `sdd-mcp-ledger-change-sets.md`, `sdd-mcp-obligations-reads.md`, `sdd-mcp-studio-reads.md`, `sdd-mcp-transaction-property-reassignment.md`): **implemented** behind their respective feature flags (see `finance-mcp.md`)
 
