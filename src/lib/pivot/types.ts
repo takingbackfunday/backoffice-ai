@@ -27,6 +27,8 @@ export interface PivotRow {
   type: string
   description: string
   amount: number
+  /** Currency of `amount` when the API returns rows in mixed currencies (unconverted rows). */
+  currency?: string
   tags: string[]
 }
 

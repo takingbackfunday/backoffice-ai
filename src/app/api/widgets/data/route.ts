@@ -21,9 +21,13 @@ export async function POST(req: Request) {
   }
 
   try {
-    const rows = await fetchWidgetData(userId, config, currency)
-    const { data, seriesKeys } = transformData(rows, config)
-    return NextResponse.json({ data, seriesKeys })
+    const result = await fetchWidgetData(userId, config, currency)
+    const { data, seriesKeys } = transformData(result.rows, config)
+    return NextResponse.json({
+      data,
+      seriesKeys,
+      ...(result.missingCurrencies.length > 0 ? { meta: { missingCurrencies: result.missingCurrencies } } : {}),
+    })
   } catch (err) {
     logger.error('widgets-data', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return NextResponse.json({ error: 'Failed to fetch chart data' }, { status: 500 })

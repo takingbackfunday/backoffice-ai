@@ -21,7 +21,7 @@ export async function fetchNetWorth(
   customStart?: string | null,
   customEnd?: string | null,
   categoryNames?: string[],
-): Promise<NetWorthPoint[]> {
+): Promise<{ data: NetWorthPoint[]; missingCurrencies: string[] }> {
   const dateRange = customStart && customEnd
     ? { type: 'static' as const, start: customStart, end: customEnd }
     : { type: 'live' as const, period: period as 'last-3-months' | 'last-6-months' | 'last-12-months' | 'ytd' | 'all-time' }
@@ -71,11 +71,17 @@ export async function fetchNetWorth(
     }),
   )
 
-  // Group by month bucket (converted)
+  // Group by month bucket (converted); lines with a missing FX rate are omitted
+  // and their currencies reported in meta.
   const buckets = new Map<string, number>()
+  const missingCurrencies = new Set<string>()
   for (const line of filtered) {
     const key = format(new Date(line.date), 'yyyy-MM')
     const rate = await getRate(line.currency, currency, key)
+    if (rate == null) {
+      missingCurrencies.add(line.currency)
+      continue
+    }
     const converted = toDisplay(line.amount) * rate
     buckets.set(key, (buckets.get(key) ?? 0) + converted)
   }
@@ -117,7 +123,7 @@ export async function fetchNetWorth(
     return { label, netWorth: lastKnown }
   })
 
-  return data
+  return { data, missingCurrencies: [...missingCurrencies].sort() }
 }
 
 export async function GET(request: Request) {
@@ -133,8 +139,11 @@ export async function GET(request: Request) {
     const categoriesParam = searchParams.get('categories')
     const categoryNames = categoriesParam ? categoriesParam.split(',').filter(Boolean) : []
 
-    const data = await fetchNetWorth(userId, currency, period, customStart, customEnd, categoryNames)
-    return ok(data)
+    const result = await fetchNetWorth(userId, currency, period, customStart, customEnd, categoryNames)
+    return ok(
+      result.data,
+      result.missingCurrencies.length > 0 ? { missingCurrencies: result.missingCurrencies } : undefined,
+    )
   } catch (err) {
     logger.error('widgets-networth', 'GET error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to fetch net worth data')

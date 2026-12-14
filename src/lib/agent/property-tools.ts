@@ -1,6 +1,57 @@
 import { prisma } from '@/lib/prisma'
 import type { ToolDefinition } from '@/lib/llm/openrouter'
-import { toDisplay, money, lineTotal } from '@/lib/money'
+import { toDisplay, money, computeInvoiceTotals } from '@/lib/money'
+import { deriveInvoiceStatus } from '@/lib/invoice-status'
+import type Decimal from 'decimal.js'
+
+function addToCurrencyMap(map: Map<string, Decimal>, currency: string, amount: Decimal | number | string) {
+  map.set(currency, (map.get(currency) ?? money(0)).plus(amount))
+}
+
+function formatCurrencyMap(map: Map<string, Decimal>, separator = ', '): string {
+  if (map.size === 0) return '0.00'
+  return [...map.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([currency, amount]) => `${currency} ${toDisplay(amount).toLocaleString()}`)
+    .join(separator)
+}
+
+function formatCurrencyTotals(map: Map<string, { charged: Decimal; paid: Decimal }>): Record<string, { totalCharged: number; totalPaid: number; balance: number }> {
+  const out: Record<string, { totalCharged: number; totalPaid: number; balance: number }> = {}
+  for (const [currency, totals] of [...map.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    out[currency] = {
+      totalCharged: toDisplay(totals.charged),
+      totalPaid: toDisplay(totals.paid),
+      balance: toDisplay(totals.charged.minus(totals.paid)),
+    }
+  }
+  return out
+}
+
+function accumulateInvoiceTotals(
+  map: Map<string, { charged: Decimal; paid: Decimal }>,
+  invoice: {
+    currency: string
+    status?: 'DRAFT' | 'SENT' | 'PARTIAL' | 'PAID' | 'OVERDUE' | 'VOID'
+    dueDate?: Date
+    lineItems: { quantity: Decimal.Value | null | undefined; unitPrice: Decimal.Value; forgivenAt?: Date | null }[]
+    payments: { amount: Decimal.Value; voidedAt?: Date | null }[]
+  },
+  now: Date,
+) {
+  const status = deriveInvoiceStatus({
+    status: invoice.status,
+    dueDate: invoice.dueDate,
+    lineItems: invoice.lineItems,
+    payments: invoice.payments,
+  }, now)
+  if (status === 'DRAFT' || status === 'VOID') return
+  const { total, paid } = computeInvoiceTotals(invoice)
+  const current = map.get(invoice.currency) ?? { charged: money(0), paid: money(0) }
+  current.charged = current.charged.plus(total)
+  current.paid = current.paid.plus(paid)
+  map.set(invoice.currency, current)
+}
 
 // ── Tool Definitions ───────────────────────────────────────────────────────────
 
@@ -262,17 +313,6 @@ export const PROPERTY_TOOLS: ToolDefinition[] = [
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-async function propertyWhere(userId: string, propertyName?: string) {
-  return {
-    workspace: {
-      userId,
-      type: 'PROPERTY' as const,
-      isActive: true,
-      ...(propertyName ? { name: { contains: propertyName, mode: 'insensitive' as const } } : {}),
-    },
-  }
-}
-
 async function findTenantIdsByName(userId: string, tenantName: string): Promise<string[]> {
   const tenants = await prisma.tenant.findMany({
     where: { userId, name: { contains: tenantName, mode: 'insensitive' } },
@@ -292,17 +332,32 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         where: { workspace: { userId, type: 'PROPERTY', isActive: true } },
         include: {
           workspace: { select: { name: true, slug: true } },
-          units: { select: { id: true, status: true, monthlyRent: true } },
+          units: {
+            select: {
+              id: true,
+              status: true,
+              monthlyRent: true,
+              leases: {
+                where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
+                select: { currency: true },
+                orderBy: { startDate: 'desc' },
+                take: 1,
+              },
+            },
+          },
         },
       })
       if (!props.length) return 'No properties found.'
       const rows = props.map(p => {
         const total = p.units.length
         const leased = p.units.filter(u => u.status === 'LEASED').length
-        const monthlyRev = p.units
-          .filter(u => u.status === 'LEASED' && u.monthlyRent)
-          .reduce((s, u) => s.plus(u.monthlyRent ?? 0), money(0))
-        return `${p.workspace.name} | ${p.address}${p.city ? ', ' + p.city : ''} | ${leased}/${total} occupied | $${toDisplay(monthlyRev).toLocaleString()}/mo revenue`
+        const revenueByCurrency = new Map<string, Decimal>()
+        for (const u of p.units) {
+          if (u.status !== 'LEASED' || !u.monthlyRent) continue
+          const currency = u.leases[0]?.currency ?? 'USD'
+          addToCurrencyMap(revenueByCurrency, currency, money(u.monthlyRent))
+        }
+        return `${p.workspace.name} | ${p.address}${p.city ? ', ' + p.city : ''} | ${leased}/${total} occupied | ${formatCurrencyMap(revenueByCurrency)}/mo revenue`
       })
       return rows.join('\n')
     }
@@ -344,7 +399,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           propertyProfile: { include: { workspace: { select: { name: true } } } },
           leases: {
             where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
-            include: { tenant: { select: { name: true } } },
+            include: { tenant: { select: { name: true } }, },
             orderBy: { startDate: 'desc' },
             take: 1,
           },
@@ -354,7 +409,8 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       if (!units.length) return 'No units found.'
       return units.map(u => {
         const lease = u.leases[0]
-        return `${u.propertyProfile.workspace.name} / ${u.unitLabel} | ${u.status} | $${u.monthlyRent ? toDisplay(u.monthlyRent) : 0}/mo | Tenant: ${lease?.tenant.name ?? 'none'} | Lease ends: ${lease?.endDate ? new Date(lease.endDate).toISOString().slice(0, 10) : 'n/a'}`
+        const currency = lease?.currency ?? 'USD'
+        return `${u.propertyProfile.workspace.name} / ${u.unitLabel} | ${u.status} | ${u.monthlyRent ? toDisplay(u.monthlyRent) : 0} ${currency}/mo | Tenant: ${lease?.tenant.name ?? 'none'} | Lease ends: ${lease?.endDate ? new Date(lease.endDate).toISOString().slice(0, 10) : 'n/a'}`
       }).join('\n')
     }
 
@@ -364,14 +420,27 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } }
       const units = await prisma.unit.findMany({
         where: { propertyProfile: propFilter },
-        select: { status: true, monthlyRent: true },
+        select: {
+          status: true,
+          monthlyRent: true,
+          leases: {
+            where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
+            select: { currency: true },
+            orderBy: { startDate: 'desc' },
+            take: 1,
+          },
+        },
       })
       if (!units.length) return 'No units found.'
       const total = units.length
       const leased = units.filter(u => u.status === 'LEASED').length
       const vacant = units.filter(u => u.status === 'VACANT').length
-      const revenue = units.filter(u => u.status === 'LEASED' && u.monthlyRent).reduce((s, u) => s.plus(u.monthlyRent ?? 0), money(0))
-      return `Total units: ${total}\nLeased: ${leased} (${Math.round(leased / total * 100)}%)\nVacant: ${vacant}\nMonthly revenue: $${toDisplay(revenue).toLocaleString()}`
+      const revenueByCurrency = new Map<string, Decimal>()
+      for (const u of units) {
+        if (u.status !== 'LEASED' || !u.monthlyRent) continue
+        addToCurrencyMap(revenueByCurrency, u.leases[0]?.currency ?? 'USD', money(u.monthlyRent))
+      }
+      return `Total units: ${total}\nLeased: ${leased} (${Math.round(leased / total * 100)}%)\nVacant: ${vacant}\nMonthly revenue: ${formatCurrencyMap(revenueByCurrency)}`
     }
 
     case 'list_leases': {
@@ -398,7 +467,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         orderBy: { endDate: 'asc' },
       })
       if (!leases.length) return 'No leases found.'
-      return leases.map(l => `${l.unit.propertyProfile.workspace.name} / ${l.unit.unitLabel} | Tenant: ${l.tenant.name} | Status: ${l.status} | $${toDisplay(l.monthlyRent)}/mo | Start: ${l.startDate.toISOString().slice(0, 10)} | End: ${l.endDate.toISOString().slice(0, 10)}`).join('\n')
+      return leases.map(l => `${l.unit.propertyProfile.workspace.name} / ${l.unit.unitLabel} | Tenant: ${l.tenant.name} | Status: ${l.status} | ${toDisplay(l.monthlyRent)} ${l.currency}/mo | Start: ${l.startDate.toISOString().slice(0, 10)} | End: ${l.endDate.toISOString().slice(0, 10)}`).join('\n')
     }
 
     case 'get_tenant': {
@@ -421,10 +490,11 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         },
       })
       if (!tenant) return `No tenant found matching "${name}".`
-      const charged = tenant.invoices.reduce((s, inv) =>
-        s.plus(inv.lineItems.filter(li => !li.forgivenAt).reduce((s2, li) => s2.plus(lineTotal(li.quantity, li.unitPrice)), money(0))), money(0))
-      const paid = tenant.invoices.reduce((s, inv) =>
-        s.plus(inv.payments.filter(p => !p.voidedAt).reduce((s2, p) => s2.plus(p.amount), money(0))), money(0))
+      const now = new Date()
+      const totalsByCurrency = new Map<string, { charged: Decimal; paid: Decimal }>()
+      for (const inv of tenant.invoices) {
+        accumulateInvoiceTotals(totalsByCurrency, inv, now)
+      }
       const lease = tenant.leases[0]
       return JSON.stringify({
         name: tenant.name,
@@ -434,10 +504,9 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         unit: lease?.unit.unitLabel ?? null,
         leaseStatus: lease?.status ?? 'none',
         monthlyRent: lease ? toDisplay(lease.monthlyRent) : null,
+        monthlyRentCurrency: lease?.currency ?? null,
         leaseEnds: lease?.endDate.toISOString().slice(0, 10) ?? null,
-        totalCharged: toDisplay(charged),
-        totalPaid: toDisplay(paid),
-        balance: toDisplay(charged.minus(paid)),
+        totalsByCurrency: formatCurrencyTotals(totalsByCurrency),
       })
     }
 
@@ -466,14 +535,21 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         orderBy: [{ propertyProfile: { workspace: { name: 'asc' } } }, { unitLabel: 'asc' }],
       })
       if (!units.length) return 'No units found.'
+      const now = new Date()
       return units.map(u => {
         const l = u.leases[0]
-        const charged = l ? l.invoices.reduce((s, inv) =>
-          s.plus(inv.lineItems.filter(li => !li.forgivenAt).reduce((s2, li) => s2.plus(lineTotal(li.quantity, li.unitPrice)), money(0))), money(0)) : money(0)
-        const paid = l ? l.invoices.reduce((s, inv) =>
-          s.plus(inv.payments.filter(p => !p.voidedAt).reduce((s2, p) => s2.plus(p.amount), money(0))), money(0)) : money(0)
-        const balance = charged.minus(paid)
-        return `${u.propertyProfile.workspace.name} / ${u.unitLabel} | ${u.status} | Tenant: ${l?.tenant.name ?? 'vacant'} | Rent: $${l ? toDisplay(l.monthlyRent) : 0}/mo | Balance: $${toDisplay(balance)} | Ends: ${l?.endDate ? l.endDate.toISOString().slice(0, 10) : 'n/a'}`
+        const balancesByCurrency = new Map<string, Decimal>()
+        if (l) {
+          for (const inv of l.invoices) {
+            const status = deriveInvoiceStatus(inv, now)
+            if (status === 'DRAFT' || status === 'VOID') continue
+            const { balance } = computeInvoiceTotals(inv)
+            if (balance.lte(0)) continue
+            addToCurrencyMap(balancesByCurrency, inv.currency, balance)
+          }
+        }
+        const rent = l ? `${toDisplay(l.monthlyRent)} ${l.currency}/mo` : '0 USD/mo'
+        return `${u.propertyProfile.workspace.name} / ${u.unitLabel} | ${u.status} | Tenant: ${l?.tenant.name ?? 'vacant'} | Rent: ${rent} | Balance: ${formatCurrencyMap(balancesByCurrency)} | Ends: ${l?.endDate ? l.endDate.toISOString().slice(0, 10) : 'n/a'}`
       }).join('\n')
     }
 
@@ -485,12 +561,13 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         where: { tenantId: { in: tenantIds }, status: { not: 'VOID' } },
         include: { lineItems: true, payments: true },
       })
-      const totalCharged = invoices.reduce((s, inv) =>
-        s.plus(inv.lineItems.filter(li => !li.forgivenAt).reduce((s2, li) => s2.plus(lineTotal(li.quantity, li.unitPrice)), money(0))), money(0))
-      const totalPaid = invoices.reduce((s, inv) =>
-        s.plus(inv.payments.filter(p => !p.voidedAt).reduce((s2, p) => s2.plus(p.amount), money(0))), money(0))
-      const balance = totalCharged.minus(totalPaid)
-      return `Total charged: $${toDisplay(totalCharged).toLocaleString()}\nTotal paid: $${toDisplay(totalPaid).toLocaleString()}\nOutstanding balance: $${toDisplay(balance).toLocaleString()}`
+      const now = new Date()
+      const totalsByCurrency = new Map<string, { charged: Decimal; paid: Decimal }>()
+      for (const inv of invoices) accumulateInvoiceTotals(totalsByCurrency, inv, now)
+      const formatted = formatCurrencyTotals(totalsByCurrency)
+      const lines = Object.entries(formatted).map(([currency, t]) =>
+        `${currency} — Total charged: ${t.totalCharged.toLocaleString()} | Total paid: ${t.totalPaid.toLocaleString()} | Outstanding balance: ${t.balance.toLocaleString()}`)
+      return lines.length ? lines.join('\n') : 'Outstanding balance: 0.00'
     }
 
     case 'list_tenant_payments': {
@@ -527,6 +604,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
             select: {
               invoiceNumber: true,
               period: true,
+              currency: true,
               tenant: { select: { name: true } },
             },
           },
@@ -535,7 +613,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         take: 50,
       })
       if (!payments.length) return 'No payments found.'
-      return payments.map(p => `${p.paidDate.toISOString().slice(0, 10)} | ${p.invoice.tenant?.name ?? 'unknown'} | $${toDisplay(p.amount)} | ${p.paymentMethod ?? 'unknown method'} | Invoice: ${p.invoice.invoiceNumber}`).join('\n')
+      return payments.map(p => `${p.paidDate.toISOString().slice(0, 10)} | ${p.invoice.tenant?.name ?? 'unknown'} | ${toDisplay(p.amount)} ${p.invoice.currency} | ${p.paymentMethod ?? 'unknown method'} | Invoice: ${p.invoice.invoiceNumber}`).join('\n')
     }
 
     case 'list_overdue_tenants': {
@@ -553,18 +631,31 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           unit: { include: { propertyProfile: { include: { workspace: { select: { name: true } } } } } },
         },
       })
+      const nowUtc = new Date()
       const overdue = leases
         .map(l => {
-          const charged = l.invoices.reduce((s, inv) =>
-            s.plus(inv.lineItems.filter(li => !li.forgivenAt).reduce((s2, li) => s2.plus(lineTotal(li.quantity, li.unitPrice)), money(0))), money(0))
-          const paid = l.invoices.reduce((s, inv) =>
-            s.plus(inv.payments.filter(p => !p.voidedAt).reduce((s2, p) => s2.plus(p.amount), money(0))), money(0))
-          return { name: l.tenant.name, email: l.tenant.email, property: l.unit.propertyProfile.workspace.name, unit: l.unit.unitLabel, balance: toDisplay(charged.minus(paid)) }
+          const overdueByCurrency = new Map<string, Decimal>()
+          for (const inv of l.invoices) {
+            if (deriveInvoiceStatus(inv, nowUtc) !== 'OVERDUE') continue
+            const { balance } = computeInvoiceTotals(inv)
+            if (balance.lte(0)) continue
+            addToCurrencyMap(overdueByCurrency, inv.currency, balance)
+          }
+          return {
+            name: l.tenant.name,
+            email: l.tenant.email,
+            property: l.unit.propertyProfile.workspace.name,
+            unit: l.unit.unitLabel,
+            overdueByCurrency,
+          }
         })
-        .filter(t => t.balance > 0)
-        .sort((a, b) => b.balance - a.balance)
+        .filter(t => t.overdueByCurrency.size > 0)
+        .sort((a, b) => {
+          const sum = (m: Map<string, Decimal>) => [...m.entries()].reduce((s, [currency, amt]) => s + (currency === 'USD' ? toDisplay(amt) : 0), 0)
+          return sum(b.overdueByCurrency) - sum(a.overdueByCurrency)
+        })
       if (!overdue.length) return 'No overdue tenants.'
-      return overdue.map(t => `${t.property} / ${t.unit} | ${t.name} | Balance: $${t.balance.toLocaleString()}`).join('\n')
+      return overdue.map(t => `${t.property} / ${t.unit} | ${t.name} | Overdue: ${formatCurrencyMap(t.overdueByCurrency)}`).join('\n')
     }
 
     case 'list_maintenance_requests': {
@@ -614,12 +705,22 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           ...(a.dateTo ? { lte: new Date(String(a.dateTo)) } : {}),
         }
       }
-      const agg = await prisma.invoicePayment.aggregate({
+      const payments = await prisma.invoicePayment.findMany({
         where: revWhere as never,
-        _sum: { amount: true },
-        _count: { id: true },
+        select: { amount: true, invoice: { select: { currency: true } } },
       })
-      return `Total payments received: $${toDisplay(agg._sum.amount ?? 0).toLocaleString()} across ${agg._count.id} payment(s).`
+      const totalsByCurrency = new Map<string, Decimal>()
+      const countsByCurrency = new Map<string, number>()
+      for (const p of payments) {
+        const currency = p.invoice.currency
+        addToCurrencyMap(totalsByCurrency, currency, p.amount)
+        countsByCurrency.set(currency, (countsByCurrency.get(currency) ?? 0) + 1)
+      }
+      if (totalsByCurrency.size === 0) return 'Total payments received: none across 0 payment(s).'
+      const lines = [...totalsByCurrency.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([currency, total]) => `${currency} ${toDisplay(total).toLocaleString()} across ${countsByCurrency.get(currency) ?? 0} payment(s)`)
+      return `Total payments received: ${lines.join('; ')}.`
     }
 
     case 'get_vacancy_cost': {
@@ -630,12 +731,24 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
             ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
             : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } },
         },
-        include: { propertyProfile: { include: { workspace: { select: { name: true } } } } },
+        include: {
+          propertyProfile: { include: { workspace: { select: { name: true } } } },
+          leases: {
+            where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
+            select: { currency: true },
+            orderBy: { startDate: 'desc' },
+            take: 1,
+          },
+        },
       })
       if (!units.length) return 'No vacant units found.'
-      const monthlyLost = units.filter(u => u.monthlyRent).reduce((s, u) => s.plus(u.monthlyRent ?? 0), money(0))
-      const rows = units.map(u => `${u.propertyProfile.workspace.name} / ${u.unitLabel} | $${u.monthlyRent ? toDisplay(u.monthlyRent) : 0}/mo`)
-      return `${rows.join('\n')}\n\nTotal monthly revenue lost to vacancies: $${toDisplay(monthlyLost).toLocaleString()}`
+      const lostByCurrency = new Map<string, Decimal>()
+      const rows = units.map(u => {
+        const currency = u.leases[0]?.currency ?? 'USD'
+        if (u.monthlyRent) addToCurrencyMap(lostByCurrency, currency, money(u.monthlyRent))
+        return `${u.propertyProfile.workspace.name} / ${u.unitLabel} | ${u.monthlyRent ? toDisplay(u.monthlyRent) : 0} ${currency}/mo`
+      })
+      return `${rows.join('\n')}\n\nTotal monthly revenue lost to vacancies: ${formatCurrencyMap(lostByCurrency)}`
     }
 
     case 'list_unit_messages': {

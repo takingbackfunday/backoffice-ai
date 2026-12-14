@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, conflict } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
-import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { hasSplitsRefusal } from '@/lib/ledger/splits'
 import { transactionHasSplits } from '@/lib/ledger/splits-service'
 
@@ -61,10 +60,6 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
         payee: true,
       },
     })
-
-    if (body.workspaceId && body.workspaceId !== existing.workspaceId) {
-      matchInvoicePayments(userId, [params.id]).catch(() => {})
-    }
 
     return ok(updated)
   },

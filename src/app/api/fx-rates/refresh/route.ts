@@ -14,6 +14,7 @@
 
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
+import { clearFxRateCache } from '@/lib/fx'
 import { ok, unauthorized, serverError } from '@/lib/api-response'
 import { logger } from '@/lib/log'
 
@@ -68,6 +69,9 @@ export async function POST() {
         create: { month, base: 'EUR', quote: 'GBP', rate: GBP, isOfficial },
       }),
     ])
+
+    // Invalidate the in-process cache so callers see the just-upserted rates.
+    clearFxRateCache()
 
     return ok({ month, USD, GBP, isOfficial })
   } catch (err) {

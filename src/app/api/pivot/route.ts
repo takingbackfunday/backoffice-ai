@@ -149,18 +149,35 @@ export async function GET(request: Request) {
     // currency → target). When no currency param is supplied, rows are
     // returned raw — preserving the behaviour of pre-currency callers.
     if (targetCurrency) {
+      const sourceCurrencies = txRows.map(tx => tx.account_currency ?? 'USD')
       const converted = await convertAmounts(
         rows.map((r, i) => ({
           amount: r.amount,
-          currency: txRows[i].account_currency ?? 'USD',
+          currency: sourceCurrencies[i],
           month: r.date.slice(0, 7),
         })),
         targetCurrency,
       )
-      for (let i = 0; i < rows.length; i++) rows[i].amount = converted[i]
+      const unconverted = new Set<string>()
+      for (let i = 0; i < rows.length; i++) {
+        const c = converted[i]
+        if (c == null) {
+          // Missing FX rate: keep the original amount and its currency label
+          // instead of corrupting the row with a silent 1:1 conversion.
+          rows[i].currency = sourceCurrencies[i]
+          unconverted.add(sourceCurrencies[i])
+        } else {
+          rows[i].amount = c
+          rows[i].currency = targetCurrency
+        }
+      }
+      return ok(rows, {
+        currency: targetCurrency,
+        ...(unconverted.size > 0 ? { unconvertedCurrencies: [...unconverted].sort() } : {}),
+      })
     }
 
-    return ok(rows, targetCurrency ? { currency: targetCurrency } : undefined)
+    return ok(rows)
   } catch (err) {
     logger.error('pivot', 'GET error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to load pivot data')

@@ -24,7 +24,6 @@ import { describe, expect, it } from 'vitest'
 type Classification = 'migrated' | 'display-only' | 'amount/time-only' | 'exempt'
 
 const REGISTRY: Record<string, { classification: Classification; reason: string }> = {
-  'app/api/agent/analyze/route.ts': { classification: 'migrated', reason: 'top category and project spend read split lines' },
   'app/api/debug/invoice-matching/route.ts': { classification: 'exempt', reason: 'debug route' },
   'app/api/pivot/route.ts': { classification: 'migrated', reason: 'reads the "LedgerLine" view' },
   'app/api/projects/[id]/unlinked-transactions/route.ts': { classification: 'exempt', reason: 'transaction-level invoice-link picker; links belong to whole transactions' },

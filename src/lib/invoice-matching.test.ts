@@ -5,6 +5,7 @@ function makeInvoice(overrides: Partial<OpenInvoice> & { invoiceNumber: string }
   return {
     id: `inv-${overrides.invoiceNumber}`,
     status: 'SENT',
+    currency: 'USD',
     lineItems: [{ quantity: 1, unitPrice: 100 }],
     payments: [],
     ...overrides,
@@ -15,6 +16,7 @@ describe('matchTransactionToInvoices', () => {
   const baseOpts = {
     userId: 'user-1',
     txId: 'tx-1',
+    txCurrency: 'USD',
     txDescription: 'Payment from customer',
     txNotes: null as string | null,
     alreadySuggestedIds: new Set<string>(),
@@ -53,17 +55,20 @@ describe('matchTransactionToInvoices', () => {
     expect(suggestions[0].reasoning).toContain('over balance')
   })
 
-  it('returns empty for exact amount match (HIGH confidence)', () => {
+  it('returns a suggestion (never auto-applies) for exact amount match', () => {
     const invoice = makeInvoice({ invoiceNumber: 'INV-001', lineItems: [{ quantity: 1, unitPrice: 100 }] })
     const suggestions = matchTransactionToInvoices({
       ...baseOpts,
       txAmount: 100,
       openInvoices: [invoice],
     })
-    expect(suggestions).toHaveLength(0) // caller will auto-apply
+    expect(suggestions).toHaveLength(1)
+    expect(suggestions[0].confidence).toBe('high')
+    expect(suggestions[0].invoiceId).toBe('inv-INV-001')
+    expect(suggestions[0].reasoning).toContain('exactly matches')
   })
 
-  it('returns empty for invoice number in description (HIGH confidence)', () => {
+  it('returns a suggestion (never auto-applies) for invoice number in description', () => {
     const invoice = makeInvoice({ invoiceNumber: 'INV-001' })
     const suggestions = matchTransactionToInvoices({
       ...baseOpts,
@@ -71,7 +76,9 @@ describe('matchTransactionToInvoices', () => {
       txDescription: 'Payment for INV-001',
       openInvoices: [invoice],
     })
-    expect(suggestions).toHaveLength(0) // caller will auto-apply
+    expect(suggestions).toHaveLength(1)
+    expect(suggestions[0].confidence).toBe('high')
+    expect(suggestions[0].invoiceId).toBe('inv-INV-001')
   })
 
   it('downgrades DRAFT invoice to MEDIUM even with exact match', () => {
@@ -99,6 +106,30 @@ describe('matchTransactionToInvoices', () => {
       alreadySuggestedIds: new Set(['inv-INV-001']),
     })
     expect(suggestions).toHaveLength(0)
+  })
+
+  it('skips invoices in a different currency', () => {
+    const eurInvoice = makeInvoice({ invoiceNumber: 'INV-EUR', currency: 'EUR', lineItems: [{ quantity: 1, unitPrice: 100 }] })
+    const suggestions = matchTransactionToInvoices({
+      ...baseOpts,
+      txCurrency: 'USD',
+      txAmount: 100,
+      openInvoices: [eurInvoice],
+    })
+    expect(suggestions).toHaveLength(0)
+  })
+
+  it('flags deposit memos as conflicting evidence (suggestion-only)', () => {
+    const invoice = makeInvoice({ invoiceNumber: 'INV-001', lineItems: [{ quantity: 1, unitPrice: 1200 }] })
+    const suggestions = matchTransactionToInvoices({
+      ...baseOpts,
+      txAmount: 1200,
+      txDescription: 'Security deposit — Apt 2',
+      openInvoices: [invoice],
+    })
+    expect(suggestions).toHaveLength(1)
+    expect(suggestions[0].reasoning).toContain('deposit')
+    expect(suggestions[0].reasoning.toLowerCase()).toContain('security deposit')
   })
 
   it('creates multiple suggestions for multiple open invoices', () => {
@@ -146,7 +177,8 @@ describe('matchTransactionToInvoices', () => {
       txAmount: 100,
       openInvoices: [invoice],
     })
-    expect(suggestions).toHaveLength(0) // exact match on total of 100
+    expect(suggestions).toHaveLength(1) // suggestion for exact match on total of 100
+    expect(suggestions[0].confidence).toBe('high')
   })
 
   it('case-insensitive invoice number match', () => {
@@ -157,11 +189,11 @@ describe('matchTransactionToInvoices', () => {
       txDescription: 'payment for inv-001',
       openInvoices: [invoice],
     })
-    expect(suggestions).toHaveLength(0) // HIGH confidence via invoice number
+    expect(suggestions).toHaveLength(1)
+    expect(suggestions[0].confidence).toBe('high')
   })
 
-  it('ignores invoice number match when amount does not match for HIGH', () => {
-    // When invoice number is found but multiple exact matches exist, still goes to MEDIUM
+  it('returns suggestions for multiple exact-match invoices (no single high target)', () => {
     const inv1 = makeInvoice({ invoiceNumber: 'INV-001', lineItems: [{ quantity: 1, unitPrice: 100 }] })
     const inv2 = makeInvoice({ invoiceNumber: 'INV-002', lineItems: [{ quantity: 1, unitPrice: 100 }] })
     const suggestions = matchTransactionToInvoices({
@@ -170,8 +202,8 @@ describe('matchTransactionToInvoices', () => {
       txDescription: 'Payment',
       openInvoices: [inv1, inv2],
     })
-    // Two exact matches = no single HIGH confidence target
     expect(suggestions).toHaveLength(2)
+    expect(suggestions.every(s => s.confidence === 'medium')).toBe(true)
   })
 
   it('reasoning includes amount details', () => {

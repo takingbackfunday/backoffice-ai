@@ -23,7 +23,7 @@ export async function fetchCashflow(
   customStart?: string | null,
   customEnd?: string | null,
   categoryNames?: string[],
-): Promise<CashflowPoint[]> {
+): Promise<{ data: CashflowPoint[]; missingCurrencies: string[] }> {
   const dateRange = customStart && customEnd
     ? { type: 'static' as const, start: customStart, end: customEnd }
     : { type: 'live' as const, period: period as 'last-3-months' | 'last-6-months' | 'last-12-months' | 'ytd' | 'all-time' }
@@ -89,12 +89,18 @@ export async function fetchCashflow(
     }),
   )
 
+  const missingCurrencies = new Set<string>()
   for (const line of filtered) {
     const key = format(new Date(line.date), 'yyyy-MM')
     const bucket = buckets.get(key)
     if (!bucket) continue
-    const rawAmt = toDisplay(line.amount)
     const rate = await getRate(line.currency, currency, key)
+    if (rate == null) {
+      // Missing FX rate: omit this line from converted totals (reported via meta).
+      missingCurrencies.add(line.currency)
+      continue
+    }
+    const rawAmt = toDisplay(line.amount)
     const amt = rawAmt * rate
     if (amt > 0) bucket.income += amt
     else bucket.expenses += Math.abs(amt)  // store as positive
@@ -109,7 +115,7 @@ export async function fetchCashflow(
       net: Math.round((income - expenses) * 100) / 100,
     }))
 
-  return data
+  return { data, missingCurrencies: [...missingCurrencies].sort() }
 }
 
 export async function GET(request: Request) {
@@ -125,8 +131,11 @@ export async function GET(request: Request) {
     const categoriesParam = searchParams.get('categories')
     const categoryNames = categoriesParam ? categoriesParam.split(',').filter(Boolean) : []
 
-    const data = await fetchCashflow(userId, currency, period, customStart, customEnd, categoryNames)
-    return ok(data)
+    const result = await fetchCashflow(userId, currency, period, customStart, customEnd, categoryNames)
+    return ok(
+      result.data,
+      result.missingCurrencies.length > 0 ? { missingCurrencies: result.missingCurrencies } : undefined,
+    )
   } catch (err) {
     logger.error('widgets-cashflow', 'GET error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to fetch cashflow data')

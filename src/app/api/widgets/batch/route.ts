@@ -45,12 +45,18 @@ export async function GET(request: Request) {
           case 'kpi':
             result.kpi = await fetchKpi(userId, currency)
             break
-          case 'cashflow':
-            result.cashflow = await fetchCashflow(userId, currency, period, customStart, customEnd, categoryNames)
+          case 'cashflow': {
+            const cashflow = await fetchCashflow(userId, currency, period, customStart, customEnd, categoryNames)
+            result.cashflow = cashflow.data
+            if (cashflow.missingCurrencies.length > 0) result.cashflowMissingCurrencies = cashflow.missingCurrencies
             break
-          case 'networth':
-            result.networth = await fetchNetWorth(userId, currency, period, customStart, customEnd, categoryNames)
+          }
+          case 'networth': {
+            const networth = await fetchNetWorth(userId, currency, period, customStart, customEnd, categoryNames)
+            result.networth = networth.data
+            if (networth.missingCurrencies.length > 0) result.networthMissingCurrencies = networth.missingCurrencies
             break
+          }
           case 'categories':
             result.categories = await fetchCategories(userId)
             break

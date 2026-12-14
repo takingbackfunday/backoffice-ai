@@ -21,6 +21,8 @@ export interface KpiData {
   netWorthDelta: number | null
   month: string  // 'YYYY-MM' of the reported month
   currency: string
+  /** Currencies excluded because no FX rate was available (never silently 1:1). */
+  missingCurrencies: string[]
 }
 
 export async function fetchKpi(userId: string, currency: DashboardCurrency): Promise<KpiData> {
@@ -71,7 +73,8 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
           groupTaxType: split.category?.group?.taxType ?? null }))))
       .filter(line => line.groupTaxType !== 'non_deductible')
 
-  // Convert amounts to target currency using monthly rates
+  // Convert amounts to target currency using monthly rates. Rows whose currency
+  // has no rate are excluded and reported via missingCurrencies (no 1:1 fallback).
   const toConvertRows = (rows: { amount: unknown; date: Date; account: { currency: string } }[]) =>
     rows.map((r) => ({
       amount: toDisplay(r.amount as Decimal.Value),
@@ -79,11 +82,29 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
       month: format(r.date, 'yyyy-MM'),
     }))
 
-  const [thisConverted, prevConverted, allConverted] = await Promise.all([
-    convertAmounts(toConvertRows(deductibleLines(thisRows)), currency),
-    convertAmounts(toConvertRows(deductibleLines(prevRows)), currency),
-    convertAmounts(toConvertRows(allRows), currency),
-  ])
+  const convertRows = async (rows: { amount: unknown; date: Date; account: { currency: string } }[]) => {
+    const input = toConvertRows(rows)
+    const converted = await convertAmounts(input, currency)
+    const amounts: number[] = []
+    const missing: string[] = []
+    for (let i = 0; i < converted.length; i++) {
+      if (converted[i] == null) missing.push(input[i].currency)
+      else amounts.push(converted[i] as number)
+    }
+    return { amounts, missing }
+  }
+
+  const thisRowsConverted = await convertRows(deductibleLines(thisRows))
+  const prevRowsConverted = await convertRows(deductibleLines(prevRows))
+  const allRowsConverted = await convertRows(allRows)
+  const thisConverted = thisRowsConverted.amounts
+  const prevConverted = prevRowsConverted.amounts
+  const allConverted = allRowsConverted.amounts
+  const missingCurrencies = [...new Set([
+    ...thisRowsConverted.missing,
+    ...prevRowsConverted.missing,
+    ...allRowsConverted.missing,
+  ])].sort()
 
   function calcMonthStats(amounts: number[]) {
     let revenue = 0
@@ -124,6 +145,7 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
     netWorthDelta: pctDelta(netWorth, prevNetWorth),
     month,
     currency,
+    missingCurrencies,
   }
 
   return result

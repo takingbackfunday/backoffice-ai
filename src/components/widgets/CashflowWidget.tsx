@@ -59,6 +59,7 @@ function CustomTooltip({ active, payload, label, currency }: any) {
 
 export function CashflowWidget({ currency, dateRange, selectedCategories }: CashflowWidgetProps) {
   const [data, setData] = useState<CashflowPoint[]>([])
+  const [missingCurrencies, setMissingCurrencies] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -80,6 +81,7 @@ export function CashflowWidget({ currency, dateRange, selectedCategories }: Cash
       .then((json) => {
         if (json.error) throw new Error(json.error)
         setData(json.data)
+        setMissingCurrencies(json.meta?.missingCurrencies ?? [])
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
@@ -93,6 +95,11 @@ export function CashflowWidget({ currency, dateRange, selectedCategories }: Cash
         <h3 className="text-xs font-medium text-foreground whitespace-nowrap">Cashflow</h3>
         <span className="text-[10px] text-muted-foreground">· Income, expenses &amp; net</span>
       </div>
+      {missingCurrencies.length > 0 && (
+        <p className="mb-1 text-[10px] text-amber-700">
+          Excluded (no FX rate): {missingCurrencies.join(', ')}
+        </p>
+      )}
 
       {loading && (
         <div className="flex items-center justify-center h-[210px]">

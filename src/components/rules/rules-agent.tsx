@@ -68,46 +68,6 @@ function suggestionToRule(s: AgentSuggestion, categoryGroups: CategoryGroup[]): 
   }
 }
 
-// ── Auto-accept helper ────────────────────────────────────────────────────────
-
-async function saveRule(s: AgentSuggestion, categoryGroups: CategoryGroup[]): Promise<UserRule | null> {
-  const rule = suggestionToRule(s, categoryGroups)
-  const res = await fetch('/api/rules', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: `${s.categoryName}${s.payeeName ? ` — ${s.payeeName}` : ''}${s.workspaceName ? ` [${s.workspaceName}]` : ''} (auto)`,
-      priority: 50,
-      conditions: s.conditions,
-      categoryId: rule.categoryId,
-      categoryName: rule.categoryName,
-      payeeId: s.payeeId ?? undefined,
-      payeeName: s.payeeName ?? undefined,
-      workspaceId: s.workspaceId ?? undefined,
-      isActive: true,
-    }),
-  })
-  if (!res.ok) return null
-  const json = await res.json()
-  return json.data ?? null
-}
-
-function shouldAutoAccept(s: AgentSuggestion): boolean {
-  if (s.confidence !== 'high' || s.impact === 'high') return false
-  // Require at least 3 matching transactions for auto-accept
-  if (s.matchCount < 3) return false
-  // Check that condition values are specific enough (not a stop word / too short)
-  const defs = s.conditions.all ?? s.conditions.any ?? []
-  const hasWeakCondition = defs.some((d) => {
-    if (d.field === 'description' && typeof d.value === 'string') {
-      return d.value.length < 4
-    }
-    return false
-  })
-  if (hasWeakCondition) return false
-  return true
-}
-
 // ── SuggestionCard ─────────────────────────────────────────────────────────────
 
 export function SuggestionCard({
@@ -319,19 +279,8 @@ export function RulesAgent({ categoryGroups, payees, projects, accounts, onRuleA
           totalAmount: (event.totalAmount as number) ?? 0,
           sampleTransactions: event.sampleTransactions as AgentSuggestion['sampleTransactions'],
         }
-        if (shouldAutoAccept(suggestion)) {
-          saveRule(suggestion, categoryGroupsRef.current).then((saved) => {
-            if (saved) {
-              onRuleAccepted(saved)
-              setSuggestions((prev) => [...prev, { ...suggestion, autoAccepted: true, savedRuleId: saved.id || undefined }])
-            } else {
-              // fallback: show card for manual review if save failed
-              setSuggestions((prev) => [...prev, suggestion])
-            }
-          })
-        } else {
-          setSuggestions((prev) => [...prev, suggestion])
-        }
+        // Every suggestion requires explicit user acceptance — never auto-save.
+        setSuggestions((prev) => [...prev, suggestion])
       } else if (event.type === 'done') {
         serverTerminated = true
         setStatus('done')

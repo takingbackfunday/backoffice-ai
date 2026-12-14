@@ -116,6 +116,11 @@ export function KpiBar({ currency }: KpiBarProps) {
           delta={data.netWorthDelta}
         />
       </div>
+      {data.missingCurrencies?.length > 0 && (
+        <p className="px-4 py-2 text-[10px] text-amber-700 border-t border-black/[0.06]">
+          Excluded from {currency} totals (no FX rate): {data.missingCurrencies.join(', ')}
+        </p>
+      )}
     </div>
   )
 }

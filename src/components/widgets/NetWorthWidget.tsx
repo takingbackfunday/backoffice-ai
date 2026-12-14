@@ -52,6 +52,7 @@ function CustomTooltip({ active, payload, currency }: any) {
 
 export function NetWorthWidget({ currency, dateRange, selectedCategories }: NetWorthWidgetProps) {
   const [data, setData] = useState<NetWorthPoint[]>([])
+  const [missingCurrencies, setMissingCurrencies] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -73,6 +74,7 @@ export function NetWorthWidget({ currency, dateRange, selectedCategories }: NetW
       .then((json) => {
         if (json.error) throw new Error(json.error)
         setData(json.data)
+        setMissingCurrencies(json.meta?.missingCurrencies ?? [])
       })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
@@ -94,6 +96,11 @@ export function NetWorthWidget({ currency, dateRange, selectedCategories }: NetW
         <h3 className="text-xs font-medium text-foreground whitespace-nowrap">Net Worth</h3>
         <span className="text-[10px] text-muted-foreground">· Cumulative running total</span>
       </div>
+      {missingCurrencies.length > 0 && (
+        <p className="mb-1 text-[10px] text-amber-700">
+          Excluded (no FX rate): {missingCurrencies.join(', ')}
+        </p>
+      )}
 
       {loading && (
         <div className="flex items-center justify-center h-[210px]">

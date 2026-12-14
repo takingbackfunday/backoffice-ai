@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn() }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), workspaceFindFirst: vi.fn(), splitCount: vi.fn() }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
-vi.mock('@/lib/prisma', () => ({ prisma: { transaction: { findFirst: mocks.findFirst, update: mocks.update } } }))
+vi.mock('@/lib/prisma', () => ({ prisma: {
+  transaction: { findFirst: mocks.findFirst, update: mocks.update },
+  transactionSplit: { count: mocks.splitCount },
+  workspace: { findFirst: mocks.workspaceFindFirst },
+} }))
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: mocks.match }))
 
 import { PATCH } from './route'
@@ -18,6 +22,8 @@ beforeEach(() => {
   storedDate = originalDate
   mocks.auth.mockResolvedValue({ userId: 'synthetic-owner' })
   mocks.findFirst.mockResolvedValue({ id: 'synthetic-row', date: storedDate, workspaceId: null })
+  mocks.workspaceFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner' })
+  mocks.splitCount.mockResolvedValue(0)
   mocks.update.mockImplementation(async ({ data }) => {
     storedDate = data.date ?? storedDate
     return { id: 'synthetic-row', date: storedDate }
@@ -64,5 +70,12 @@ describe('PATCH transaction calendar date with mocked storage', () => {
     expect(mocks.findFirst.mock.calls[0][0].where.account).toEqual({ userId: 'synthetic-owner' })
     expect(mocks.update).not.toHaveBeenCalled()
     expect(storedDate).toEqual(originalDate)
+  })
+
+  it('project assignment only assigns workspaceId and never triggers invoice matching (T01)', async () => {
+    const response = await patch({ workspaceId: 'proj-1' })
+    expect(response.status).toBe(200)
+    expect(mocks.update.mock.calls[0][0].data).toEqual({ workspaceId: 'proj-1' })
+    expect(mocks.match).not.toHaveBeenCalled()
   })
 })

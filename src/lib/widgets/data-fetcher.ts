@@ -19,7 +19,7 @@ export async function fetchWidgetData(
   userId: string,
   config: WidgetConfig,
   currency = 'USD',
-): Promise<RawDataRow[]> {
+): Promise<{ rows: RawDataRow[]; missingCurrencies: string[] }> {
   const { start, end } = resolveDateRange(config.dateRange)
 
   const categoryFilter = config.filters.find((f) => f.field === 'category')
@@ -95,12 +95,25 @@ export async function fetchWidgetData(
   }))
   const converted = await convertAmounts(convertInput, currency)
 
-  return filtered.map((line, i) => ({
-    date: line.date,
-    amount: converted[i],
-    category: line.categoryName ?? 'Uncategorized',
-    categoryGroup: line.categoryGroup ?? 'No Group',
-    payee: line.payee ?? 'Unknown',
-    account: line.account ?? 'Unknown',
-  }))
+  // Missing FX rate: omit the unconverted line (reported via meta) rather than
+  // silently treating it as 1:1.
+  const missingCurrencies = new Set<string>()
+  const rowsOut: RawDataRow[] = []
+  for (let i = 0; i < filtered.length; i++) {
+    const line = filtered[i]
+    const amount = converted[i]
+    if (amount == null) {
+      missingCurrencies.add(line.currency)
+      continue
+    }
+    rowsOut.push({
+      date: line.date,
+      amount,
+      category: line.categoryName ?? 'Uncategorized',
+      categoryGroup: line.categoryGroup ?? 'No Group',
+      payee: line.payee ?? 'Unknown',
+      account: line.account ?? 'Unknown',
+    })
+  }
+  return { rows: rowsOut, missingCurrencies: [...missingCurrencies].sort() }
 }
