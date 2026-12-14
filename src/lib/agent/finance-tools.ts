@@ -726,7 +726,7 @@ export async function detect_anomalies(userId: string, args: {
   if (!rows.length) return 'No data to analyse.'
 
   // Compute anomalies independently per currency so unlike currencies are never mixed.
-  const byCurrency: Record<string, Map<string, number[]>> = {}
+  const byCurrency: Record<string, Record<string, number[]>> = {}
   for (const r of agentLedgerLines(rows)) {
     const d = new Date(r.date)
     const key =

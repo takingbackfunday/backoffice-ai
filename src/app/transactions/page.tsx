@@ -5,6 +5,7 @@ import { Header } from '@/components/layout/header'
 import { TransactionTable } from '@/components/transactions/transaction-table'
 import { prisma } from '@/lib/prisma'
 import { parsePreferences } from '@/types/preferences'
+import { resolveAiSettings } from '@/lib/ai-settings'
 
 const PAGE_SIZE = 200
 
@@ -60,7 +61,7 @@ export default async function TransactionsPage({
     }),
     prisma.userPreference.findUnique({ where: { userId } }),
   ])
-  const aiSuggestionsEnabled = !!parsePreferences(prefRow?.data).aiRuleSuggestions
+  const aiSuggestionsEnabled = resolveAiSettings(parsePreferences(prefRow?.data)).ruleSuggestions
 
   return (
     <div className="flex min-h-screen">

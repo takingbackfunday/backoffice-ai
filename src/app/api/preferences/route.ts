@@ -1,6 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
-import { ok, unauthorized, serverError } from '@/lib/api-response'
+import { ok, unauthorized, badRequest, serverError } from '@/lib/api-response'
 import { parsePreferences } from '@/types/preferences'
 import { logger } from '@/lib/log'
 
@@ -23,6 +23,25 @@ export async function POST(request: Request) {
     if (!userId) return unauthorized()
 
     const patch = await request.json()
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return badRequest('Invalid preferences payload')
+    }
+
+    if (patch.aiSettings !== undefined && patch.aiSettings !== null) {
+      const ai = patch.aiSettings as Record<string, unknown>
+      if (
+        typeof ai !== 'object' ||
+        Array.isArray(ai) ||
+        typeof ai.enabled !== 'boolean' ||
+        typeof ai.csvMappingValidation !== 'boolean'
+      ) {
+        return badRequest('aiSettings must contain boolean enabled and csvMappingValidation')
+      }
+      patch.aiSettings = {
+        enabled: ai.enabled,
+        csvMappingValidation: ai.csvMappingValidation,
+      }
+    }
 
     // Merge patch into existing preferences (shallow merge of top-level keys)
     const existing = await prisma.userPreference.findUnique({ where: { userId } })

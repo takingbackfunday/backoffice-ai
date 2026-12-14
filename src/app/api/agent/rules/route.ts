@@ -3,6 +3,7 @@ import { isTenantRole } from '@/lib/role-guard'
 import { forbidden } from '@/lib/api-response'
 import { prisma } from '@/lib/prisma'
 import { parsePreferences } from '@/types/preferences'
+import { resolveAiSettings } from '@/lib/ai-settings'
 import { runRulesAgent } from '@/lib/agent/run-rules-agent'
 import { checkDailyBudget } from '@/lib/agent/usage'
 import { logger } from '@/lib/log'
@@ -22,7 +23,7 @@ export async function GET() {
   // AI rule suggestions are opt-in — refuse to run when off.
   const pref = await prisma.userPreference.findUnique({ where: { userId } })
   const prefs = parsePreferences(pref?.data)
-  if (!prefs.aiRuleSuggestions) {
+  if (!resolveAiSettings(prefs).ruleSuggestions) {
     return new Response(
       `data: ${JSON.stringify({ type: 'error', error: 'AI rule suggestions are turned off. Enable them in Settings → AI features.' })}\n\n`,
       { status: 200, headers: { 'Content-Type': 'text/event-stream' } }

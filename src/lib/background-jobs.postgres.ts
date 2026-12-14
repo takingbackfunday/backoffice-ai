@@ -3,6 +3,7 @@
  * Disposable Postgres suite (run via `pnpm test:splits-postgres`).
  */
 import { randomUUID } from 'node:crypto'
+import type { Prisma } from '@/generated/prisma/client'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const handlers = vi.hoisted(() => ({
@@ -39,7 +40,7 @@ async function enqueueRow(overrides: {
     data: {
       userId,
       type: overrides.type ?? 'invoice-matching',
-      payload: overrides.payload ?? { userId, importedIds: [randomUUID()] },
+      payload: (overrides.payload ?? { userId, importedIds: [randomUUID()] }) as Prisma.InputJsonValue,
       status: overrides.status ?? 'PENDING',
       attempts: overrides.attempts ?? 0,
       startedAt: overrides.startedAt ?? null,

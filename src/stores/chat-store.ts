@@ -50,6 +50,8 @@ export const useChatStore = create<ChatStore>((set) => ({
   },
 
   clearHistory() {
-    set({ turns: [], sessionId: makeSessionId() })
+    // Resets the full chat context on Clear / sign-out: visible turns, the
+    // server turn list, pending prompt and session id (no cross-owner leak).
+    set({ turns: [], sessionId: makeSessionId(), pendingMessage: null })
   },
 }))

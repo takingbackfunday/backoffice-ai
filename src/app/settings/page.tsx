@@ -86,7 +86,10 @@ export default async function SettingsPage() {
               }))} />
             </Section>
 
-            <AiFeaturesForm initialAiRuleSuggestions={!!data.aiRuleSuggestions} />
+            <AiFeaturesForm
+              initialAiRuleSuggestions={!!data.aiRuleSuggestions}
+              initialAiSettings={data.aiSettings}
+            />
           </div>
         </main>
       </div>

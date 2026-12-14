@@ -23,13 +23,21 @@ interface Message {
   links?: LinkPayload[]
 }
 
+/** In-flight exchange shown until it becomes part of the stored `turns`. */
+interface LiveExchange {
+  user: string
+  assistant?: string
+  links?: LinkPayload[]
+}
+
 export function AgentQA() {
   const [question, setQuestion] = useState('')
   const [status, setStatus] = useState<Status>('idle')
   const [statusMsg, setStatusMsg] = useState('')
   const [isStreaming, setIsStreaming] = useState(false)
   const [error, setError] = useState('')
-  const [messages, setMessages] = useState<Message[]>([])
+  const [live, setLive] = useState<LiveExchange | null>(null)
+  const [linksByContent, setLinksByContent] = useState<Record<string, LinkPayload[]>>({})
   const esRef = useRef<AbortController | null>(null)
   const pendingLinksRef = useRef<LinkPayload[]>([])
   const missedActionsRef = useRef(false)
@@ -40,6 +48,25 @@ export function AgentQA() {
   const { sessionId, turns, addTurn, clearHistory, pendingMessage, clearPendingMessage } = useChatStore()
   const { context } = usePageContextStore()
 
+  // Visible history is hydrated directly from the same `turns` sent to the
+  // server, so closing/reopening the overlay never drops or diverges messages.
+  const historyMessages: Message[] = turns.map((turn) => ({
+    role: turn.role,
+    content: turn.content,
+    ...(turn.role === 'assistant' && linksByContent[turn.content] ? { links: linksByContent[turn.content] } : {}),
+  }))
+  const messages: Message[] = [
+    ...historyMessages,
+    ...(live
+      ? [
+          { role: 'user' as const, content: live.user },
+          ...(live.assistant !== undefined
+            ? [{ role: 'assistant' as const, content: live.assistant, links: live.links }]
+            : []),
+        ]
+      : []),
+  ]
+
   // Contextual greeting — prefer registered context, fall back to current pathname
   const cap = findCapability(context?.pathname ?? pathname)
   const greetingText =
@@ -49,14 +76,22 @@ export function AgentQA() {
         ? `You're on ${cap.title}. ${cap.jobsToBeDone?.[0] ?? ''} — or ask me anything about your business.`
         : `Ask me about your finances, properties, or clients.`
 
+  // Abort any in-flight stream when the widget unmounts (e.g. close chat).
+  useEffect(() => {
+    return () => {
+      esRef.current?.abort()
+      esRef.current = null
+    }
+  }, [])
+
   // Auto-submit a pending message (e.g. triggered from another page)
   useEffect(() => {
-    if (pendingMessage) {
-      clearPendingMessage()
-      ask(pendingMessage)
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    if (!pendingMessage) return
+    clearPendingMessage()
+    ask(pendingMessage)
+    // ask is intentionally read at trigger time; only a new pending message should re-run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingMessage])
 
   function cancel() {
     esRef.current?.abort()
@@ -64,6 +99,7 @@ export function AgentQA() {
     setStatus('idle')
     setStatusMsg('')
     setIsStreaming(false)
+    setLive(null)
   }
 
   function ask(q?: string) {
@@ -79,8 +115,8 @@ export function AgentQA() {
     pendingLinksRef.current = []
     missedActionsRef.current = false
 
-    // Optimistically add user message
-    setMessages((prev) => [...prev, { role: 'user', content: q_ }])
+    // Optimistically show the user turn in the live exchange.
+    setLive({ user: q_ })
 
     const ac = new AbortController()
     esRef.current = ac
@@ -140,13 +176,9 @@ export function AgentQA() {
               const payload: LinkPayload = { route: link.route, anchor: link.anchor, label: link.label, reason: link.reason }
               pendingLinksRef.current.push(payload)
               if (streamingStarted) {
-                // attach to the in-progress assistant message
-                setMessages((prev) => {
-                  const updated = [...prev]
-                  const last = updated[updated.length - 1]
-                  updated[updated.length - 1] = { ...last, links: [...(last.links ?? []), payload] }
-                  return updated
-                })
+                setLive((prev) => prev && prev.assistant !== undefined
+                  ? { ...prev, links: [...pendingLinksRef.current] }
+                  : prev)
               }
             }
 
@@ -156,14 +188,10 @@ export function AgentQA() {
                 streamingStarted = true
                 setIsStreaming(true)
                 setStatusMsg('')
-                setMessages((prev) => [...prev, { role: 'assistant', content: streamedAnswer, links: [...pendingLinksRef.current] }])
-              } else {
-                setMessages((prev) => {
-                  const updated = [...prev]
-                  updated[updated.length - 1] = { ...updated[updated.length - 1], content: streamedAnswer }
-                  return updated
-                })
               }
+              setLive((prev) => prev
+                ? { ...prev, assistant: streamedAnswer, links: [...pendingLinksRef.current] }
+                : prev)
               messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
             }
 
@@ -171,14 +199,15 @@ export function AgentQA() {
               setStatus('done')
               const finalAnswer = streamedAnswer || event.answer || ''
               if (finalAnswer) {
-                if (!streamingStarted) {
-                  setMessages((prev) => [...prev, { role: 'assistant', content: finalAnswer, links: [...pendingLinksRef.current] }])
+                if (pendingLinksRef.current.length > 0) {
+                  setLinksByContent((prev) => ({ ...prev, [finalAnswer]: [...pendingLinksRef.current] }))
                 }
                 addTurn('user', q_)
                 addTurn('assistant', finalAnswer)
               }
+              setLive(null)
               if (missedActionsRef.current) {
-                setMessages((prev) => [...prev, { role: 'assistant', content: 'Tried to apply an edit but the editor is no longer open.' }])
+                setError('Tried to apply an edit but the editor is no longer open.')
               }
             }
 
@@ -202,10 +231,11 @@ export function AgentQA() {
 
   function handleClear() {
     cancel()
-    setMessages([])
+    clearHistory()
+    setLive(null)
+    setLinksByContent({})
     setError('')
     setStatus('idle')
-    clearHistory()
   }
 
   const showHistory = messages.length > 0
@@ -232,7 +262,7 @@ export function AgentQA() {
       {!showHistory && (
         <div className="mb-4">
           <div className="flex justify-start">
-            <div className="text-[11px] font-mono bg-[#1a1a2e] text-[#a8d8a8] rounded-xl rounded-bl-sm px-3 py-2 max-w-[90%] whitespace-pre-wrap leading-relaxed">
+            <div className="text-sm font-mono bg-[#1a1a2e] text-[#a8d8a8] rounded-xl rounded-bl-sm px-3 py-2 max-w-[90%] whitespace-pre-wrap leading-relaxed">
               {greetingText}
             </div>
           </div>
@@ -247,8 +277,8 @@ export function AgentQA() {
               <div
                 className={
                   m.role === 'user'
-                    ? 'text-[12px] bg-[#3C3489] text-white rounded-xl rounded-br-sm px-3 py-2 max-w-[85%]'
-                    : 'text-[11px] font-mono bg-[#1a1a2e] text-[#a8d8a8] rounded-xl rounded-bl-sm px-3 py-2 max-w-[90%] whitespace-pre-wrap leading-relaxed'
+                    ? 'text-sm bg-[#3C3489] text-white rounded-xl rounded-br-sm px-3 py-2 max-w-[85%]'
+                    : 'text-sm font-mono bg-[#1a1a2e] text-[#a8d8a8] rounded-xl rounded-bl-sm px-3 py-2 max-w-[90%] whitespace-pre-wrap leading-relaxed'
                 }
               >
                 <span>{m.content}</span>

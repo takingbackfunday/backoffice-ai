@@ -392,10 +392,11 @@ export async function runRulesAgentInBackground(userId: string, sourceEditIds?: 
   console.log(`[rules-agent-bg:${runId}] starting for userId:${userId}`)
 
   const { parsePreferences } = await import('@/types/preferences')
+  const { resolveAiSettings } = await import('@/lib/ai-settings')
   const pref = await prisma.userPreference.findUnique({ where: { userId } })
 
   // AI rule suggestions are opt-in — skip silently when the user hasn't enabled them.
-  if (!parsePreferences(pref?.data).aiRuleSuggestions) {
+  if (!resolveAiSettings(parsePreferences(pref?.data)).ruleSuggestions) {
     console.log(`[rules-agent-bg:${runId}] skipped — aiRuleSuggestions not enabled for userId:${userId}`)
     return
   }

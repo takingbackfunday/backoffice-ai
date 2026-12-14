@@ -2,6 +2,11 @@ import type { PaymentMethods } from '@/lib/pdf/invoice-pdf'
 import type { InvoiceTemplateId } from '@/lib/pdf/invoice-templates'
 import type { PivotConfig } from '@/lib/pivot/types'
 
+export interface AiSettings {
+  enabled: boolean
+  csvMappingValidation: boolean
+}
+
 export interface InvoiceDefaults {
   taxEnabled?: boolean
   taxLabel?: string
@@ -41,6 +46,12 @@ export interface UserPreferenceData {
   dashboardCurrency?: 'USD' | 'EUR' | 'GBP'
 
   // AI features (opt-in — absent/false = off for new AND existing users)
+  /**
+   * AI master switch + CSV mapping consent. When present, `enabled` gates all
+   * AI features and `csvMappingValidation` additionally gates sending CSV
+   * sample rows to OpenRouter. Absent = legacy mode (see lib/ai-settings.ts).
+   */
+  aiSettings?: AiSettings
   aiRuleSuggestions?: boolean
   aiSuggestionsNudgeDismissed?: boolean
 

@@ -5,7 +5,7 @@ import { computeInvoiceTotals } from '@/lib/money'
 export { computeInvoiceTotals } from '@/lib/money'
 
 interface InvoiceWithLineItemsAndPayments {
-  lineItems: { quantity: Decimal.Value; unitPrice: Decimal.Value; forgivenAt?: Date | null }[]
+  lineItems: { quantity: Decimal.Value | null | undefined; unitPrice: Decimal.Value; forgivenAt?: Date | null }[]
   payments: { amount: Decimal.Value; voidedAt?: Date | null }[]
   status?: InvoiceStatus
   dueDate?: Date | string | null

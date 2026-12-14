@@ -7,6 +7,7 @@ import { RulesManager } from '@/components/rules/rules-manager'
 import { prisma } from '@/lib/prisma'
 import { seedDefaultCategories } from '@/lib/seed-categories'
 import { parsePreferences } from '@/types/preferences'
+import { resolveAiSettings } from '@/lib/ai-settings'
 
 export const metadata = { title: 'Rules — Backoffice AI' }
 
@@ -88,7 +89,7 @@ export default async function RulesPage() {
                 name: g.name,
                 categories: g.categories.map((c) => ({ id: c.id, name: c.name })),
               }))}
-              aiSuggestionsEnabled={!!prefs.aiRuleSuggestions}
+              aiSuggestionsEnabled={resolveAiSettings(prefs).ruleSuggestions}
               aiNudgeDismissed={!!prefs.aiSuggestionsNudgeDismissed}
             />
           </Suspense>

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
 import { isTenantRole } from '@/lib/role-guard'
+import { resolveAiSettings } from '@/lib/ai-settings'
 import { parsePreferences } from '@/types/preferences'
 import { logger } from '@/lib/log'
 import { DEEPSEEK_MODEL, openrouterWithTools, type ChatMessage } from '@/lib/llm/openrouter'
@@ -54,7 +55,7 @@ export async function POST(request: Request) {
 
     // AI rule suggestions are opt-in — no-op (and spend no tokens) when off.
     const pref = await prisma.userPreference.findUnique({ where: { userId } })
-    if (!parsePreferences(pref?.data).aiRuleSuggestions) {
+    if (!resolveAiSettings(parsePreferences(pref?.data)).ruleSuggestions) {
       return ok({ count: 0, suggestions: [] })
     }
 

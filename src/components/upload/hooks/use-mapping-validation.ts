@@ -5,6 +5,7 @@ import type { ImportProfile, UploadFile } from '@/types'
 import type { MappingValidation } from '../col-select'
 import { computeAiMappingChanges, type AiMappedField, type AiMappingChange } from '@/lib/ai-mapping-changes'
 import { usePendingAiChanges } from '@/hooks/use-pending-ai-changes'
+import { requestMappingValidation } from '@/lib/ai-mapping-validation-client'
 
 export function useMappingValidation(args: {
   csvHeaders: string[]
@@ -46,32 +47,43 @@ export function useMappingValidation(args: {
       })
       return obj
     })
+
+    const controller = new AbortController()
+    let active = true
+    setValidation(null)
     setValidating(true)
-    fetch('/api/llm/validate-mapping', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ headers: csvHeaders, sampleRows: first20, mapping }),
-    })
-      .then((r) => r.json())
-      .then((j) => {
-        if (!j.error) {
-          setValidation(j.data)
-          const changes = computeAiMappingChanges(mappingRef.current, j.data, touchedRef.current, csvHeaders)
-          if (changes.length > 0) {
-            for (const change of changes) markPending(change.field, mappingRef.current)
-            setAiChanges(changes)
-            setMapping((m) => {
-              const next = { ...m }
-              for (const change of changes) {
-                if (!touchedRef.current.has(change.field)) next[change.field] = change.to
-              }
-              return next
-            })
-          }
+
+    requestMappingValidation(
+      { headers: csvHeaders, sampleRows: first20, mapping },
+      { signal: controller.signal },
+    )
+      .then((result) => {
+        if (!active || controller.signal.aborted) return
+        if (result.skipped || !result.data) return
+        const data = result.data as MappingValidation
+        setValidation(data)
+        const changes = computeAiMappingChanges(mappingRef.current, data, touchedRef.current, csvHeaders)
+        if (changes.length > 0) {
+          for (const change of changes) markPending(change.field, mappingRef.current)
+          setAiChanges(changes)
+          setMapping((m) => {
+            const next = { ...m }
+            for (const change of changes) {
+              if (!touchedRef.current.has(change.field)) next[change.field] = change.to
+            }
+            return next
+          })
         }
       })
       .catch(() => {})
-      .finally(() => setValidating(false))
+      .finally(() => {
+        if (active && !controller.signal.aborted) setValidating(false)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [csvHeaders.join(','), files[0]?.csvText, profileHit, profileStatus])
 
