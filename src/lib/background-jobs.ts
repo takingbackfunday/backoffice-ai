@@ -14,7 +14,10 @@ export type JobPayload = {
   'inbound-receipt': { userId: string; inboundEmailId: string }
 }
 
-const MAX_ATTEMPTS = 3
+export const MAX_ATTEMPTS = 3
+export const BATCH_LIMIT = 10
+const STALE_RUNNING_MS = 10 * 60 * 1000
+const STALE_ERROR_MESSAGE = 'Timed out while running (machine suspended)'
 
 /**
  * Enqueue a background job. Inserts a PENDING row and optionally kicks an
@@ -44,57 +47,85 @@ export async function enqueueJob<T extends JobType>(
 }
 
 /**
- * Claim and execute a single job by ID (best-effort, used for immediate drain).
+ * Atomically claim a single PENDING job and execute it once (used for the
+ * immediate drain after enqueue). The claim increments `attempts` exactly once;
+ * executeJob never increments it again.
  */
-async function drainSingleJob(jobId: string): Promise<void> {
+export async function drainSingleJob(jobId: string): Promise<boolean> {
+  const claimed = await prisma.backgroundJob.updateMany({
+    where: { id: jobId, status: 'PENDING', attempts: { lt: MAX_ATTEMPTS } },
+    data: { status: 'RUNNING', startedAt: new Date(), attempts: { increment: 1 } },
+  })
+  if (claimed.count === 0) return false
+
   const job = await prisma.backgroundJob.findUnique({ where: { id: jobId } })
-  if (!job || job.status !== 'PENDING') return
-  await executeJob(job)
+  if (!job) return false
+  return executeJob(job)
 }
 
 /**
- * Claim and execute all PENDING jobs (used by the cron drain endpoint).
- * Uses atomic claim via raw SQL with FOR UPDATE SKIP LOCKED.
+ * Reap jobs stuck in RUNNING for > 10 minutes (e.g. Fly machine suspension),
+ * then atomically claim up to BATCH_LIMIT PENDING jobs with FOR UPDATE SKIP LOCKED
+ * and execute them once each (used by the cron drain endpoint).
  */
 export async function drainPendingJobs(): Promise<{ processed: number; failed: number }> {
+  // 1. Stale-RUNNING reaper.
+  const staleCutoff = new Date(Date.now() - STALE_RUNNING_MS)
+  await prisma.backgroundJob.updateMany({
+    where: { status: 'RUNNING', startedAt: { lt: staleCutoff }, attempts: { lt: MAX_ATTEMPTS } },
+    data: { status: 'PENDING', startedAt: null },
+  })
+  await prisma.backgroundJob.updateMany({
+    where: { status: 'RUNNING', startedAt: { lt: staleCutoff }, attempts: { gte: MAX_ATTEMPTS } },
+    data: { status: 'FAILED', lastError: STALE_ERROR_MESSAGE },
+  })
+
+  // 2. Atomic batch claim: attempts increments once at claim time.
+  // Pass the JS timestamp rather than NOW() so "startedAt" (timestamp without
+  // time zone) stays aligned with Prisma-written Dates and the JS stale cutoff.
+  const claimedAt = new Date()
   const claimed = await prisma.$queryRaw<{ id: string }[]>`
     UPDATE "BackgroundJob"
-    SET status = 'RUNNING', "startedAt" = NOW()
-    WHERE id = (
+    SET status = 'RUNNING', "startedAt" = ${claimedAt}, attempts = attempts + 1
+    WHERE id IN (
       SELECT id FROM "BackgroundJob"
       WHERE status = 'PENDING' AND attempts < ${MAX_ATTEMPTS}
-      ORDER BY "createdAt" ASC
-      LIMIT 1
+      ORDER BY "createdAt" ASC, id ASC
+      LIMIT ${BATCH_LIMIT}
       FOR UPDATE SKIP LOCKED
     )
     RETURNING id
   `
 
-  if (claimed.length === 0) {
-    return { processed: 0, failed: 0 }
-  }
+  if (claimed.length === 0) return { processed: 0, failed: 0 }
 
-  const jobId = claimed[0].id
-  const job = await prisma.backgroundJob.findUnique({ where: { id: jobId } })
-  if (!job) return { processed: 0, failed: 0 }
+  const ids = claimed.map(row => row.id)
+  const jobs = await prisma.backgroundJob.findMany({
+    where: { id: { in: ids } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  })
 
-  try {
-    await executeJob(job)
-    return { processed: 1, failed: 0 }
-  } catch {
-    return { processed: 0, failed: 1 }
+  let processed = 0
+  let failed = 0
+  for (const job of jobs) {
+    const ok = await executeJob(job)
+    if (ok) processed++
+    else failed++
   }
+  return { processed, failed }
 }
 
 /**
- * Execute a single job based on its type.
+ * Execute a single claimed job based on its type. Returns true on success and
+ * false on handled failure. `job.attempts` already includes this claim's
+ * increment, so failure updates never increment attempts again.
  */
 async function executeJob(job: {
   id: string
   type: string
   payload: unknown
   attempts: number
-}): Promise<void> {
+}): Promise<boolean> {
   const payload = job.payload as Record<string, unknown>
 
   try {
@@ -129,23 +160,25 @@ async function executeJob(job: {
       where: { id: job.id },
       data: { status: 'DONE', completedAt: new Date() },
     })
+    return true
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err)
-    const newAttempts = job.attempts + 1
-    const newStatus = newAttempts >= MAX_ATTEMPTS ? 'FAILED' : 'PENDING'
+    // attempts was incremented once by the claim; never add 1 again here.
+    const newStatus = job.attempts >= MAX_ATTEMPTS ? 'FAILED' : 'PENDING'
 
     await prisma.backgroundJob.update({
       where: { id: job.id },
       data: {
         status: newStatus,
-        attempts: newAttempts,
         lastError: errorMessage,
+        ...(newStatus === 'PENDING' ? { startedAt: null } : { completedAt: new Date() }),
       },
     })
 
     if (newStatus === 'FAILED') {
-      console.error(`[bg-jobs] job ${job.id} (${job.type}) failed after ${newAttempts} attempts:`, errorMessage)
+      console.error(`[bg-jobs] job ${job.id} (${job.type}) failed after ${job.attempts} attempts:`, errorMessage)
     }
+    return false
   }
 }
 

@@ -17,7 +17,11 @@ export default defineConfig({
   ...base,
   test: {
     ...base.test,
-    include: ['src/lib/ledger/splits-postgres.ts', 'src/lib/period-locks/cash-rows-postgres.ts'],
+    include: [
+      'src/lib/ledger/splits-postgres.ts',
+      'src/lib/period-locks/cash-rows-postgres.ts',
+      'src/lib/background-jobs.postgres.ts',
+    ],
     hookTimeout: 30_000,
     testTimeout: 30_000,
   },
