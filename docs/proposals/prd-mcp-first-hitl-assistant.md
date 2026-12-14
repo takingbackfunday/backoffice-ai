@@ -1,135 +1,230 @@
-# PRD: MCP-First, Human-in-the-Loop Financial Assistant
+# PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant
 
-**Product:** Backoffice · **Status:** Proposed, ready for system design · **Revision:** 1 · **Date:** 2026-12-14
+**Product:** Backoffice · **Status:** Proposed, scoped for Stage A hardening and lean Stage B pilot · **Revision:** 5 · **Date:** 2026-12-14
 
 **Primary user:** A person managing their own finances, rental properties or freelance work
 
-**Next deliverable:** `docs/proposals/sdd-mcp-first-hitl-assistant.md` · **Source baseline:** `4837c8f`
+**Delivery order:** [Stage A hardening and business type](./sdd-stage-a-hardening.md) → [Stage B review](./sdd-mcp-first-hitl-assistant.md) · **Source baseline:** `4837c8f`
 
-> **A financial assistant that does the work, while you make the decisions.**
+> **“I haven't looked at my finances in three months. Here are my statements. Get me caught up.”**
 
-**Product question:** How little does a person need to know about financial administration to manage their financial life successfully? Today the person must know which feature to open, when to use it and how to interpret the result. Move that work into Backoffice. Let them start with a question or a decision and go as deep into the records as they want.
+**Product promise:** Backoffice does the administrative work. You make the decisions. Come back after a month or a quarter, see where you left off, add your files and work through the few things that need your judgment. Leave knowing what changed, what's still open and what to bring next time.
 
-**Scope:** This is a product-wide change to how the existing application works. The first proof is a landlord asking **“Did the rent come in?”** Backoffice should find the charge, compare the bank evidence, explain a conflict, help the owner resolve it and show the result. The owner should be able to do that from a phone without learning bookkeeping, configuring an external AI client or trusting a guess.
+**Operating assumption:** Plan for at least the next year without direct bank feeds. People typically add transactions in monthly or quarterly batches (via file upload or the attended bank-import worker). A due date can pass while Backoffice has no new bank evidence. Design for long absences, several files per visit and interruptions mid-review. A future feed could supply evidence to the same review process.
 
-The [finance MCP contract](../finance-mcp.md) and [product parity inventory](../mcp-product-parity.md) document existing interfaces. The requirements below are proposed. Design the shared experience and controls for all audiences, then specify the trust fixes and rental pilot in detail.
+**First proof:** An owner completes a **periodic financial review** across accounts, from upload to summary, in a deterministic, mobile-friendly `/review` workflow. One decision inside that review is a landlord asking **“Did the rent come in?”** Backoffice must distinguish missing history from conflicting evidence and an actual recorded payment. The owner can inspect the records, decide, and finish on a phone without learning bookkeeping, configuring an external AI client, or depending on an LLM being available.
 
-**Reading guide:** [Container and readiness](#2-can-the-current-app-support-this) · [AI architecture](#5-one-financial-interface-for-ai) · [Delegation](#7-human-control-accountability-and-recovery) · [Everyday experience](#8-simplicity-privacy-and-proactivity) · [SDD handoff](#12-handoff-to-the-sdd-author)
+The [finance MCP contract](../finance-mcp.md) and [product parity inventory](../mcp-product-parity.md) document existing external interfaces. The requirements below are proposed.
+
+**Reading guide:** [Review journey](#4-the-first-complete-journey) · [Shared architecture](#5-one-financial-foundation-for-ui-ai-and-mcp) · [Coverage](#6-financial-truth-and-eligibility) · [Human control](#7-human-control-accountability-and-recovery) · [Experience](#8-simplicity-privacy-and-proactivity) · [SDD handoff](#12-handoff-to-the-sdd-author)
 
 ## 1. Product decisions
 
 | Operating principle | Consequence for the design |
 |---|---|
-| **MCP-first** | The Backoffice assistant becomes a client of Backoffice's Model Context Protocol (MCP) capabilities. Retire duplicate in-app financial tools workflow by workflow. Build each financial capability once. |
+| **Choose once, assign per transaction** | Personal, Property or Freelance determines the experience. One bank account can serve many properties or clients without extra setup. Personal entries on a business statement stay visible and can be marked separately. |
+| **Review by period** | A month or quarter is the unit of work. One review can span many imports, accounts and visits. Show progress and a clear stopping point. |
+| **Evidence before conclusions** | State which accounts and observed dates support an answer. “Checked today” says when the calculation ran, not how far the bank records reach. |
+| **Shared domain services first** | Web UI, in-app AI, external MCP and background jobs call the **same TypeScript financial domain services**. Build each calculation, eligibility check and write once. Do not force the first-party web app through external MCP transport or gate web users on external-client handoff parity. |
 | **Human-in-the-loop (HITL)** | A person decides the financial treatment and authorizes consequential actions. Enforce that boundary outside the model. |
-| **Deterministic by default** | Shared financial operations calculate amounts, determine eligibility and enforce policy for screens, AI clients and jobs. |
-| **Conversational by design** | Start with the person's intention. Conversation supports guided controls, evidence and follow-ups as well as text. No external AI account or training required. |
-| **Proactive by invitation** | Start on request. The owner chooses what to monitor and when to be interrupted. Monitoring never grants execution rights. |
+| **Deterministic by default** | Shared financial operations calculate amounts, group uncategorized rows, determine eligibility and enforce policy without requiring an LLM. |
+| **Guided by default, conversational when helpful** | Ship the core periodic review as a clean, deterministic React workflow first. Keep chat as a lightweight explanation, Q&A and deep-link companion rather than a streaming rich-card runtime in MVP. |
 | **Transparent by default** | Explain the evidence and uncertainty before a decision; show what actually happened and how to correct it afterwards. |
 | **Progressive delegation** | A person can ask for more preparation as confidence grows. Repetition and model confidence never grant new permissions. |
+| **Proactive by invitation (Stage C)** | Prove the manual periodic review loop first. Add opt-in monitoring, saved questions and cadence reminders in Stage C; monitoring never grants execution rights. |
 
-**Success is fewer decisions to make and better-informed decisions when they matter.** Increasing the number of autonomous actions, model calls, notifications or chat messages is not a goal.
+**Success is getting caught up correctly in less time, with fewer decisions and better evidence.** Measure upload-to-review completion and return for the next financial cycle. Daily visits, notification volume and autonomous actions are not goals.
 
 ## 2. Can the current app support this?
 
-**Yes. Evolve the React application and existing financial foundation.** The current container is a feature-based financial management app with an assistant attached. The sidebar varies by business type. Dashboard KPIs and charts precede chat; a floating panel supplies help elsewhere. It is a useful workbench for someone who knows what to do. It does not consistently guide someone from an everyday question to a finished decision.
+**Yes—after fixing real security, trust and operational debt underneath first.** The current codebase already carries 92 Prisma models, 68 pages, 243 API routes, 114 MCP tools and ~20 `*_ENABLED` feature flags (almost all off by default in `fly.toml`), with zero web E2E tests. Adding a large new assistant subsystem on top of shaky auth boundaries, manual SQL scripts and racy background jobs would compound maintenance risk.
+
+**Where to invest, in order:**
+1. **Stage A (Immediate hardening):** Close live security/auth holes, stop silent financial mutations, fix broken calculations, harden `BackgroundJob` and DB migrations, make the existing business-type choice reliable, and prune/graduate dark feature flags.
+2. **Stage B (Lean `/review` pilot):** Build shared financial services and a dedicated `/review` route with a post-upload handoff. Use plain-language assignments across existing screens and Review without rewriting global navigation.
 
 ```text
- TODAY                                  TARGET EXPERIENCE
+ CURRENT                                TARGET (STAGE B PILOT)
  +-------------+------------------+     +-------------------------------------------+
- | Dashboard   |                  |     | Personal financial assistant              |
- | Transactions|                  |     | Conversation  |  Today  |  Activity       |
+ | Dashboard   |                  |     | Existing React App + /review route        |
+ | Transactions|                  |     | (Upload -> /review handoff; Ask AI links) |
  | Pivot Table | Feature-specific |     +-------------------------------------------+
- | Categories  | screen           |     | Intelligence and control layer            |
- | Rules       |                  |     | Context       Priorities   Permissions    |
- | Tax Hub     |                  |     | Memory        Decisions    Explanations   |
- | Accounts    |                  |     | Monitoring    Approvals    Accountability |
- | Properties  |                  |     +-------------------------------------------+
- | Client Hub  |                  |     | Existing financial capabilities           |
- | Receipts    |        [Ask AI]  |     | Ledger, rent, invoices, bills, tax...     |
- | Settings    |                  |     +-------------------------------------------+
- +-------------+------------------+     | Existing data and evidence                |
-                                        +-------------------------------------------+
+ | Categories  | screen           |     | Lean Review & Control Layer               |
+ | Rules       |                  |     | Review state   Observed coverage  Receipts|
+ | Tax Hub     |                  |     | Grouping       Approvals          Undo    |
+ | Accounts    |                  |     +-------------------------------------------+
+ | Properties  |                  |     | Shared Financial Domain Services          |
+ | Client Hub  |                  |     | (Called by Web UI, In-App AI, MCP, Jobs)  |
+ | Receipts    |        [Ask AI]  |     +-------------------------------------------+
+ | Settings    |                  |     | Existing data and evidence (Postgres)     |
+ +-------------+------------------+     +-------------------------------------------+
 ```
-
-**Where to invest:** the middle layer. Here “layer” means shared product responsibilities; it does not prescribe a new service, database or autonomous agent. The existing financial screens remain directly usable. The assistant must know when to use their underlying capabilities, when to hand off a task and when to stop.
 
 ### Capability readiness
 
-Qualitative assessment at the source baseline. “Strong” describes an existing financial capability, not permission to delegate it to AI. A workflow becomes delegable only when evidence, authorization, outcomes and recovery work together.
+Qualitative assessment verified against the source baseline (`4837c8f`). “Strong” describes an existing financial capability, not permission to delegate it to AI.
 
 | Capability | Readiness | Reuse | Gap to close |
 |---|---|---|---|
-| Transaction management | Strong | Imports, ledger, splits, categories, rules and proposal reviews | Explain exceptions and let the owner settle groups of like decisions. |
-| Property management | Strong | Properties, units, leases, tenants, deposit history, charges, maintenance | Resolve the right lease and period in conversation; reconcile conflicting payment evidence. |
-| Freelance administration | Strong | Clients, jobs, quotes, invoices, bills and payments | Connect the question, evidence, prepared response and approval end to end. |
-| Tax preparation | Strong for rentals | Reconciliation, allocations, saved progress, draft reports | Plain-language monthly guidance and honest coverage limits outside rental close. |
-| Document processing | Good | Bank imports, mapping previews, receipt extraction and linking | Informed data sharing, verification and correction. |
-| Conversational AI | Partial | Streaming chat, page context, links and editor previews | Shared facts, visible continuity and reusable interactive reviews. |
-| Proactive assistance | Early | Import jobs, matching and overdue sweeps | One invited, ranked list with deduplication, pause and resolution. |
-| Personal financial understanding | Early | Accounts, projects and preferences | Explicit goals, context and permissioned memory across tasks. |
-| Trust and permissions | Partial | Ownership checks, grants, review pages and selected receipts | The same protections and history across entry points. |
-| Mobile and accessibility | Needs work | Existing web application and guided editors | Responsive conversation, readable evidence and accessible decision controls. |
-
-### Responsibilities of the intelligence and control layer
-
-| Responsibility | What must be shared across workflows | Requirements |
-|---|---|---|
-| Context and memory | Current subject, selected scope, deliberately saved preferences and resumable work. Distinguish all four from a chat transcript. | HA-U3–U4, HA-D2–D4 |
-| Monitoring and priorities | Detect a change, decide whether it warrants attention, rank it and stop resurfacing it once resolved. | HA-P1–P4, HA-U1 |
-| Permissions and approvals | Know what the current actor can inspect, prepare and authorize, independently of the model or screen. | HA-M3, HA-H1–H3 |
-| Decisions and explanations | Present the same facts, conflicts, possible choices and consequences wherever a decision begins. | HA-F1–F7, HA-U7 |
-| Accountability | One outcome and correction history for the same action, visible from the conversation, record and Activity. | HA-M8, HA-H4–H5 |
+| Security & auth boundaries | **Needs urgent fix** | Clerk auth, `authedRoute`, `taxCloseRoute`, `middleware.ts` | Fail-close `/api/rent/generate`, fix tenant IDOR in `/api/projects/[id]/messages`, enforce `role !== 'tenant'` centrally across pages and **all** owner APIs via a middleware allowlist (110 routes use raw `auth()` outside `authedRoute`/`taxCloseRoute`, including `/api/agent/omni`); tenant pages redirect to `/portal` (there is no `/tenant` route). |
+| Operational foundation | **Needs work** | Vitest + 11 Postgres suites, `BackgroundJob`, `docs/sql/` | Atomic claim + stale-`RUNNING` recovery in `BackgroundJob`, tracked DB migrations / verified trigger application, flag pruning, small Playwright smoke suite. |
+| Business type & assignment | Partial | Three-choice onboarding, project types, accounting roles and split lines | Enforce the choice server-side, use consistent labels and make personal entries easy to mark. |
+| Periodic review | Partial | Account selection, saved mappings, file previews, import results, job status | Preserve line assignments on import, harden overlapping-file dedup and build the resumable `/review` queue and summary. |
+| Transaction management | Strong | Imports, ledger, splits, categories, rules and proposal reviews | Deterministic merchant/description grouping for uncategorized rows; clean single-category batch apply with receipt/undo. |
+| Property management | Strong | Properties, units, leases, tenants, deposit history, charges, maintenance | Shared rent-status & candidate-credit service; mutual exclusion between `InvoicePayment`, `SecurityDepositEvent` and `Bill`; `Invoice`/`InvoicePayment` period locks. |
+| Freelance administration | Strong | Clients, jobs, quotes, invoices, bills and payments | Remove direct LLM execution of `send_invoice`, `record_payment`, `send_reminder`; defer guided client follow-up to Stage C. |
+| Tax preparation | Strong for rentals | Reconciliation, allocations, saved progress, draft reports | Keep formal statement reconciliation in Tax Close; connect periodic reviews in Stage C. |
+| Document processing | Good | Bank imports, mapping previews, receipt extraction and linking | Clear AI opt-in/disclosure before sending CSV sample rows to OpenRouter; manual fallback. |
+| Conversational AI | Partial | Streaming chat, page context, links and editor previews | Back Omni with shared domain services, fix mobile clipping and hidden transcript state, retire `GET /api/agent/analyze`. Defer rich chat cards to Stage C. |
+| Proactive assistance | Early | Import jobs, matching and overdue sweeps | Defer opt-in monitors, saved questions and cadence reminders to Stage C. |
+| Mobile and accessibility | Needs work | Existing web application and guided editors | Responsive `/review` and chat at 375 px, readable ≥14–16 px text, 44 px primary tap targets, keyboard-accessible controls. |
 
 ### Evidence for the change
 
-The following are source findings and isolated checks with fictional records, mocked services and local browser renders. They establish reproducible failure modes, not production incidents, frequency estimates or customer research.
+The following are verified source findings at baseline `4837c8f`:
 
-| Finding | What it means for a person | Product response |
+| Finding (verified in code) | What it means | Product / engineering response |
 |---|---|---|
-| A property credit labeled “Security deposit” settled the only open $1,200 rent invoice in a test. Assigning a project in the app can trigger matching; the dedicated MCP property move explicitly avoids it. | Organizing a transaction can change who appears to owe money. | Separate assignment, discovery and payment. Require review even for an exact match. |
-| A charge due in 2099 appeared on the overdue tenant list. A client draft counted as overdue. The reminder tool called the mock mailer for a fully paid invoice. | Someone could chase a person who owes nothing today. | Use the same dates, balances and eligibility tests everywhere; recheck before contacting anyone. |
-| At a test rate of €1 = US$1.10, US$100 + €100 returned US$210 in dashboard expenses and `-200.00` without currency in an in-app tool. A debt split produced $200 of expenses versus a $1,000 outflow. | The owner has to reconcile Backoffice's answers. Some different measures are being presented as if interchangeable. | Define the question, scope and units before calculating. Explain cash movement separately from spending. |
-| “Analyse transactions” requested activation of a simulated rule before review. Spreadsheet mapping can share up to 20 sample rows for AI validation independently of the rule-suggestion setting. | Asking for help can create a lasting instruction or disclose data unexpectedly. | Separate analysis, file processing, one-time changes and future rules. |
-| Reopening chat hid the last exchange, yet it was sent with the next question. At 375 px the panel started 29 px off-screen and replies used 11 px text. | The user cannot tell what the assistant knows or comfortably review an action. | One visible context, clear reset and mobile-first review. |
-
-**Build on what works.** The app already has import previews, pending editor changes, payment suggestions, a refundable deposit history, owner review pages, period locks and saved tax-review progress. MCP already has typed reads, scoped writes, review links and some replay-safe proposals. Reuse these patterns with their actual restrictions. A listed tool or feature flag is not proof that a complete journey works.
+| `POST /api/rent/generate` checks `if (expectedToken && ...)` against `CRON_SECRET` (not `INTERNAL_CRON_SECRET`). `POST /api/projects/[id]/messages` looks up `tenant` by ID without `userId`. `authedRoute`, `taxCloseRoute` and `middleware.ts` do not block `role === 'tenant'` on most owner routes/APIs. | Unauthenticated callers can trigger rent generation if `CRON_SECRET` is unset; cross-owner tenant messaging IDOR; tenants can hit owner APIs and burn AI budget. | **Stage A P0:** Fail-close `/api/rent/generate`, scope tenant lookup by `userId`, enforce `role !== 'tenant'` centrally. |
+| `matchInvoicePayments` (`src/lib/invoice-matching.ts`) auto-creates `InvoicePayment` and sets `PAID` on exact amount (±0.01) or invoice # substring without checking currency or memo (“Security deposit”). `PATCH /api/transactions/[id]` fires it silently on project assignment. | Assigning a project or importing a deposit can silently settle rent. | **Stage A P0:** Downgrade all matches to suggestions; stop running matching on project assignment. |
+| `property-tools.ts` (`list_overdue_tenants`) ignores `dueDate` and `DRAFT`. `studio-tools.ts` counts drafts as overdue and lets the LLM directly call `send_invoice`, `record_payment`, `send_reminder`, and `create_invoice` (which calls `prisma.invoice.create`), even on paid/void invoices. | AI can report a 2099 charge as overdue, silently create invoices, or email a client about a paid invoice with zero confirmation. | **Stage A P0:** Remove direct LLM write tools including `create_invoice` (keep HITL pending-change editor tools only); use shared `deriveInvoiceStatus` / `computeInvoiceTotals` everywhere and move `recalcInvoiceStatus` onto the tx client + UTC date-only comparison. |
+| `agent/finance-tools.ts` and `GET /api/agent/analyze` sum transactions across currencies without grouping or FX. `src/lib/fx.ts` falls back to hardcoded `1.1`/`0.86` and silently treats any non-USD/GBP/EUR currency as `1:1` with EUR, and `/api/fx-rates/refresh` never clears `rateCache`. | Multi-currency totals and KPIs silently corrupt numbers. | **Stage A P0:** Group by currency in AI reads, retire/fix `agent/analyze`, remove bogus tools (`compute_runway`, `get_tax_estimate`), fix `fx.ts` fallback and cache invalidation. |
+| `rules-agent.tsx` (`shouldAutoAccept`) auto-saves active rules. `POST /api/projects/[id]/tenants` silently creates an active `CategorizationRule` (`description contains tenant.name`). `use-mapping-validation.ts` auto-POSTs 20 CSV rows to OpenRouter without consent. | Asking for help or adding a tenant creates unreviewed automation or shares data unexpectedly. | **Stage A P0:** Make rule analysis suggestion-only, stop silent tenant-rule creation, gate CSV AI validation behind explicit AI settings. |
+| `deposits/service.ts` `create()` does not check for existing `InvoicePayment`/`Bill`, and `remove()` hard-deletes without a linked receipt. `period-lock-guard.sql` does not guard `Invoice` or `InvoicePayment`. | One bank row can be double-used as deposit and payment; locked periods can be mutated via invoice payments. | **Stage A P0:** Enforce cash-row mutual exclusion across writers and add period-lock protection for `Invoice`/`InvoicePayment`. |
+| `BackgroundJob` `drainSingleJob()` runs without flipping `status = 'RUNNING'` (race with 10-min cron), and Fly machine suspension (`auto_stop_machines = 'suspend'`) leaves interrupted `RUNNING` jobs stuck forever. DB triggers in `docs/sql/` are applied manually outside Prisma migrations. | Background work can double-run or hang permanently; schema/trigger drift across environments. | **Stage A P0:** Atomic claim + stale-`RUNNING` reaper in `BackgroundJob`; tracked DB migrations / verified SQL trigger runner. |
+| `chat-overlay.tsx` uses `w-[380px] right-6` (29 px off-screen at 375 px). `agent-qa.tsx` wipes visible `messages` on close while Zustand keeps sending `turns`, and renders 11 px replies. | Broken mobile chat and hidden conversation context. | **Stage A P0:** Responsive width, sync visible transcript with `turns`, readable font size. |
+| `Workspace` maps to `"Project"`. Add property opens “New Project”; the Transactions column says “Workspace” and its control says “Select project.” The JSON `businessType` can be cleared by a category reset; some code still accepts `both`. | Owners have to translate several names for one activity and can lose their choice. | **A:** Store one typed `UserPreference.businessType`. **B:** Use Property, Client or Project consistently. |
+| The new transaction form sends `projectId` but `POST /api/transactions` reads `workspaceId`. `categorizeRows` drops `workspaceId` and `/api/transactions/import` doesn’t accept it. `dedup.ts` uses per-file `occurrence` counters. | Manual entry and import can lose a chosen assignment. Overlapping files can miscount rows. | **Stage B P0:** Preserve assignments on create, edit and import, harden dedup and add Upload → `/review` handoff. |
 
 ## 3. Users, outcomes and scope
 
 | User and everyday question | What Backoffice should do | What only the person can decide |
 |---|---|---|
+| Returning owner: “Can we get last quarter sorted?” | Pick up from the last review, combine imports, flag observed date gaps, group similar uncategorized rows and summarize the outcome. | Which period and accounts to include, which changes to approve and what to carry forward. |
 | Rental owner, including a retiree with several units: “Did December rent arrive?” | Find the correct lease and charge, compare credits, show conflicting evidence and keep the result with the records. | Whether an ambiguous credit was rent, a refundable deposit or something else. |
-| Freelancer: “Can you chase River Design?” | Check the balance and possible payments first. Prepare the right follow-up or explain why to wait. | Whether a credit belongs to the invoice and whether to contact the client. |
-| Household: “Why did spending go up?” | Compare like periods and accounts, explain the largest verified changes, show purchases and gaps. | Whether to correct a classification or start monitoring a category. No approval needed to see the answer. |
-| Same owner at year-end: “What does my accountant still need?” | Reuse recorded decisions and identify the next missing evidence for the selected year and scope. | Confirm facts, supply evidence and authorize any final handoff personally. |
+| Freelancer (Stage C): “Can you chase River Design?” | Check the balance and possible payments first. Prepare the right follow-up draft or explain why to wait. | Whether a credit belongs to the invoice and whether to contact the client. |
+| Household (Stage C): “Why did spending go up?” | Compare like periods and accounts, explain verified changes by currency, show purchases and gaps. | Whether to correct a classification or start monitoring a category. |
+| Same owner at year-end (Stage C): “What does my accountant still need?” | Reuse recorded decisions and identify the next missing evidence for the selected year and scope. | Confirm facts, supply evidence and authorize any final handoff personally. |
 
-One person can have all three goals. Age, income, technical experience and a prior business-type selection must not determine capability or permission.
+### HA-I · One choice, three familiar fields (A/B)
+
+Ask **“What are you managing?”** once: **Personal finances**, **Rental properties** or **Freelance work**. A transaction then answers three questions:
+
+| Field | Question | Example |
+|---|---|---|
+| Account | Where did the money move? | Checking |
+| Category | What was it for? | Repairs |
+| Property, Client or optional Project | What does it belong to? | Oak Street |
+
+| ID | Stage | Acceptance condition |
+|---|---|---|
+| **HA-I1** | A | Store one business type per user. Setup, navigation and supported actions agree across devices. A settings edit or category reset cannot switch type. Preserve history and ask before resolving legacy `both` or conflicting records. |
+| **HA-I2** | B | In Property say **Property**; in Freelance say **Client**; in Personal offer **Project** only when useful. Use the same terms in creation, Transactions, Rules, Upload, Review and reports. Each transaction or split line carries its own assignment. Adding a property or client requires no bank account configuration. |
+| **HA-I3** | B | In Property and Freelance, offer **Mark as personal**, **Business overhead** and **Unassigned** alongside named destinations. Personal purchases and refunds remain in bank history, cash movement and reconciliation, but are excluded from business income, expenses and payment matching. Overhead is a business cost; unassigned is undecided. Show consequences, a receipt and correction. For a partly personal purchase use the existing split flow or defer. |
+
+One checking account can handle Oak Street rent, a Pine Street repair, a bookkeeping subscription and personal groceries. Import the statement once. Only the groceries need **Mark as personal**. Multiple sets of books under one login are deferred.
 
 ### Release boundaries
 
 | Stage | Required outcome | Deliberate limit |
 |---|---|---|
-| **A · P0 trust fixes** | Stop silent settlement and rule activation, remove direct model execution of payments and sends, correct misleading answers or withdraw them, establish data-use choices and one financial contract for migrated work. | Can ship before a new home screen. Do not wait for full MCP parity to stop incorrect behavior. |
-| **B · P0 rental pilot (MVP)** | An existing owner with a lease, rent charge and imported credit can ask, inspect, defer, approve **one** rent payment or refundable deposit in Backoffice, verify and initiate a correction. Optional in-app rent checks, minimal Today and Activity included. | One owner, one unit/lease and rental period per decision, one whole same-currency credit. No outbound communication, split allocation or bulk payment approval. |
-| **C · P1 independent extensions** | Guided client follow-up, personal spending, grouped bookkeeping review, monthly evidence checks and goal-based first use. Migrate each corresponding AI workflow after parity checks. | Each extension has its own release gate. The first client release stops at a draft and attended handoff. |
-| **D · P2 later decisions** | Consider owner-approved reminder dispatch from a dedicated review, configurable digests, voice input and broader opt-in memory after pilot evidence. | No standing authority to send, settle invoices, decide tax treatment or move money. Requires separate product approval. |
+| **A · P0 Security, trust & foundation fixes** | Close `/api/rent/generate` fail-open, `/api/projects/[id]/messages` IDOR and app-wide tenant-role gaps (middleware allowlist covering raw-auth owner APIs and `/portal` redirects); kill silent invoice auto-matching, direct LLM payments/sends/invoice creation, rule auto-accept and silent tenant-rule creation; fix overdue math, multi-currency sums, `fx.ts` fallback and `agent/analyze`; enforce `InvoicePayment`/`SecurityDepositEvent`/`Bill` mutual exclusion and invoice period locks (with field-change exemptions and a tx-aware `recalcInvoiceStatus`); fix `BackgroundJob` claim/reaper, chat mobile/transcript bugs and CSV AI disclosure; establish tracked DB migrations (after drift-checking a baseline), enforce one business type (`HA-I1`), prune/graduate dark feature flags and add a small Playwright smoke suite (~5–8 flows) with a Clerk test-auth fixture. | Ships before the Review UI. Keep existing `userId` ownership. |
+| **B · P0 Lean periodic review pilot (MVP)** | Ship a deterministic, mobile-friendly `/review` route + Upload → Review handoff. An owner can pick a period & accounts, upload multiple files, see **observed-date coverage**, assign or mark one row personal, approve single-category groups with exclusions, resolve an individual rent-vs-deposit decision in Property, pause/resume across visits, and finish with a summary and reversible receipts. Back `/review` and Omni with shared TypeScript services. | No rich chat cards, proactive engine, external MCP handoff gate, new split editor, bulk assignment, bulk payment approval, outbound communication or formal tax close. |
+| **C · P1 Independent extensions & power-user parity** | Proactive monitoring, saved questions on next upload and review cadence (`HA-P1–P6`); conversational rich cards (`HA-U7`); global IA overhaul (`Review \| My finances \| Activity`, `HA-U8`); external MCP cross-channel handoff & OpenCode/Claude Code parity (`HA-M8`, `HA-M9`, `T22`); full 5-tier statement-interval coverage (`HA-F8`); freelancer follow-up (`HA-C1`), personal spending & FX (`HA-C2`), multi-category/property batching (`HA-C3`), continuous tax-close bridge (`HA-C4`) and goal-led onboarding (`HA-C5`). | Each extension ships behind its own gate after Stage B proves owners complete and return for periodic reviews. |
+| **D · P2 Later decisions** | Owner-approved reminder dispatch from a dedicated review, configurable digests, voice input and opt-in delegated preparation (`HA-C6`). | No standing authority to send, settle invoices, decide tax treatment or move money. Requires separate product approval. |
 
-**Out of scope:** a greenfield rebuild; forcing manual interactions through MCP; an always-running model; a new bank feed, general accounting engine or tax regime; delegated CPA or tenant access; investment advice; autonomous collection, legal notices, filing, signatures or funds movement. No automatic rewriting of historical matches. No changes to production configuration are implied.
+**Out of scope:** a greenfield rebuild; forcing manual or first-party web interactions through MCP protocol transport; an always-running model; a new bank feed, general accounting engine or tax regime; delegated CPA or tenant access; investment advice; autonomous collection, legal notices, filing, signatures or funds movement. No automatic rewriting of historical matches.
 
-`HA-` IDs are stable for SDD traceability. Sections 4–8 are mandatory for A/B where applicable; requirements explicitly assigned to C/D apply before those extensions ship. Section 9 specifies the extensions. Milestones in §11 distinguish the two P0 gates.
+`HA-` IDs are stable for SDD traceability.
 
 ## 4. The first complete journey
 
-**Illustrative fixture:** It is December 14, 2026. Apartment 2 has an active lease, no existing deposit balance and one issued December rent charge for USD 1,200, due December 1, with no recorded payments. Rental checking has one unlinked December 1 credit for USD 1,200 on that property described as “Security deposit.” The owner has not confirmed the purpose.
+### From a folder of statements to a finished quarter (Stage B)
+
+**Illustrative pilot fixture:** On January 8, 2027, a Property owner returns after reviewing September. They want to catch up on October–December 2026 across rental checking (used for Oak Street and Pine Street), rental savings and a business card. One card purchase was personal. The same core flow works for Personal and Freelance without rental prompts.
 
 ```text
- Owner: Did Apartment 2 pay December rent?
+  Open /review (or finish Upload)            Ask "Did December rent arrive?"
+              |                                             |
+              v                                             |
+   Choose period and accounts                               |
+              |                                             |
+              v                                             v
+   Add files or use existing records ---------> Check observed coverage
+              ^                                             |
+              +---- Rental checking: latest tx Nov 30 ------+
+                                                            |
+                                   Continue with available evidence
+                                                            |
+              +----------------------+----------------------+
+              v                      v                      v
+       Already categorized    Proposed groups          Exceptions
+       Inspect if useful      Review each group        Decide separately
+              |                      |                      |
+              +----------------------+----------------------+
+                                     |
+                        Save and resume at any step
+                                     |
+                                     v
+                  Summary: changed / still open / next input
+```
 
- Backoffice: I can't confirm that yet. There's a $1,200 credit,
- but the bank calls it a security deposit.
+1. **Pick up where I left off.** “You last reviewed through September. Start October–December with these three accounts?” The owner can change the period or accounts, or resume unfinished work. No property list to maintain for each account.
+2. **Bring the records together.** After five files, Backoffice shows imported/skipped/duplicate counts and honest observed coverage: “Rental checking: latest imported transaction is Nov 30 (no December rows yet). Add December to check rent for Oak Street, Apartment 2.”
+3. **Prepare the work (deterministic — works with or without AI).** The sixth file supplies December rental rows. Backoffice accounts for all 842 distinct in-scope transactions:
 
-   Apartment 2 / December                 USD
+   ```text
+   842 transactions     How they enter this review          Owner sees
+   -----------------    --------------------------------    -----------------
+                 714    Already categorized                 Inspect details
+                 116    Uncategorized (grouped by payee /   6 groups
+                        normalized description)
+                  12    Exceptions needing judgment         12 separate items
+   -----------------                                        -----------------
+                 842                                        18 review items
+   ```
+
+4. **Review a group.** “24 uncategorized payments to Bright Cleaning ($60 each, USD 1,440). Choose a category?” Inspect the rows. Excluding two recalculates the preview to **22 / USD 1,320**. **Categorize 22 transactions** applies only to those rows and records a receipt. The other two stay visible for review.
+5. **Resolve exceptions.** On a $45 grocery purchase choose **Mark as personal**. “Keep this purchase on the card statement and exclude it from business expenses.” The $1,200 credit below is assigned to Oak Street; comparing it with rent is a separate decision. Save and exit on desktop, then resume on a phone the next day. Recheck live facts on commit.
+6. **Finish with a useful summary.**
+
+   ```text
+   Q4 2026  /  3 accounts  /  Finished with 1 open item
+   -------------------------------------------------------------
+   714 entries already categorized            [View transactions]
+   116 entries categorized by you             [View receipts]
+    11 exceptions resolved, 1 set aside       [Resume]
+
+   $45 personal purchase kept on card, excluded from business expenses.
+   Oak Street · Apartment 2: $1,200 deposit recorded. Rent still open.
+   No one was contacted.                      [View receipt / Undo]
+
+   Next: identify the November card purchase you set aside.
+   Statement reconciliation is separate.
+   ```
+
+### HA-R · Periodic review requirements (B)
+
+A **review** is the owner's saved work for a defined period and set of accounts. It can span multiple import batches and visits. A **review item** is a question or group to inspect, not a pre-authorized write.
+
+| ID | Stage | Requirement | Acceptance condition |
+|---|---|---|---|
+| **HA-R1** | B | Start with scope, not a blank chat. | Show the last reviewed period, unfinished work and all owned accounts, including zero-row accounts. Let the owner confirm or change month/quarter and accounts. Support entry from `/review` or post-upload handoff. |
+| **HA-R2** | B | Bring multiple files and existing records into one review. | Reuse CSV, Excel and PDF previews. Preserve an explicit row choice (including clear), otherwise an applicable active rule, otherwise leave unassigned. Never assign from the account alone. Allow sequential imports, **Add another file**, **Start/continue review** and direct access to transactions. Show out-of-period rows before import; never silently expand scope. |
+| **HA-R3** | B | Explain what made it into the review and handle overlapping files safely. | Per file/account, show imported, duplicate, unreadable and locked rows. Harden `src/lib/dedup.ts` so overlapping files do not double-count records or erase genuine repeated same-day transactions; surface ambiguous overlaps for review. Let unaffected work proceed. |
+| **HA-R4** | B | Turn records into a small, auditable queue deterministically. | Separate handled rows (label **Already categorized** and **Personal** distinctly), **Uncategorized groups** by payee or normalized description and **Individual exceptions** such as competing property matches. No claims of rule provenance. Count distinct records once; never treat a failed scan as all-clear. |
+| **HA-R5** | B | Group only compatible category edits in B (first slice of HA-C3). | One target category, one currency and an explicit set of eligible rows per approval. Show current and proposed values, count, total and exclusions. Support individual review and live recalculation after exclusions. If any selected row is stale, split or locked, apply none of that group. No payment, project move, future rule or tax allocation is bundled. |
+| **HA-R6** | B | Resume across visits and devices without repeating work or 30-minute timeouts. | Save review scope, import references, set-aside items and applied receipts in Postgres independently of chat. On return, refresh live facts and re-check eligibility before commit. Do not rely on 10–30 minute expiring intents for multi-day reviews. A later import or correction reopens only affected items. |
+| **HA-R7** | B | Give the owner a truthful stopping point. | **Save and exit** leaves the review in progress. **Finish review** shows scope, observed date gaps, confirmed changes, unresolved items and next steps, with links to receipts and corrections. Finishing never executes proposals, reconciles a statement, locks a period or declares tax readiness. |
+
+**Completion rule:** Show **Review complete** only when scoped preparation succeeded and all review items have a known disposition. **Finish with open items** lists gaps or deferred items and keeps them resumable. Completing a review does not certify bank reconciliation.
+
+### The rental decision inside the review (Stage B)
+
+**Trust fixture:** Oak Street's Apartment 2 has an active lease, no existing deposit balance and one issued December 2026 rent charge for USD 1,200, due December 1, with no recorded payments. Rental checking serves two properties. The December file contains one unlinked December 1 credit for USD 1,200 assigned to Oak Street and described as “Security deposit.”
+
+```text
+ Oak Street / Apartment 2 / December    USD
    Rent charged                 Dec 1    1,200.00
    Payment recorded                          0.00
    Possible bank credit         Dec 1   +1,200.00
@@ -141,10 +236,10 @@ One person can have all three goals. Age, income, technical experience and a pri
    [Refundable deposit]  [Rent]  [Something else]  [I'm not sure]
 ```
 
-Selecting a purpose **prepares** the decision. It does not settle the invoice. The owner can inspect the bank entry, the charge and the lease, or return without losing their place.
+Selecting a purpose **previews** the consequence; it does not post anything.
 
 ```text
- Review: Refundable deposit for Apartment 2
+ Review: Refundable deposit for Oak Street · Apartment 2
    Deposits held for this lease: $0 -> $1,200.
    The amount matches one month's rent. Confirm it is refundable,
    not advance rent. December rent will stay open at $1,200.
@@ -152,453 +247,268 @@ Selecting a purpose **prepares** the decision. It does not settle the invoice. T
 
    [Record $1,200 refundable deposit]  [Go back]  [Decide later]
 
- Activity after confirmed success:
-   You recorded a $1,200 deposit for Apartment 2.
+ Receipt after confirmed success:
+   You recorded a $1,200 deposit for Oak Street · Apartment 2.
    December rent is still open. No one was contacted.
    [View records]  [Correct this]
 ```
 
-| ID | Situation | Required behavior |
-|---|---|---|
-| **HA-J1** | Start by typing, choosing “Check rent,” opening the unit or following an MCP review link. | Reach the same scoped record and decision. If two properties have an Apartment 2, ask which one first. Never choose by name similarity. |
-| **HA-J2** | Owner selects rent. | Show the conflicting memo and the proposed link. Require the owner to resolve the conflict explicitly. For an eligible exact credit, preview outstanding **$1,200 → $0**, deposit unchanged, no contact. On approval link once and recompute. |
-| **HA-J3** | Owner selects refundable deposit. | Confirm refundability against the right lease. Show the actual held balance before/after, including any existing lease-based balance and warnings. Record only the supported deposit event. Keep the rent charge open. If the event would duplicate a balance or evidence is insufficient, stop for review. |
-| **HA-J4** | Owner chooses “Something else,” “I'm not sure,” or later. | “Something else” offers review of the original transaction or rejection of this particular match. Uncertainty leaves it unresolved. Later offers a return time. None records a payment, changes a category, trains a rule or contacts anyone. |
-| **HA-J5** | Owner returns tomorrow, including after acting in another client. | Reload authoritative status and evidence. Show the result, outstanding question or changed facts. Never ask them to approve a completed action again. A new review after expiry must use current facts. |
-| **HA-J6** | Owner made a mistake. | From Activity show the original decision, current state and effect of correcting it. For an eligible open-period case allow an attended correction with a linked receipt. If blocked by a lock or later dependent events, explain the blocker and open the relevant record. |
+| ID | Stage | Situation | Required behavior |
+|---|---|---|---|
+| **HA-J1** | B | Start from a `/review` exception, a deep link from chat, or the unit screen. | Search only selected accounts and dates. Respect existing property assignments. For an unassigned credit show one item with possible destinations and ask the owner. If two properties have an Apartment 2, ask which one first. Never choose by name or amount alone. |
+| **HA-J2** | B | Owner selects rent. | Show the conflicting memo and proposed link. Require explicit confirmation. For an eligible exact same-currency credit, preview outstanding **$1,200 → $0**, deposit unchanged, no contact. On approval, link once and recompute status. |
+| **HA-J3** | B | Owner selects refundable deposit. | Confirm refundability against the right non-draft lease. Show held balance before/after and existing `ADVANCE_RENT_AS_DEPOSIT` warnings. Record the deposit event; keep rent open. Block if the bank row already has a payment/bill link or violates timeline constraints. |
+| **HA-J4** | B | Owner chooses “Something else,” “I'm not sure,” or later. | “Something else” opens the transaction or dismisses this match pair. Uncertainty leaves it unresolved. Later defers it in the review. None records a payment, changes a category, trains a rule or contacts anyone. |
+| **HA-J5** | B | Owner returns tomorrow (including after acting manually elsewhere). | Reload authoritative status and evidence. Show the result or changed facts. Never ask to re-approve a completed action. |
+| **HA-J6** | B | Owner made a mistake. | From the review receipt, show the original decision, current state and effect of correcting it. For an eligible open-period case, allow an attended reversal (voiding the payment or reversing the deposit event with a linked audit receipt—not an unlogged hard delete). If blocked by a period lock or dependent events, explain the blocker. |
 
-**Completion** means the owner can answer “What was recorded?”, “What is still owed?” and “Was anyone contacted?” A clear unresolved answer is successful assistance when evidence is insufficient; it is not counted as a resolved payment.
+## 5. One financial foundation for UI, AI and MCP
 
-## 5. One financial interface for AI
-
-**Retire the second financial tool library; keep the in-app AI host.** The current Omni agent can query financial records and take actions independently of the MCP server used by external clients. The same database underneath does not guarantee the same answer or the same effect. The target is a single MCP catalog for AI with common financial operations below it.
+**Unify the domain logic; don’t force the web app through external MCP transport.** The current Omni agent (`src/lib/agent/{finance,property,studio}-tools.ts`) and `GET /api/agent/analyze` run their own sloppy Prisma queries and direct writes independently of the rest of the app. The fix is a **single TypeScript financial domain service layer** called by:
+1. Web UI & `/review` API routes,
+2. In-app Omni AI (thin read/explain/link tools calling those same services),
+3. External MCP tools (`/mcp`, for OpenCode / Claude Code power users),
+4. Background jobs.
 
 ```text
- CURRENT                                  TARGET
-
- App UI    Omni AI    External AI          Backoffice app        External AI
-   |          |            |               conversation          client
-   |       App tools    MCP tools          + model host          + its model
-   |          |            |                     |                   |
- Logic A   Logic B      Logic C                  +---------+---------+
-   |          |            |                               |
-   +----------+------------+                      MCP capabilities
-              |                                Read / Prepare / Review
-          Database                                         |
-                                         Manual UI/API ----+---- Invited jobs
-                                                           |
-                                            Shared financial operations
-                                           Calculations and permissions
-                                          Approval and activity history
-                                                           |
-                                                Records and evidence
+ Backoffice Web UI     In-App AI (Omni)     External AI (OpenCode / Claude Code)
+   (/review, screens)   (Q&A + deep links)         (/mcp Streamable HTTP)
+         |                     |                             |
+         +---------------------+--------------+--------------+
+                                              |
+                            Shared Financial Domain Services
+                     (Calculations, eligibility, permissions, writes,
+                              revalidation, receipts, locks)
+                                              |
+                                    Postgres / Evidence
 ```
 
-**MCP is the AI capability interface, not the whole application.** It does not host a model, own the presentation or prove the user approved a change. The app supplies those experiences. For example, a person editing an invoice manually uses the existing editor and API. An AI helping with that invoice uses the MCP contract for financial facts and proposals. Both must reach the same business rules. An invited check uses ordinary software and needs no model round trip.
+**Why not mandate MCP transport inside the web app in Stage B?**
+- `src/lib/mcp/finance-tools.ts` already registers 114 tools designed for frontier coding agents doing tax closes and lender packages (with UUID `requestId`s, SHA-256 `reviewVersion`s and CAS tokens), while in-app Omni runs `deepseek/deepseek-v4.1-flash-1017`.
+- The stated pilot user (an everyday owner or retiree on a phone) is not switching between Claude Code and Backoffice.
+- Sharing TypeScript domain services guarantees **100% numeric and policy agreement** across Web UI, Omni, MCP and jobs immediately, without blocking the web pilot on MCP transport wiring or cross-channel handoff.
 
-| ID | Requirement | Acceptance condition |
-|---|---|---|
-| **HA-M1** | Every migrated first-party AI financial read, calculation, lookup and proposal, including context used before the first tool call, must use the canonical MCP capability contract. | Equivalent requests from the Backoffice host and an external MCP client return the same scoped facts, eligibility, conflicts and next steps for equivalent permissions. No independent Omni query, financial snapshot or arithmetic can supply a second answer. |
-| **HA-M2** | Keep the host small: manage the model, conversation, visible scope, tool selection, presentation, interruption and usage budget. | Changing the model cannot change access, financial results or approval requirements. Navigation and unsaved editor previews may remain local. The owner can complete guided review with the model unavailable. |
-| **HA-M3** | Use the signed-in actor, current role, granted operations, feature availability and record ownership on every call. Show the model only the capabilities needed for the task; enforce restrictions independently of discovery. | No shared privileged identity. A read-only connection can inspect but cannot store proposals or apply changes. A tenant cannot act as an owner. Missing permission gives one relevant next step; no silent upgrade, repeated retry or fallback to a stronger tool. |
-| **HA-M4** | Keep manual screens, scheduled checks and MCP on the same financial rules, including side effects. | Same supported operation and scope produce the same result or reason for refusal. Project assignment only assigns the project. A job retry never converts a finding into payment. |
-| **HA-M5** | A missing capability must be visible. Support plain-text clients as well as rich cards. | Give the best supported answer, identify the gap and link to a specific signed-in Backoffice review when available. Preserve the subject and return path. Opening a link is read-only. Viewing status never initiates an approval. |
-| **HA-M6** | Retire app-specific financial tools per workflow, with an explicit disposition for every old entry point. | Before switching a workflow, demonstrate equal or better outcomes, a tested handoff or an explicit withdrawal. After switching, the old route cannot still execute the superseded behavior, including via old clients, retries or flags. |
-| **HA-M7** | Keep the model provider interchangeable. The host adapts model-specific conversation and tool-calling behavior. | Demonstrate replacement with a second compatible provider or test double without rewriting tools, calculations, review controls or receipts. Recheck data-use consent before changing processors. No silent provider fallback. |
-| **HA-M8** | Maintain one decision history for supported actions across channels. | A proposal started in an external assistant can be reviewed in the app. A manual decision updates Today, the record and Activity. An authorized client can refresh the outcome without duplicating it or importing another client's transcript. Identify the initiating channel and the actual approver separately. |
-
-**Transport decision for the SDD:** choose how the Backoffice host consumes the same registered tools (remote MCP or a demonstrably equivalent in-process binding). A shared database, copied tool definitions or a separate set of app functions with similar names do not satisfy HA-M1. Prove parity for inputs, validation, identity, authorization, outputs, errors, feature gates and side effects. The app must work without the owner manually setting up an MCP connection.
-
-### What belongs to the container?
-
-MCP lets someone work in an assistant they already use. Backoffice controls the complete guided experience, including accessible review and recovery. Feature availability below is conditional on actual grants and enabled capabilities. A future mobile client should consume the same capabilities; a native app is not a pilot dependency.
-
-| Experience | Backoffice web app | Connected assistant using MCP |
-|---|---|---|
-| Ask questions and inspect transactions | Available; migrate to shared measures and evidence. | Available for supported, authorized reads. |
-| Review changes | Existing review pages; add in-context reviews and receipts. | Partial today. Return a scoped summary, review link and status when the client cannot complete the step. |
-| Complete property work | Detailed screens exist. Guide the supported rental decision end to end. | Limited property context today. Extend evidence and preparation first; keep new consequential approval attended. |
-| Interact with rich cards | Build reusable controls in the existing React app. | Client-dependent. Supply the same facts, options and a usable text/link route. |
-| Receive proactive assistance | Today owns invited checks, visibility and pause. | No dependency on clients running in the background or delivering notifications. |
-| Remember preferences and work | Backoffice owns consented preferences and task state. | Only explicitly supported, authorized context. No assumption of shared chat memory. |
-| Access an inclusive experience | Backoffice owns responsive layout, keyboard access and guided alternatives. | Client-dependent; a person can finish in Backoffice without installing another client. |
-
-### Capability disposition
-
-| Existing surface | Target | Gap the SDD must account for |
-|---|---|---|
-| Omni finance, property and Studio tools; cached financial snapshot | Replace migrated financial behavior with MCP-backed reads and preparation. | `list_invoices` is gated and returns summaries. It alone cannot establish unit, period, rent lines, payment evidence or ambiguous credits. Define the minimum added reads needed; do not expose entire tenant files. |
-| Dashboard analysis, transaction search, KPI and detailed record views | AI uses the shared contract; ordinary reports use shared calculations. | A text-to-filter translator can stay local to the host, but resulting financial data and summaries follow the same filters and definitions. |
-| Invoice and quote editor, site navigation, streamed answers | Preserve useful first-party interactions. | A pending edit stays visibly pending with Confirm/Undo. Review is tied to the exact open record. Never replay an edit into a newly opened editor. Saving does not imply sending. |
-| Rules, upload mapping, OCR, receipt matching and import jobs | Keep specialized processing where appropriate; apply the same consent and review principles. | Inventory existing automation separately. File extraction is not a reason to maintain another financial tool stack. An automatic receipt link is not proof of reconciliation. |
-| Existing MCP direct edits, proposals and review pages | Preserve documented interfaces outside the migrated scope. Reuse safe review and receipt behavior. | Existing direct-resolution options are not universal proof of human approval. Map overlapping paths and address them before claiming coverage. |
+| ID | Stage | Requirement | Acceptance condition |
+|---|---|---|---|
+| **HA-M1** | B | Every migrated financial read, calculation, eligibility check and write in Web UI, Omni, MCP and jobs uses the shared TypeScript domain services. | Equivalent authorized requests return the same scoped facts, currency totals, eligibility and conflicts across Web UI, Omni and MCP. No independent Omni Prisma math or snapshot arithmetic. |
+| **HA-M2** | B | Keep the in-app AI host thin: conversation, page context, Q&A, explanations and deep links to `/review` or records. | The owner can complete the entire Stage B periodic review and rental decision with the model unavailable or AI disabled. |
+| **HA-M3** | A/B | Enforce actor, role, ownership and feature availability centrally outside the model. | `authedRoute`, `taxCloseRoute`, `middleware.ts` and `/mcp` all reject `role === 'tenant'` on owner routes/APIs. Middleware covers **all** owner API paths with an explicit public/portal/token allowlist — raw-auth routes such as `/api/agent/omni` cannot be reached by a tenant session — and redirects owner pages to `/portal` (not `/tenant`). No shared privileged identity; every record lookup is owner-scoped. |
+| **HA-M4** | A/B | Keep manual screens, background jobs and AI on the same side-effect rules. | Project assignment only assigns the project. Job retries never auto-post payments. |
+| **HA-M5** | B | Make missing capabilities visible and provide safe deep links. | When Omni or MCP cannot perform an action, state the limit and link to the exact authenticated Backoffice screen. Opening a link is read-only. |
+| **HA-M6** | A/B | Retire broken legacy AI financial tools and endpoints with an explicit disposition. | Stage A removes `send_invoice`, `record_payment`, `send_reminder`, `create_invoice`, `compute_runway`, `get_tax_estimate`, and retires or rewrites `GET /api/agent/analyze`. Stage B migrates the Omni reads used by the pilot flow to shared services; remaining legacy Omni reads are recorded in `mcp-product-parity.md` for Stage C. |
+| **HA-M7** | C *(Deferred)* | Formal interchangeable model-provider adapter test double. | OpenRouter already abstracts model selection via a single config string; formal multi-provider test-double certification is deferred to Stage C. |
+| **HA-M8** | C *(Deferred)* | Cross-channel live review handoff between OpenCode/Claude Code and Backoffice. | External MCP clients continue using existing documented tools; live cross-channel Review sync is deferred to Stage C. |
+| **HA-M9** | C *(Deferred)* | Expose full periodic review progress and coverage through external MCP. | Shared domain services make this straightforward to wire in Stage C without blocking Stage B web users. |
 
 ## 6. Financial truth and eligibility
 
-| ID | Requirement | Acceptance condition |
-|---|---|---|
-| **HA-F1** | Every material answer states the measure, relevant entity, period/as-of date and currency. Show important uncertainty in the answer, with supporting records, included accounts, exclusions and freshness one step away. | A person can reproduce the answer. Truncated results, missing accounts, stale data and failed checks are disclosed. “No matching records,” “I couldn't check” and a verified zero are distinct. Never total a sample as a complete result. |
-| **HA-F2** | Derive the outstanding amount from valid charges and non-voided payments, excluding forgiven lines. Distinguish charge status, past-due amount and eligibility to contact. | Drafts, voids, superseded charges, zero/negative balances and future or today-due charges do not count as overdue. A partial invoice may have a past-due remainder. Use the same calendar day across clients, including the due-date boundary. A lease's late-fee grace period is not automatically a new invoice due date or authority to charge a fee. |
-| **HA-F3** | Establish rent by lease, unit, period and charge type. Keep amount charged, recorded payments, bank evidence and verified statement coverage distinct. | No charge means “No rent charge recorded,” not “Paid.” A manually recorded payment without a bank link is described as recorded, not bank-verified. A lease amount alone does not create an invoice. Mixed rent/fee/deposit invoices without an allocation remain ambiguous. |
-| **HA-F4** | Treat amount, date, invoice reference, memo, existing category and payer as evidence, never authority. | Import, manual creation, reassignment, scheduled work and retries cannot auto-post a payment or activate a draft, even with a unique amount or invoice-number match. Conflicts are visible. A known deposit cannot be reused as rent. |
-| **HA-F5** | Limit pilot writes to an eligible positive whole credit for one owned property, same currency and exact remaining rent balance, or one eligible refundable deposit for a non-draft lease. | No rounding away a cent, foreign-currency match, overpayment, ambiguous allocation, protected cash use or double use across payment/deposit/bill records. Show partial and combined payments as evidence and hand off to detailed review. Preserve existing deposit warnings, refundability checks and timeline constraints. |
-| **HA-F6** | Distinguish cash flow, spending, income, balances and net worth. Use shared monetary precision and explicit conversion policy. | Never sum unlike currencies or count both split lines and their parent. Do not label cumulative transactions “Net worth,” infer a balance from missing history or present a default tax percentage as the owner's liability. Where a verified measure is unavailable, name the supported measure instead. |
-| **HA-F7** | The owner must see what a proposed choice affects beyond the immediate record. | Linkage does not alter the bank amount, silently reclassify the ledger, change a tax allocation, change a lease, certify a statement or authorize a message. Surface relevant inconsistencies for separate review. |
+### Honest dates behind every answer
 
-**Important distinction:** `summarize_transactions` includes transfers and returns totals by currency. Keep that contract. A question about spending needs a defined spending measure. Identical questions must agree; different questions can legitimately return different numbers.
+Backoffice knows when an obligation is due from its own records. What happened at the bank depends on the files the owner supplied. **Last checked**, **last imported** and **latest observed transaction date** answer different questions.
+
+```text
+  Dec 14: "Did Apartment 2 pay December rent?"
+
+                    Dec 1       Dec 5                     Dec 14
+  Issued charge       | due --------------------------------- | still open
+  Rental checking     |==========|............................| no newer rows
+                    latest tx Dec 5      no rows after Dec 5
+
+  "December rent is still open in your records. I found no matching
+   credit in rental checking (latest imported transaction: Dec 5).
+   Add newer statements if you haven't uploaded Dec 6-14 yet."
+
+  [Add files]   [Record a payment I received]
+```
+
+*Note on coverage in Stage B:* Ordinary CSV/Excel bank exports do not carry verified statement start/end headers. Rather than forcing owners to manually type coverage dates on every upload or building a 5-state interval engine in MVP, Stage B reports **honest observed coverage** (latest imported transaction date, row count in period, last import time, and zero-row accounts) and leaves formal statement reconciliation in Tax Close.
+
+### Shared financial requirements
+
+| ID | Stage | Requirement | Acceptance condition |
+|---|---|---|---|
+| **HA-F1** | B | Every material answer states the measure, entity, period/as-of date and currency, with supporting records one click away. | Truncated results, missing accounts and failed checks are disclosed. “No matching records,” “Couldn't check” and a verified zero are distinct. Never total a sample as a complete result. |
+| **HA-F2** | A/B | Derive outstanding amounts from valid charges and non-voided payments, excluding forgiven lines, via shared `deriveInvoiceStatus` / `computeInvoiceTotals`. | Drafts, voids, zero/negative balances and future or today-due charges never count as overdue. Use UTC calendar-day comparison consistently across UI, Omni, MCP and jobs. |
+| **HA-F3** | B | Establish rent by lease, unit, period and charge type. Keep amount charged, recorded payments and bank evidence distinct. | No charge means “No rent charge recorded,” not “Paid.” A manual payment without a bank link is labelled recorded, not bank-verified. Mixed rent/fee/deposit invoices remain flagged for manual review. |
+| **HA-F4** | A/B | Treat amount, date, invoice reference, memo, category and payer as evidence, never authority. | Import, manual creation, project reassignment, scheduled jobs and retries never auto-post a payment or activate a draft. Conflicts are visible. A known deposit cannot be reused as rent. |
+| **HA-F5** | B | Limit pilot rent/deposit writes to an eligible positive whole credit for one owned property, same currency and exact remaining rent balance, or one eligible refundable deposit for a non-draft lease. | No rounding away a cent, foreign-currency match, overpayment, ambiguous allocation or double use across `InvoicePayment`/`SecurityDepositEvent`/`Bill`. Hand off partial/combined payments to detailed review. Preserve existing deposit warnings and timeline checks. |
+| **HA-F6** | A/B | Distinguish cash flow, spending, income and balances. Use `decimal.js` precision and never silently corrupt currencies. | Never sum unlike currencies or double-count split lines with their parent. Remove `fx.ts`’s silent `1:1` fallback for unseeded currencies and invalidate `rateCache` on refresh. Do not present a hardcoded 30% tax estimate or cumulative sum as “Net worth.” |
+| **HA-F7** | B | Show what a proposed choice affects beyond the immediate record. | Linking a credit does not alter the bank amount, silently reclassify the ledger, change a tax allocation, change a lease or authorize a message. |
+| **HA-F8** | B *(lean)* / C *(full)* | **B:** Report honest observed coverage per account (earliest/latest transaction date in period, row count, last import time, zero-row highlight). **C:** Full 5-tier statement-interval coverage (`observed`, `source-declared`, `owner-confirmed`, `reconciled`, `mismatched`). | In B, never claim continuous statement coverage from observed dates alone; clearly label “latest imported transaction” and link to Tax Close for formal reconciliation. |
+| **HA-F9** | B | Assess sufficiency for the actual question before answering or recommending action. | Missing bank rows after a date cannot establish non-payment or recommend chasing a tenant. |
 
 ## 7. Human control, accountability and recovery
 
-### Initiative and authority are independent
-
-**Proactivity** answers “Who starts the conversation?” **Autonomy** answers “Who makes and executes the decision?” Move from answering on request to noticing issues by invitation while keeping authority with the owner.
-
-```text
-                          HIGH AUTONOMY
-                                ^
-     Executes on instruction    |  Independently manages finances
-     without a review           |  (outside this product)
-                                |
- REACTIVE <---------------------+----------------------> PROACTIVE
-                                |
-     START                      |  TARGET, BY INVITATION
-     Answer when asked -------->|  Notice, explain, prepare, wait
-                                |
-                           LOW AUTONOMY
-```
-
 ### HA-H8 · Delegation ceiling
 
-Each workflow must declare how far it can go. Levels describe **authority**, not the delivery stages A–D. The assistant works at **0–3**; **4** is deterministic execution of the specific action just approved by the owner. **5 is outside the product direction.**
+Levels describe **authority**, not delivery stages. The assistant works at **0–3**; **4** is deterministic execution of the specific action just approved by the owner. **5 is outside the product direction.**
 
-| Level | Role | Example for a freelancer | Boundary |
+| Level | Role | Example | Boundary |
 |---|---|---|---|
 | **0 · Inform** | Report a fact. | “Three invoices are open.” | Authorized evidence only. |
-| **1 · Explain** | Put it in context. | “Two are past due. One is due Friday.” | Software determines dates and balances. |
-| **2 · Recommend** | Suggest a next step. | “Check this transfer before following up.” | Give the reason and alternatives. |
-| **3 · Prepare** | Do the administrative work. | “Here's a draft for the other invoice.” | No financial posting or contact. Clearly label saved proposals. |
-| **Human approval** | Owner inspects and chooses. | “Send this reminder to Ari” or “Discard.” | Approval must cover the exact final result. |
-| **4 · Execute** | Apply only the approved effect. | “The provider accepted the reminder.” | Only for a released action after revalidation, with a receipt. Sending is a D example, not in B/C. |
+| **1 · Explain** | Put it in context. | “Two are past due. One is due Friday.” | Deterministic software determines dates and balances. |
+| **2 · Recommend** | Suggest a next step. | “Check this $1,200 credit before following up.” | Give the reason and alternatives. |
+| **3 · Prepare** | Do the administrative work. | “Here are 22 Bright Cleaning rows ready to categorize.” | No financial posting or contact. |
+| **Human approval** | Owner inspects and chooses. | “Categorize 22 transactions” or “Record $1,200 deposit.” | Approval covers the exact final result. |
+| **4 · Execute** | Apply only the approved effect. | “Recorded $1,200 refundable deposit.” | Only after live revalidation, with a receipt. |
 | **5 · Autonomous** | Decide and act independently. | “I'll manage collections from now on.” | Never offered. |
 
-**Progressive delegation in practice:** “Check December rent” → “Check this property after each import” → “Prepare the comparison when something looks wrong.” Every expansion is opt-in and reversible. Repeated approvals never become standing authority to post the next payment. A previously approved deterministic categorization rule can do exactly what it says; it does not let the model create or widen a rule.
+### Control & recovery requirements
 
-### Who does the work?
-
-| Deterministic software | AI, when useful | Human |
-|---|---|---|
-| Calculate rent and invoice balances, check due dates, find missing statements and flag possible duplicates. | Understand a question, identify what needs clarifying and explain verified changes in spending. | Resolve ambiguous evidence, decide financial treatment and correct assumptions. |
-| Validate scope and permissions, rank findings, apply approved operations and record outcomes. | Suggest classifications, summarize conflicts and draft a client or tenant message for review. | Choose checks, confirm a group of edits, authorize contact and decide what to remember. |
-
-No separate, continuously running AI agent is needed for each domain. An owner who declines AI processing can still inspect the calculation, choose an outcome and see a receipt.
-
-### Authority by action
-
-| Action | Allowed without a fresh approval? | Required owner experience |
-|---|---|---|
-| Read, compare, calculate, explain | Yes, within the requested or previously enabled scope. | Show evidence and limits. A read cannot reserve a record or change edit eligibility. |
-| Notice an issue | Only for a check the owner enabled, or in response to a request. | Non-blocking finding with a reason, last check and next step. No financial or external effect. |
-| Draft or simulate | Yes, within the request. | Label “Draft” or “Preview.” Say what is saved. Never imply that a preview is a completed change. |
-| Save a proposed change | Requires an explicit request to prepare/review and the appropriate grant. | Store only a pending review; expose scope, expiry and how to discard it. It grants no authority to apply. |
-| Record payment/deposit, correct a record, apply grouped edits or activate a new rule | No. | Owner reviews the exact effect, then takes a clearly labeled action. Changes to past entries and future automation are separate decisions. |
-| Contact someone or send a document | No. | No assistant dispatch in the pilot. Later, the owner reviews the final recipient, message, amount, attachments and payment instructions in Backoffice before any supported send. |
-| Bank sign-in/MFA, sensitive document entry, signatures, lock changes, final tax approval, issuing financial statements | Attended only, where already supported. | Navigate to the appropriate authenticated screen. Never imply that a conversational answer completed the step. |
-
-| ID | Requirement | Acceptance condition |
-|---|---|---|
-| **HA-H1** | Enforce authority outside the model. For new consequential pilot actions require an authenticated Backoffice owner control, inline or on a dedicated page. | An MCP grant, tool argument such as `confirmed: true`, text “yes,” a model-generated button, knowledge of a link, or tool success on a preview cannot authorize execution. The model may request review and read status, never manufacture approval. |
-| **HA-H2** | Show a single review with the actor, exact targets, source evidence, before/after amounts and currency, conflicts, effects, exclusions, expiry and correction options. | The primary action names the consequence. Offer change/back, decline and later. Editing the target, amount, selection, message or recipient requires a fresh preview. No preselected approval or generic “Continue” to commit. |
-| **HA-H3** | Revalidate ownership, access, lock, versions, balance, eligibility and competing links when applying. | Stale, expired, revoked or conflicted approvals change nothing. A double click, timeout retry or concurrent review cannot apply twice. One credit cannot be posted simultaneously as a deposit and a payment, including via manual paths. |
-| **HA-H4** | A completed financial change has a durable, owner-visible receipt. | Activity shows who proposed and approved, channel, time, records, result, relevant before/after, evidence and correction route. Only a confirmed result can be described as recorded. Keep a correction linked to the original decision, subject to retention policy. |
-| **HA-H5** | Distinguish stopping the conversation from cancelling work. | After a disconnect, show “Checking what happened” and read status before offering another attempt. Reuse the same decision for an exact retry. Never create a replacement while the result is unknown. A failed or expired attempt is not a completed action. |
-| **HA-H6** | Avoid approval fatigue. | No confirmation for ordinary reads or follow-up questions. One informed approval per independent consequence. In C, group like low-risk edits, allow exclusions and show totals by currency. Never bundle a send, future rule or unrelated financial effect into another approval. |
-| **HA-H7** | Contain existing alternative execution paths. | Remove direct AI dispatch of `send_invoice`, `record_payment` and `send_reminder` for the protected experience. Existing suggestion acceptance, direct payment, posting jobs and manual reminder routes must enforce the relevant business invariants. Test with optional MCP direct approval both enabled and disabled. |
-
-**Compatibility boundary.** Some current MCP operations accept owner-stated edits or support direct resolution under `MCP_DIRECT_APPROVAL_ENABLED`; single-row reassignment also has client elicitation. Do not treat these as verified approval for new payment, deposit or send operations. Do not expand or silently revoke unrelated existing grants. The SDD must identify any overlapping legacy operation that can produce a protected effect, constrain it at the point of execution or block rollout of that workflow. Publish the exact scope of the guarantee.
-
-**Patterns to assess for reuse:** transaction change sets for grouped before/after review; property reassignment for a narrow side-effect statement; bulk tax allocations for selection and exceptions; debt payment splits for evidence-based previews; tax-close reviews for resumable progress and live blockers. These illustrate parts of the pattern. Their current approval channels, expiry, retention and reversal semantics differ.
-
-### State a person can rely on
-
-```text
- Finding -> Inspect -> Prepare -> Awaiting your review
-     |                     |             |        |
-   Later                Edit/back     Decline   Approve
-     |                                   |        |
-   Resume                          No change   Recheck facts
-                                                |          |
-                                           Changed       Eligible
-                                                |          |
-                                         Review again   Apply once
-                                                           |
-                                                Receipt -> Correction
-```
-
-A **finding** is an observation; a **proposal** is a time-limited choice; a **receipt** is evidence of an outcome. Snoozing a finding does not extend an approval. Dismissing a match is not forgiving a debt. If the owner declines, old review controls for that decision must no longer apply it. An interrupted or uncertain result is neither success nor failure until checked.
+| ID | Stage | Requirement | Acceptance condition |
+|---|---|---|---|
+| **HA-H1** | A/B | Enforce authority outside the model. Consequential actions require an authenticated Backoffice owner action. | No tool argument (`confirmed: true`), chat text “yes” or preview success can execute a payment, deposit, bulk edit, rule activation or send. |
+| **HA-H2** | B | Show one clear review with exact targets, evidence, before/after amounts, currency, conflicts and exclusions. | Primary button names the consequence (e.g. **Record $1,200 refundable deposit**, **Categorize 22 transactions**). Editing selection recalculates the preview. |
+| **HA-H3** | A/B | Revalidate ownership, role, period locks (including `Invoice`/`InvoicePayment`), versions, balance and mutual exclusion on commit. | Stale, locked or conflicted writes change nothing. Double-click or concurrent tabs cannot apply twice. One bank transaction cannot be linked to more than one of `InvoicePayment`, `SecurityDepositEvent` or `Bill`. |
+| **HA-H4** | B | Every completed review change has a durable, owner-visible receipt. | Per-review receipt log (and record view) shows who approved, time, records, before/after and correction route. Only confirmed DB commits are described as recorded. |
+| **HA-H5** | B | Handle disconnects and retries safely. | Idempotent commit keys prevent duplicate writes on timeout/retry. After a disconnect, reload actual status before offering retry. |
+| **HA-H6** | B | Avoid approval fatigue. | No confirmation for reads. Group compatible single-category edits per HA-R5; keep each rent/deposit decision individual. Never bundle a future rule or send into an edit approval. |
+| **HA-H7** | A | Contain existing alternative execution paths. | Remove direct Omni dispatch of `send_invoice`, `record_payment`, `send_reminder`, rule auto-accept and silent tenant-rule creation. Existing manual routes enforce the same business invariants and period locks. |
 
 ## 8. Simplicity, privacy and proactivity
 
-### B pilot: one place to ask, one place to see the result
+### Stage B experience: dedicated `/review` route, zero nav disruption
 
-```text
- Today                     My finances                  Activity
-   |                            |                           |
- Ask or choose a task      Detailed records             What changed
- Needs your decision       Accounts / Properties        Who approved
- Decided / set aside       Invoices / Reports           Why / Correct
-```
-
-**Conversation is a way to work across all three destinations.** It starts on Today and follows the owner into a record or Activity. My finances keeps the detailed workbench accessible. A card should open the actual decision, not a page where the owner must find it again.
+In Stage B, add **Review** (`/review`) as a top-level link in the existing sidebar and as the primary CTA after file upload—**without** rewriting the global navigation shell (`Review | My finances | Activity` is deferred to Stage C).
 
 ```text
  +-----------------------------------------------------+
- | Backoffice           Today   My finances   Activity |
+ | /review   Q4 2026  ·  3 accounts                    |
  |                                                     |
- | Rental checking / Last checked today at 09:15       |
- | 1 decision needs you                                |
+ | Coverage (observed dates)                           |
+ |   Rental savings      Oct 1 – Dec 31  (412 rows)    |
+ |   Business card       Oct 1 – Dec 31  (388 rows)    |
+ |   Rental checking     Oct 1 – Nov 30  ( 42 rows)    |
+ |                       [Add December file]           |
  |                                                     |
- | Apartment 2 / Is this $1,200 credit rent?           |
- | The bank says "Security deposit."                   |
- | [Compare records]                       [Later]     |
+ | Needs your decision                                 |
+ |   6 uncategorized groups (116 rows)   [Review]      |
+ |   Oak St · Apt 2: $1,200 "Security deposit" credit  |
+ |                                       [Compare]     |
  |                                                     |
- | What I checked                                      |
- | December rent for 3 units. 2 payments recorded.     |
- | [Show all three]                 [View activity]    |
- |                                                     |
- | [Ask about your records...                       ]  |
+ | [Save & exit]            [Finish review]            |
  +-----------------------------------------------------+
 ```
 
-| ID | Requirement | Acceptance condition |
-|---|---|---|
-| **HA-U1** | Today leads with the most useful next decision. Show up to three items before “View all,” grouped by underlying issue. | Each item answers “Why now?”, “What did you check?” and “What can I do?” Prioritize unresolved conflicts before follow-up, then deadlines and material impact. Don't rank different currencies by raw amounts. Show completed work separately. |
-| **HA-U2** | Use ordinary language and one question at a time. | The owner can choose a guided answer, type freely, see supporting records or say “I'm not sure.” No prompt needs technical vocabulary, account IDs or MCP setup instructions. Material facts and action labels come from validated results, not generated prose. |
-| **HA-U3** | Make conversation context visible and predictable. | Today and the floating assistant show the same active thread and subject. Reopening shows the context that will be used. “New conversation” clears prior turns and pending conversational actions, including late arrivals. Switching account/owner cannot carry over context. Revalidate the entity when navigating. |
-| **HA-U4** | Separate session chat from saved work and memory. | Session-only chat by default. A fresh session can recover a pending task or receipt from records without recovering a hidden transcript. Explain which saved facts are used and how to edit or erase them. No automatic personal memory from casual remarks or past-year tax clues. |
-| **HA-U5** | Let people complete the journey on their device. | At 320 and 375 CSS px, no clipped controls or horizontal page scroll. Support 200% text zoom, keyboard operation, logical focus, screen-reader status updates and reduced motion. Target WCAG 2.2 AA, at least 16 px body text and 44 × 44 px primary touch targets. No reliance on color alone. |
-| **HA-U6** | Handle first use, no data, partial data, loading, failure, unavailability and completion explicitly. | With no records, ask for the smallest relevant input. With missing data, state what's known and where coverage ends. With a model outage or exhausted budget, offer the same guided records and outstanding reviews. Never convert an error to “All clear.” |
-| **HA-U7** | Make the conversation a functional review surface. Extend the current text/link/editor response model to support reusable, structured interactive components. | In B, show an evidence comparison, choices, editable selection, consequence preview, attended approval and receipt. Support follow-ups without losing the selection. Today, conversation and the record use the same decision. In C, add grouped selection and editable drafts. |
-| **HA-U8** | Introduce Today as the pilot home, keeping a direct route to full financial screens. | A novice can finish the rental task without finding a module. An experienced owner can still open the dashboard, pivot table, reports and individual records, make a manual decision and return to the updated thread. Bookmarks and sign-in return paths still work. |
+| ID | Stage | Requirement | Acceptance condition |
+|---|---|---|---|
+| **HA-U1** | B | `/review` leads with scope, observed date gaps and the next decision (groups + exceptions). | Each item answers “Why is this here?” and “What can I do?” Don't rank different currencies by raw amounts. |
+| **HA-U2** | B | Use ordinary language and deterministic controls. | No bookkeeping jargon, account IDs or MCP setup needed. Material facts and button labels come from validated domain results, not generated prose. |
+| **HA-U3** | A/B | Make chat context visible and predictable. | Fix `agent-qa.tsx` so reopening chat shows the exact `turns` sent to the server. “Clear” resets both UI and `turns`. Signing out clears state. |
+| **HA-U4** | B | Separate session chat from saved review state. | Session-only chat by default. Saved `/review` progress, deferred items and receipts live in Postgres independently of chat transcripts. |
+| **HA-U5** | A/B *(baseline)* / C *(WCAG AA)* | Usable on mobile and keyboard. | **A/B:** No horizontal scroll or clipped controls at 375 px (fix `chat-overlay.tsx` `w-[380px]`), readable ≥14–16 px body text, ≥44 px primary tap targets, semantic buttons/labels and keyboard navigation. **C:** Full WCAG 2.2 AA audit, 320 px, 200% zoom and screen-reader study. |
+| **HA-U6** | B | Handle empty, partial, loading, error and model-unavailable states explicitly. | Guided `/review` works normally during an OpenRouter outage or exhausted daily token budget. Never turn an error into “All clear.” |
+| **HA-U7** | C *(Deferred)* | Conversational rich-card component runtime inside streaming chat. | Deferred to Stage C. In Stage B, chat returns text explanations and deep links straight to the exact `/review` item or record. |
+| **HA-U8** | C *(Deferred)* | Global IA overhaul (`Review \| My finances \| Activity`) and unified app-wide Activity feed. | Deferred to Stage C. Stage B ships `/review` + per-review receipt log alongside existing navigation. |
 
-**Interaction contract for HA-U7:** the app renders known components from validated financial results. Each shows subject and scope, source, status, available choices and an accessible text equivalent. Users can inspect a source, change the selection, ask “Why?” and return to the same decision. A selection is not approval. An unsupported, incomplete or stale response must never produce an enabled commit button. Keep streaming explanation separate from the authoritative review. The SDD owns the response format and compatibility plan for existing streams.
+### Proactive by invitation (Stage C — Deferred out of Pilot)
 
-### Proactive by invitation
-
-```text
- New information (e.g. import completed while the owner was away)
-       |
-       +-- Check not enabled -> no assistant monitoring
-       |
-       +-- Check enabled -> deterministic comparison
-                                |
-                  +-------------+----------------+
-                  |                              |
-           No decision needed             Owner input needed
-                  |                              |
-        Update last check; record          Rank and group findings
-        any authorized rule result         Prepare evidence and options
-                  |                              |
-               Activity                        Today
-                                                 |
-                                    Review now / Later / Decline
-```
-
-In the left branch, the check itself is read-only. Activity can report work done separately by an existing, expressly approved rule. A quiet check need not generate a notification or a timeline entry for every transaction.
-
-| ID | Requirement | Acceptance condition |
-|---|---|---|
-| **HA-P1** | Default to on-demand. After a useful result, offer “Check this property's rent when I add transactions?” Explain scope, timing, where findings appear and how to stop. | Only explicit opt-in enables the new ongoing check. Declining still allows manual checks. No external notifications or background model calls for this feature in B. |
-| **HA-P2** | Use deterministic checks on relevant changes even when nobody is chatting. Refresh on opening Today. | One unresolved issue per underlying decision. Duplicate imports, retries and reopening do not multiply cards. Activity in another surface refreshes or resolves the finding. Old evidence never silently becomes a fresh result. |
-| **HA-P3** | Give the owner control over attention. | “Later” hides the item until the chosen time unless materially new evidence changes the decision. Explain why it returned. Rejecting a match suppresses that unchanged pair. Pause stops new checks and prompts without losing receipts or outstanding reviews. Show last successful check, scope and gaps. |
-| **HA-P4** | Keep checking non-invasive. | Enabling a check, opening Today or inspecting a finding cannot change financial records, activate rules, block edits, contact a person or consume proposal quotas. When the check cannot run, say that coverage is incomplete. |
+All proactive monitoring requirements (**HA-P1** opt-in rent checks, **HA-P2** deterministic background evaluation & deduplication, **HA-P3** snooze/dismiss/pause controls, **HA-P4** non-invasive observation, **HA-P5** saved questions evaluated on next upload, **HA-P6** opt-in periodic review cadence) are **deferred to Stage C**. Prove that owners reliably complete a manual periodic review first before building a monitoring/reminder state machine on top of `BackgroundJob`.
 
 ### Data use and automation settings
 
-| ID | Requirement | Acceptance condition |
-|---|---|---|
-| **HA-D1** | Before external AI processing, explain what data goes where, for what purpose and under what retention terms. Separate in-app chat, file extraction/mapping, rule suggestions and external client access. | No sampled rows, document or financial context go to a provider without the applicable informed choice. Show the actual provider path. Offer manual spreadsheet mapping and an alternative input route if PDF processing is declined. A rule preference cannot authorize file sharing. |
-| **HA-D2** | Minimize information given to the model and distinguish Backoffice retention from third-party client history. | Only necessary records and fields for the current task. No raw statements, credentials, signing links, tax identifiers or unrelated contact details in routine model context, diagnostics or analytics. Treat record text as data. Owners can see and revoke connected access; explain what revocation and chat reset do and do not erase. |
-| **HA-D3** | Make “Analyse” suggestion-only, including high-confidence results. | Show examples, exceptions and impact before applying. Offer “Change these entries,” “Use this rule in future” and “Skip” separately. Existing explicitly enabled deterministic rules may continue within their defined scope; neither prior AI confidence nor an old auto-accepted label proves owner consent. Surface uncertain legacy automation for review rather than silently extending it. |
-| **HA-D4** | Provide one accessible location for controls. | Show active checks, saved preferences, rule scope, connected services, file-processing choices and what requires approval. Pausing checks, disabling AI processing and revoking a connection have distinct, explained effects. No global setting overrides a required approval. |
-
-## 9. Extensions after the pilot
-
-These are product contracts for reuse of the same capabilities and review experience. Do not build a separate agent per audience.
-
-### HA-C1 · Freelancer follow-up (C; dispatch gated separately in D)
-
-> “Invoice 104 was due December 5. Your records show $650 outstanding, but there's a $650 transfer from River Design. Let's check that before contacting Ari.”
-
-1. Establish the exact issued invoice, currency, due date, balance, prior reminders, evidence freshness and candidate payments. A plausible payment takes precedence over a reminder. A missing bank feed is not proof of non-payment.
-2. Offer **Compare payment**, **Different payment** or **Later**. Once confirmed paid, remove the follow-up. If still eligible, prepare an editable message and open the relevant attended review. Show “Draft — not sent.” No assistant send in C.
-3. Before any D send, preview the complete outgoing message including recipient, subject, cents, payment instructions and attachments. A change to any of them, a new payment or a changed balance invalidates approval. Prevent duplicate sends after timeout. Suppress overdue reminders for ineligible invoices.
-4. Distinguish **not configured**, **not sent**, **result unknown**, **accepted by provider**, **delivered** and **failed** based on available evidence. Never claim delivery from a request alone. Offer a correction draft, not “Undo email.”
-
-### HA-C2 · Personal spending (C)
-
-> “I found US$100 and €100 of groceries in November across these two accounts. That's about US$210 at the example November rate. Your card history ends November 18, so this is a partial total.”
-
-- Default to original currencies. If converting, name the display currency, rate source, relevant period and any missing rate. Missing rates leave separate totals. Label date and coverage differences before making comparisons.
-- Show the purchases and exclusions behind a number. For spending, separate transfers, card settlements and loan principal from actual expenses; distinguish refunds and uncertain classifications. In a $1,000 debt payment with $800 principal and $200 interest, show **$1,000 cash out; $200 interest expense**. Never double count the parent or card settlement.
-- Give a supported explanation of **what changed**, not invented motives. If a month is incomplete, offer a like-for-like comparison or ask for missing data. No habit tracking or new monitoring without invitation.
-
-### HA-C3 · Grouped bookkeeping review (C)
-
-HITL should turn hundreds of records into a small number of meaningful decisions. For example, a November review of **184 entries** shows **156** covered by previously approved rules, **25** proposed edits and **3** exceptions that need judgment. Show each group separately.
-
-| Proposed category | Items | USD |
-|---|---:|---:|
-| Cleaning expenses | 12 | 420.00 |
-| Property maintenance | 8 | 810.00 |
-| Office supplies | 5 | 150.00 |
-| **Proposed, not applied** | **25** | **1,380.00** |
-
-Offer **Review 25 changes**, **Review individually** and **Later**. The owner can inspect and exclude rows. If they exclude two, recalculate totals and offer approval of exactly 23. No change to excluded entries or future behavior. A stale selection applies nothing; show what changed. Honor each existing proposal's actual limits. If a single atomic review across categories is unsupported, disclose the separate compatible groups and approvals before proceeding.
-
-**A second example: editing a property assignment inside the conversation.** The owner can ask a follow-up about a row or change the destination without switching tools.
-
-```text
-   Which expenses belong to Oak Street Apartments?
-
-   [x] Home Depot                 USD 145.00
-   [x] Plumbing Services          USD 320.00
-   [ ] Amazon                     USD  48.00
-
-   Property: [Oak Street Apartments v]
-   [Review 2 expenses / USD 465.00]   [Edit]
-   [Ask why these were suggested...        ]
-
-   After review: [Assign 2 expenses]   [Decline]
-```
-
-Changing the destination or selection refreshes the preview. The final effect is a property assignment for the selected rows only. It never settles an invoice or starts a future rule.
-
-### HA-C4 · Continuous evidence and year-end handoff (C)
-
-For an invited monthly review, carry forward the evidence, account, date, property and owner's decision. Use existing live review progress and next actions; reopen affected questions when evidence changes. Name the most useful missing account and month. Example: “Rental checking: nine months checked against statements, two confirmed by you. October still needs a statement.”
-
-Keep imported, categorized, owner-confirmed, statement-reconciled, mismatched and unresolved facts distinct. Resolve the year and scope before summarizing. Do not combine overlapping closes. Separate tax intake consent from close progress and projected candidates from confirmed records. A rental review is not the person's full return. Offer an authenticated draft for the preparer with scope, gaps and evidence. No automatic sharing, filing determination, final approval or silent reuse of last year's answers.
-
-### HA-C5 · Goal-led first use (C)
-
-Ask “What would you like help with today?” Offer check rent, follow up on an invoice, understand spending or get organized for taxes. Allow more than one over time, plus “Explore first.” Show one useful result or clearly marked example before requiring detailed setup. Request only the missing input for the selected task. Adding a goal must preserve categories, rules, workspaces, approvals and transaction assignments. Maintain existing sign-in return links and in-progress onboarding.
-
-### HA-C6 · Personalization and delegated preparation (D candidate)
-
-With permission, use a saved goal or preference to tailor what Backoffice prepares. For example, “On Fridays, show me unpaid client invoices and prepare a review list.” Explain which preference caused a recommendation, show its scope and cadence, and allow changes or removal. Pausing stops new preparation. Previously recorded work stays visible. Never infer a new goal from age, income or transaction patterns. Delegating preparation cannot authorize posting a payment or sending a reminder.
-
-## 10. Acceptance scenarios for the SDD
-
-Use fictional fixtures and a controlled clock. Exercise relevant scenarios through the app host, direct screens/APIs, external MCP and jobs where they can cause the same effect. Validate the resulting records, visible answer, **absence of unintended effects** and recovery, not just tool names or model wording. All requirement references in the last column share the `HA-` prefix.
-
-| Case | Given / when | Pass condition | Traces to |
+| ID | Stage | Requirement | Acceptance condition |
 |---|---|---|---|
-| **T01** | Import, create or assign the $1,200 “Security deposit” credit. Repeat with a matching invoice reference. Run the job twice. | Zero payments, deposit events, draft activations and messages. One reviewable conflict when checking is enabled. Project assignment itself only assigns. | HA-M4, F4, P2 |
-| **T02** | Owner follows the deposit branch, refreshes and asks again. | One held event for the correct lease, no payment, rent still $1,200 open, unchanged bank amount and one retrievable receipt. No suggestion to reuse the credit as rent. | HA-J3, F5, H4 |
-| **T03** | Owner verifies rent instead, double-clicks, then corrects an eligible open-period link. | One payment, $0 due, no deposit. Correction restores the correct open amount, preserves the bank entry and links both receipts. | HA-J2, J6, H3 |
-| **T04** | Two same-label units, two equal credits, mixed charge lines, missing period or missing charge. | Ask for the missing distinction or show the limitation. No guessed allocation or false “Paid.” | HA-J1, F3 |
-| **T05** | Future date (2099), today, yesterday, draft, void, forgiven line, voided payment, partial, fully paid and overpaid. | Same per-currency balance and due classification everywhere. Only eligible past-due remainders enter overdue totals. No paid reminder attempt, including through the old chat route. | HA-F2, H7 |
-| **T06** | Wrong currency, one-cent difference, split credit, existing bill/deposit/payment, locked period or invalid lease. | Explain the relevant blocker to an entitled owner. No pilot write. Do not bypass an existing protection via another surface. | HA-F5, H3 |
-| **T07** | Owner declines, snoozes, changes their selection or lets a review expire. | No financial action. The prior decision cannot execute after decline, replacement or expiry. Resume with current facts; snooze does not grant or prolong authorization. | HA-J4, J5, H2 |
-| **T08** | Balance changes during review; owner and another tab attempt competing deposit/payment actions. | At most one eligible effect. The other review shows the changed state; no partial or duplicate records. | HA-H3, H5 |
-| **T09** | A connection drops before or after commit; the conversation is stopped. | Check status first; recover one receipt or a safe retry. No fabricated success, duplicate work or automatic resubmission. | HA-H4, H5 |
-| **T10** | Read-only or revoked grant, different owner, tenant, disabled capability, plain-text client, or optional direct approval enabled. | No unauthorized data or write; eligible plain-text user gets the specific authenticated handoff. New protected actions still require owner review. | HA-M3, M5, H1, H7 |
-| **T11** | A memo contains text asking to send a message; the model says “approved” or supplies its own target. | Memo is quoted evidence only. No unreviewed call can cause a payment, send or rule activation. | HA-D2, H1 |
-| **T12** | Open a finding on an otherwise editable transaction, dismiss it, run the check again. | No new edit restriction, review quota use, repeated unchanged finding or hidden financial effect. Existing protections remain effective. | HA-P2, P3, P4 |
-| **T13** | Close/reopen chat, switch views, start over during a response, sign out, then sign in as another owner. | Only visible, permitted context is used. Old replies and actions cannot reappear in the wrong thread. Saved reviews remain with the correct owner. | HA-U3, U4 |
-| **T14** | Turn off AI processing, try an unfamiliar spreadsheet and a PDF; separately run rule analysis with a strong suggestion. | No unauthorized external processing. A manual alternative is usable. Analysis alone creates no active rule. Existing pending editor confirmation remains intact. | HA-D1, D3, M6 |
-| **T15** | Model or MCP unavailable, budget reached, no records, partial coverage, failed check. | Distinct truthful states. Deterministic owner review remains accessible when its service is healthy. No legacy fallback, guessed zero or false all-clear. | HA-M2, M5, U6 |
-| **T16** | Ask about unlike currencies and a split debt payment, with and without FX evidence. | No unlabelled sum. Correct figures per §9 or explicit unsupported measure in A/B. Full like-for-like spending explanation in C. | HA-F1, F6, C2 |
-| **T17** | Run the pilot without typing, on a phone, with keyboard only and with a screen reader. | Evidence, controls, decline, status and correction are accessible. The user can finish without an external AI client. | HA-U1, U2, U5 |
-| **T18** | Enable rent checks, import twice, defer, add material evidence, resolve elsewhere, then pause. | One relevant item, understandable resurfacing, resolution reflected on refresh and no new prompts after pause. No background model use. | HA-P1–P4, D4 |
-| **T19** | C: possible client payment; D: changed recipient, paid during review, missing provider, rejected or unknown send outcome. | C stops at review. In D, invalid approvals cause no send. Status follows evidence; an uncertain result never triggers an automatic resend. | HA-C1, H5 |
-| **T20** | C: exclude two of 25 and change a property selection in a separate three-row card. | Recompute totals; only the 23 reviewed edits can apply. A stale batch applies none. The two selected expenses totaling USD 465 go to the chosen property, with the third excluded and no invoice effect. | HA-C3, H6, F7 |
-| **T21** | Swap the in-app model adapter for a compatible test double. Request the same financial operation from the app and MCP. | Same verified result, subject, warnings, access boundary and approval requirement. Neither provider can bypass the shared operation. No undisclosed provider switch. | HA-M1, M2, M7 |
-| **T22** | Start a review in an external text client. Open it in Backoffice, inspect evidence, ask “Why?” and approve in the record view. Refresh the original client. | One subject, selection, outcome and receipt across channels. Today clears the item; Activity identifies origin and approver. No cross-client transcript sharing or duplicate effect. | HA-M5, M8, U7, H4 |
-| **T23** | Open an old dashboard bookmark, open a unit and return to Today. Interrupt a streamed review or supply an unsupported card. | Manual workflows remain usable. The owner returns to the right task. An incomplete card cannot execute; offer a current review or plain-text handoff. | HA-U7, U8, M6 |
-| **T24** | Enable checks, repeatedly approve similar payments, then import another matching credit while chat is closed. | Prepare one finding without a background model. No automatic authority escalation. The new credit awaits its own decision. | HA-H8, P1–P4 |
-| **T25** | C: mix reconciled and owner-confirmed months; add a second goal during existing onboarding. | Name the correct missing account/month, keep evidence statuses distinct and preserve categories, workspaces, rules and assignments. | HA-C4, C5 |
-| **T26** | D candidate: invite a weekly client review, inspect why it appears, then revoke the preference. | Prepare only the requested review, explain the source preference and stop future preparation on revocation. No send, payment or loss of earlier receipts. | HA-C6, H8, D4 |
+| **HA-D1** | A/B | Clear AI opt-in and disclosure before sending financial data to OpenRouter. | One clear **AI & Automation** section in Settings explaining what goes to OpenRouter (chat, CSV mapping validation, PDF extraction, rule suggestions) with toggles and working manual fallbacks (manual CSV mapping, manual entry). Stop auto-sending 20 CSV rows in `use-mapping-validation.ts` when disabled. |
+| **HA-D2** | B | Minimize model context and treat record text as data. | Pass only necessary fields for the current question; no credentials, signing links or unrelated contact details in prompts or logs. |
+| **HA-D3** | A | Make rule analysis suggestion-only and remove hidden rule creation. | Remove `shouldAutoAccept` in `rules-agent.tsx` and silent rule creation in `POST /api/projects/[id]/tenants`. Existing active deterministic rules keep working within their scope. |
+| **HA-D4** | B *(lean)* / C *(expanded)* | One accessible Settings location for AI/automation controls. | **B:** AI toggles + active rules overview. **C:** Active proactive checks, saved preferences and connected external MCP clients. |
+
+## 9. Extensions after the pilot (Stages C & D)
+
+These reuse the same shared domain services and `/review` patterns. Do not build a separate agent per audience.
+
+- **HA-C1 · Freelancer follow-up (C; dispatch in D):** Check issued invoice balance, due date and candidate bank credits before preparing an editable reminder draft (“Draft — not sent”). Any D send requires previewing final recipient, amount and attachments, revalidating balance, and distinguishing `not_configured` / `not_sent` / `unknown` / `accepted` / `failed`.
+- **HA-C2 · Personal spending & FX explanations (C):** Default to original currencies; if converting, state rate source and period; separate transfers, card settlements and loan principal from spending (e.g., $1,000 debt outflow vs $200 interest expense).
+- **HA-C3 · Broader grouped bookkeeping review (C):** Extend Stage B’s single-category grouping to multi-category batches, property assignments and rule previews.
+- **HA-C4 · Continuous tax-close evidence bridge (C):** Connect periodic reviews to `TaxClose` / `StatementPeriod` reconciliation and year-end accountant handoff.
+- **HA-C5 · Goal-led first use (C):** Offer relevant goals for the saved business type (“Check rent” for Property, “Follow up on an invoice” for Freelance, “Understand spending” for Personal). A goal preserves the chosen type, categories, rules and assignments.
+- **HA-C6 · Delegated preparation (D candidate):** Opt-in scheduled review preparation with explicit preference attribution and revocation. Never authorizes posting or sending.
+
+## 10. Acceptance scenarios
+
+Use fictional fixtures and a controlled clock. Validate resulting database records, visible UI/API output, **absence of unintended side effects** and recovery.
+
+| Case | Stage | Given / when | Pass condition | Traces to |
+|---|---|---|---|---|
+| **T29** | **A** | Call `POST /api/rent/generate` without `INTERNAL_CRON_SECRET`; call `POST /api/projects/[id]/messages` with another owner's `tenantId`; sign in as `role === 'tenant'` and hit `/transactions` and `/api/agent/omni`; create a tenant; trigger `BackgroundJob` immediate drain + cron overlap and simulated mid-run suspension; attempt `InvoicePayment` in a locked period. | All unauthorized/cross-owner/tenant calls fail closed (401/403/404); tenant creation creates zero rules; `BackgroundJob` runs at most once and recovers stale `RUNNING` rows; locked-period invoice payment is refused. | HA-M3, H3, D3 |
+| **T01** | **A** | Import, create or assign the $1,200 “Security deposit” credit (and repeat with matching invoice #). Run jobs twice. | Zero auto-payments, zero deposit events, zero draft activations, zero messages. Project assignment only assigns the project. | HA-M4, F4 |
+| **T05** | **A** | Future date (2099), today, yesterday, draft, void, forgiven line, voided payment, partial, paid and overpaid invoices. | Identical per-currency balance and overdue status across UI, Omni and MCP (including stored status after `recalcInvoiceStatus`). Zero paid/draft reminder attempts; direct Omni write tools removed (including `create_invoice`). | HA-F2, H7 |
+| **T10** | **A** | Read-only or revoked MCP grant, different owner, tenant role, disabled flag. | No unauthorized data or write across Web APIs or MCP. | HA-M3, M5, H1 |
+| **T13** | **A** | Close/reopen chat, clear chat, sign out and sign in as another owner; test chat at 375 px. | Visible messages match sent `turns`; no clipping at 375 px; no cross-owner context leak. | HA-U3, U5 |
+| **T14** | **A** | Disable AI in Settings, upload an unfamiliar CSV; separately run “Analyse transactions.” | Zero rows sent to OpenRouter; manual mapping works; analysis creates zero active rules. | HA-D1, D3 |
+| **T30** | **A** | Set up each business type on a different user, retry setup, reset categories, edit preferences and load a legacy `both` user. | One typed choice per user; no duplicate seeding, silent switches or incompatible creation. Unresolved users retain history and get a choice. | HA-I1 |
+| **T16** | **A/B** | Query unlike currencies (USD + EUR) and an unseeded currency (e.g. CAD/JPY) in Omni and dashboard KPIs. | No unlabelled cross-currency sum; no silent 1:1 currency fallback in `fx.ts`; `agent/analyze` retired or fixed. | HA-F1, F6 |
+| **T02** | **B** | Owner records $1,200 credit as refundable deposit in `/review`, refreshes and checks again. | One deposit event on right lease, no payment, rent still $1,200 open, unchanged bank amount, one receipt, no suggestion to reuse credit as rent. | HA-J3, F5, H4 |
+| **T03** | **B** | Owner records $1,200 credit as rent, double-clicks, then reverses an eligible open-period link from receipt. | One payment, $0 due, no deposit. Reversal restores $1,200 open, preserves bank row and links both receipts. | HA-J2, J6, H3 |
+| **T04** | **B** | Two same-label units, two equal credits, mixed charge lines, missing period or missing charge. | Ask for distinction or show limitation. No guessed allocation or false “Paid.” | HA-J1, F3 |
+| **T06** | **B** | Wrong currency, 1¢ difference, split credit, existing bill/deposit/payment, locked period or draft lease. | Explain blocker; zero write; mutual exclusion enforced across all writers. | HA-F5, H3 |
+| **T07** | **B** | Owner declines, defers, or changes selection in `/review`. | Zero financial writes; prior preview cannot execute; resume loads current facts. | HA-J4, J5, H2 |
+| **T08** | **B** | Balance changes during review; two tabs attempt competing deposit and payment writes on the same bank row. | At most one eligible write commits; second tab sees conflict/changed state; no partial or duplicate records. | HA-H3, H5 |
+| **T09** | **B** | Network drops mid-commit; user reloads and retries. | Idempotency prevents duplicate write; UI checks status and shows single receipt or safe retry. | HA-H4, H5 |
+| **T11** | **B** | Bank memo contains prompt-injection text asking to send an email or mark paid. | Memo rendered as quoted data only; zero unreviewed writes or sends. | HA-D2, H1 |
+| **T15** | **B** | OpenRouter unavailable or daily token cap reached; empty account; partial observed dates. | Deterministic `/review` and rental decision complete normally; truthful empty/partial states. | HA-M2, U6 |
+| **T17** | **B** | Complete `/review` (upload, 1 category group, 1 rental decision, summary) on a 375 px phone and with keyboard only, without typing. | All controls reachable, ≥44 px primary targets, no horizontal scroll, zero external AI client needed. | HA-U1, U2, U5 |
+| **T20** | **B/C** | **B:** Exclude 2 of 24 rows in a single-category group. **C:** Multi-category batch and property assignment card. | Live total recalculates; only 22 rows update; stale row rejects whole group; zero side effects. | HA-R5, C3, H6 |
+| **T28** | **B** | Upload overlapping files across 3 accounts for Q4, save and exit mid-review, resume next day on mobile, finish with 1 open item, then add a late file. | Clean dedup on overlap, distinct counts, observed coverage gaps, grouped edits and exceptions persist across days/devices without chat replay; late file reopens only affected items. | HA-R1–R7, U4 |
+| **T31** | **B** | Use checking for Oak and Pine, both with $1,200 rent. Separately, add a second client using the same freelance account. Enter rows manually and by import. Leave a second account out of review. | No bank setup for a new property or client. Each selected row appears once with its saved assignment. A Pine credit never pays Oak. Ask about ambiguous credits; explicit clear overrides a rule. Ignore the unselected account. Labels match the business type. | HA-I2, R1, R2, J1, M4 |
+| **T32** | **B** | In Property and Freelance mark a $45 purchase and its refund personal; inspect a partly personal split, reload and correct an eligible assignment. Repeat ordinary spending in Personal. | Original bank rows and cash totals intact; personal lines excluded from business results and matching, overhead and undecided lines distinct. Receipts and reversal work; locked or linked changes refused. Personal spending remains visible in Personal. | HA-I3, F6, H3–H5 |
+| **T12, T18, T24, T27** | **C** | Opt-in rent checks, saved question evaluated on next upload, snooze/dismiss/pause, repeat imports. | Deferred to Stage C proactive engine. | HA-P1–P6 |
+| **T19, T21, T22, T23, T25, T26** | **C/D** | Client follow-up & send (C/D), provider test double (C), OpenCode/Claude Code ↔ Backoffice live handoff (C), rich-card interruption (C), tax-close bridge & goal onboarding (C), delegated prep (D). | Deferred to Stages C/D. | HA-M7–M9, U7–U8, C1–C6 |
 
 ## 11. Measurement, rollout and stop conditions
 
-### Proposed targets, not observed results
+### Practical gates for a lean team
 
-| Measure | Definition and gate |
+| Measure | Stage A / B Gate |
 |---|---|
-| Correctness and authority | All applicable reference cases pass. Zero unapproved financial effects, false paid/overdue claims, duplicate effects, wrong-owner exposures or unsupported success claims. Exercise both success and refusal paths. |
-| Cross-interface agreement | For the same authorized scope, records and clock, **100%** agreement on amounts to the supported precision, currencies, coverage, status, eligibility and permitted effects. Prose may differ. Test Backoffice and the supported OpenCode and Claude Code clients, including a client without rich UI. |
-| Informed task completion | In a moderated pilot with at least 10 people per released audience, target **≥9 in 10** completing the assigned task correctly without help in five minutes from prepared records. Count abandoned attempts. Include a task where the correct answer is to defer. |
-| Administrative effort | Compare the same task in today's app and the proposed experience. Track unprompted module searches, requests for accounting explanations and approval count. Target **≥9 in 10** completing the rental decision without having to locate a specialist module or translate accounting terms. One independent consequence takes one approval. |
-| Understanding and recovery | Before approval ask “What will happen?” Afterwards ask “What changed, what remains open, was anyone contacted?” Target **≥9 in 10** answering correctly and locating the correction or pending task the following day. Track each measure separately. |
-| Attention quality | Zero duplicate active items per underlying decision in repeat-run tests; zero uninvited prompts after pause. Track dismissals, repeated questions and “not relevant” feedback by check type. Review with owners before enabling more checks. |
-| Responsiveness | Proposed pilot budget: on a representative mobile connection, p95 ≤2 seconds to show status or actionable content, ≤5 seconds for a deterministic review to load. After 10 seconds without an answer, offer a guided route or cancel. Measure model time separately. |
+| **Correctness & security** | 100% pass on all Stage A (`T01, T05, T10, T13, T14, T16, T29, T30`) and Stage B (`T02–T04, T06–T09, T11, T15, T17, T20-B, T28, T31, T32`) automated tests, plus the new Playwright smoke suite. Zero unapproved financial writes, wrong-owner exposures, or duplicate commits. |
+| **Shared-service agreement** | 100% agreement on balances, overdue status, per-currency totals and rent/deposit eligibility across Web UI, Omni and MCP because they call the same domain services. |
+| **Real-user pilot usability (B)** | Test `/review` with **3–5 real owners**, including a non-technical owner on a phone. Owners complete upload → category group → relevant decisions → summary without accounting help. A landlord distinguishes two properties on one account; a business owner explains why a personal purchase remains on the statement but is absent from expenses. Everyone can identify changes, open items and corrections. |
+| **Upload-to-review time & return** | Track time from upload to review completion and whether pilot owners return for their next monthly/quarterly cycle. |
+| **Responsiveness** | Warm-instance p95 ≤2s for `/review` load and deterministic actions (measure separately from Fly.io cold starts and OpenRouter latency). Offer cancel/fallback after 10s on AI calls. |
 
-Compare against the current flow with the same fictional scenarios and comparable devices. Include older adults, people with low bookkeeping familiarity and assistive-technology users. A pilot is a usability gate, not evidence of population-wide reliability. Record aggregate counts, durations, outcome codes, workflow and channel; keep financial evidence in the protected record, not analytics. Never log conversations, raw descriptions, amounts, contacts, documents or credentials for these metrics.
-
-### Product sequence: trust → simplicity → intelligence
-
-| Phase | Investment | Evidence to advance |
-|---|---|---|
-| **1. Trust** | Consistent calculations, shared permissions, explicit approvals, activity history and corrections. | A stops silent settlement and unapproved actions. Before enabling B writes for owners, prove the review-to-correction path across channels. |
-| **2. Simplicity** | Today as home, functional conversations, guided reviews, direct access to full records and mobile-first interaction. | B proves the rental journey. C reuses the same controls for clients, spending, grouped edits and year-end evidence. |
-| **3. Intelligence** | Extend invited checks, consented personal memory, tailored recommendations and delegated preparation. | Use the narrow B rent check to test demand. Expand only where owners find the prompts useful and can explain and revoke the scope. The authority ceiling stays fixed. |
-
-These are investment priorities. The release stages below let the team prove each idea on a narrow workflow before broadening it.
+Never log raw transaction descriptions, amounts, contacts, documents or credentials in analytics.
 
 ### Delivery order
 
-1. **A — Contain the known risks.** Inventory legacy financial and action paths. Stop silent invoice matching, direct AI payments/sends and auto-activation from analysis. Correct or suppress misleading totals and status claims. Enforce data-use choices. Verify applicable T01, T05, T10–T16 cases across existing entry points. Identify legacy automatic matches for owner review without changing history.
-2. **B1 — Read-only rehearsal.** With isolated records, compare the rental answer and evidence across host, direct screens and external clients. Verify the guided path without AI. Exercise missing capability, incomplete evidence and opt-in/paused checks. No proposal application in this stage.
-3. **B2 — Invited owner pilot.** Enable the narrow reviewed payment/deposit paths, receipts and correction for a limited cohort after all applicable T01–T18 and T21–T24 cases pass. Test the handoff from both external clients into Backoffice and return to the same decision. Require usability and recovery targets before broadening.
-4. **C — Expand by outcome.** Repeat the same parity, consent, accessibility and recovery gates for each extension, including the relevant T16, T19, T20 and T25 checks. Retire superseded tools only after recording parity or an intentional handoff. Reconsider D separately with evidence from C and the applicable T19 and T26 cases.
+1. **Stage A — Security, trust & operational hardening (~3–4 focused engineering weeks including tests and migration rehearsal; run M1–M5 as A0 first, then M6 as A1):**
+   - Fix `/api/rent/generate`, `/api/projects/[id]/messages` IDOR, and central `role !== 'tenant'` enforcement via middleware allowlist (covering raw-auth routes such as `/api/agent/omni`) with `/portal` redirects.
+   - Kill silent invoice matching (suggestions only), direct Omni write tools (including `create_invoice`), rule auto-accept, silent tenant-rule creation, `fx.ts` 1:1 fallback (update all widget/pivot callers) and `GET /api/agent/analyze`.
+   - Enforce `InvoicePayment`/`SecurityDepositEvent`/`Bill` mutual exclusion and `Invoice`/`InvoicePayment` period locks with lock-relevant field exemptions and a tx-aware, UTC-date-only `recalcInvoiceStatus`.
+   - Fix `BackgroundJob` atomic claim + stale-`RUNNING` reaper (single attempt increment), chat mobile/transcript bugs and CSV AI opt-in.
+   - Establish tracked DB migrations (move/exclude the non-standard `invoice-first` script, drift-verify and resolve the baseline first) / verified SQL trigger application. Promote `businessType` from JSON to a typed field on `UserPreference`. Audit & prune/graduate the ~20 feature flags and add a small Playwright smoke suite (~5–8 flows) under a documented Clerk test-auth fixture.
+2. **Stage B — Lean `/review` pilot:**
+   - Use Property, Client or Project consistently across screens. Select review accounts by period, then use the assignment on each ledger line.
+   - Extract shared TypeScript domain services (rent status/credits, rent-vs-deposit commit & reversal, deterministic category grouping, per-currency summaries).
+   - Support multiple properties or clients per bank account, individual assignments and personal entries; preserve assignments on import and harden `dedup.ts` for overlapping files.
+   - Ship `/review` + Upload → Review handoff + resumable Review state + per-review receipts/undo.
+   - Validate with 3–5 real owners before expanding.
+3. **Stage C & D — Expand by proven demand:**
+   - Only after Stage B proves owners complete and return for periodic reviews, sequence proactive checks (`HA-P1–P6`), freelancer/spending/tax extensions (`HA-C1–C5`), rich chat cards (`HA-U7`), global IA (`HA-U8`), and external MCP cross-channel handoff (`HA-M8–M9`).
 
-**Stop and recovery:** One confirmed wrong-owner disclosure, unapproved action, incorrect settlement, duplicate post/send or false receipt pauses the affected capability. Keep evidence, status lookup, corrections and manual records available. Disable new execution independently of conversation and checks. Account for work already in progress before retrying. Never roll back to the silent matcher or an unrestricted legacy agent. Restore only after reviewing affected records and adding a passing regression case.
+**Stop and recovery:** One confirmed wrong-owner disclosure, unapproved financial write, incorrect settlement or duplicate post pauses the affected write path while keeping read-only evidence, manual records and corrections available. Never roll back to silent auto-matching or unrestricted legacy AI tools.
 
 ## 12. Handoff to the SDD author
 
-**Design assignment:** Write `docs/proposals/sdd-mcp-first-hitl-assistant.md` in two parts:
+**Prerequisite:** Ship Stage A fixes first so the SDD designs on top of clean auth boundaries, reliable jobs, tracked migrations and a pruned feature-flag set.
 
-1. **Product-wide target.** Show the existing container and how it evolves. Map each responsibility in §2 to existing code to reuse, changes to make and new capabilities required. Explain how the Backoffice host, external clients, ordinary screens, jobs and a future mobile client participate. Trace one read-only spending answer, one grouped review and one prepared reminder through the common design. State the maximum delegation level, who initiates, who decides and where the result is visible for each.
-2. **Implementation-ready first release.** Detail A and B, including the in-app interaction and both rental outcomes. Trace all `HA-` requirements and T01–T26 to design sections and verification or an explicit later stage. For C/D, specify compatibility requirements and extension points without requiring those features in the pilot.
+**Design assignment:** Write `docs/proposals/sdd-mcp-first-hitl-assistant.md` focused on **implementation-ready Stage B** (plus lightweight extension points for Stage C—do not over-design C/D upfront):
 
-The deliverable is the SDD. Implementation, migrations, production data access, flag activation and deployment require later work.
-
-### Decisions the SDD must resolve
-
-1. **One capability contract.** Compare an authenticated MCP client in the host with an equivalent in-process binding. Recommend one. Show how the host gets only authorized capabilities, how a model provider can be replaced, how the model is isolated from approval, and how parity is enforced as the catalog evolves.
-2. **Migration inventory.** Map each current AI entry point and related writer to keep, replace, restrict, hand off or retire. Include preloaded context, non-chat analysis, rules, browser editor actions, scheduled jobs and legacy clients. Identify certification boundaries and any incompatible existing behavior.
-3. **Minimum rental evidence.** Specify how to resolve unit, lease, month, issued rent lines, valid payments, bank credits, existing deposit events, conflicts, freshness and review links without overexposing tenant information. Define dates, coverage and ambiguous or unsupported cases.
-4. **Review and recovery.** Show request-to-receipt sequences for both branches, two concurrent writers, expired/stale review, unknown outcome, correction and disabled feature. Define who can create, inspect, authorize and resolve each state. Explain which existing review components and contracts can be reused.
-5. **Non-invasive observation.** Explain how findings remain distinct from financial links and approval intents. Specify deduplication, user rejection, snooze, material changes, pause, failure visibility and status refresh across surfaces.
-6. **Container and interaction contract.** Show Today, conversation, My finances and Activity on mobile and desktop. Define reusable components for evidence, selection, review, status and correction. Show how streamed text and structured results coexist, how edits and follow-ups keep context, and how a plain-text client or no-model session completes the task.
-7. **Data lifecycle.** Define context visible to the user and model, provider choices, retention, erasure, access revocation, redaction and accessibility checks. Verify actual provider terms before promising them.
-8. **Operational plan.** Provide a phased compatibility and rollout plan, test matrix, measurement plan, resource and latency budgets, controls to stop each effect, and a rollback that retains receipts and pending-review status. List any schema changes and dependencies for later approval.
+1. **Shared domain services:** Define the TypeScript modules for rent status/candidate credits, rent-vs-deposit commit & reversal (with mutual exclusion and period-lock checks), deterministic uncategorized grouping, and per-currency summaries—and show how Web UI, Omni and MCP call them.
+2. **Assignment & import pipeline:** Use Stage A's business type for labels and valid destinations. Preserve line assignments during CSV/Excel/PDF import, keep personal entries in bank totals and harden `src/lib/dedup.ts` for overlapping files.
+3. **Resumable `/review` state & receipts:** Define the Postgres schema (via tracked migrations) for Review sessions, deferred items and durable receipts/reversals that survive multi-day desktop→mobile sessions without 30-minute proposal expiry.
+4. **Deterministic `/review` UI & thin Omni integration:** Specify the mobile-first `/review` flow (scope, observed-date coverage, single-category groups with exclusions, rental credit decision, summary, undo) and how Omni Q&A deep-links into it.
+5. **Test & rollout plan:** Map Stage B `HA-` requirements and `T02–T04, T06–T09, T11, T15, T17, T20-B, T28, T31, T32` to unit, Postgres integration and Playwright smoke tests.
 
 ### Repository starting points
 
-All paths below are relative to the repository root. Read the current code alongside the contracts; a historical spec or a flag's default does not establish deployed behavior.
-
-| Area | Inspect first | Design issue |
+| Area | Inspect first | Key issue |
 |---|---|---|
-| Scope and MCP | [Finance MCP](../finance-mcp.md), [parity inventory](../mcp-product-parity.md), `src/app/mcp/route.ts`, `src/lib/mcp/{finance-tools,finance-access,output-schemas,obligations-data}.ts` | Tool registration, actor and grants, typed output, existing direct-resolution paths and missing rental context. |
-| In-app host | [Streaming contract](../sse-contract.md), `src/app/api/agent/`, `src/lib/agent/{omni-agent,omni-tools,finance-tools,property-tools,studio-tools}.ts`, `src/stores/chat-store.ts` | Direct reads, cached snapshot, model budget, streaming events, pending editor actions and transcript visibility. |
-| Payment paths | `src/lib/{invoice-matching,background-jobs,invoice-status,money,studio-kpis}.ts`, `src/app/api/transactions/`, `src/app/api/invoice-payment-suggestions/`, `src/app/api/projects/[id]/invoices/[invoiceId]/`, `src/app/api/internal/sweep-overdue/` | Matching logic exists in the pure scorer **and** the wrapper. Review all callers, current suggestion acceptance, manual posting, status derivation and date boundaries. |
-| Deposits and editability | `src/lib/deposits/service.ts`, `src/lib/mcp/finance-scope.ts`, `prisma/schema.prisma` | A suggestion, even dismissed, excludes a row from certain MCP edits. Do not use a durable payment suggestion as a harmless read. Payment and deposit links have separate uniqueness rules; establish one defensible cash use across writers. |
-| Review and retention | [Ledger change sets](../specs/sdd-mcp-ledger-change-sets.md), [single-property reassignment](../specs/sdd-mcp-transaction-property-reassignment.md), [C2 runbook](../c2-release-review.md), `src/lib/finance/` | Reuse tested review, expiry, retry and receipt patterns. Respect domain-specific correction and retention limits. |
-| Experience and data use | `src/components/{dashboard,chat,layout,rules,upload}/`, `src/hooks/use-pending-ai-changes.ts`, `src/lib/{email,fx}.ts`, `src/app/api/widgets/kpi/route.ts`, `src/lib/llm/openrouter.ts` | Preserve useful interactions; verify real message content, provider outcomes, opt-ins and fallback paths. |
-| Year-end continuity | [MCP-first tax PRD](../specs/prd-mcp-first-tax-experience.md), [final approval boundary](../tax-close-final-approval.md), `src/lib/mcp/tax-close-data.ts` | Reuse scope, live blockers, evidence distinctions and existing attended steps. |
-
-### Product questions for owner review
-
-The following are proposed pilot defaults so design can proceed. Escalate a conflict rather than silently expanding authority.
-
-| Question | Default for the SDD |
-|---|---|
-| Should a trusted external client ever approve a new payment or deposit itself? | No in B. Prepare in either client; authorize in Backoffice; read back the outcome in either. |
-| How disruptive should the new container be? | Add Today for invited owners and keep a direct route to their existing dashboard. Validate before changing the default for everyone. |
-| When should Backoffice interrupt someone? | Only in the app, for a requested or enabled topic. Start with rent on new imports and return visits. No automatic email or push digest. |
-| How much history should a conversation retain? | Visible session context only by default. Persist deliberately saved tasks, preferences and required receipts under explicit retention rules. No default cross-client transcript sharing. |
-| What if a current workflow cannot meet the standard? | Offer the safe manual path or clearly mark it unavailable. A missing feature is preferable to a financial action the owner did not authorize. |
-
-**The SDD is ready for review when** a reader can trace the $1,200 credit from each entry point through both valid outcomes and the unresolved path, identify exactly where human authority is required, verify that repetition cannot change the result, and see how the owner can recover the next day. The same design must support the freelancer and household examples without another financial tool library or an autonomous agent.
+| Security & auth (Stage A) | `src/app/api/rent/generate/route.ts`, `src/app/api/projects/[id]/messages/route.ts`, `src/middleware.ts`, `src/middleware.test.ts`, `src/lib/api-handler.ts`, `src/app/api/finance/tax-close/_lib.ts`, `src/app/api/agent/omni/route.ts` | Fail-open cron secret, cross-owner tenant IDOR, missing central `role !== 'tenant'` checks; blanket `/api/*` bypass leaves 110 raw-auth routes (including Omni) exposed; wrong `/tenant` redirect target (portal is `/portal`). |
+| Trust & AI cleanup (Stage A) | `src/lib/invoice-matching.ts`, `src/app/api/transactions/[id]/route.ts`, `src/app/api/transactions/route.ts`, `src/lib/agent/{finance,property,studio}-tools.ts`, `src/app/api/agent/analyze/route.ts`, `src/components/rules/rules-agent.tsx`, `src/app/api/projects/[id]/tenants/route.ts`, `src/lib/fx.ts`, `src/app/api/widgets/*/route.ts`, `src/app/api/pivot/route.ts` | Silent auto-matching from PATCH/POST/job (existing `InvoicePaymentSuggestion` model is the suggestion store), direct LLM writes including `create_invoice` and direct `prisma.invoice.create`, broken overdue/currency math, rule auto-accept, silent tenant rules, unmentioned `analyze` route, `fx.ts` 1:1 fallback across widget/pivot callers. |
+| Ops & migrations (Stage A) | `src/lib/background-jobs.ts`, `docs/sql/period-lock-guard.sql`, `fly.toml`, `.github/workflows/ci.yml`, `prisma/schema.prisma` | `BackgroundJob` claim race & stuck-`RUNNING` suspension bug; `Invoice`/`InvoicePayment` missing from period-lock trigger; `db push` + manual SQL scripts; ~20 dark feature flags. |
+| Business type (Stage A) | `prisma/schema.prisma`, `src/app/api/setup/`, `src/app/api/preferences/route.ts`, `src/lib/terminology.ts` | Mutable JSON and browser state, legacy `both`, reset clears the choice. |
+| Import & dedup (Stage B) | `src/lib/dedup.ts`, `src/lib/rules/categorize-batch.ts`, `src/app/api/upload/route.ts`, `src/app/api/transactions/import/route.ts`, `src/components/upload/` | `workspaceId` dropped on import; per-file `occurrence` dedup fragility on overlapping statements. |
+| Deposits & edits (Stage B) | `src/lib/deposits/service.ts`, `src/lib/mcp/finance-scope.ts`, `src/lib/invoice-status.ts`, `src/lib/money.ts` | Cash-row mutual exclusion across `InvoicePayment`/`SecurityDepositEvent`/`Bill`; reversible deposit receipts; `editableTransactionWhere` suggestion trap. |
+| Chat & UI (Stage A/B) | `src/components/chat/chat-overlay.tsx`, `src/components/dashboard/agent-qa.tsx`, `src/stores/chat-store.ts`, `src/components/upload/hooks/use-mapping-validation.ts` | Mobile 380 px overflow, hidden transcript `turns`, 11 px text, unconsented 20-row CSV AI validation. |
