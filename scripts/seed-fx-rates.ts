@@ -9,12 +9,7 @@
  * Idempotent — uses upsert, safe to re-run.
  */
 
-process.env.DATABASE_URL =
-  process.env.DATABASE_URL ??
-  'postgresql://neondb_owner:npg_NGJVWsFuk58h@ep-super-wave-alq120gl.c-3.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require'
-process.env.DIRECT_URL =
-  process.env.DIRECT_URL ??
-  'postgresql://neondb_owner:npg_NGJVWsFuk58h@ep-super-wave-alq120gl.c-3.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require'
+if (!process.env.DIRECT_URL) throw new Error("DIRECT_URL is required")
 
 import { PrismaNeon } from '@prisma/adapter-neon'
 import { PrismaClient } from '../src/generated/prisma/client'

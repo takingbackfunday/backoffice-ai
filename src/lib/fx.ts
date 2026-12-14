@@ -28,15 +28,17 @@ export class MissingFxRateError extends Error {
 
 /**
  * In-process cache keyed by `"FROM:TO:YYYY-MM"`.
- * Lives for the lifetime of the Node process (per Fly.io container).
+ * Expire across Fly machines even when another instance handles refresh.
  */
 const rateCache = new Map<string, number>()
 const missingRateCache = new Set<string>()
+let expiresAt = 0
 
 /** Invalidate all cached rates (called after fxRate refresh/upsert). */
 export function clearFxRateCache(): void {
   rateCache.clear()
   missingRateCache.clear()
+  expiresAt = Date.now() + 5 * 60_000
 }
 
 /**
@@ -54,6 +56,7 @@ export async function getRate(
   month: string,
 ): Promise<number | null> {
   if (from === to) return 1
+  if (Date.now() >= expiresAt) clearFxRateCache()
 
   const cacheKey = `${from}:${to}:${month}`
   const cached = rateCache.get(cacheKey)
