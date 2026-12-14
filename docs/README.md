@@ -33,6 +33,7 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 
 ## Unbuilt proposals (`docs/proposals/`)
 
+- [`prd-mcp-first-hitl-assistant.md`](proposals/prd-mcp-first-hitl-assistant.md) — **MCP-first, human-in-the-loop financial assistant.** Evolve the existing app around Today, interactive conversation and Activity. Covers shared financial capabilities, delegation limits, a rental-payment pilot, acceptance scenarios and the SDD handoff.
 - [`prd-rental-tax-close.md`](proposals/prd-rental-tax-close.md) & [`sdd-rental-tax-close.md`](proposals/sdd-rental-tax-close.md) — Multi-regime tax close proposal adding a **Schedule C (freelance)** regime alongside Schedule E. **Schedule C is not implemented** (0 references in `src/`); the rental (`SCHEDULE_E`) close core shipped separately and is documented under `docs/finance-mcp.md` and `docs/tax-close-final-approval.md`.
 
 ## Archived development logs (`docs/archive/`)
