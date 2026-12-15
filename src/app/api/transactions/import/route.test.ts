@@ -69,7 +69,7 @@ beforeEach(() => {
   mocks.batchUpdate.mockResolvedValue({})
   mocks.batchDelete.mockResolvedValue({})
   mocks.createMany.mockResolvedValue({ count: 1 })
-  mocks.importedFindMany.mockResolvedValue([{ id: 'tx-1' }])
+  mocks.importedFindMany.mockResolvedValue([{ id: 'tx-1', ...row }])
   mocks.accountUpdate.mockResolvedValue({})
   mocks.enqueueJob.mockResolvedValue('job-1')
   mocks.scrubForeignRefs.mockImplementation((rows: unknown[]) => ({ rows, scrubbed: 0 }))

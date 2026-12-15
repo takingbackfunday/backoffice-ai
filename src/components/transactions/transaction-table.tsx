@@ -37,7 +37,8 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
   const data = useTransactionData({ initialRows, initialTotal, initialFilters, initialDateFrom, initialDateTo })
 
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(initialAccounts ?? [])
-  const [projects, setWorkspaces] = useState<Workspace[]>(initialWorkspaces ?? [])
+  const [loadedProjects, setWorkspaces] = useState<Workspace[]>([])
+  const projects = initialWorkspaces ?? loadedProjects
   const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>(initialCategoryGroups ?? [])
   const [payees, setPayees] = useState<Payee[]>(initialPayees ?? [])
 

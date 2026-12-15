@@ -36,6 +36,10 @@ export interface PreviewRow {
   duplicateHash: string
   occurrence?: number
   isDuplicate: boolean
+  baseHash?: string
+  storedCount?: number
+  existingCount?: number
+  locked?: boolean
   fileIndex?: number
   overlapWarning?: boolean
   includeOverlap?: boolean
@@ -66,6 +70,7 @@ export interface UploadFile {
 export interface FilePreviewMeta {
   filename: string
   rowCount: number
+  unreadable?: number
 }
 
 // Upload wizard state shape
@@ -76,6 +81,8 @@ export interface UploadState {
   signature: string | null
   profileHit: ImportProfile | null
   lastImport: { imported: number; skipped: number; unreadable: number; jobIds: string[];
+    batchIds?: string[]; duplicates?: number; excluded?: number
+    perFile?: { filename: string; imported: number; duplicates: number; excluded: number; locked: number; unreadable: number }[]
     lockedRows?: { count: number; firstDate: string | null; lastDate: string | null } } | null
   profileStatus: 'idle' | 'loading' | 'done'
   previewRows: PreviewRow[]

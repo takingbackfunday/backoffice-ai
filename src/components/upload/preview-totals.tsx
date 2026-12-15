@@ -1,6 +1,7 @@
 'use client'
 
 import type { PreviewRow } from '@/types'
+import { selectedForImport } from '@/lib/import-preview'
 import { money, fmtMoney } from '@/lib/money'
 
 export interface PreviewTotals {
@@ -15,7 +16,7 @@ export interface PreviewTotals {
 
 /** Totals over rows that will actually be imported (duplicates excluded). */
 export function computePreviewTotals(rows: PreviewRow[]): PreviewTotals {
-  const fresh = rows.filter((r) => !r.isDuplicate && (!r.overlapWarning || r.includeOverlap))
+  const fresh = rows.filter(selectedForImport)
   const expenses = fresh.filter((r) => r.amount < 0)
   const revenue = fresh.filter((r) => r.amount > 0)
 

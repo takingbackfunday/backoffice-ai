@@ -10,7 +10,7 @@ interface AddFilesResponse {
 
 interface UploadStore extends UploadState {
   addFiles: (files: UploadFile[]) => AddFilesResponse
-  removeFile: (filename: string) => void
+  removeFile: (index: number) => void
   setProfileHit: (profile: ImportProfile | null) => void
   clearProfileHit: () => void
   setLastImport: (r: UploadState['lastImport']) => void
@@ -60,9 +60,9 @@ export const useUploadStore = create<UploadStore>((set, get) => ({
     return result
   },
 
-  removeFile: (filename) => {
+  removeFile: (index) => {
     const state = get()
-    const files = state.files.filter((f) => f.filename !== filename)
+    const files = state.files.filter((_, i) => i !== index)
     if (files.length === 0) {
       set({ ...initialState })
     } else {

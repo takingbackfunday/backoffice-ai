@@ -51,6 +51,14 @@ export async function assertProjectCreationAllowed(userId: string, type: string,
 
 export const assignmentSelect = { id: true, name: true, type: true, accountingRole: true, isActive: true } as const
 
+export async function assignmentContext(userId: string) {
+  const [businessType, projects] = await Promise.all([
+    getUserBusinessType(userId),
+    prisma.workspace.findMany({ where: { userId }, select: assignmentSelect, orderBy: { name: 'asc' } }),
+  ])
+  return { businessType, projects }
+}
+
 export function assertAssignmentAllowed(businessType: BusinessType | null, project: AssignmentProject | undefined) {
   if (!businessType) {
     throw new BusinessTypeError('Choose how you use Backoffice before assigning projects.', BUSINESS_TYPE_REQUIRED)

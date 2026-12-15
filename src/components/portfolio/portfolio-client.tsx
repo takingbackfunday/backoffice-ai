@@ -9,7 +9,6 @@ import {
   AlertTriangle, ChevronRight, ChevronDown,
 } from 'lucide-react'
 import { OnboardingBanner } from '@/components/onboarding/onboarding-banner'
-import { ActionBanner } from '@/components/ui/action-banner'
 import {
   UNIT_STATUS_LABELS,
   MAINTENANCE_PRIORITY_LABELS, MAINTENANCE_PRIORITY_COLORS,
@@ -265,8 +264,8 @@ function OccupancyRing({ pct }: { pct: number }) {
 /*  Main component                                                     */
 /* ------------------------------------------------------------------ */
 
-export function PortfolioClient({ properties, kpis, isOnboarding = false, hasOverheadWorkspace = true }: {
-  properties: Property[]; kpis: Kpis; isOnboarding?: boolean; hasOverheadWorkspace?: boolean
+export function PortfolioClient({ properties, kpis, isOnboarding = false }: {
+  properties: Property[]; kpis: Kpis; isOnboarding?: boolean
 }) {
   const router = useRouter()
   const [propertyFilter, setPropertyFilter] = useState<PropertyFilter | null>(null)
@@ -275,7 +274,6 @@ export function PortfolioClient({ properties, kpis, isOnboarding = false, hasOve
   const [expandedUnit, setExpandedUnit] = useState<string | null>(null)
   const [maintenanceModal, setMaintenanceModal] = useState<{ propertyId: string; unitId: string; unitLabel: string } | null>(null)
   const [messageModal, setMessageModal] = useState<{ propertyId: string; unitId: string; tenantId: string; tenantName: string; unitLabel: string } | null>(null)
-  const [creatingOverhead, setCreatingOverhead] = useState(false)
   const cardsRef = useRef<HTMLDivElement>(null)
   // Lazy-loaded unit details
   const [unitDetails, setUnitDetails] = useState<Record<string, UnitDetail>>({})
@@ -418,27 +416,6 @@ export function PortfolioClient({ properties, kpis, isOnboarding = false, hasOve
           actionLabel="Add Property"
           actionHref="/projects/new?type=PROPERTY"
           onSkip={() => router.replace('/portfolio')}
-        />
-      )}
-
-      {/* Overhead workspace prompt */}
-      {!isOnboarding && !hasOverheadWorkspace && (
-        <ActionBanner
-          icon="📌"
-          label="Track property overhead"
-          detail="Use Business Overhead for expenses not tied to a specific property — insurance, management fees, shared maintenance costs."
-          color="blue"
-          onClick={async () => {
-            if (creatingOverhead) return
-            setCreatingOverhead(true)
-            await fetch('/api/projects', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: 'Property Overhead', type: 'OTHER', isDefault: true }),
-            })
-            router.refresh()
-          }}
-          cta={creatingOverhead ? 'Setting up…' : 'Set up →'}
         />
       )}
 

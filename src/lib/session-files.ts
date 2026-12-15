@@ -14,7 +14,7 @@ export const MAX_FILES = 10
  * Rules:
  * - The first file sets the session signature; all subsequent files must match.
  * - Total file count (existing + new) must not exceed MAX_FILES.
- * - Duplicate filenames are rejected.
+ * - Same-name exports are distinct unless their contents also match.
  */
 export function addFiles(
   existing: UploadFile[],
@@ -23,7 +23,6 @@ export function addFiles(
 ): AddFilesResult {
   const accepted: UploadFile[] = []
   const rejected: { filename: string; reason: string }[] = []
-  const existingNames = new Set(existing.map((f) => f.filename))
 
   let sig = sessionSignature
 
@@ -45,12 +44,11 @@ export function addFiles(
       continue
     }
 
-    if (existingNames.has(file.filename)) {
+    if ([...existing, ...accepted].some(f => f.filename === file.filename && f.csvText === file.csvText)) {
       rejected.push({ filename: file.filename, reason: 'Already added.' })
       continue
     }
 
-    existingNames.add(file.filename)
     accepted.push(file)
   }
 

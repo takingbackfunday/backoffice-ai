@@ -18,7 +18,9 @@ export async function POST(request: Request) {
       return badRequest('businessType must be "freelance", "property", or "personal"')
     }
 
-    const result = await setupBusinessType(prisma, userId, businessType)
+    const result = body.upgradeOnly === true
+      ? await setupBusinessType(prisma, userId, businessType, true)
+      : await setupBusinessType(prisma, userId, businessType)
     return ok(result)
   } catch (err) {
     if (err instanceof BusinessTypeConflictError) {

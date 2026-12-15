@@ -6,11 +6,12 @@ import type { AssignmentProject } from '@/lib/assignments'
 import type { BusinessType } from '@/lib/business-type'
 import { AssignmentOptions } from '@/components/assignment-options'
 import { assignmentLabel } from '@/lib/terminology'
+import { selectedForImport } from '@/lib/import-preview'
 
 export function PreviewTable({
   rows,
   loading,
-  projects, businessType, onEdit, disabled,
+  projects, businessType, onEdit, disabled, defaults = {},
 }: {
   rows: PreviewRow[]
   loading: boolean
@@ -18,6 +19,7 @@ export function PreviewTable({
   businessType: BusinessType | null
   onEdit: (index: number, patch: Partial<PreviewRow>) => void
   disabled: boolean
+  defaults?: Record<number, string>
 }) {
   const [limit, setLimit] = useState(100)
   const label = assignmentLabel(businessType, projects)
@@ -49,7 +51,10 @@ export function PreviewTable({
               </td>
             </tr>
           ) : (
-            rows.slice(0, limit).map((row, i) => (
+            rows.slice(0, limit).map((row, i) => {
+              const fallback = defaults[row.fileIndex ?? 0]
+              const choice = row.projectId !== undefined ? row.projectId : row.suggestedProjectId ?? fallback
+              return (
               <tr
                 key={`${i}-${row.duplicateHash}`}
                 className={`border-t ${row.isDuplicate ? 'opacity-40' : ''}`}
@@ -60,6 +65,7 @@ export function PreviewTable({
                 </td>
                 <td className="px-3 py-1.5 max-w-[180px]">
                   <span className="block truncate">{row.description}</span>
+                  {row.fileIndex !== undefined && <span>File {row.fileIndex + 1}</span>}
                 </td>
                 <td className="px-3 py-1.5 max-w-[120px] text-muted-foreground">
                   <span className="block truncate">{row.notes ?? '—'}</span>
@@ -89,18 +95,20 @@ export function PreviewTable({
                   )}
                 </td>
                 <td className="px-3 py-1.5">
-                  {row.isDuplicate ? '—' : <select aria-label={`${label}, row ${i + 1}`}
-                    className="max-w-44 rounded border p-1" disabled={disabled}
-                    value={row.projectId === undefined ? row.suggestedProjectId ?? '' : row.projectId ?? ''}
+                  {row.isDuplicate || row.locked ? '—' : <><select aria-label={`${label}, row ${i + 1}`}
+                    className="max-w-44 min-h-11 text-sm rounded border p-1" disabled={disabled}
+                    value={choice ?? ''}
                     onChange={e => onEdit(i, { projectId: e.target.value || null })}>
                     <AssignmentOptions businessType={businessType} projects={projects}
-                      value={row.projectId === undefined ? row.suggestedProjectId : row.projectId} />
-                  </select>}
-                  {!row.isDuplicate && row.suggestedProjectId && row.projectId === undefined &&
-                    <span className="block text-muted-foreground">From rule</span>}
+                      value={choice} />
+                  </select>
+                  <span className="block text-muted-foreground">{row.projectId !== undefined
+                    ? <>Your choice · <button type="button" className="underline" disabled={disabled}
+                        onClick={() => onEdit(i, { projectId: undefined })}>Reset</button></>
+                    : row.suggestedProjectId ? 'From rule' : fallback ? 'File default' : 'No default'}</span></>}
                 </td>
                 <td className="px-3 py-1.5">
-                  {row.overlapWarning ? <label className="flex items-center gap-1">
+                  {row.locked ? 'Locked — skipped' : row.overlapWarning ? <label className="flex items-center gap-1">
                     <input type="checkbox" checked={!!row.includeOverlap} disabled={disabled}
                       aria-label={`Include possible repeat, row ${i + 1}`}
                       onChange={e => onEdit(i, { includeOverlap: e.target.checked })} />
@@ -111,7 +119,7 @@ export function PreviewTable({
                     : <span className="text-green-600">new</span>}
                 </td>
               </tr>
-            ))
+            )})
           )}
         </tbody>
       </table>
@@ -126,5 +134,5 @@ export function PreviewTable({
 }
 
 export function previewNewCount(rows: PreviewRow[]): number {
-  return rows.filter((r) => !r.isDuplicate && (!r.overlapWarning || r.includeOverlap)).length
+  return rows.filter(selectedForImport).length
 }

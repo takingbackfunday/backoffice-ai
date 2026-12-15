@@ -29,6 +29,7 @@ const ImportRowSchema = z.object({
   matchedRuleId: z.string().nullable().optional(),
   skip: z.boolean().optional(),
   includeOverlap: z.boolean().optional(),
+  existingCount: z.number().int().nonnegative().optional(),
   duplicateHash: z.string(),
   occurrence: z.number().int().min(0).optional(),
   rawData: z.record(nullableString),
@@ -36,6 +37,7 @@ const ImportRowSchema = z.object({
 
 const ImportFileSchema = z.object({
   filename: z.string().min(1),
+  defaultProjectId: z.string().min(1).nullish(),
   rows: z.array(ImportRowSchema),
 })
 
@@ -69,7 +71,7 @@ export async function POST(request: Request) {
 
     const { accountId, profile } = parsed.data
     const files = parsed.data.files
-      ?? [{ filename: parsed.data.filename!, rows: parsed.data.rows! }]
+      ?? [{ filename: parsed.data.filename!, rows: parsed.data.rows!, defaultProjectId: null }]
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId } })
     if (!account) return notFound('Account not found or does not belong to you')
@@ -98,7 +100,7 @@ export async function POST(request: Request) {
     })
     if (scrubbedTotal > 0) logger.warn('import', 'dropped foreign category/payee refs', { userId, scrubbedTotal })
 
-    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous } = await prisma.$transaction(
+    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, perFile } = await prisma.$transaction(
       async (tx) => {
         await acquirePeriodLockGate(tx, userId, false)
         const [current] = await tx.$queryRaw<{ name: string; currency: string }[]>`
@@ -114,12 +116,18 @@ export async function POST(request: Request) {
         let overlapAmbiguous = 0
         const batchIds: string[] = []
         const allImportedIds: string[] = []
+        const perFile = []
 
         for (const file of cleanFiles) {
           const { unlocked } = splitLockedRows(file.rows, through, row => new Date(row.date))
           const candidates = history.reconcile(unlocked)
-          const fresh = candidates.filter(row => {
+          const stats = { filename: file.filename, imported: 0, duplicates: candidates.filter(r => r.isDuplicate).length,
+            excluded: 0, locked: file.rows.length - unlocked.length }
+          perFile.push(stats)
+          const fresh = candidates.filter((row, index) => {
             if (row.isDuplicate) return false
+            const previewCount = unlocked[index].existingCount
+            if (previewCount !== undefined && previewCount !== row.existingCount && !row.skip) throw new ImportHashMismatchError()
             if (row.overlapWarning) {
               overlapAmbiguous++
               if (!row.skip && row.includeOverlap === undefined) throw new ImportHashMismatchError()
@@ -130,14 +138,15 @@ export async function POST(request: Request) {
           const validated = categorizeRows(fresh.map(row => ({
             ...row, accountName: current.name, currency: current.currency,
           })), rules)
-          const newRows = fresh.map((row, i) => {
+          stats.excluded = unlocked.length - stats.duplicates - fresh.length
+          const newRows = history.allocate(fresh.map((row, i) => {
             const suggestion = validated[i]
             if (row.projectId === undefined && (
               (row.suggestedProjectId !== undefined && row.suggestedProjectId !== suggestion.suggestedProjectId) ||
               (row.matchedRuleId !== undefined && row.matchedRuleId !== suggestion.matchedRuleId)
             )) throw new ImportHashMismatchError()
-            return { ...row, projectId: row.projectId !== undefined ? row.projectId : suggestion.suggestedProjectId }
-          })
+            return { ...row, projectId: row.projectId !== undefined ? row.projectId : suggestion.suggestedProjectId ?? file.defaultProjectId ?? null }
+          }))
           await assertAssignmentsAllowed(userId, [...new Set(newRows.flatMap(row => row.projectId ? [row.projectId] : []))], tx)
           if (newRows.length === 0) {
             totalSkipped += unlocked.length
@@ -166,7 +175,8 @@ export async function POST(request: Request) {
             })),
             skipDuplicates: true,
           })
-          newRows.forEach(history.remember)
+          stats.imported = count
+          stats.duplicates += newRows.length - count
 
           if (count === 0) {
             await tx.importBatch.delete({ where: { id: importBatch.id } })
@@ -181,8 +191,9 @@ export async function POST(request: Request) {
 
           const importedTxs = await tx.transaction.findMany({
             where: { importBatchId: importBatch.id },
-            select: { id: true },
+            select: { id: true, duplicateHash: true, date: true, description: true, amount: true },
           })
+          importedTxs.forEach(history.remember)
           allImportedIds.push(...importedTxs.map((t) => t.id))
           totalImported += count
           totalSkipped += unlocked.length - count
@@ -193,7 +204,7 @@ export async function POST(request: Request) {
           await tx.account.update({ where: { id: accountId }, data: { lastImportAt: new Date() } })
         }
 
-        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous }
+        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, perFile }
       },
       { maxWait: 10_000, timeout: 60_000 }
     )
@@ -247,6 +258,9 @@ export async function POST(request: Request) {
       imported: totalImported,
       skipped: totalSkipped,
       overlapAmbiguous,
+      perFile,
+      duplicates: perFile.reduce((n, file) => n + file.duplicates, 0),
+      excluded: perFile.reduce((n, file) => n + file.excluded, 0),
       batchIds,
       jobIds,
       lockedRows,

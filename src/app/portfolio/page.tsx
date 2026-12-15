@@ -1,6 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
+import { assignmentContext } from '@/lib/business-type'
+import { AssignmentUpgrade } from '@/components/assignment-upgrade'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { PortfolioClient } from '@/components/portfolio/portfolio-client'
@@ -51,10 +53,10 @@ export default async function PortfolioPage({ searchParams }: PageProps) {
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
 
   // Parallel fetch: KPIs, unit summaries via SQL, plus auxiliary data
-  const [kpis, unitSummaries, overheadWorkspace, activeApplicants, recentPaymentsCount] = await Promise.all([
+  const [kpis, unitSummaries, assignments, activeApplicants, recentPaymentsCount] = await Promise.all([
     fetchPortfolioKpis(userId),
     fetchUnitSummaries(userId),
-    prisma.workspace.findFirst({ where: { userId, isDefault: true }, select: { id: true } }),
+    assignmentContext(userId),
     prisma.$queryRaw<{ count: bigint }[]>`
       SELECT COUNT(*) AS count
       FROM "Applicant" a
@@ -149,7 +151,8 @@ export default async function PortfolioPage({ searchParams }: PageProps) {
       <div className="flex flex-1 flex-col">
         <Header title="Properties" />
         <main className="flex-1 p-6" role="main">
-          <PortfolioClient properties={properties} kpis={kpiData} isOnboarding={isOnboarding} hasOverheadWorkspace={!!overheadWorkspace} />
+          <AssignmentUpgrade {...assignments} />
+          <PortfolioClient properties={properties} kpis={kpiData} isOnboarding={isOnboarding} />
         </main>
       </div>
     </div>

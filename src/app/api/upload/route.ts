@@ -8,6 +8,8 @@ import { categorizeRows } from '@/lib/rules/categorize-batch'
 import { loadUserRules } from '@/lib/rules/user-rules'
 import { logger } from '@/lib/log'
 import { importHistory } from '@/lib/dedup'
+import { lockedThrough } from '@/lib/period-locks/guard'
+import { planPreview } from '@/lib/import-preview'
 import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
 import { canAssignProject } from '@/lib/assignments'
 
@@ -57,7 +59,7 @@ export async function POST(request: Request) {
     if (!account) return notFound('Account not found or does not belong to you')
 
     // Process each file and accumulate rows
-    const perFile: { filename: string; rowCount: number }[] = []
+    const perFile = []
     const parsedFiles = []
     const allErrors: string[] = []
     const reconciliations: ({ filename: string } & NonNullable<ReturnType<typeof processCSV>['reconciliation']>)[] = []
@@ -66,18 +68,17 @@ export async function POST(request: Request) {
 
     for (const file of files) {
       const result = processCSV(file.csvText, mapping as CsvMapping, accountId)
-      perFile.push({ filename: file.filename, rowCount: result.totalParsed })
+      perFile.push({ filename: file.filename, rowCount: result.totalParsed, unreadable: result.skippedCount })
       parsedFiles.push(result.rows)
-      allErrors.push(...result.errors)
+      allErrors.push(...result.errors.map(e => `File ${perFile.length}: ${e}`))
       if (result.reconciliation) reconciliations.push({ filename: file.filename, ...result.reconciliation })
       totalParsed += result.totalParsed
       totalSkipped += result.skippedCount
     }
 
-    const history = await importHistory(prisma, accountId, parsedFiles.flat())
+    const [history, through] = await Promise.all([importHistory(prisma, accountId, parsedFiles.flat()), lockedThrough(prisma, userId)])
     const allRows = parsedFiles.flatMap((rows, fileIndex) => {
       const candidates = history.reconcile(rows)
-      candidates.filter(row => !row.isDuplicate).forEach(history.remember)
       return candidates.map(row => ({ ...row, fileIndex, filename: files[fileIndex].filename }))
     })
 
@@ -104,7 +105,7 @@ export async function POST(request: Request) {
       allCategories.map((c) => [c.name.toLowerCase(), c.id])
     )
 
-    const preview = categorized.map((row, i) => {
+    const preview = planPreview(categorized.map((row, i) => {
       const resolvedCategoryId =
         row.suggestedCategoryId ??
         (row.suggestedCategory ? (categoryNameMap.get(row.suggestedCategory.toLowerCase()) ?? null) : null)
@@ -118,8 +119,10 @@ export async function POST(request: Request) {
         notes: originalRow?.notes ?? null,
         duplicateHash: row.duplicateHash,
         occurrence: originalRow.occurrence,
-        isDuplicate: originalRow.isDuplicate,
-        overlapWarning: originalRow.overlapWarning,
+        baseHash: originalRow.baseHash,
+        storedCount: originalRow.existingCount,
+        locked: !!through && row.date.slice(0, 10) <= through,
+        isDuplicate: false,
         fileIndex: originalRow.fileIndex,
         rawData: originalRow?.rawData ?? {},
         filename: originalRow?.filename,
@@ -130,7 +133,7 @@ export async function POST(request: Request) {
         suggestionConfidence: row.suggestionConfidence,
         matchedRuleId: row.matchedRuleId,
       }
-    })
+    }))
 
     return ok(preview, {
       businessType,

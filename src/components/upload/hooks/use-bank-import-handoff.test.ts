@@ -287,8 +287,8 @@ describe('useBankImportHandoff lifecycle', () => {
     fetchMock.mockResolvedValueOnce(filesResponse('A', 2))
     render('A')
     await vi.waitFor(() => expect(mocks.ingest).toHaveBeenCalledTimes(1))
-    const [first, second] = useUploadStore.getState().files
-    useUploadStore.getState().removeFile(first.filename)
+    const [, second] = useUploadStore.getState().files
+    useUploadStore.getState().removeFile(0)
 
     ingestion.resolve()
     await vi.waitFor(() => expect(render('A').state).toBe('ready'))

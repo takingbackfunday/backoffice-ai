@@ -22,6 +22,7 @@ export default defineConfig({
       'src/lib/period-locks/cash-rows-postgres.ts',
       'src/lib/background-jobs.postgres.ts',
       'src/lib/setup/business-type.postgres.ts',
+      'src/lib/import.postgres.ts',
     ],
     // Each suite applies idempotent docs/sql DDL in beforeAll; run files
     // sequentially so DDL locks never deadlock with another file's fixtures.

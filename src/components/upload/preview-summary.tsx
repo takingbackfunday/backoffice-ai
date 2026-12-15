@@ -54,9 +54,9 @@ export function PreviewSummary({
 
       {perFile.length > 1 && !previewLoading && (
         <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-          {perFile.map((f) => (
-            <span key={f.filename} className="rounded bg-muted px-2 py-0.5">
-              {f.filename} — {f.rowCount} rows
+          {perFile.map((f, index) => (
+            <span key={index} className="rounded bg-muted px-2 py-0.5">
+              {index + 1}. {f.filename} — {f.rowCount} rows
             </span>
           ))}
         </div>

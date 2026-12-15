@@ -86,13 +86,14 @@ describe('addFiles', () => {
     expect(result.rejected).toHaveLength(1)
   })
 
-  it('rejects duplicate filenames', () => {
+  it('rejects an identical copy but allows different statements with the same filename', () => {
     const existing = [makeFile('jan.csv', CHASE)]
     const sessionSig = headerSignature(CHASE)
     const result = addFiles(existing, sessionSig, [makeFile('jan.csv', CHASE)])
     expect(result.accepted).toHaveLength(0)
     expect(result.rejected).toHaveLength(1)
     expect(result.rejected[0].reason).toContain('Already added')
+    expect(addFiles(existing, sessionSig, [{ ...existing[0], csvText: 'other' }]).accepted).toHaveLength(1)
   })
 
   it('enforces max file cap', () => {

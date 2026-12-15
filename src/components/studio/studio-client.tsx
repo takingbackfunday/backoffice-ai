@@ -8,7 +8,6 @@ import { NewClientModal, NewJobModal, NewEstimateModal, NewQuoteModal, LogTimeMo
 import { MarkSentModal } from '@/components/studio/mark-sent-modal'
 import { NewWorkOrderModal } from '@/components/work-orders/new-work-order-modal'
 import { IntakeBillModal } from '@/components/work-orders/intake-bill-modal'
-import { ActionBanner } from '@/components/ui/action-banner'
 import { OnboardingBanner } from '@/components/onboarding/onboarding-banner'
 import { StudioTopSection } from '@/components/studio/studio-top-section'
 import { ClientCardsSection } from '@/components/studio/client-cards-section'
@@ -37,16 +36,14 @@ interface Props {
   pendingSuggestions?: number
   recentPaymentsCount?: number
   isOnboarding?: boolean
-  hasOverheadWorkspace?: boolean
 }
 
-export function StudioClient({ clients, pickerClients, flatInvoices, flatQuotes, kpis: initialKpis, pendingSuggestions = 0, recentPaymentsCount = 0, isOnboarding = false, hasOverheadWorkspace = true }: Props) {
+export function StudioClient({ clients, pickerClients, flatInvoices, flatQuotes, kpis: initialKpis, pendingSuggestions = 0, recentPaymentsCount = 0, isOnboarding = false }: Props) {
   const router = useRouter()
   const [kpis] = useState(initialKpis)
   const [expandedClient, setExpandedClient] = useState<string | null>(null)
   const [clientSearch, setClientSearch] = useState('')
   const [clientFilter, setClientFilter] = useState<ClientFilter>(null)
-  const [creatingOverhead, setCreatingOverhead] = useState(false)
   const cardsRef = useRef<HTMLDivElement>(null)
   const [showInvoicePicker, setShowInvoicePicker] = useState(false)
   const [showNewClientModal, setShowNewClientModal] = useState(false)
@@ -250,27 +247,6 @@ export function StudioClient({ clients, pickerClients, flatInvoices, flatQuotes,
           actionLabel="Add Client"
           actionHref="/projects/new?type=CLIENT"
           onSkip={() => router.replace('/studio')}
-        />
-      )}
-
-      {/* Overhead workspace prompt for existing users */}
-      {!isOnboarding && !hasOverheadWorkspace && (
-        <ActionBanner
-          icon="📌"
-          label="Track business overhead"
-          detail="Use Business Overhead for expenses not tied to a specific client — subscriptions, equipment, office costs."
-          color="blue"
-          onClick={async () => {
-            if (creatingOverhead) return
-            setCreatingOverhead(true)
-            await fetch('/api/projects', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: 'Business Overhead', type: 'OTHER', isDefault: true }),
-            })
-            router.refresh()
-          }}
-          cta={creatingOverhead ? 'Setting up…' : 'Set up →'}
         />
       )}
 

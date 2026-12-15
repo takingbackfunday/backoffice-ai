@@ -44,6 +44,7 @@ export async function setupBusinessType(
   db: PrismaClient,
   userId: string,
   requested: BusinessType,
+  upgradeOnly = false,
 ): Promise<BusinessTypeSetupResult> {
   if (!isBusinessType(requested)) {
     throw new Error('Invalid business type')
@@ -64,6 +65,7 @@ export async function setupBusinessType(
           }
         }
 
+        if (upgradeOnly) throw new BusinessTypeConflictError(requested)
         const [categoryCount, projectCount, accountCount] = await Promise.all([
           tx.categoryGroup.count({ where: { userId } }),
           tx.workspace.count({ where: { userId } }),

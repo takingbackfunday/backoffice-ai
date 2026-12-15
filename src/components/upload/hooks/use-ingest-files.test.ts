@@ -123,7 +123,7 @@ describe('useIngestFiles lifecycle', () => {
     const first = makeFile('first.csv')
     const second = makeFile('second.csv')
     const pending = createIngestFiles()([first, second], [])
-    useUploadStore.getState().removeFile(first.filename)
+    useUploadStore.getState().removeFile(0)
 
     response.resolve(new Response(JSON.stringify({ data })))
     await pending

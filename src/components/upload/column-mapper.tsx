@@ -2,6 +2,9 @@
 
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useUploadStore } from '@/stores/upload-store'
+import type { AssignmentContext } from '@/components/assignment-upgrade'
+import { AssignmentOptions } from '@/components/assignment-options'
+import { planPreview } from '@/lib/import-preview'
 import { analyzeCsv } from '@/lib/csv-structure'
 import { isMappingComplete, type CsvMapping } from '@/lib/csv-processor'
 import { guessMapping, scoreCandidates, type MappedField } from '@/lib/guess-mapping'
@@ -24,11 +27,12 @@ import { useMappingValidation } from './hooks/use-mapping-validation'
 import { ProfileHitBanner } from './profile-hit-banner'
 
 export function ColumnMapper({
+  assignments,
   accounts: initialAccounts = [],
   loadingAccounts = false,
   onAccountCreated,
   onStartOver,
-}: { accounts?: Account[]; loadingAccounts?: boolean; onAccountCreated?: (account: Account) => void; onStartOver: () => void | Promise<void> }) {
+}: { assignments?: AssignmentContext; accounts?: Account[]; loadingAccounts?: boolean; onAccountCreated?: (account: Account) => void; onStartOver: () => void | Promise<void> }) {
   const { files, accountId, profileHit, profileStatus, setAccountId, clearProfileHit } = useUploadStore()
   const csvHeaders = files[0]?.headers ?? []
   const source = files[0]?.source ?? 'csv'
@@ -68,8 +72,9 @@ export function ColumnMapper({
   const isValid = isMappingComplete(mapping)
   const {
     previewRows,
-    projects,
-    businessType,
+    defaults, setDefaults, refreshPreview,
+    projects: previewProjects,
+    businessType: previewType,
     setPreviewRows,
     totalRows,
     skippedCount,
@@ -80,6 +85,7 @@ export function ColumnMapper({
     previewLoading,
     previewError,
   } = useImportPreview({ mapping, isValid, accountId, files })
+  const { projects, businessType } = assignments ?? { projects: previewProjects, businessType: previewType }
 
   const { importing, importError, submit: handleImport } = useImportSubmit({
     accountId,
@@ -89,6 +95,7 @@ export function ColumnMapper({
     mapping,
     source,
     unreadableCount: skippedCount,
+    defaults, perFile,
   })
   const {
     validation,
@@ -223,6 +230,15 @@ export function ColumnMapper({
         )}
 
         <FileListPanel importing={importing || discarding} onRemoveLastFile={() => setStartOverOpen(true)} />
+        {previewRows.length > 0 && perFile.map((file, i) => (
+          <label key={i} className="text-sm break-all">
+            File default (optional) · {i + 1}. {file.filename}
+            <select className="w-full min-h-11 rounded border" value={defaults[i] ?? ''} disabled={importing}
+              onChange={e => setDefaults({ ...defaults, [i]: e.target.value })}>
+              <AssignmentOptions businessType={businessType} projects={projects} emptyLabel="None" />
+            </select>
+          </label>
+        ))}
 
         {validating && <p className="text-xs text-muted-foreground">Checking with AI…</p>}
 
@@ -278,7 +294,8 @@ export function ColumnMapper({
             data-testid="cancel-import-btn">
             Start over
           </button>
-          {importError && <p className="text-xs text-red-600" role="alert">{importError}</p>}
+          {importError && <p className="text-sm text-red-600" role="alert">{importError}{' '}
+            <button type="button" className="underline" onClick={refreshPreview}>Refresh preview and reset choices</button></p>}
         </div>
       </div>
 
@@ -300,9 +317,9 @@ export function ColumnMapper({
 
         <PreviewTotals rows={previewRows} loading={previewLoading} />
 
-        <PreviewTable rows={previewRows} loading={previewLoading} projects={projects} businessType={businessType}
+        <PreviewTable rows={previewRows} loading={previewLoading} projects={projects} businessType={businessType} defaults={defaults}
           disabled={importing} onEdit={(index, patch) => setPreviewRows(rows =>
-            rows.map((row, i) => i === index ? { ...row, ...patch } : row))} />
+            planPreview(rows.map((row, i) => i === index ? { ...row, ...patch } : row)))} />
       </div>
       <ConfirmDialog
         open={startOverOpen}

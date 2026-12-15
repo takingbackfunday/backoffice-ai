@@ -21,7 +21,8 @@ export function useImportPreview({
   const [businessType, setBusinessType] = useState<BusinessType | null>(null)
   const [totalRows, setTotalRows] = useState(0)
   const [skippedCount, setSkippedCount] = useState(0)
-  const [duplicateCount, setDuplicateCount] = useState(0)
+  const [defaults, setDefaults] = useState<Record<number, string>>({})
+  const [revision, refresh] = useState(0)
   const [perFile, setPerFile] = useState<FilePreviewMeta[]>([])
   const [parseErrors, setParseErrors] = useState<string[]>([])
   const [reconciliations, setReconciliations] = useState<ReconciliationMeta[]>([])
@@ -30,6 +31,11 @@ export function useImportPreview({
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
+    setDefaults({})
+    setPerFile([])
+    setTotalRows(0)
+    setSkippedCount(0)
+    setReconciliations([])
     if (!isValid || !accountId || files.length === 0) {
       setPreviewRows([])
       setPreviewLoading(false)
@@ -65,7 +71,6 @@ export function useImportPreview({
         setBusinessType(json.meta?.businessType ?? null)
         setTotalRows(json.meta?.totalRows ?? 0)
         setSkippedCount(json.meta?.skippedCount ?? 0)
-        setDuplicateCount(json.meta?.duplicateCount ?? 0)
         setPerFile(json.meta?.perFile ?? [])
         setParseErrors(json.meta?.errors ?? [])
         setReconciliations(json.meta?.reconciliations ?? [])
@@ -79,7 +84,7 @@ export function useImportPreview({
       controller.abort()
       if (debounceRef.current) clearTimeout(debounceRef.current)
     }
-  }, [mapping, isValid, accountId, files])
+  }, [mapping, isValid, accountId, files, revision])
 
   return {
     previewRows,
@@ -88,7 +93,8 @@ export function useImportPreview({
     businessType,
     totalRows,
     skippedCount,
-    duplicateCount,
+    duplicateCount: previewRows.filter(r => r.isDuplicate).length,
+    defaults, setDefaults, refreshPreview: () => refresh(n => n + 1),
     perFile,
     parseErrors,
     reconciliations,

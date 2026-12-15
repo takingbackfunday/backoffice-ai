@@ -7,6 +7,7 @@ import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { CsvDropzone } from '@/components/upload/csv-dropzone'
 import { ColumnMapper } from '@/components/upload/column-mapper'
+import { AssignmentUpgrade, type AssignmentContext } from '@/components/assignment-upgrade'
 import { ActiveSessionBanner } from '@/components/bank-import/active-session-banner'
 import { BankImportButton } from '@/components/bank-import/bank-import-button'
 import { useUploadStore } from '@/stores/upload-store'
@@ -63,7 +64,8 @@ function toDisplayStep(step: string): DisplayStep {
   return step as DisplayStep
 }
 
-export function UploadPageClient({ initialAccounts, onboarding, bankImportId, bankImportEnabled, initialAccountId }: {
+export function UploadPageClient({ initialAccounts, onboarding, bankImportId, bankImportEnabled, initialAccountId, assignments }: {
+  assignments?: AssignmentContext
   initialAccounts?: Account[]
   onboarding?: boolean
   bankImportId?: string
@@ -204,6 +206,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
       <div className="flex flex-1 flex-col">
         <Header title="Import transactions" />
         <main className="flex-1 p-6 flex flex-col" role="main">
+          {assignments && <AssignmentUpgrade {...assignments} />}
 
           {onboarding && (
             <OnboardingBanner
@@ -266,6 +269,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
           {/* Step 2: Select account + Map columns + live preview + import */}
           {(step === 'map-columns' || step === 'preview') && (
             <ColumnMapper
+              assignments={assignments}
               accounts={accounts}
               loadingAccounts={loadingAccounts}
               onAccountCreated={(a) => setAccounts((prev) => [...prev, a])}
@@ -284,11 +288,15 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
             <DialogDescription>
               {lastImport
                 ? `Imported ${lastImport.imported} transaction${lastImport.imported === 1 ? '' : 's'}` +
-                  (lastImport.skipped > 0 ? ` · ${lastImport.skipped} skipped as duplicates` : '') +
+                  (lastImport.duplicates ? ` · ${lastImport.duplicates} duplicates` : '') +
+                  (lastImport.excluded ? ` · ${lastImport.excluded} excluded` : '') +
                   (lastImport.unreadable > 0 ? ` · ${lastImport.unreadable} rows couldn't be read` : '') + '.'
                 : 'Your transactions have been imported.'}
             </DialogDescription>
           </DialogHeader>
+          {lastImport?.perFile?.map((f, i) => <p key={i} className="break-all text-sm">
+            {i + 1}. {f.filename}: {f.imported} imported · {f.duplicates} duplicates · {f.excluded} excluded · {f.locked} locked · {f.unreadable} unreadable
+          </p>)}
           {lastImport?.lockedRows?.count ? <p className="rounded border border-amber-500 p-2 text-sm" role="status">
             {lastImport.lockedRows.count} row(s) from {lastImport.lockedRows.firstDate} to {lastImport.lockedRows.lastDate} were not imported because the period is locked.
             These rows may be missing from the closed books. <Link className="underline" href="/tax#period-lock">Review the period lock</Link>.

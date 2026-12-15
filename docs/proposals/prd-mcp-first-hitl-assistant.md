@@ -115,8 +115,8 @@ Ask **“What are you managing?”** once: **Personal finances**, **Rental prope
 | Field | Question | Example |
 |---|---|---|
 | Account | Where did the money move? | Checking |
-| Category | What was it for? | Repairs |
-| Property, Client or optional Project | What does it belong to? | Oak Street |
+| Category | What was it? | Repairs |
+| Assignment: Property, Client or optional Project | What was it for? | Oak Street |
 
 | ID | Stage | Acceptance condition |
 |---|---|---|
@@ -220,7 +220,7 @@ A **review** is the owner's saved work for a defined period and set of accounts.
 | ID | Stage | Requirement | Acceptance condition |
 |---|---|---|---|
 | **HA-R1** | B | Start with scope, not a blank chat. | Show the last reviewed period, unfinished work and all owned accounts, including zero-row accounts. Let the owner confirm or change month/quarter and accounts. Support entry from `/review` or post-upload handoff. |
-| **HA-R2** | B | Bring multiple files and existing records into one review. | Reuse CSV, Excel and PDF previews. Preserve an explicit row choice (including clear), otherwise an applicable active rule, otherwise leave unassigned. Never assign from the account alone. Allow sequential imports, **Add another file**, **Start/continue review** and direct access to transactions. Show out-of-period rows before import; never silently expand scope. |
+| **HA-R2** | B | Bring multiple files and existing records into one review. | Reuse CSV, Excel and PDF previews. Preserve an explicit row choice (including clear), otherwise an applicable active rule, then the optional file default, then unassigned. Never assign from the account alone. Allow sequential imports, **Add another file**, **Start/continue review** and direct access to transactions. Show out-of-period rows before import; never silently expand scope. |
 | **HA-R3** | B | Explain what made it into the review and handle overlapping files safely. | Per file/account, show imported, duplicate, unreadable and locked rows. Harden `src/lib/dedup.ts` so overlapping files do not double-count records or erase genuine repeated same-day transactions; surface ambiguous overlaps for review. Let unaffected work proceed. |
 | **HA-R4** | B | Turn records into a small, auditable queue deterministically. | Separate handled rows (label **Already categorized** and **Personal** distinctly), **Uncategorized groups** by payee or normalized description and **Individual exceptions** such as competing property matches. No claims of rule provenance. Count distinct records once; never treat a failed scan as all-clear. |
 | **HA-R5** | B | Group only compatible category edits in B (first slice of HA-C3). | One target category, one currency and an explicit set of eligible rows per approval. Show current and proposed values, count, total and exclusions. Support individual review and live recalculation after exclusions. If any selected row is stale, split or locked, apply none of that group. No payment, project move, future rule or tax allocation is bundled. |

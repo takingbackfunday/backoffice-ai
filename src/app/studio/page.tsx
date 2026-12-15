@@ -1,6 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
+import { assignmentContext } from '@/lib/business-type'
+import { AssignmentUpgrade } from '@/components/assignment-upgrade'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { StudioClient } from '@/components/studio/studio-client'
@@ -21,13 +23,13 @@ export default async function StudioPage({ searchParams }: PageProps) {
 
   // Parallel fetch: KPIs, card summaries, lightweight invoices, and quotes via SQL
   // Plus auxiliary data (preferences, suggestions, etc.)
-  const [kpis, cardSummaries, pickerClients, flatInvoices, flatQuotes, overheadWorkspace, pendingSuggestions, recentPaymentsCount] = await Promise.all([
+  const [kpis, cardSummaries, pickerClients, flatInvoices, flatQuotes, assignments, pendingSuggestions, recentPaymentsCount] = await Promise.all([
     fetchStudioKpis(userId),
     fetchClientCardSummaries(userId),
     fetchInvoicePickerClients(userId),
     fetchLightweightInvoices(userId),
     fetchLightweightQuotes(userId),
-    prisma.workspace.findFirst({ where: { userId, isDefault: true }, select: { id: true } }),
+    assignmentContext(userId),
     prisma.invoicePaymentSuggestion.count({ where: { userId, status: 'PENDING' } }),
     prisma.invoicePayment.count({
       where: {
@@ -96,6 +98,7 @@ export default async function StudioPage({ searchParams }: PageProps) {
       <div className="flex flex-1 flex-col">
         <Header title="Client Hub" />
         <main className="flex-1 p-6" role="main">
+          <AssignmentUpgrade {...assignments} />
           <div className="mb-6">
             <h1 className="text-xl font-bold">Client Hub</h1>
             <p className="text-sm text-muted-foreground">Overview of your client projects and invoices</p>
@@ -109,7 +112,6 @@ export default async function StudioPage({ searchParams }: PageProps) {
             pendingSuggestions={pendingSuggestions}
             recentPaymentsCount={recentPaymentsCount}
             isOnboarding={isOnboarding}
-            hasOverheadWorkspace={!!overheadWorkspace}
           />
         </main>
       </div>

@@ -1,4 +1,5 @@
 import { AssignmentLabelProvider } from '@/components/assignment-label'
+import { AssignmentUpgrade } from '@/components/assignment-upgrade'
 import { assignmentLabel } from '@/lib/terminology'
 import { auth } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
@@ -71,6 +72,7 @@ export default async function TransactionsPage({
       <div className="flex flex-1 flex-col">
         <Header title="Transactions" />
         <main className="flex-1 p-6" role="main">
+          <AssignmentUpgrade projects={projects} businessType={prefRow?.businessType ?? null} />
           <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)}>
             <TransactionTable
               initialRows={transactions as never}

@@ -22,10 +22,36 @@ describe('business-type setup on disposable Postgres (T30)', () => {
       { userId: user, slug: 'private', name: 'Family', type: 'PROPERTY', accountingRole: 'PERSONAL' },
       { userId: user, slug: 'shared', name: 'General costs', type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' },
     ] })
-    await setupBusinessType(db, user, 'property')
+    const legacy = await db.workspace.findFirstOrThrow({ where: { userId: user, slug: 'business' } })
+    const bank = await db.institutionSchema.create({ data: { name: user, country: 'US', csvMapping: {} } })
+    const account = await db.account.create({ data: { userId: user, institutionSchemaId: bank.id, type: 'CHECKING', name: 'Checking' } })
+    const rule = await db.categorizationRule.create({ data: { userId: user, name: 'Original', categoryName: 'Fees', workspaceId: legacy.id, conditions: [] } })
+    await db.transaction.createMany({ data: Array.from({ length: 2460 }, (_, i) => ({
+      accountId: account.id, workspaceId: legacy.id, amount: -1, date: new Date('2025-01-01'),
+      duplicateHash: `${user}-${i}`, description: 'Original', rawData: {},
+    })) })
+    await setupBusinessType(db, user, 'property', true)
+    expect(await db.transaction.count({ where: { accountId: account.id, workspaceId: legacy.id } })).toBe(2460)
+    expect(await db.categorizationRule.findUnique({ where: { id: rule.id } })).toEqual(rule)
     const projects = await db.workspace.findMany({ where: { userId: user } })
     expect(projects).toHaveLength(3)
     expect(projects.find(p => p.name === 'Business')?.accountingRole).toBe('UNATTRIBUTED')
+  })
+
+  it('replaces only missing active roles, preserving archived and multiple eligible destinations', async () => {
+    const user = userId()
+    await expect(setupBusinessType(db, user, 'property', true)).rejects.toThrow()
+    await db.userPreference.create({ data: { userId: user, businessType: 'property' } })
+    await db.workspace.createMany({ data: [
+      { userId: user, slug: 'personal', name: 'Personal', type: 'OTHER', accountingRole: 'PERSONAL', isActive: false },
+      ...['old', 'new'].map(slug => ({ userId: user, slug, name: slug, type: 'PROPERTY' as const, accountingRole: 'SHARED_OVERHEAD' as const })),
+    ] })
+    const result = await setupBusinessType(db, user, 'property', true)
+    expect(result.overheadWorkspace).toBeNull()
+    const rows = await db.workspace.findMany({ where: { userId: user } })
+    expect(rows).toHaveLength(4)
+    expect(rows.filter(p => p.accountingRole === 'PERSONAL' && p.isActive)).toHaveLength(1)
+    expect(await db.categoryGroup.count({ where: { userId: user } })).toBe(0)
   })
 
   it('adds only missing roles under concurrent same-choice upgrades', async () => {

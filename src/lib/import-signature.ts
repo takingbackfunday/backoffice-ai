@@ -1,4 +1,5 @@
-import { createHash } from 'crypto'
+import { sha256 } from '@noble/hashes/sha2'
+import { bytesToHex } from '@noble/hashes/utils'
 
 /**
  * Compute a stable signature from CSV column headers.
@@ -12,5 +13,5 @@ import { createHash } from 'crypto'
  */
 export function headerSignature(headers: string[]): string {
   const normalized = headers.map((h) => h.trim().toLowerCase()).sort()
-  return createHash('sha256').update(normalized.join('\n')).digest('hex')
+  return bytesToHex(sha256(normalized.join('\n')))
 }

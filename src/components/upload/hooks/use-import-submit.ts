@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { selectedForImport } from '@/lib/import-preview'
 import { useUploadStore } from '@/stores/upload-store'
 import type { CsvMapping } from '@/lib/csv-processor'
 import type { PreviewRow, UploadFile } from '@/types'
@@ -11,6 +12,7 @@ export function useImportSubmit({
   mapping,
   source,
   unreadableCount,
+  defaults, perFile,
 }: {
   accountId: string | null
   files: UploadFile[]
@@ -19,13 +21,15 @@ export function useImportSubmit({
   mapping: Partial<CsvMapping>
   source: UploadFile['source']
   unreadableCount: number
+  defaults: Record<number, string>
+  perFile: { unreadable?: number }[]
 }) {
   const setLastImport = useUploadStore((s) => s.setLastImport)
   const setStep = useUploadStore((s) => s.setStep)
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
   const submit = async () => {
-    if (!accountId || !previewRows.some(r => !r.isDuplicate && (!r.overlapWarning || r.includeOverlap))) return
+    if (importing || !accountId || !previewRows.some(selectedForImport)) return
     setImporting(true)
     setImportError(null)
     try {
@@ -36,6 +40,7 @@ export function useImportSubmit({
       const importFiles = files
         .map((f, index) => ({
           filename: f.filename,
+          defaultProjectId: defaults[index] || null,
           rows: byFile[index].map((r) => ({
             date: r.date,
             amount: r.amount,
@@ -47,14 +52,14 @@ export function useImportSubmit({
             suggestedProjectId: r.suggestedProjectId,
             matchedRuleId: r.matchedRuleId,
             projectId: r.projectId,
-            skip: r.isDuplicate || (r.overlapWarning && !r.includeOverlap),
+            skip: !selectedForImport(r),
+            existingCount: r.existingCount,
             includeOverlap: r.includeOverlap,
             duplicateHash: r.duplicateHash,
             occurrence: r.occurrence ?? 0,
             rawData: r.rawData,
           })),
         }))
-        .filter((f) => f.rows.length > 0)
 
       const res = await fetch('/api/transactions/import', {
         method: 'POST',
@@ -73,6 +78,10 @@ export function useImportSubmit({
       setLastImport({
         imported: json.data?.imported ?? 0,
         skipped: json.data?.skipped ?? 0,
+        batchIds: json.data?.batchIds,
+        duplicates: json.data?.duplicates,
+        excluded: json.data?.excluded,
+        perFile: json.data?.perFile?.map((file: object, i: number) => ({ ...file, unreadable: perFile[i]?.unreadable ?? 0 })),
         unreadable: unreadableCount,
         jobIds: json.data?.jobIds ?? [],
         lockedRows: json.data?.lockedRows,
