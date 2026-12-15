@@ -10,12 +10,13 @@ export interface EffectiveAiSettings {
 }
 
 /**
- * CSV column help is ON by default for users with no stored preference.
- * Rule suggestions stay explicit opt-in. Stored `false` is always respected.
+ * CSV column help requires an explicit one-time opt-in. Users with no stored
+ * `aiSettings` have the master switch available but CSV mapping validation OFF
+ * until they consent in Upload or Settings. Stored `false` is always respected.
  */
 export const DEFAULT_AI_SETTINGS: EffectiveAiSettings = {
   enabled: true,
-  csvMappingValidation: true,
+  csvMappingValidation: false,
   ruleSuggestions: false,
 }
 
@@ -24,11 +25,11 @@ export const DEFAULT_AI_SETTINGS: EffectiveAiSettings = {
  *
  * - When `aiSettings` is present, it is authoritative: `enabled` is the single
  *   master switch, and both `csvMappingValidation` and `aiRuleSuggestions`
- *   require the master to be on. Missing booleans default to ON for CSV help;
- *   an explicit `false` (either field) disables it.
- * - When `aiSettings` is absent (legacy users), CSV column help defaults ON,
- *   while an explicit `aiRuleSuggestions: true` keeps working as the
- *   rule-suggestions opt-in (it never turns rule suggestions on by itself).
+ *   require the master to be on. Missing booleans default to ON for stored
+ *   settings; an explicit `false` (either field) disables it.
+ * - When `aiSettings` is absent (legacy users), CSV column help is OFF until
+ *   explicit consent is saved, while an explicit `aiRuleSuggestions: true`
+ *   keeps working as the rule-suggestions opt-in.
  */
 export function resolveAiSettings(prefs: UserPreferenceData | null | undefined): EffectiveAiSettings {
   const explicit = prefs?.aiSettings
@@ -43,7 +44,7 @@ export function resolveAiSettings(prefs: UserPreferenceData | null | undefined):
 
   return {
     enabled: true,
-    csvMappingValidation: true,
+    csvMappingValidation: false,
     ruleSuggestions: prefs?.aiRuleSuggestions === true,
   }
 }

@@ -21,11 +21,14 @@ export function ReviewTotals({ totals }: { totals: ReviewDetail['totals'] }) {
               Money in {moneyText(total.currency, total.inflow)} · Money out {moneyText(total.currency, total.outflow)}
             </p>
             <p className="mt-1">
-              Business measures: in {moneyText(total.currency, total.assignedInflow)} · out {moneyText(total.currency, total.assignedOutflow)}
+              Business measures (assigned only): in {moneyText(total.currency, total.assignedInflow)} · out {moneyText(total.currency, total.assignedOutflow)}
             </p>
             <p className="mt-1">
               Personal excluded {moneyText(total.currency, total.personalNet)} · Overhead {moneyText(total.currency, total.overheadNet)}
-              {total.undecidedLines > 0 && <> · Undecided lines {total.undecidedLines}</>}
+            </p>
+            <p className="mt-1">
+              Undecided (excluded from business measures): in {moneyText(total.currency, total.undecidedInflow)} · out {moneyText(total.currency, total.undecidedOutflow)}
+              {total.undecidedLines > 0 && <> · {total.undecidedLines} {total.undecidedLines === 1 ? 'line' : 'lines'}</>}
             </p>
           </div>
         ))}

@@ -38,7 +38,7 @@ export function AiColumnHelpToggle({
         </button>
       </div>
       <p className="text-xs text-muted-foreground leading-relaxed">
-        Sends column headers + up to 20 sample rows to OpenRouter to suggest column mappings.
+        Off until you turn it on. Sends column headers + up to 20 sample rows to OpenRouter to suggest column mappings.
         Manual mapping always works without it.
       </p>
       {error && <p className="text-xs text-red-600" role="alert">{error}</p>}

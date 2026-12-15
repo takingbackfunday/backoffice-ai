@@ -41,6 +41,10 @@ export function missingBuiltIns(bt: BusinessType | null, projects: readonly Assi
     !projects.some(p => p.isActive && p.accountingRole === role))
 }
 
+export function assignableProjectIds(bt: BusinessType | null | undefined, projects: readonly AssignmentProject[]) {
+  return new Set(projects.filter(p => p.isActive && canAssignProject(bt, p)).map(p => p.id))
+}
+
 export function assignmentName(project: Pick<AssignmentProject, 'name' | 'accountingRole'>) {
   const { name, accountingRole: role } = project
   if (role === 'UNATTRIBUTED') return `${name} · Unassigned`

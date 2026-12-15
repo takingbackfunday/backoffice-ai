@@ -2,11 +2,11 @@
 
 import type { PreviewRow } from '@/types'
 import { useState } from 'react'
-import type { AssignmentProject } from '@/lib/assignments'
+import { isBusiness, type AssignmentProject } from '@/lib/assignments'
 import type { BusinessType } from '@/lib/business-type'
 import { AssignmentOptions } from '@/components/assignment-options'
 import { assignmentLabel } from '@/lib/terminology'
-import { selectedForImport } from '@/lib/import-preview'
+import { previewAssignmentChoice, selectedForImport, undecidedImportCount } from '@/lib/import-preview'
 
 export function PreviewTable({
   rows,
@@ -24,11 +24,16 @@ export function PreviewTable({
   const [limit, setLimit] = useState(100)
   const label = assignmentLabel(businessType, projects)
   const overlaps = rows.filter(r => r.overlapWarning).length
+  const undecidedCount = undecidedImportCount(rows, businessType, defaults)
   return (
     <div className="overflow-x-auto rounded-lg border">
       {overlaps > 0 && <p className="bg-amber-50 p-3 text-sm text-amber-950" role="status">
         Possible repeats: {overlaps}. These match other rows on date, amount and description.
         They’re skipped unless you select Include.
+      </p>}
+      {undecidedCount > 0 && <p className="bg-amber-50 p-3 text-sm text-amber-950" role="status">
+        {undecidedCount} {undecidedCount === 1 ? 'row has' : 'rows have'} no assignment yet. Business rows without a destination
+        stay undecided and are excluded from business measures until you assign them in Review or Transactions.
       </p>}
       <table className="w-full text-xs" aria-label="Transaction preview" data-testid="preview-table">
         <thead className="bg-muted text-xs uppercase tracking-wide">
@@ -53,7 +58,7 @@ export function PreviewTable({
           ) : (
             rows.slice(0, limit).map((row, i) => {
               const fallback = defaults[row.fileIndex ?? 0]
-              const choice = row.projectId !== undefined ? row.projectId : row.suggestedProjectId ?? fallback
+              const choice = previewAssignmentChoice(row, defaults)
               return (
               <tr
                 key={`${i}-${row.duplicateHash}`}
@@ -105,7 +110,8 @@ export function PreviewTable({
                   <span className="block text-muted-foreground">{row.projectId !== undefined
                     ? <>Your choice · <button type="button" className="underline" disabled={disabled}
                         onClick={() => onEdit(i, { projectId: undefined })}>Reset</button></>
-                    : row.suggestedProjectId ? 'From rule' : fallback ? 'File default' : 'No default'}</span></>}
+                    : row.suggestedProjectId ? 'From rule' : fallback ? 'File default'
+                      : isBusiness(businessType) ? 'No assignment — undecided' : 'No default'}</span></>}
                 </td>
                 <td className="px-3 py-1.5">
                   {row.locked ? 'Locked — skipped' : row.overlapWarning ? <label className="flex items-center gap-1">

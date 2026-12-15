@@ -7,7 +7,7 @@ const detail = {
   accountIds: ['a1'], businessType: 'personal', preparedVersion: 'pv-ready', canComplete: true, gapCount: 0,
   openItems: 0, deferred: 0, categories: [{ id: 'cat-1', name: 'General' }], receipts: [], importBatchIds: [],
   queue: {
-    groups: [], exceptions: [], personal: [], total: 1, truncated: false, warning: null,
+    groups: [], exceptions: [], personal: [], undecided: [], total: 1, truncated: false, warning: null,
     alreadyCategorized: [{
       id: 'tx-1', date: '2026-12-01', description: 'Coffee', amount: '-45.00', account: 'Checking', currency: 'USD',
       personalLines: 0, assignment: 'Project A', projectId: 'proj-1', category: 'General', legacy: false, split: false,
@@ -23,6 +23,7 @@ const detail = {
   totals: [{
     currency: 'USD', transactionCount: 1, truncated: false, inflow: '0.00', outflow: '45.00', net: '-45.00',
     assignedInflow: '0.00', assignedOutflow: '45.00', personalNet: '0.00', overheadNet: '0.00', undecidedLines: 0,
+    undecidedInflow: '0.00', undecidedOutflow: '0.00',
   }],
 }
 

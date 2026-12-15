@@ -35,6 +35,26 @@ beforeEach(async () => {
 })
 afterAll(() => db.$disconnect())
 
+it('skips a rule assignment that is unavailable for personal mode and warns instead of rejecting the import', async () => {
+  userId = randomUUID()
+  await db.userPreference.create({ data: { userId, businessType: 'personal' } })
+  const bank = await db.institutionSchema.create({ data: { name: userId, csvMapping: {}, country: 'US' } })
+  accountId = (await db.account.create({ data: { name: 'Personal Checking', userId, type: 'CHECKING', institutionSchemaId: bank.id } })).id
+  const legacyProperty = await db.workspace.create({ data: { userId, name: 'Talco', slug: 'talco', type: 'PROPERTY' } })
+  await db.categorizationRule.create({ data: { userId, name: 'Cleaning legacy', categoryName: 'Fee', workspaceId: legacyProperty.id,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Cleaning' }] } } })
+  const res = await preview(request([file('Cleaning')]))
+  const { data: rows, meta } = await res.json()
+  expect(meta).toMatchObject({ businessType: 'personal', skippedAssignmentRuleCount: 1 })
+  expect(rows[0].suggestedProjectId).toBeNull()
+
+  const saved = await (await write(rows)).json()
+  expect(saved.error).toBeNull()
+  expect(saved.data).toMatchObject({ imported: 1, skippedAssignmentRuleCount: 1 })
+  const stored = await db.transaction.findFirstOrThrow({ where: { accountId } })
+  expect(stored.workspaceId).toBeNull()
+})
+
 it('serializes competing imports; a moved and edited duplicate keeps the original assignment', async () => {
   const rows = await read(description, description)
   const attempts = await Promise.all([write(rows), write(rows)])

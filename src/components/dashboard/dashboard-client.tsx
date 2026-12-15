@@ -10,9 +10,10 @@ import type { DashboardCurrency } from '@/lib/currency'
 
 interface DashboardClientProps {
   initialCurrency: DashboardCurrency
+  legacyDualView?: boolean
 }
 
-export function DashboardClient({ initialCurrency }: DashboardClientProps) {
+export function DashboardClient({ initialCurrency, legacyDualView = false }: DashboardClientProps) {
   const { currency, hydrate } = useCurrencyStore()
 
   useEffect(() => {
@@ -27,7 +28,7 @@ export function DashboardClient({ initialCurrency }: DashboardClientProps) {
         <KpiBar currency={currency} />
 
         {/* Charts widget with shared filter bar */}
-        <DashboardChartsWidget currency={currency} />
+        <DashboardChartsWidget currency={currency} legacyDualView={legacyDualView} />
 
         <AgentQA />
       </main>

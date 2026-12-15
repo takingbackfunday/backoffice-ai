@@ -27,9 +27,10 @@ const DEFAULT_RELATIVE_RANGE: RelativeDateRange = {
 
 interface DashboardChartsWidgetProps {
   currency: DashboardCurrency
+  legacyDualView?: boolean
 }
 
-export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) {
+export function DashboardChartsWidget({ currency, legacyDualView = false }: DashboardChartsWidgetProps) {
   const [period, setPeriod] = useState<DashboardPeriod>(DEFAULT_PERIOD)
   const [relativeDateRange, setRelativeDateRange] = useState<RelativeDateRange>(DEFAULT_RELATIVE_RANGE)
   const [appliedCustom, setAppliedCustom] = useState<{ start: string; end: string } | null>(null)
@@ -226,6 +227,13 @@ export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) 
           appliedStart={appliedCustom?.start}
           appliedEnd={appliedCustom?.end}
         />
+      )}
+
+      {legacyDualView && (
+        <p className="mb-3 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-950" role="status">
+          These charts show <strong>Business view</strong> (assigned business rows only). Personal and undecided rows stay in
+          Bank view and Undecided totals above; Net worth still includes all bank transactions.
+        </p>
       )}
 
       {/* Charts grid */}

@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import type { KpiData } from '@/app/api/widgets/kpi/route'
 import type { DashboardCurrency } from '@/lib/currency'
 import { CURRENCY_SYMBOLS, DEFAULT_CURRENCY } from '@/lib/currency'
+import { LegacyViewNotice } from '@/components/legacy-view-notice'
 
 function fmt(value: number | null | undefined, currency: string): string {
   if (value == null || !isFinite(value)) return ''
@@ -87,40 +88,43 @@ export function KpiBar({ currency }: KpiBarProps) {
   if (!data) return null
 
   return (
-    <div className="rounded-lg border bg-white">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:divide-x divide-black/[0.06]">
-        <div className="px-4 py-3 shrink-0 border-b sm:border-b-0">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">Last month</p>
-          <p className="text-xs font-medium text-foreground mt-0.5">{monthLabel(data.month)}</p>
+    <div className="space-y-3">
+      <div className="rounded-lg border bg-white">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:divide-x divide-black/[0.06]">
+          <div className="px-4 py-3 shrink-0 border-b sm:border-b-0">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">Last month</p>
+            <p className="text-xs font-medium text-foreground mt-0.5">{monthLabel(data.month)}</p>
+          </div>
+          <KpiCard
+            label="Revenue"
+            value={fmt(data.revenue, currency)}
+            delta={data.revenueDelta}
+          />
+          <KpiCard
+            label="Expenses"
+            value={fmt(data.expenses, currency)}
+            delta={data.expensesDelta}
+            invertDelta
+          />
+          <KpiCard
+            label="Saving rate"
+            value={`${data.savingRate}%`}
+            delta={data.savingRateDelta}
+            sub="% of revenue kept"
+          />
+          <KpiCard
+            label="Net worth"
+            value={fmt(data.netWorth, currency)}
+            delta={data.netWorthDelta}
+          />
         </div>
-        <KpiCard
-          label="Revenue"
-          value={fmt(data.revenue, currency)}
-          delta={data.revenueDelta}
-        />
-        <KpiCard
-          label="Expenses"
-          value={fmt(data.expenses, currency)}
-          delta={data.expensesDelta}
-          invertDelta
-        />
-        <KpiCard
-          label="Saving rate"
-          value={`${data.savingRate}%`}
-          delta={data.savingRateDelta}
-          sub="% of revenue kept"
-        />
-        <KpiCard
-          label="Net worth"
-          value={fmt(data.netWorth, currency)}
-          delta={data.netWorthDelta}
-        />
+        {data.missingCurrencies?.length > 0 && (
+          <p className="px-4 py-2 text-[10px] text-amber-700 border-t border-black/[0.06]">
+            Excluded from {currency} totals (no FX rate): {data.missingCurrencies.join(', ')}
+          </p>
+        )}
       </div>
-      {data.missingCurrencies?.length > 0 && (
-        <p className="px-4 py-2 text-[10px] text-amber-700 border-t border-black/[0.06]">
-          Excluded from {currency} totals (no FX rate): {data.missingCurrencies.join(', ')}
-        </p>
-      )}
+      {data.businessView?.active && <LegacyViewNotice snapshot={data.businessView} />}
     </div>
   )
 }

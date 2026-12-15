@@ -4,6 +4,9 @@ import { DEEPSEEK_MODEL, openrouterChat } from '@/lib/llm/openrouter'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
 import { resolveIsTenantRole } from '@/lib/role-guard'
 import { logger } from '@/lib/log'
+import { prisma } from '@/lib/prisma'
+import { parsePreferences } from '@/types/preferences'
+import { shouldValidateCsvMappingWithAi } from '@/lib/ai-settings'
 
 const BodySchema = z.object({
   headers: z.array(z.string()),
@@ -45,6 +48,12 @@ export async function POST(request: Request) {
     const { userId, sessionClaims } = await auth()
     if (!userId) return unauthorized()
     if (await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
+
+    // Server-side one-time CSV consent: never send sample rows without stored opt-in.
+    const pref = await prisma.userPreference.findUnique({ where: { userId }, select: { data: true } })
+    if (!shouldValidateCsvMappingWithAi(parsePreferences(pref?.data))) {
+      return forbidden('AI column help is off. Turn it on in Upload or Settings to send sample rows.')
+    }
 
     const body = await request.json()
     const parsed = BodySchema.safeParse(body)

@@ -25,19 +25,12 @@ function mockFetch(prefsData: unknown) {
 }
 
 describe('requestMappingValidation CSV AI consent (T14)', () => {
-  it('posts sample rows when preferences are absent (CSV column help defaults ON)', async () => {
+  it('skips sample rows when preferences are absent (one-time CSV consent is required)', async () => {
     const fetchImpl = mockFetch({})
     const result = await requestMappingValidation(params, { fetchImpl: fetchImpl as never })
-    expect(result.skipped).toBe(false)
-    expect(result.data).toMatchObject({ dateCol: { col: 'Date' } })
-    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(result).toEqual({ skipped: true })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(String(fetchImpl.mock.calls[0][0])).toBe('/api/preferences')
-    expect(String(fetchImpl.mock.calls[1][0])).toBe('/api/llm/validate-mapping')
-    const init = fetchImpl.mock.calls[1][1] as RequestInit
-    expect(init.method).toBe('POST')
-    const body = JSON.parse(String(init.body))
-    expect(body.headers).toEqual(params.headers)
-    expect(body.sampleRows).toHaveLength(1)
   })
 
   it('skips validate-mapping when master or CSV consent is explicitly OFF', async () => {

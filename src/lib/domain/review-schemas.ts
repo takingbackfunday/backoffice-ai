@@ -15,7 +15,7 @@ export const LinkImportBodySchema = z.object({ importBatchId: id }).strict()
 export const StartImportReviewSchema = z.object({ batchIds: ids }).strict()
 export const ReviewRefSchema = z.object({ id })
 export const PatchReviewItemBodySchema = z.object({
-  itemKey: id, itemType: z.enum(['CATEGORY_GROUP', 'RENT_CREDIT_EXCEPTION', 'OUTLIER_TX', 'OVERLAP_AMBIGUOUS']),
+  itemKey: id, itemType: z.enum(['CATEGORY_GROUP', 'RENT_CREDIT_EXCEPTION', 'OUTLIER_TX', 'OVERLAP_AMBIGUOUS', 'UNDECIDED_ASSIGNMENT']),
   disposition: z.enum(['OPEN', 'DEFERRED', 'DISMISSED']),
   version: id,
   note: z.string().trim().max(500).nullable().optional(),
@@ -77,6 +77,7 @@ export const CategoryPreviewSchema = z.object({
   itemKey: id, previewVersion: id, eligibleCount: z.number(), excludedCount: z.number(), totalAmount: amount,
   currency: text, targetCategoryId: id, targetCategoryName: text, expectedVersions: z.record(RowVersionSchema),
   blockedRows: z.object({ id, reason: text }).array(),
+  undecidedAssignmentCount: z.number(),
 })
 const charge = z.object({ invoiceId: id, invoiceNumber: text, period: text, currency: text, charged: amount, paid: amount,
   outstanding: amount, status: text, manualPayment: z.boolean(), overdue: z.boolean(), dueDate: IsoDateSchema })
@@ -103,12 +104,13 @@ export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   gapCount: z.number(), openItems: z.number(), deferred: z.number(), categories: named.array(), receipts: ReceiptSchema.array(),
   importBatchIds: id.array(),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
-    total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
+    undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
   coverage: z.object({ accountId: id, accountName: text, currency: text, rowCountInPeriod: z.number(),
     earliestTxDateInPeriod: text.nullable(), latestTxDateInPeriod: text.nullable(), latestTxDateOverall: text.nullable(),
     lastImportAt: text.nullable(), hasZeroRowsInPeriod: z.boolean(), hasTrailingGap: z.boolean(), reconciliationNote: text }).array(),
   totals: z.object({ currency: text, transactionCount: z.number(), truncated: z.boolean(), inflow: amount, outflow: amount,
-    net: amount, assignedInflow: amount, assignedOutflow: amount, personalNet: amount, overheadNet: amount, undecidedLines: z.number() }).array(),
+    net: amount, assignedInflow: amount, assignedOutflow: amount, personalNet: amount, overheadNet: amount, undecidedLines: z.number(),
+    undecidedInflow: amount, undecidedOutflow: amount }).array(),
 }).strip()
 export type ReviewDetail = z.infer<typeof ReviewDetailSchema>
 export type ReviewItem = z.infer<typeof item>

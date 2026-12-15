@@ -1,7 +1,20 @@
 import type { PreviewRow } from '@/types'
+import { isBusiness } from '@/lib/assignments'
+import type { BusinessType } from '@/lib/business-type'
 
 export function selectedForImport(row: PreviewRow) {
   return !row.locked && !row.isDuplicate && (!row.overlapWarning || !!row.includeOverlap)
+}
+
+/** Mirrors the import precedence: explicit row choice (including null) → rule → file default. */
+export function previewAssignmentChoice(row: PreviewRow, defaults: Record<number, string>) {
+  return row.projectId !== undefined ? row.projectId : row.suggestedProjectId ?? defaults[row.fileIndex ?? 0]
+}
+
+/** Selected new business rows that will import without any assignment. */
+export function undecidedImportCount(rows: PreviewRow[], businessType: BusinessType | null, defaults: Record<number, string>) {
+  if (!isBusiness(businessType)) return 0
+  return rows.filter(row => selectedForImport(row) && !previewAssignmentChoice(row, defaults)).length
 }
 
 /** Recompute downstream files whenever a possible repeat is included/excluded.

@@ -6,6 +6,7 @@ import { DashboardClient } from '@/components/dashboard/dashboard-client'
 import { parsePreferences } from '@/types/preferences'
 import { isDashboardCurrency, DEFAULT_CURRENCY } from '@/lib/currency'
 import type { DashboardCurrency } from '@/lib/currency'
+import { isLegacyDualViewActive } from '@/lib/domain/legacy-view'
 
 async function getDefaultCurrency(userId: string): Promise<DashboardCurrency> {
   const earliest = await prisma.account.findFirst({
@@ -36,12 +37,13 @@ export default async function DashboardPage() {
       create: { userId, data: { dashboardCurrency: currency } as never },
     })
   }
+  const legacyDualView = await isLegacyDualViewActive(prisma, userId)
 
   return (
     <div className="flex min-h-screen">
       <Sidebar />
       <div className="flex flex-1 flex-col min-w-0">
-        <DashboardClient initialCurrency={currency} />
+        <DashboardClient initialCurrency={currency} legacyDualView={legacyDualView} />
       </div>
     </div>
   )

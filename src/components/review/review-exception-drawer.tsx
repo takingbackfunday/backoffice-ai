@@ -25,7 +25,7 @@ export function ReviewExceptionDrawer({
     await actions.patch({ itemKey: item.itemKey, itemType: item.itemType, disposition, version: item.version }, '/items')
   }
   return (
-    <ReviewSheet title="Review bank entry" description={item.reason} onClose={onClose}
+    <ReviewSheet title={item.itemType === 'UNDECIDED_ASSIGNMENT' ? 'Choose an assignment' : 'Review bank entry'} description={item.reason} onClose={onClose}
       footer={<>
         <button type="button" className={button} disabled={actions.busy} onClick={onClose}>Not now</button>
         <button type="button" className={button} disabled={actions.busy} onClick={() => setDisposition(item.disposition === 'DEFERRED' ? 'OPEN' : 'DEFERRED')}>

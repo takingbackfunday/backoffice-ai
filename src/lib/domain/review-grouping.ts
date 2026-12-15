@@ -16,6 +16,18 @@ export function normalizeGroupKey(row: Pick<BankRecord, 'payeeId' | 'description
   return text ? `desc:${text}` : null
 }
 
+/** Business rows need an accounting destination. Null or legacy UNATTRIBUTED
+ * lines are undecided even when a category is already set. Personal rows never
+ * need a destination. */
+export function assignmentUndecided(row: Pick<BankRecord, 'splits' | 'workspace'>, businessType: BusinessType | null): boolean {
+  if (!isBusiness(businessType)) return false
+  const lines = row.splits.length ? row.splits : [row]
+  return lines.some(line => {
+    const role = line.workspace?.accountingRole
+    return !role || role === 'UNATTRIBUTED'
+  })
+}
+
 function displayRow(row: BankRecord, businessType: BusinessType, through: string | null) {
   const lines = row.splits.length ? row.splits : [row]
   const personalLines = isBusiness(businessType) ? lines.filter(l => l.workspace?.accountingRole === 'PERSONAL').length : 0
@@ -46,7 +58,7 @@ export function partitionReview(rows: BankRecord[], businessType: BusinessType, 
   const states = new Map(saved.map(s => [s.itemKey, s]))
   const byCredit = new Map(candidates.map(c => [c.transactionId, c]))
   const personal: DisplayRow[] = [], alreadyCategorized: DisplayRow[] = []
-  const groups: ReturnType<typeof makeItem>[] = [], exceptions: typeof groups = []
+  const groups: ReturnType<typeof makeItem>[] = [], exceptions: typeof groups = [], undecided: typeof groups = []
   const buckets = new Map<string, DisplayRow[]>()
   for (const row of rows) {
     const view = displayRow(row, businessType, through)
@@ -61,9 +73,17 @@ export function partitionReview(rows: BankRecord[], businessType: BusinessType, 
     else if (row.splits.length) {
       if (row.splits.some(s => !s.categoryId && !(isBusiness(businessType) && s.workspace?.accountingRole === 'PERSONAL'))) {
         outlier('Check uncategorized split lines in Transactions.')
+      } else if (assignmentUndecided(row, businessType)) {
+        undecided.push(makeItem('UNDECIDED_ASSIGNMENT', `undecided:${row.id}`, [view],
+          'Split lines still have an undecided assignment — edit in Transactions.', states))
       } else alreadyCategorized.push(view)
-    } else if (row.categoryId || view.legacy || view.linked) alreadyCategorized.push(view)
-    else {
+    } else if (row.categoryId || view.legacy || view.linked) {
+      if (assignmentUndecided(row, businessType)) {
+        undecided.push(makeItem('UNDECIDED_ASSIGNMENT', `undecided:${row.id}`, [view],
+          view.linked ? 'Linked entry — assignment still undecided.' : view.legacy && !view.category
+            ? 'Legacy label — assignment still undecided.' : 'Category set — assignment still undecided.', states))
+      } else alreadyCategorized.push(view)
+    } else {
       const key = normalizeGroupKey(row)
       if (!key) { outlier('No recognizable merchant.'); continue }
       const bucket = `group:${view.currency}:${fingerprint(key)}`
@@ -76,9 +96,9 @@ export function partitionReview(rows: BankRecord[], businessType: BusinessType, 
     if (list.length > 1) groups.push(makeItem('CATEGORY_GROUP', key, list, 'Same payee or similar description.', states))
     else exceptions.push(makeItem('OUTLIER_TX', `tx:${list[0].id}`, list, 'Choose a category for this entry.', states))
   }
-  const total = personal.length + alreadyCategorized.length + exceptions.length + groups.reduce((s, g) => s + g.rowCount, 0)
+  const total = personal.length + alreadyCategorized.length + undecided.length + exceptions.length + groups.reduce((s, g) => s + g.rowCount, 0)
   if (total !== rows.length) throw new DomainError('Could not account for every bank record.')
-  return { groups, exceptions, personal, alreadyCategorized, total }
+  return { groups, exceptions, personal, alreadyCategorized, undecided, total }
 }
 
 export async function prepareReview(db: Tx, userId: string, reviewId: string) {

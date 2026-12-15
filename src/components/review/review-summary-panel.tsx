@@ -20,7 +20,8 @@ export function ReviewSummaryPanel({
 }) {
   const [correcting, setCorrecting] = useState<ReceiptData | null>(null)
   const changes = review.receipts.filter(receipt => receiptNeedsCorrection(receipt)).length
-  const firstOpen = [...review.queue.exceptions, ...review.queue.groups].find(item => item.disposition === 'OPEN')
+  const firstOpen = [...review.queue.exceptions, ...review.queue.groups, ...(review.queue.undecided ?? [])]
+    .find(item => item.disposition === 'OPEN')
 
   let nextInput: React.ReactNode
   if (review.queue.truncated) {

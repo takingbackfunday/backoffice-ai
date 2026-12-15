@@ -334,10 +334,14 @@ enum BusinessType {
 }
 
 model UserPreference {
-  userId       String        @id
-  businessType BusinessType?
-  data         Json          @default("{}")
-  updatedAt    DateTime      @updatedAt
+  userId                         String        @id
+  businessType                   BusinessType?
+  /** Temporary display-only cohort marker for pre-Stage-B business owners. Never used in accounting math. */
+  legacyDualView                 Boolean       @default(false)
+  /** Owner acknowledged that remaining undecided business rows stay excluded from business measures. */
+  legacyDualViewAcknowledgedAt   DateTime?
+  data                           Json          @default("{}")
+  updatedAt                      DateTime      @updatedAt
 }
 
 model RuleSuggestion {

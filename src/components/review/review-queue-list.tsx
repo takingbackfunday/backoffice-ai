@@ -1,22 +1,41 @@
 'use client'
 
+import { useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import type { ReviewDetail, ReviewItem, ReviewRow } from '@/lib/domain/review-schemas'
 import { ReviewAssignmentControl } from './review-assignment-control'
 import { dispositionLabels, moneyText } from './format'
 import { button, card, primary } from './styles'
 
+const PAGE_SIZE = 20
+
+function PagedSlice<T>({ items, children }: { items: T[]; children: (slice: T[]) => ReactNode }) {
+  const [limit, setLimit] = useState(PAGE_SIZE)
+  return (
+    <>
+      {children(items.slice(0, limit))}
+      {items.length > limit && (
+        <button type="button" className={button} onClick={() => setLimit(n => n + PAGE_SIZE)}>
+          Show more ({items.length - limit} remaining)
+        </button>
+      )}
+    </>
+  )
+}
+
 function itemTitle(item: ReviewItem) {
   const row = item.rows[0]
   if (item.itemType === 'CATEGORY_GROUP') return `Category group · ${row.description}`
   if (item.itemType === 'RENT_CREDIT_EXCEPTION') return `Rent credit · ${row.description}`
   if (item.itemType === 'OVERLAP_AMBIGUOUS') return `Possible repeat · ${row.description}`
+  if (item.itemType === 'UNDECIDED_ASSIGNMENT') return `Undecided assignment · ${row.description}`
   return row.description
 }
 
 function itemActionLabel(item: ReviewItem) {
   if (item.itemType === 'RENT_CREDIT_EXCEPTION') return 'Compare rent'
   if (item.itemType === 'CATEGORY_GROUP' || item.itemType === 'OUTLIER_TX') return 'Choose category'
+  if (item.itemType === 'UNDECIDED_ASSIGNMENT') return 'Choose assignment'
   return 'Review entry'
 }
 
@@ -130,8 +149,9 @@ export function ReviewQueueList({
   onChanged: () => void | Promise<void>
 }) {
   const { queue } = review
+  const undecided = queue.undecided ?? []
   const openItems = [...queue.exceptions, ...queue.groups]
-  const handledCount = queue.personal.length + queue.alreadyCategorized.length
+  const handledCount = queue.personal.length + queue.alreadyCategorized.length + undecided.length
   return (
     <section aria-labelledby="queue-heading" className={card}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -145,9 +165,26 @@ export function ReviewQueueList({
       ) : (
         <div className="space-y-3">
           <h3 className="font-medium">Needs a decision ({openItems.length})</h3>
-          {openItems.map(item => (
-            <ItemCard key={`${item.itemType}:${item.itemKey}`} item={item} busy={busy} onSelect={onSelect} onDisposition={onDisposition} />
-          ))}
+          <PagedSlice items={openItems}>
+            {slice => slice.map(item => (
+              <ItemCard key={`${item.itemType}:${item.itemKey}`} item={item} busy={busy} onSelect={onSelect} onDisposition={onDisposition} />
+            ))}
+          </PagedSlice>
+        </div>
+      )}
+
+      {undecided.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="font-medium">Undecided assignment ({undecided.length})</h3>
+          <p className="text-muted-foreground">
+            These business entries have no destination yet (Unassigned or Unattributed). They stay in bank history but are excluded
+            from business measures until you choose an assignment or defer/dismiss them.
+          </p>
+          <PagedSlice items={undecided}>
+            {slice => slice.map(item => (
+              <ItemCard key={`${item.itemType}:${item.itemKey}`} item={item} busy={busy} onSelect={onSelect} onDisposition={onDisposition} />
+            ))}
+          </PagedSlice>
         </div>
       )}
 
@@ -156,10 +193,12 @@ export function ReviewQueueList({
           <h3 className="font-medium">Personal · excluded from business results ({queue.personal.length})</h3>
           <p className="text-muted-foreground">Purchases and refunds stay in bank history and cash totals, but not in business measures or matching.</p>
           <ul className="space-y-2">
-            {queue.personal.map(row => (
-              <RowCard key={row.id} row={row} reviewId={review.id} businessType={review.businessType}
-                onChanged={onChanged} busy={busy} />
-            ))}
+            <PagedSlice items={queue.personal}>
+              {slice => slice.map(row => (
+                <RowCard key={row.id} row={row} reviewId={review.id} businessType={review.businessType}
+                  onChanged={onChanged} busy={busy} />
+              ))}
+            </PagedSlice>
           </ul>
         </div>
       )}
@@ -168,16 +207,18 @@ export function ReviewQueueList({
         <div className="space-y-2">
           <h3 className="font-medium">Already categorized ({queue.alreadyCategorized.length})</h3>
           <ul className="space-y-2">
-            {queue.alreadyCategorized.map(row => (
-              <RowCard key={row.id} row={row} reviewId={review.id} businessType={review.businessType}
-                onChanged={onChanged} busy={busy} showLegacyLink={row.legacy && !row.split} />
-            ))}
+            <PagedSlice items={queue.alreadyCategorized}>
+              {slice => slice.map(row => (
+                <RowCard key={row.id} row={row} reviewId={review.id} businessType={review.businessType}
+                  onChanged={onChanged} busy={busy} showLegacyLink={row.legacy && !row.split} />
+              ))}
+            </PagedSlice>
           </ul>
         </div>
       )}
 
       {handledCount === 0 && openItems.length > 0 && (
-        <p className="text-muted-foreground">No personal or already categorized entries yet.</p>
+        <p className="text-muted-foreground">No personal, undecided or already categorized entries yet.</p>
       )}
     </section>
   )

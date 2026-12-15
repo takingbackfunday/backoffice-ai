@@ -82,6 +82,7 @@ export function ColumnMapper({
     setPreviewRows,
     totalRows,
     skippedCount,
+    skippedAssignmentRuleCount,
     duplicateCount,
     perFile,
     parseErrors,
@@ -328,6 +329,7 @@ export function ColumnMapper({
           newCount={newCount}
           duplicateCount={duplicateCount}
           skippedCount={skippedCount}
+          skippedAssignmentRuleCount={skippedAssignmentRuleCount}
           previewError={previewError}
           reconciliations={reconciliations}
           perFile={perFile}

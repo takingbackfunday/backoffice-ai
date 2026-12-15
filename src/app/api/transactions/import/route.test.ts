@@ -22,7 +22,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/rules/user-rules', () => ({ loadUserRules: mocks.loadRules }))
-vi.mock('@/lib/business-type', () => ({ assertAssignmentsAllowed: mocks.checkAssignments }))
+vi.mock('@/lib/business-type', () => ({
+  assertAssignmentsAllowed: mocks.checkAssignments,
+  assignmentSelect: { id: true, name: true, type: true, accountingRole: true, isActive: true },
+  getUserBusinessType: async () => 'property',
+}))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findFirst: mocks.accountFindFirst },
   category: { findMany: mocks.categoryFindMany },
@@ -82,6 +86,7 @@ beforeEach(() => {
         input.where.accountId ? mocks.existingFindMany(input) : mocks.importedFindMany(input),
     },
     account: { update: mocks.accountUpdate },
+    workspace: { findMany: vi.fn(async () => [{ id: 'oak', name: 'Oak', type: 'PROPERTY', accountingRole: 'STANDARD', isActive: true }]) },
   }
   mocks.runTransaction.mockImplementation(async (cb: (db: typeof tx) => unknown) => cb(tx))
 })

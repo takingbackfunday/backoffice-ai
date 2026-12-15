@@ -29,7 +29,7 @@ describe('category group drawer in Chrome', () => {
             window.__calls.push({ kind: 'approve', url: approval.url, body: approval.body })
             return { id: 'rcpt-1', actionType: 'CATEGORY_BATCH_APPLY', summary: '2 entries · USD -120.00 → Cleaning',
               createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: approval.body.idempotencyKey, targetIds: ['tx-1', 'tx-2'],
-              reversesReceiptId: null, reversedByReceipt: null, beforeState: {}, afterState: {} }
+              reversesReceiptId: null, reversedByReceipt: null, beforeState: {}, afterState: { undecidedAssignmentCount: 2 } }
           },
           patch: async () => true,
         }
@@ -58,7 +58,7 @@ describe('category group drawer in Chrome', () => {
             totalAmount: (-60 * body.transactionIds.length).toFixed(2), currency: 'USD',
             targetCategoryId: body.targetCategoryId, targetCategoryName: 'Cleaning',
             expectedVersions: Object.fromEntries(body.transactionIds.map(id => [id, { updatedAt: '2026-12-10T00:00:00.000Z', splitRevision: 0 }])),
-            blockedRows: [], rows: [],
+            blockedRows: [], rows: [], undecidedAssignmentCount: body.transactionIds.length,
           } } })
         }
         return route.fulfill({ json: { data: null } })
@@ -78,9 +78,11 @@ describe('category group drawer in Chrome', () => {
       await page.getByText('2 of 3 entries · USD -120.00 → Cleaning').waitFor()
       expect(await page.getByText(/1 entry excluded/).count()).toBe(1)
       expect(previewBodies.at(-1)).toEqual({ transactionIds: ['tx-1', 'tx-2'], targetCategoryId: 'cat-1' })
+      await page.getByText(/assignment stays Unassigned for 2 selected entries/).waitFor()
 
       await page.getByRole('button', { name: 'Apply to 2 entries' }).click()
       await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      await page.getByText(/2 entries are still Unassigned/).waitFor()
       const approvals = await page.evaluate(() => (window as unknown as { __calls: { kind: string; url?: string; body?: { transactionIds?: string[]; previewVersion?: string } }[] }).__calls.filter(call => call.kind === 'approve'))
       expect(approvals).toHaveLength(1)
       expect(approvals[0]).toMatchObject({

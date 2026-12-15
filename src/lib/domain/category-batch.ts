@@ -4,7 +4,7 @@ import { lockedThrough } from '@/lib/period-locks/guard'
 import { DomainError, invalid, missing, stale } from './errors'
 import { checkScope, checkVersion, day, fingerprint, lockRows, reviewScope, version, type Tx } from './scope'
 import { linked, loadRows } from './records'
-import { prepareReview } from './review-grouping'
+import { assignmentUndecided, prepareReview } from './review-grouping'
 import { withReceipt, type Change, type Receipt } from './receipts'
 import type { CategoryInput, CategoryCommit } from './review-schemas'
 
@@ -35,8 +35,11 @@ export async function previewCategoryGroup(db: Tx, userId: string, reviewId: str
     return reason ? [{ id: r.id, reason }] : []
   })
   const eligible = chosen.filter(r => !blockedRows.some(b => b.id === r.id))
+  const eligibleIds = new Set(eligible.map(r => r.id))
+  const undecidedAssignmentCount = selected.filter(r => eligibleIds.has(r.id) && assignmentUndecided(r, businessType)).length
   const preview = { itemKey: item.itemKey, targetCategoryId: category.id, targetCategoryName: category.name,
     eligibleCount: eligible.length, excludedCount: item.rows.length - ids.size, currency: item.currency, blockedRows,
+    undecidedAssignmentCount,
     totalAmount: eligible.reduce((sum, r) => sum.plus(r.amount), money(0)).toFixed(2),
     expectedVersions: Object.fromEntries(chosen.map(r => [r.id, r.version])) }
   return { ...preview, previewVersion: fingerprint([scope, businessType, category, item.version, preview]),
@@ -67,6 +70,7 @@ export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: 
       before: { rows: p.rows, versions: p.expectedVersions },
       after: { targetCategoryId: p.targetCategoryId, targetCategoryName: p.targetCategoryName, count: ids.length,
         currency: p.currency, totalAmount: p.totalAmount, excludedCount: p.excludedCount,
+        undecidedAssignmentCount: p.undecidedAssignmentCount,
         versions: Object.fromEntries(saved.map(r => [r.id, version(r)])) } }
   })
 }

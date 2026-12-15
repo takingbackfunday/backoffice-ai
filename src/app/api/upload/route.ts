@@ -12,7 +12,7 @@ import { importHistory } from '@/lib/dedup'
 import { lockedThrough } from '@/lib/period-locks/guard'
 import { planPreview } from '@/lib/import-preview'
 import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
-import { canAssignProject } from '@/lib/assignments'
+import { assignableProjectIds, canAssignProject } from '@/lib/assignments'
 
 const MappingSchema = z.object({
   dateCol: z.string(),
@@ -94,6 +94,8 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
       duplicateHash: row.duplicateHash,
     }))
     const categorized = categorizeRows(baseRows, userRules)
+    const allowedProjectIds = assignableProjectIds(businessType, projects)
+    let skippedAssignmentRuleCount = 0
 
     // Resolve category names → IDs
     const allCategories = await prisma.category.findMany({ where: { userId } })
@@ -107,6 +109,11 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
         (row.suggestedCategory ? (categoryNameMap.get(row.suggestedCategory.toLowerCase()) ?? null) : null)
       const resolvedPayeeId = row.suggestedPayeeId ?? null
       const originalRow = allRows[i] // categorizeRows preserves order
+      // A rule may point at a destination that is not valid for this owner's
+      // business type (e.g. a legacy property rule in personal mode). Skip the
+      // assignment suggestion so the import succeeds with the row undecided.
+      const skippedAssignment = !!row.suggestedProjectId && !allowedProjectIds.has(row.suggestedProjectId)
+      if (skippedAssignment) skippedAssignmentRuleCount++
 
       return {
         date: row.date,
@@ -124,7 +131,7 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
         filename: originalRow?.filename,
         suggestedCategory: row.suggestedCategory,
         suggestedCategoryId: resolvedCategoryId,
-        suggestedProjectId: row.suggestedProjectId,
+        suggestedProjectId: skippedAssignment ? null : row.suggestedProjectId,
         payeeId: resolvedPayeeId,
         suggestionConfidence: row.suggestionConfidence,
         matchedRuleId: row.matchedRuleId,
@@ -139,6 +146,7 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
       ...(scope && { outOfPeriodCount: preview.filter(r => r.date.slice(0, 10) < scope.periodStart || r.date.slice(0, 10) > scope.periodEnd).length }),
       duplicateCount: preview.filter((r) => r.isDuplicate).length,
       skippedCount: totalSkipped,
+      skippedAssignmentRuleCount,
       errors: allErrors,
       perFile,
       reconciliations,

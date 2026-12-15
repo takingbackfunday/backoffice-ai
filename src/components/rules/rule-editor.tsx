@@ -108,16 +108,21 @@ export function RuleEditor({
   const [error, setError] = useState<string | null>(null)
   const [addOutputOpen, setAddOutputOpen] = useState(false)
   const [confirmingConflict, setConfirmingConflict] = useState(false)
+  const [confirmingApply, setConfirmingApply] = useState(false)
   const applyAfterSaveRef = useRef(false)
   const formRef = useRef<HTMLFormElement>(null)
   /** Set once the user has explicitly acknowledged a conflict and chosen to save anyway. */
   const confirmedConflictRef = useRef(false)
+  /** Set once the user confirms this save also applies active rules to existing rows. */
+  const confirmedApplyRef = useRef(false)
   /** Preserves the "apply after save" intent across the confirmation step. */
   const pendingApplyRef = useRef(false)
 
   const usedTypes = new Set(outputs.map((o) => o.type))
   const availableToAdd = (['category', 'payee', 'project', 'notes'] as OutputActionType[])
     .filter((t) => !usedTypes.has(t))
+  const hasProjectOutput = !!outputs.find((o) => o.type === 'project')?.value.trim()
+  const hasOtherOutput = outputs.some((o) => o.type !== 'project' && (o.value.trim() || o.label?.trim()))
 
   function updateCondition(i: number, c: ConditionDef) {
     setConditions((prev) => prev.map((x, idx) => (idx === i ? c : x)))
@@ -199,8 +204,19 @@ export function RuleEditor({
       setConfirmingConflict(true)
       return
     }
+    // Saving and applying also runs all active rules retroactively on
+    // existing transactions (global, no per-row receipt). Require an explicit
+    // confirmation; category-only rules leave business rows undecided.
+    const shouldApplyNow = !!editingRule?.id || applyAfterSaveRef.current
+    if (shouldApplyNow && !confirmedApplyRef.current) {
+      setConfirmingConflict(false)
+      setConfirmingApply(true)
+      return
+    }
     confirmedConflictRef.current = false
+    confirmedApplyRef.current = false
     setConfirmingConflict(false)
+    setConfirmingApply(false)
 
     setSaving(true)
     setError(null)
@@ -339,6 +355,13 @@ export function RuleEditor({
         <LivePreview conditions={conditions} op={op} outputs={outputs} categoryGroups={categoryGroups} projects={projects} payees={payees} />
       </div>
 
+      {!hasProjectOutput && hasOtherOutput && (
+        <p className="mx-3 mb-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] text-amber-900" role="status" data-testid="rule-assignment-warning">
+          This rule does not set an assignment. It updates categories, payees or notes only; business rows with no destination stay
+          undecided and excluded from business measures until assigned or given a file default.
+        </p>
+      )}
+
       {confirmingConflict ? (
         <div className="mx-3 mb-2 rounded-md border border-amber-400 bg-amber-50 px-3 py-2" role="alert" data-testid="rule-conflict-confirm">
           <p className="text-[11px] font-semibold text-amber-800 mb-0.5">
@@ -374,19 +397,43 @@ export function RuleEditor({
         <RuleConflictBanner conflicts={liveConflicts} />
       )}
 
+      {confirmingApply && (
+        <div className="mx-3 mb-2 rounded-md border border-amber-400 bg-amber-50 px-3 py-2" role="alert" data-testid="rule-apply-confirm">
+          <p className="text-[11px] font-semibold text-amber-800 mb-0.5">Apply this rule and re-run all active rules?</p>
+          <p className="text-[11px] text-amber-900 mb-2">
+            Saving here also applies all active rules to existing transactions. That changes categories, payees or assignments
+            on matching existing rows without per-row receipts. Category-only rules do not assign a project: business rows
+            without a destination remain undecided and excluded from business measures.
+          </p>
+          <div className="flex items-center gap-2">
+            <button type="button"
+              onClick={() => { confirmedApplyRef.current = true; formRef.current?.requestSubmit() }}
+              className="rounded bg-amber-700 px-3 py-1 text-[12px] font-medium text-white hover:bg-amber-800">
+              Apply to existing transactions
+            </button>
+            <button type="button"
+              onClick={() => { setConfirmingApply(false); confirmedApplyRef.current = false; confirmedConflictRef.current = false; applyAfterSaveRef.current = false }}
+              className="rounded border border-black/20 px-3 py-1 text-[12px] hover:bg-muted">
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
       {error && <p className="text-xs text-red-600 px-3 pb-1.5" role="alert">{error}</p>}
 
       {/* Action bar */}
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-black/[0.07]">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="sr-only">Saving and applying also runs all active rules on existing transactions.</span>
           {(!editingRule || showSaveAndApply) && (
-            <button type="submit" disabled={saving || confirmingConflict}
+            <button type="submit" disabled={saving || confirmingConflict || confirmingApply}
               onClick={() => { applyAfterSaveRef.current = true }}
               className="rounded bg-[#085041] text-[#E1F5EE] px-3 py-1 text-[12px] font-medium disabled:opacity-50 hover:opacity-90">
               {saving ? 'Saving…' : (saveLabel ? `${saveLabel} & apply` : (editingRule?.id ? 'Update & apply' : 'Save & apply'))}
             </button>
           )}
-          <button type="submit" disabled={saving || confirmingConflict}
+          <button type="submit" disabled={saving || confirmingConflict || confirmingApply}
             onClick={() => { applyAfterSaveRef.current = false }}
             className="rounded border border-black/20 text-[#555] px-3 py-1 text-[12px] disabled:opacity-50 hover:bg-muted">
             {saving ? 'Saving…' : (saveLabel ?? (editingRule?.id ? 'Update & apply' : 'Save rule'))}

@@ -5,7 +5,8 @@ import { invalid } from '@/lib/domain/errors'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, notFound, conflict } from '@/lib/api-response'
-import { assertAssignmentsAllowed } from '@/lib/business-type'
+import { assertAssignmentsAllowed, assignmentSelect, getUserBusinessType } from '@/lib/business-type'
+import { assignableProjectIds } from '@/lib/assignments'
 import { importHistory } from '@/lib/dedup'
 import { loadUserRules } from '@/lib/rules/user-rules'
 import { categorizeRows } from '@/lib/rules/categorize-batch'
@@ -97,7 +98,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
     })
     if (scrubbedTotal > 0) logger.warn('import', 'dropped foreign category/payee refs', { userId, scrubbedTotal })
 
-    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, perFile } = await prisma.$transaction(
+    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, skippedAssignmentRuleCount, perFile } = await prisma.$transaction(
       async (tx) => {
         await acquirePeriodLockGate(tx, userId, false)
         const [current] = await tx.$queryRaw<{ name: string; currency: string }[]>`
@@ -110,10 +111,15 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
         const allRows = cleanFiles.flatMap(file => file.rows)
         const history = await importHistory(tx, accountId, allRows)
         const rules = await loadUserRules(userId, tx)
+        const businessType = await getUserBusinessType(userId, tx)
+        const allowedProjectIds = assignableProjectIds(businessType, await tx.workspace.findMany({
+          where: { userId }, select: assignmentSelect,
+        }))
         const lockedRows = splitLockedRows(allRows, through, row => new Date(row.date)).lockedRows
         let totalImported = 0
         let totalSkipped = 0
         let overlapAmbiguous = 0
+        let skippedAssignmentRuleCount = 0
         const batchIds: string[] = []
         const allImportedIds: string[] = []
         const perFile = []
@@ -141,11 +147,14 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
           stats.excluded = unlocked.length - stats.duplicates - fresh.length
           const newRows = history.allocate(fresh.map((row, i) => {
             const suggestion = validated[i]
+            const suggestedProjectId = suggestion.suggestedProjectId && allowedProjectIds.has(suggestion.suggestedProjectId)
+              ? suggestion.suggestedProjectId : null
+            if (suggestion.suggestedProjectId && !suggestedProjectId) skippedAssignmentRuleCount++
             if (row.projectId === undefined && (
-              (row.suggestedProjectId !== undefined && row.suggestedProjectId !== suggestion.suggestedProjectId) ||
+              (row.suggestedProjectId !== undefined && row.suggestedProjectId !== suggestedProjectId) ||
               (row.matchedRuleId !== undefined && row.matchedRuleId !== suggestion.matchedRuleId)
             )) throw new ImportHashMismatchError()
-            return { ...row, projectId: row.projectId !== undefined ? row.projectId : suggestion.suggestedProjectId ?? file.defaultProjectId ?? null }
+            return { ...row, projectId: row.projectId !== undefined ? row.projectId : suggestedProjectId ?? file.defaultProjectId ?? null }
           }))
           await assertAssignmentsAllowed(userId, [...new Set(newRows.flatMap(row => row.projectId ? [row.projectId] : []))], tx)
           if (newRows.length === 0) {
@@ -209,7 +218,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
           }
         }
 
-        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, perFile }
+        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, skippedAssignmentRuleCount, perFile }
       },
       { maxWait: 10_000, timeout: 60_000 }
     )
@@ -263,6 +272,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
       imported: totalImported,
       skipped: totalSkipped,
       overlapAmbiguous,
+      skippedAssignmentRuleCount,
       perFile,
       duplicates: perFile.reduce((n, file) => n + file.duplicates, 0),
       excluded: perFile.reduce((n, file) => n + file.excluded, 0),

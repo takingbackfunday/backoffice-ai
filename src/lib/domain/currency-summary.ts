@@ -8,10 +8,11 @@ import { operatingLine } from './treatment'
 
 export function summarize(rows: BankRecord[], businessType: BusinessType | null, truncated = false) {
   const totals = new Map<string, { inflow: number; outflow: number; count: number; personal: number; overhead: number;
-    undecided: number; operatingIn: number; operatingOut: number }>()
+    undecided: number; undecidedIn: number; undecidedOut: number; operatingIn: number; operatingOut: number }>()
   for (const row of rows) {
     const currency = row.account.currency
-    const t = totals.get(currency) ?? { inflow: 0, outflow: 0, count: 0, personal: 0, overhead: 0, undecided: 0, operatingIn: 0, operatingOut: 0 }
+    const t = totals.get(currency) ?? { inflow: 0, outflow: 0, count: 0, personal: 0, overhead: 0, undecided: 0,
+      undecidedIn: 0, undecidedOut: 0, operatingIn: 0, operatingOut: 0 }
     t.count++
     const splitMap = new Map(row.splits.map(s => [s.id, s]))
     const lines = expandLedgerLine({
@@ -25,7 +26,12 @@ export function summarize(rows: BankRecord[], businessType: BusinessType | null,
       if (amount > 0) t.inflow += amount
       else t.outflow -= amount
       if (isBusiness(businessType) && role === 'PERSONAL') { t.personal += amount; continue }
-      if (isBusiness(businessType) && (!role || role === 'UNATTRIBUTED')) { t.undecided++; continue }
+      if (isBusiness(businessType) && (!role || role === 'UNATTRIBUTED')) {
+        t.undecided++
+        if (amount > 0) t.undecidedIn += amount
+        else t.undecidedOut -= amount
+        continue
+      }
       if (role === 'SHARED_OVERHEAD') t.overhead += amount
       if (!operatingLine(businessType, role, (split ? split.category : row.categoryRef)?.statementRole,
         !!row.securityDepositEvent && !row.securityDepositEvent.reversedAt)) continue
@@ -38,6 +44,7 @@ export function summarize(rows: BankRecord[], businessType: BusinessType | null,
     currency, transactionCount: t.count, truncated,
     inflow: centsToString(t.inflow), outflow: centsToString(t.outflow), net: centsToString(t.inflow - t.outflow),
     personalNet: centsToString(t.personal), overheadNet: centsToString(t.overhead), undecidedLines: t.undecided,
+    undecidedInflow: centsToString(t.undecidedIn), undecidedOutflow: centsToString(t.undecidedOut),
     assignedInflow: centsToString(t.operatingIn), assignedOutflow: centsToString(t.operatingOut),
   }))
 }

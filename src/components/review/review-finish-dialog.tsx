@@ -12,6 +12,7 @@ export function FinishReviewDialog({ review, busy, error, onCancel, onConfirm }:
   onConfirm: () => void | Promise<void>
 }) {
   const withOpen = !review.canComplete
+  const undecidedOpen = (review.queue.undecided ?? []).filter(item => item.disposition === 'OPEN').length
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) onCancel() }}>
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] space-y-4 overflow-auto text-sm [overflow-wrap:anywhere]">
@@ -20,6 +21,9 @@ export function FinishReviewDialog({ review, busy, error, onCancel, onConfirm }:
         <p>
           Still open: {review.openItems} · Deferred: {review.deferred} · Date gaps: {review.gapCount} · Recorded changes: {review.receipts.filter(r => !r.reversesReceiptId && !r.reversedByReceipt).length}
         </p>
+        {undecidedOpen > 0 && (
+          <p role="status">Undecided assignments still open: {undecidedOpen}. Assign them or defer/dismiss them to finish without open items.</p>
+        )}
         {review.queue.truncated ? (
           <p role="alert" className="text-amber-900">Only the first 10,000 bank records were checked. Narrow the dates or accounts before finishing.</p>
         ) : withOpen ? (

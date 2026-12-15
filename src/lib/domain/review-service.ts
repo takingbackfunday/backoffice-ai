@@ -40,7 +40,7 @@ export function createReview(db: PrismaClient, userId: string, input: ScopeInput
 async function snapshot(db: Tx, userId: string, reviewId: string) {
   const { review, rows, scope, businessType, queue } = await prepareReview(db, userId, reviewId)
   const coverage = await getObservedCoverage(db, userId, scope)
-  const unresolved = [...queue.groups, ...queue.exceptions].filter(i => i.disposition === 'DEFERRED' || i.disposition === 'OPEN')
+  const unresolved = [...queue.groups, ...queue.exceptions, ...queue.undecided].filter(i => i.disposition === 'DEFERRED' || i.disposition === 'OPEN')
   const gaps = coverage.filter(a => a.hasZeroRowsInPeriod || a.hasTrailingGap)
   const canComplete = !queue.truncated && !unresolved.length && !gaps.length
   const preparedVersion = fingerprint([scope, businessType, queue, gaps.map(g => g.accountId)])
@@ -92,7 +92,7 @@ export function setReviewItem(db: PrismaClient, userId: string, reviewId: string
   return serializable(db, async tx => {
     const { queue } = await prepareReview(tx, userId, reviewId)
     const { itemKey, itemType, disposition } = input
-    const item = [...queue.groups, ...queue.exceptions].find(i => i.itemKey === itemKey && i.itemType === itemType)
+    const item = [...queue.groups, ...queue.exceptions, ...queue.undecided].find(i => i.itemKey === itemKey && i.itemType === itemType)
     if (!item || item.version !== input.version || queue.truncated) throw stale()
     const data = { disposition, note: input.note ?? null, factsVersion: item.factsVersion }
     const saved = await tx.reviewItemState.upsert({ where: { reviewId_itemKey: { reviewId, itemKey } },

@@ -12,6 +12,7 @@ export function PreviewSummary({
   newCount,
   duplicateCount,
   skippedCount,
+  skippedAssignmentRuleCount = 0,
   previewError,
   reconciliations,
   perFile,
@@ -24,6 +25,7 @@ export function PreviewSummary({
   newCount: number
   duplicateCount: number
   skippedCount: number
+  skippedAssignmentRuleCount?: number
   previewError: string | null
   reconciliations: ReconciliationMeta[]
   perFile: FilePreviewMeta[]
@@ -39,6 +41,11 @@ export function PreviewSummary({
             <span className="text-green-600"><strong>{newCount}</strong> new</span>
             {duplicateCount > 0 && <span className="text-muted-foreground"><strong>{duplicateCount}</strong> duplicates</span>}
             {skippedCount > 0 && <span className="text-amber-600"><strong>{skippedCount}</strong> could not be parsed</span>}
+            {skippedAssignmentRuleCount > 0 && (
+              <span className="text-amber-600">
+                <strong>{skippedAssignmentRuleCount}</strong> rule assignment{skippedAssignmentRuleCount === 1 ? '' : 's'} skipped for your business type
+              </span>
+            )}
           </>
         )}
         {!previewLoading && (!isValid || !accountId) && (

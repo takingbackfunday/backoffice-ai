@@ -28,6 +28,7 @@ export function useImportPreview({
   const [revision, refresh] = useState(0)
   const [perFile, setPerFile] = useState<FilePreviewMeta[]>([])
   const [parseErrors, setParseErrors] = useState<string[]>([])
+  const [skippedAssignmentRuleCount, setSkippedAssignmentRuleCount] = useState(0)
   const [reconciliations, setReconciliations] = useState<ReconciliationMeta[]>([])
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
@@ -39,6 +40,7 @@ export function useImportPreview({
     setTotalRows(0)
     setSkippedCount(0)
     setOutside(0)
+    setSkippedAssignmentRuleCount(0)
     setReconciliations([])
     if (!isValid || !accountId || files.length === 0) {
       setPreviewRows([])
@@ -76,6 +78,7 @@ export function useImportPreview({
         setTotalRows(json.meta?.totalRows ?? 0)
         setSkippedCount(json.meta?.skippedCount ?? 0)
         setOutside(json.meta?.outOfPeriodCount ?? 0)
+        setSkippedAssignmentRuleCount(json.meta?.skippedAssignmentRuleCount ?? 0)
         setPerFile(json.meta?.perFile ?? [])
         setParseErrors(json.meta?.errors ?? [])
         setReconciliations(json.meta?.reconciliations ?? [])
@@ -98,6 +101,7 @@ export function useImportPreview({
     businessType,
     totalRows,
     skippedCount,
+    skippedAssignmentRuleCount,
     outside,
     duplicateCount: previewRows.filter(r => r.isDuplicate).length,
     defaults, setDefaults, refreshPreview: () => refresh(n => n + 1),

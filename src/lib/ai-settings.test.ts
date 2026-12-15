@@ -7,11 +7,11 @@ import {
 } from '@/lib/ai-settings'
 
 describe('AI settings precedence (T14)', () => {
-  it('defaults CSV column help ON for new/empty preferences while rule suggestions stay OFF', () => {
+  it('requires one-time consent: CSV column help is OFF when aiSettings is absent while rule suggestions stay OFF', () => {
     expect(resolveAiSettings(undefined)).toEqual(DEFAULT_AI_SETTINGS)
     expect(resolveAiSettings({})).toEqual(DEFAULT_AI_SETTINGS)
-    expect(DEFAULT_AI_SETTINGS).toEqual({ enabled: true, csvMappingValidation: true, ruleSuggestions: false })
-    expect(shouldValidateCsvMappingWithAi({})).toBe(true)
+    expect(DEFAULT_AI_SETTINGS).toEqual({ enabled: true, csvMappingValidation: false, ruleSuggestions: false })
+    expect(shouldValidateCsvMappingWithAi({})).toBe(false)
   })
 
   it('respects an explicit OFF for the master switch or CSV consent', () => {
@@ -26,7 +26,7 @@ describe('AI settings precedence (T14)', () => {
   })
 
   it('treats missing booleans inside a stored aiSettings object as ON', () => {
-    expect(resolveAiSettings({ aiSettings: {} as never })).toEqual(DEFAULT_AI_SETTINGS)
+    expect(resolveAiSettings({ aiSettings: {} as never })).toEqual({ enabled: true, csvMappingValidation: true, ruleSuggestions: false })
     expect(shouldValidateCsvMappingWithAi({ aiSettings: { enabled: true } as never })).toBe(true)
   })
 
@@ -45,10 +45,10 @@ describe('AI settings precedence (T14)', () => {
     }).ruleSuggestions).toBe(false)
   })
 
-  it('keeps legacy explicit aiRuleSuggestions opt-in when aiSettings is absent; CSV column help still defaults ON', () => {
+  it('keeps legacy explicit aiRuleSuggestions opt-in when aiSettings is absent; CSV column help stays OFF until consent', () => {
     expect(resolveAiSettings({ aiRuleSuggestions: true })).toEqual({
       enabled: true,
-      csvMappingValidation: true,
+      csvMappingValidation: false,
       ruleSuggestions: true,
     })
     expect(resolveAiSettings({ aiRuleSuggestions: false })).toEqual(DEFAULT_AI_SETTINGS)

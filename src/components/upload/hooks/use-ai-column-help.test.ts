@@ -6,7 +6,7 @@ function jsonResponse(data: unknown, ok = true) {
 }
 
 describe('AI column help preference helpers', () => {
-  it('loads effective settings with CSV column help ON when preferences are absent', async () => {
+  it('loads effective settings with CSV column help OFF when preferences are absent (consent required)', async () => {
     const fetchImpl = vi.fn<typeof fetch>()
     fetchImpl.mockImplementation(async (input, init) => {
       expect(String(input)).toBe('/api/preferences')
@@ -14,7 +14,7 @@ describe('AI column help preference helpers', () => {
       return jsonResponse({ data: {}, error: null })
     })
     const settings = await loadAiColumnHelpSettings(fetchImpl as never)
-    expect(settings).toEqual({ enabled: true, csvMappingValidation: true, ruleSuggestions: false })
+    expect(settings).toEqual({ enabled: true, csvMappingValidation: false, ruleSuggestions: false })
   })
 
   it('respects an explicit OFF preference', async () => {

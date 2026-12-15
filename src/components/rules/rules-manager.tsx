@@ -43,6 +43,7 @@ export function RulesManager({
   const [bulkDeleting, setBulkDeleting] = useState(false)
   const [bulkDeleteProgress, setBulkDeleteProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 })
   const [applying, setApplying] = useState(false)
+  const [confirmApplyAll, setConfirmApplyAll] = useState(false)
   const [applyResult, setApplyResult] = useState<{ updated: number; total: number; lockedRows?: { count: number } } | null>(null)
   const [showAgent, setShowAgent] = useState(autoAgent && aiEnabled)
   const [showStarter, setShowStarter] = useState(false)
@@ -338,7 +339,7 @@ export function RulesManager({
                 className="w-full pl-8 pr-3 py-1.5 text-[13px] border border-black/15 rounded-lg focus:outline-none focus:ring-1 focus:ring-[#534AB7]/30" />
             </div>
             <button
-              onClick={applyAllRules}
+              onClick={() => setConfirmApplyAll(true)}
               disabled={applying || rules.filter((r) => r.isActive).length === 0}
               className="rounded-md border border-black/20 px-3 py-1.5 text-sm text-[#666] hover:bg-muted disabled:opacity-50 transition-colors whitespace-nowrap"
             >
@@ -351,6 +352,27 @@ export function RulesManager({
               </span>
             )}
           </div>
+
+          {confirmApplyAll && (
+            <div role="alert" data-testid="apply-all-rules-confirm"
+              className="mb-2 rounded-md border border-amber-400 bg-amber-50 px-3 py-2 text-xs text-amber-900 space-y-1.5">
+              <p className="font-medium">Apply all active rules to existing transactions?</p>
+              <p>
+                This updates categories, payees or assignments on matching existing rows. Category-only rules do not assign a project:
+                business rows without a destination remain undecided and are excluded from business measures.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => { setConfirmApplyAll(false); void applyAllRules() }}
+                  className="rounded bg-amber-700 px-2.5 py-1 font-medium text-white hover:bg-amber-800">
+                  Apply to existing transactions
+                </button>
+                <button type="button" onClick={() => setConfirmApplyAll(false)}
+                  className="rounded border border-black/20 px-2.5 py-1 hover:bg-muted">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center gap-3 px-1 text-xs">
             <input type="checkbox" checked={allFilteredSelected} ref={(el) => { if (el) el.indeterminate = someSelected && !allFilteredSelected }}

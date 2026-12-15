@@ -11,7 +11,7 @@ vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     userPreference: { findUnique: async () => ({ businessType: 'property' }) },
-    transaction: { findMany: mocks.findMany },
+    transaction: { findMany: mocks.findMany, findFirst: async () => null },
     fxRate: { findUnique: mocks.fxFindUnique, findFirst: mocks.fxFindFirst },
   },
 }))

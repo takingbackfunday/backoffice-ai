@@ -87,7 +87,7 @@ it('resumes only unchanged dispositions across late imports, reports gaps, and n
 })
 
 it('invalidates a pending payment on deferral, and finishes only with current data and known dispositions', async () => {
-  const { userId, reviewId, invoice, row, base } = await rental()
+  const { userId, reviewId, invoice, row, base, project } = await rental()
   const input = { purpose: 'RENT' as const, transactionId: row.id, invoiceId: invoice.id }
   const { expectedVersion, previewVersion } = RentPreviewSchema.parse(await previewRentDecision(db, userId, reviewId, input))
   const read = () => reviewDetail(db, userId, reviewId)
@@ -97,8 +97,59 @@ it('invalidates a pending payment on deferral, and finishes only with current da
   expect(await db.invoicePayment.count({ where: { invoiceId: invoice.id } })).toBe(0)
   const state = (await read()).queue.exceptions[0]
   await setReviewItem(db, userId, reviewId, { itemKey, itemType, version: state.version, disposition: 'DISMISSED' })
-  await db.transaction.create({ data: { ...base, amount: -35, category: 'Fees', date: new Date('2026-12-31'), duplicateHash: randomUUID() } })
+  await db.transaction.create({ data: { ...base, workspaceId: project.id, amount: -35, category: 'Fees', date: new Date('2026-12-31'), duplicateHash: randomUUID() } })
   expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
   await db.invoiceLineItem.create({ data: { invoiceId: invoice.id, description: 'Fee', unitPrice: 1, quantity: 1, chargeType: 'OTHER' } })
   expect(await read()).toMatchObject({ status: 'IN_PROGRESS', openItems: 1 })
+})
+
+it('keeps categorized business rows with no or UNATTRIBUTED assignment open as undecided work until resolved', async () => {
+  const { userId, base, reviewId, scope } = await owner('freelance')
+  const legacy = await db.workspace.create({ data: { userId, name: 'Business', type: 'OTHER', slug: 'business', accountingRole: 'UNATTRIBUTED' } })
+  const client = await db.workspace.create({ data: { userId, name: 'Client', type: 'CLIENT', slug: 'client' } })
+  const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
+  const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Cleaning' } })
+  const nullRow = await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], categoryId: category.id, category: 'Cleaning',
+    amount: -60, workspaceId: null, date: new Date('2026-12-02'), duplicateHash: randomUUID(), rawData: {} } })
+  const legacyRow = await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], categoryId: category.id, category: 'Cleaning',
+    amount: -40, workspaceId: legacy.id, date: new Date('2026-12-03'), duplicateHash: randomUUID(), rawData: {} } })
+  const read = () => reviewDetail(db, userId, reviewId)
+  const finish = () => patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const initial = await read()
+  expect(initial.queue.undecided.map(item => item.rows[0].id).sort()).toEqual([nullRow.id, legacyRow.id].sort())
+  expect(initial.queue.alreadyCategorized).toHaveLength(0)
+  expect(initial).toMatchObject({ openItems: 2, canComplete: false })
+  expect((await finish()).status).toBe('COMPLETED_WITH_OPEN_ITEMS')
+
+  const first = initial.queue.undecided.find(item => item.rows[0].id === nullRow.id)!
+  await setReviewItem(db, userId, reviewId, { itemKey: first.itemKey, itemType: first.itemType,
+    version: first.version, disposition: 'DEFERRED' })
+  expect((await read()).queue.undecided.find(item => item.itemKey === first.itemKey)).toMatchObject({ disposition: 'DEFERRED' })
+
+  await db.transaction.update({ where: { id: nullRow.id }, data: { workspaceId: client.id } })
+  const afterAssign = await read()
+  expect(afterAssign.queue.undecided.map(item => item.rows[0].id)).toEqual([legacyRow.id])
+  expect(afterAssign).toMatchObject({ openItems: 1 })
+  expect(afterAssign.queue.undecided.every(item => item.disposition === 'OPEN')).toBe(true)
+
+  await db.transaction.update({ where: { id: legacyRow.id }, data: { workspaceId: client.id } })
+  const cleared = await read()
+  expect(cleared.queue.undecided).toHaveLength(0)
+  expect(cleared.queue.alreadyCategorized).toHaveLength(2)
+  expect(cleared).toMatchObject({ openItems: 0 })
+  expect(cleared.canComplete).toBe(cleared.gapCount === 0)
+  expect((await finish()).status).toBe(cleared.gapCount === 0 ? 'COMPLETED' : 'COMPLETED_WITH_OPEN_ITEMS')
+})
+
+it('never prompts personal-mode rows for an assignment', async () => {
+  const { userId, base, scope, reviewId } = await owner('personal')
+  const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
+  const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Groceries' } })
+  await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], categoryId: category.id, category: 'Groceries',
+    amount: -20, workspaceId: null, date: new Date('2026-12-02'), duplicateHash: randomUUID(), rawData: {} } })
+  const detail = await reviewDetail(db, userId, reviewId)
+  expect(detail.queue.undecided).toHaveLength(0)
+  expect(detail.queue.alreadyCategorized).toHaveLength(1)
+  expect(detail).toMatchObject({ openItems: 0 })
+  expect(detail.canComplete).toBe(detail.gapCount === 0)
 })

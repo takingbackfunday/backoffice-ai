@@ -87,12 +87,20 @@ export function CategoryGroupDrawer({
   const blocked = new Map((preview?.blockedRows ?? []).map(row => [row.id, row.reason]))
 
   if (receipt) {
+    const undecidedAfter = typeof receipt.afterState.undecidedAssignmentCount === 'number'
+      ? receipt.afterState.undecidedAssignmentCount : 0
     return (
       <ReviewSheet title="Category receipt" description={item.reason} onClose={onClose}>
         <div role="status" className="space-y-2 rounded-lg border bg-muted/30 p-3">
           <p className="font-medium">{receipt.summary}</p>
           <p>The category was saved and a receipt was recorded. You can correct it from the receipts list.</p>
         </div>
+        {undecidedAfter > 0 && (
+          <p role="status" className="rounded border border-amber-500 p-2 text-amber-900">
+            Assignment is unchanged. {undecidedAfter} {undecidedAfter === 1 ? 'entry is' : 'entries are'} still Unassigned
+            and excluded from business measures. Choose an assignment or defer them in Review.
+          </p>
+        )}
         <div className="flex justify-end"><button type="button" className={primary} onClick={onClose}>Done</button></div>
       </ReviewSheet>
     )
@@ -153,6 +161,12 @@ export function CategoryGroupDrawer({
             {preview.excludedCount} {preview.excludedCount === 1 ? 'entry' : 'entries'} excluded.
             {preview.blockedRows.length > 0 && ` ${preview.blockedRows.length} selected ${preview.blockedRows.length === 1 ? 'entry is' : 'entries are'} blocked — uncheck ${preview.blockedRows.length === 1 ? 'it' : 'them'} to continue.`}
           </p>
+          {preview.undecidedAssignmentCount > 0 && (
+            <p className="text-amber-900">
+              Category only: assignment stays Unassigned for {preview.undecidedAssignmentCount} selected
+              {preview.undecidedAssignmentCount === 1 ? ' entry' : ' entries'}. They remain open in Undecided assignment after this change.
+            </p>
+          )}
         </div>
       )}
     </ReviewSheet>

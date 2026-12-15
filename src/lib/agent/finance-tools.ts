@@ -1039,7 +1039,7 @@ export const FINANCE_TOOLS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'get_review_summary',
-      description: 'Per-currency bank totals for a date range (business measures, personal excluded, overhead, undecided lines) plus observed account coverage for the same scope, using the shared review services. Read-only. Use for cashflow/spending summaries and to state the latest imported transaction date. Returns an attended /review link.',
+      description: 'Per-currency bank totals for a date range (business measures, personal excluded, overhead, undecided lines and undecided inflow/outflow excluded from business measures) plus observed account coverage for the same scope, using the shared review services. Read-only. Use for cashflow/spending summaries and to state the latest imported transaction date. Returns an attended /review link.',
       parameters: {
         type: 'object',
         required: ['dateFrom', 'dateTo'],
