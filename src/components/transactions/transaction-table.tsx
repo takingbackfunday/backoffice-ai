@@ -171,6 +171,7 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
 
   return (
     <div className="space-y-3" data-testid="transaction-table">
+      {edit.assignmentDialog}
       {/* Toolbar */}
       <style>{`
         @keyframes bulkDeletePulse {

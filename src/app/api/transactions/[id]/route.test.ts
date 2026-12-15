@@ -74,26 +74,11 @@ describe('PATCH transaction calendar date with mocked storage', () => {
     expect(storedDate).toEqual(originalDate)
   })
 
-  it('project assignment only assigns workspaceId and never triggers invoice matching (T01)', async () => {
-    const response = await patch({ workspaceId: 'proj-1' })
-    expect(response.status).toBe(200)
-    expect(mocks.update.mock.calls[0][0].data).toEqual({ workspaceId: 'proj-1' })
+  it.each([{ workspaceId: 'proj-1' }, { projectId: null }, { workspaceId: null, projectId: 'other' },
+    { notes: 'Mixed', projectId: null, previewVersion: 'v', idempotencyKey: crypto.randomUUID() }])(
+    'refuses a mixed or unconfirmed assignment, including legacy aliases: %j', async body => {
+    expect((await patch(body)).status).toBe(400)
+    expect(mocks.update).not.toHaveBeenCalled()
     expect(mocks.match).not.toHaveBeenCalled()
-  })
-
-  it('rejects assigning a project type incompatible with the typed business type (T30)', async () => {
-    mocks.workspaceFindFirst.mockResolvedValue({ id: 'prop-1', userId: 'synthetic-owner', isActive: true, accountingRole: 'STANDARD', type: 'PROPERTY' })
-    const response = await patch({ workspaceId: 'prop-1' })
-    expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({ meta: { code: 'PROJECT_TYPE_NOT_ALLOWED' } })
-    expect(mocks.update).not.toHaveBeenCalled()
-  })
-
-  it('blocks project assignment while the business type is unresolved (T30)', async () => {
-    mocks.prefFindUnique.mockResolvedValue({ businessType: null })
-    const response = await patch({ workspaceId: 'proj-1' })
-    expect(response.status).toBe(409)
-    expect(await response.json()).toMatchObject({ meta: { code: 'BUSINESS_TYPE_REQUIRED' } })
-    expect(mocks.update).not.toHaveBeenCalled()
   })
 })

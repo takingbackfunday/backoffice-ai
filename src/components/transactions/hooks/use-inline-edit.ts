@@ -6,6 +6,8 @@ import type { Payee } from '@/components/rules/rule-editor'
 import type { Workspace } from '@/generated/prisma/client'
 import { toDisplay } from '@/lib/money'
 import { mergeSnap, type MakeRuleSnapType } from './make-rule-snap'
+import { useAssignmentConfirmation } from './use-assignment-confirmation'
+import { parseAmount } from '@/lib/amount'
 
 export type { MakeRuleSnapType }
 export type EditableField = 'description' | 'category' | 'categoryId' | 'payeeId' | 'notes' | 'projectId' | 'amount' | 'date'
@@ -29,6 +31,7 @@ export function useInlineEdit(opts: {
   const { localRows, setLocalRows, setError, projects, categoryGroups, payees, setPayees, selectMode, deletingIds, setDeletingIds, aiSuggestionsEnabled = false } = opts
 
   const [editingRowId, setEditingRowId] = useState<string | null>(null)
+  const { confirmAssignment, assignmentDialog } = useAssignmentConfirmation()
   const [editingRowInitialField, setEditingRowInitialField] = useState<EditableField | null>(null)
   const [savingIds, setSavingIds] = useState<Set<string>>(new Set())
   const [errorIds, setErrorIds] = useState<Set<string>>(new Set())
@@ -149,11 +152,20 @@ export function useInlineEdit(opts: {
       return
     }
 
+    if (field === 'projectId') {
+      try {
+        if (!await confirmAssignment(id, rawValue)) return
+        const workspace = projects.find(p => p.id === rawValue) ?? null
+        setLocalRows(rows => rows.map(r => r.id === id ? { ...r, workspaceId: rawValue, workspace } : r))
+      } catch (err) { setError(err instanceof Error ? err.message : 'Could not load assignment.') }
+      return
+    }
+
     // Build patch value
     let patchValue: string | number | null = rawValue
     if (field === 'amount') {
-      const n = parseFloat(rawValue ?? '')
-      if (isNaN(n)) return
+      const n = parseAmount(rawValue ?? '', false)
+      if (n == null || !Number.isFinite(n)) return
       patchValue = n
     }
     if (field === 'date') {
@@ -207,10 +219,6 @@ export function useInlineEdit(opts: {
     setLocalRows((rows) =>
       rows.map((r) => {
         if (r.id !== id) return r
-        if (field === 'projectId') {
-          const workspace = projects.find((p) => p.id === rawValue) ?? null
-          return { ...r, workspaceId: rawValue, workspace }
-        }
         if (field === 'categoryId') {
           const allCats = categoryGroups.flatMap((g) => g.categories)
           const cat = allCats.find((c) => c.id === rawValue)
@@ -261,7 +269,7 @@ export function useInlineEdit(opts: {
   }
 
   return {
-    editingRowId, editingRowInitialField,
+    editingRowId, editingRowInitialField, assignmentDialog,
     savingIds, errorIds, deletingIds, setDeletingIds,
     makeRuleSnap, setMakeRuleSnap,
     showMakeRuleEditor, setShowMakeRuleEditor,

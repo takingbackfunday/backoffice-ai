@@ -11,8 +11,9 @@
 
 import { z } from 'zod/v4'
 import { parseCents } from '@/lib/tax-close/types'
-import { assertAssignmentsAllowed } from '@/lib/business-type'
+import { assertAssignmentsAllowed, BusinessTypeError } from '@/lib/business-type'
 import {
+  SplitServiceError,
   getTransactionSplits,
   setTransactionSplits,
   type TransactionSplitsState,
@@ -62,7 +63,12 @@ export async function getTransactionSplitsTool(userId: string, input: z.output<t
 
 export async function setTransactionSplitsTool(userId: string, input: z.output<typeof setTransactionSplitsSchema>) {
   const workspaceIds = [...new Set(input.lines.flatMap(line => line.workspaceId ? [line.workspaceId] : []))]
-  await assertAssignmentsAllowed(userId, workspaceIds)
+  try {
+    await assertAssignmentsAllowed(userId, workspaceIds)
+  } catch (error) {
+    if (error instanceof BusinessTypeError) throw new SplitServiceError('Record not found.', 404)
+    throw error
+  }
   return serializeSplitState(await setTransactionSplits(userId, input.transactionId, {
     lines: input.lines.map(line => ({
       amountCents: parseCents(line.amount),

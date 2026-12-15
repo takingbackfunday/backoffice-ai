@@ -1,7 +1,10 @@
-import { auth } from '@clerk/nextjs/server'
+import { authedRoute } from '@/lib/api-handler'
+import { requireReviewPilot } from '@/lib/domain/review-pilot'
+import { reviewScope } from '@/lib/domain/scope'
+import { invalid } from '@/lib/domain/errors'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse, businessTypeErrorResponse, conflict } from '@/lib/api-response'
+import { ok, badRequest, notFound, conflict } from '@/lib/api-response'
 import { assertAssignmentsAllowed } from '@/lib/business-type'
 import { importHistory } from '@/lib/dedup'
 import { loadUserRules } from '@/lib/rules/user-rules'
@@ -48,6 +51,7 @@ const ProfileSchema = z.object({
 })
 
 const ImportBodySchema = z.object({
+  reviewId: z.string().min(1).optional(),
   accountId: z.string().min(1),
   files: z.array(ImportFileSchema).min(1).optional(),
   filename: z.string().min(1).optional(),
@@ -58,20 +62,13 @@ const ImportBodySchema = z.object({
   { message: 'Either files or filename+rows is required' }
 )
 
-export async function POST(request: Request) {
+export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
+  bodySchema: ImportBodySchema,
+  handler: async ({ userId, body }) => {
   try {
-    const { userId } = await auth()
-    if (!userId) return unauthorized()
-
-    const body = await request.json()
-    const parsed = ImportBodySchema.safeParse(body)
-    if (!parsed.success) {
-      return badRequest(parsed.error.errors.map((e) => e.message).join(', '))
-    }
-
-    const { accountId, profile } = parsed.data
-    const files = parsed.data.files
-      ?? [{ filename: parsed.data.filename!, rows: parsed.data.rows!, defaultProjectId: null }]
+    const { accountId, profile, reviewId } = body
+    if (reviewId) requireReviewPilot()
+    const files = body.files ?? [{ filename: body.filename!, rows: body.rows!, defaultProjectId: null }]
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId } })
     if (!account) return notFound('Account not found or does not belong to you')
@@ -106,6 +103,9 @@ export async function POST(request: Request) {
         const [current] = await tx.$queryRaw<{ name: string; currency: string }[]>`
           SELECT "name", "currency" FROM "Account" WHERE id = ${accountId} AND "userId" = ${userId} FOR UPDATE`
         if (!current) throw new ImportHashMismatchError()
+        if (reviewId && !(await reviewScope(tx, userId, reviewId)).scope.accountIds.includes(accountId)) {
+          throw invalid('Choose an account in this review.')
+        }
         const through = await lockedThrough(tx, userId)
         const allRows = cleanFiles.flatMap(file => file.rows)
         const history = await importHistory(tx, accountId, allRows)
@@ -203,6 +203,10 @@ export async function POST(request: Request) {
 
         if (totalImported > 0) {
           await tx.account.update({ where: { id: accountId }, data: { lastImportAt: new Date() } })
+          if (reviewId) {
+            const { attachImport } = await import('@/lib/domain/review-service')
+            for (const batchId of batchIds) await attachImport(tx, userId, reviewId, batchId)
+          }
         }
 
         return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, perFile }
@@ -268,9 +272,7 @@ export async function POST(request: Request) {
     })
   } catch (err) {
     if (err instanceof ImportHashMismatchError) return conflict(err.message)
-    const locked = periodLockResponse(err) ?? businessTypeErrorResponse(err)
-    if (locked) return locked
-    logger.error('import', 'POST error', { message: err instanceof Error ? err.message : String(err) })
-    return serverError('Failed to import transactions')
+    throw err
   }
-}
+  },
+})

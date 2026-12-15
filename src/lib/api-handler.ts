@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { badRequest, unauthorized, forbidden, notFound, serverError, periodLockResponse, depositEvidenceResponse, cashRowConflictResponse, businessTypeErrorResponse } from '@/lib/api-response'
 import { NotFoundError } from '@/lib/not-found-error'
 import { resolveIsTenantRole } from '@/lib/role-guard'
+import { NextResponse } from 'next/server'
+import { DomainError } from '@/lib/domain/errors'
 
 type HandlerCtx<P = void, B = void> = {
   userId: string
@@ -43,6 +45,7 @@ export function authedRoute<P = void, B = void>(opts: {
   bodySchema?: z.ZodType<unknown>
   /** Routes that tenants are allowed to call (e.g. shared portal endpoints). Default false. */
   allowTenant?: boolean
+  enabled?: () => boolean
   handler: HandlerFn<P, B>
 }) {
   return async (request: Request, route?: NextRouteCtx) => {
@@ -50,6 +53,7 @@ export function authedRoute<P = void, B = void>(opts: {
       const { userId, sessionClaims } = await auth()
       if (!userId) return unauthorized()
       if (opts.allowTenant !== true && await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
+      if (opts.enabled && !opts.enabled()) return notFound()
 
       const rawParams = route ? await route.params : {}
       let params: P
@@ -80,6 +84,9 @@ export function authedRoute<P = void, B = void>(opts: {
 
       return await opts.handler({ userId, params, body, request })
     } catch (err) {
+      if (err instanceof DomainError) {
+        return NextResponse.json({ data: null, error: err.message, code: err.code }, { status: err.status })
+      }
       const mapped = periodLockResponse(err) ?? depositEvidenceResponse(err) ?? cashRowConflictResponse(err) ?? businessTypeErrorResponse(err)
       if (mapped) return mapped
       if (err instanceof NotFoundError) {

@@ -4,12 +4,26 @@ import { ok, badRequest, conflict } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
 import { hasSplitsRefusal } from '@/lib/ledger/splits'
 import { transactionHasSplits } from '@/lib/ledger/splits-service'
-import { editableTransactionWhere } from '@/lib/mcp/finance-scope'
-import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
+import { commitAssignment, previewAssignment } from '@/lib/domain/assignment'
+import { AssignmentCommitBodySchema } from '@/lib/domain/review-schemas'
+import { requireReviewPilot } from '@/lib/domain/review-pilot'
+import { DomainError } from '@/lib/domain/errors'
 
 const ParamsSchema = z.object({ id: z.string() })
 
-const UpdateTransactionSchema = z.object({
+export const GET = authedRoute<{ id: string }>({
+  paramsSchema: ParamsSchema,
+  handler: async ({ userId, params, request }) => {
+    const reviewId = new URL(request.url).searchParams.get('reviewId')
+    if (reviewId !== null) {
+      requireReviewPilot()
+      if (!reviewId) return badRequest('Choose a review.')
+    }
+    return ok(await previewAssignment(prisma, userId, params.id, reviewId ?? undefined))
+  },
+})
+
+const ordinaryEdit = z.object({
   description: z.string().min(1).optional(),
   amount: z.number().optional(),
   date: z.string().datetime().optional().transform((v) => v ? new Date(v) : undefined),
@@ -17,17 +31,23 @@ const UpdateTransactionSchema = z.object({
   categoryId: z.string().nullable().optional(),
   payeeId: z.string().nullable().optional(),
   notes: z.string().nullable().optional(),
-  workspaceId: z.string().min(1).nullable().optional(),
-  projectId: z.string().min(1).nullable().optional(),
   tags: z.array(z.string()).optional(),
-}).refine(data => data.projectId === undefined || data.workspaceId === undefined || data.projectId === data.workspaceId,
-  'Conflicting assignment fields.').transform(({ projectId, ...rest }) =>
-  projectId === undefined ? rest : { ...rest, workspaceId: projectId })
+}).strict()
+const UpdateTransactionSchema = z.preprocess(value => {
+  if (!value || typeof value !== 'object' || !('workspaceId' in value)) return value
+  const { workspaceId, ...rest } = value
+  if ('projectId' in rest && rest.projectId !== workspaceId) return value
+  return { ...rest, projectId: workspaceId }
+}, z.union([AssignmentCommitBodySchema, ordinaryEdit]))
 
 export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactionSchema>>({
   paramsSchema: ParamsSchema,
   bodySchema: UpdateTransactionSchema,
   handler: async ({ userId, params, body }) => {
+    if ('projectId' in body) {
+      if (body.reviewId) requireReviewPilot()
+      return ok(await commitAssignment(prisma, userId, params.id, body))
+    }
     const existing = await prisma.transaction.findFirst({
       where: { id: params.id, account: { userId } },
     })
@@ -36,7 +56,7 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
     // Splits are canonical for category, project and amount: other writers
     // must refuse with 409 HAS_SPLITS (SDD §3.9).
     const touchesLedgerShape = body.category !== undefined || body.categoryId !== undefined ||
-      body.workspaceId !== undefined || body.amount !== undefined
+      body.amount !== undefined
     if (touchesLedgerShape && await transactionHasSplits(prisma, params.id)) {
       const refusal = hasSplitsRefusal(true)!
       return conflict(refusal.message, { meta: { code: refusal.code } })
@@ -50,23 +70,11 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
       const payee = await prisma.payee.findFirst({ where: { id: body.payeeId, userId } })
       if (!payee) return badRequest('Payee not found or does not belong to you')
     }
-    if (body.workspaceId) {
-      const project = await prisma.workspace.findFirst({
-        where: { id: body.workspaceId, userId },
-        select: assignmentSelect,
-      })
-      if (!project) return badRequest('Project not found or does not belong to you')
-      assertAssignmentAllowed(await getUserBusinessType(userId), project)
-    }
-
-    const assigning = body.workspaceId !== undefined && body.workspaceId !== existing.workspaceId
     const updated = await prisma.transaction.update({
       where: {
-        id: params.id,
-        ...(assigning ? {
-          updatedAt: existing.updatedAt, splits: { none: {} }, securityDepositEvent: null,
-          AND: [editableTransactionWhere(userId)],
-        } : {}),
+        id: params.id, account: { userId },
+        ...(touchesLedgerShape ? { splits: { none: {} } } : {}),
+        ...(body.date || body.amount !== undefined ? { invoicePayment: null, securityDepositEvent: null, bill: null } : {}),
       },
       data: body,
       include: {
@@ -76,10 +84,10 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
         payee: true,
       },
     }).catch(error => {
-      if (assigning && error?.code === 'P2025') return null
+      if (error?.code === 'P2025') return null
       throw error
     })
-    if (!updated) return conflict('This transaction changed or is linked. Refresh before changing its assignment.')
+    if (!updated) return conflict('This transaction changed or is linked. Refresh before editing.')
 
     return ok(updated)
   },
@@ -94,13 +102,12 @@ export const DELETE = authedRoute<{ id: string }>({
     if (!existing) return badRequest('Transaction not found')
 
     await prisma.$transaction([
-      prisma.invoicePayment.updateMany({
-        where: { transactionId: params.id },
-        data: { transactionId: null, sourceDeleted: true },
-      }),
       prisma.invoicePaymentSuggestion.deleteMany({ where: { transactionId: params.id } }),
-      prisma.transaction.delete({ where: { id: params.id } }),
-    ])
+      prisma.transaction.delete({ where: { id: params.id, account: { userId }, invoicePayment: null, securityDepositEvent: null, bill: null } }),
+    ]).catch(error => {
+      if (error?.code === 'P2025') throw new DomainError('Correct the linked record before deleting this transaction.')
+      throw error
+    })
     return ok({ deleted: true })
   },
 })

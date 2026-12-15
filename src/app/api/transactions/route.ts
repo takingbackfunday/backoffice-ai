@@ -1,6 +1,7 @@
-import { auth } from '@clerk/nextjs/server'
+import { authedRoute } from '@/lib/api-handler'
+import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, created, badRequest, unauthorized, notFound, serverError, businessTypeErrorResponse } from '@/lib/api-response'
+import { ok, created, badRequest, notFound } from '@/lib/api-response'
 import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
 import { buildDuplicateHash } from '@/lib/dedup'
 import { parseAmount } from '@/lib/amount'
@@ -11,12 +12,11 @@ import type { Prisma } from '@/generated/prisma/client'
 const SORT_FIELDS = ['date', 'amount', 'description', 'category'] as const
 type SortField = typeof SORT_FIELDS[number]
 
-export async function GET(request: Request) {
-  try {
-    const { userId } = await auth()
-    if (!userId) return unauthorized()
-
+export const GET = authedRoute({
+  handler: async ({ userId, request }) => {
     const { searchParams } = new URL(request.url)
+    if (searchParams.has('projectId') && searchParams.has('workspaceId') &&
+        searchParams.get('projectId') !== searchParams.get('workspaceId')) return badRequest('Conflicting assignment fields.')
     const page = Math.max(1, parseInt(searchParams.get('page') ?? '1'))
     const pageSize = Math.min(200, Math.max(1, parseInt(searchParams.get('pageSize') ?? '50')))
     const accountId = searchParams.get('accountId') ?? undefined
@@ -124,17 +124,17 @@ export async function GET(request: Request) {
       total,
       totalPages: Math.ceil(total / pageSize),
     })
-  } catch {
-    return serverError('Failed to fetch transactions')
-  }
-}
+  },
+})
 
-export async function POST(request: Request) {
-  try {
-    const { userId } = await auth()
-    if (!userId) return unauthorized()
-
-    const body = await request.json()
+const manual = z.object({
+  accountId: z.string().min(1), date: z.union([z.string().date(), z.string().datetime({ offset: true })]),
+  amount: z.union([z.number(), z.string()]), description: z.string().trim().min(1), categoryId: z.string().nullish(),
+  payeeId: z.string().nullish(), notes: z.string().nullish(), projectId: z.string().min(1).nullish(), workspaceId: z.string().min(1).nullish(),
+})
+export const POST = authedRoute<void, z.infer<typeof manual>>({
+  bodySchema: manual,
+  handler: async ({ userId, body }) => {
     const { accountId, date, amount, description, categoryId, payeeId, notes } = body
     if (body.projectId !== undefined && body.workspaceId !== undefined && body.projectId !== body.workspaceId) {
       return badRequest('Conflicting assignment fields.')
@@ -148,6 +148,8 @@ export async function POST(request: Request) {
 
     const account = await prisma.account.findUnique({ where: { id: accountId } })
     if (!account || account.userId !== userId) return notFound('Account not found')
+    if (categoryId && !await prisma.category.findFirst({ where: { id: categoryId, userId } })) return notFound('Category not found')
+    if (payeeId && !await prisma.payee.findFirst({ where: { id: payeeId, userId } })) return notFound('Payee not found')
 
     if (workspaceId) {
       const project = await prisma.workspace.findFirst({
@@ -195,12 +197,5 @@ export async function POST(request: Request) {
       }
       throw e
     }
-  } catch (e: unknown) {
-    const mapped = businessTypeErrorResponse(e)
-    if (mapped) return mapped
-    if (e && typeof e === 'object' && 'code' in e && (e as { code: string }).code === 'P2002') {
-      return badRequest('Duplicate transaction')
-    }
-    return serverError('Failed to create transaction')
-  }
-}
+  },
+})

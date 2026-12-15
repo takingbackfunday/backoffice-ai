@@ -1,12 +1,13 @@
-import { auth } from '@clerk/nextjs/server'
+import { authedRoute } from '@/lib/api-handler'
+import { requireReviewPilot } from '@/lib/domain/review-pilot'
+import { reviewScope } from '@/lib/domain/scope'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { isMappingComplete, processCSV } from '@/lib/csv-processor'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, badRequest, notFound } from '@/lib/api-response'
 import type { CsvMapping } from '@/lib/csv-processor'
 import { categorizeRows } from '@/lib/rules/categorize-batch'
 import { loadUserRules } from '@/lib/rules/user-rules'
-import { logger } from '@/lib/log'
 import { importHistory } from '@/lib/dedup'
 import { lockedThrough } from '@/lib/period-locks/guard'
 import { planPreview } from '@/lib/import-preview'
@@ -31,6 +32,7 @@ const UploadFileSchema = z.object({
 })
 
 const UploadBodySchema = z.object({
+  reviewId: z.string().min(1).optional(),
   accountId: z.string().min(1),
   mapping: MappingSchema,
   files: z.array(UploadFileSchema).min(1).optional(),
@@ -40,20 +42,14 @@ const UploadBodySchema = z.object({
   { message: 'Either files or csvText is required' }
 )
 
-export async function POST(request: Request) {
-  try {
-    const { userId } = await auth()
-    if (!userId) return unauthorized()
-
-    const body = await request.json()
-    const parsed = UploadBodySchema.safeParse(body)
-    if (!parsed.success) {
-      return badRequest(parsed.error.errors.map((e) => e.message).join(', '))
-    }
-
-    const { accountId, mapping } = parsed.data
-    const files = parsed.data.files
-      ?? [{ filename: 'upload.csv', csvText: parsed.data.csvText! }]
+export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
+  bodySchema: UploadBodySchema,
+  handler: async ({ userId, body }) => {
+    const { accountId, mapping, reviewId } = body
+    if (reviewId) requireReviewPilot()
+    const scope = reviewId ? (await reviewScope(prisma, userId, reviewId)).scope : null
+    if (scope && !scope.accountIds.includes(accountId)) return badRequest('Choose an account in this review.')
+    const files = body.files ?? [{ filename: 'upload.csv', csvText: body.csvText! }]
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId } })
     if (!account) return notFound('Account not found or does not belong to you')
@@ -140,14 +136,12 @@ export async function POST(request: Request) {
       projects: projects.filter(project => canAssignProject(businessType, project)),
       totalRows: totalParsed,
       parsedRows: allRows.length,
+      ...(scope && { outOfPeriodCount: preview.filter(r => r.date.slice(0, 10) < scope.periodStart || r.date.slice(0, 10) > scope.periodEnd).length }),
       duplicateCount: preview.filter((r) => r.isDuplicate).length,
       skippedCount: totalSkipped,
       errors: allErrors,
       perFile,
       reconciliations,
     })
-  } catch (err) {
-    logger.error('upload', 'POST error', { message: err instanceof Error ? err.message : String(err) })
-    return serverError('Failed to process CSV file')
-  }
-}
+  },
+})

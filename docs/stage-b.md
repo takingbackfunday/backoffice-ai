@@ -26,3 +26,11 @@ Passed two status unit tests and 25 local Postgres tests (domain + import), incl
 Queue preparation partitions each bank row once, groups within currency, preserves late-file dispositions only for unchanged evidence and refuses to finish a truncated review. Category previews and corrections bind selected versions; 22 of 24 entries and all-or-nothing refusal are covered. The reporting changes distinguish bank movement from operating lines, flag conflicting allocation evidence, apply current personal roles in business statement previews, exclude voided payments and revalidate pending matches. No historical allocations or issued snapshots were edited.
 
 Gate passed: `pnpm test src/lib/domain` (included in 50 focused tests with matching, tax and inventory), `pnpm test:splits-postgres` (59 tests including Chrome), `pnpm validate:sql` (26 queries), widget regression tests and scoped ESLint (no errors). Tests live alongside the domain modules as `*.postgres.ts` / `*.test.ts`. Next: §9.2 M3 owner routes and compatible callers, M4 UI and M5 Omni + Playwright.
+
+## M3 — authenticated routes and assignment confirmation
+
+`REVIEW_PILOT_ENABLED=1` enables the owner-only `/api/reviews` surface and review-scoped upload/assignment requests. The standalone transaction preview, assignment receipt and `/api/transactions/receipts/[receiptId]/reverse` work independently; the last path accepts standalone receipts only. Both edit callers request a preview and await confirmation. The legacy alias is normalized before strict validation. Ordinary field edits use a separate schema.
+
+Review-aware imports attach their new batches in the import transaction. The explicit imports route is also idempotent, including on post-upload retries. The local handler + mapper suite passed 5 tests (gate, tenant, ownership, stale business type, alias, replay, observed dates, overlap and concurrent imports).
+
+`pnpm lint` passed (73 warnings), `pnpm test` passed 1,744 tests and `pnpm build` passed. Split writes also lock the bank row and reject linked obligations. Verified 12 disposable route/split tests and all 9 MCP ledger split tests with active role-aware fixtures; unavailable destinations keep the non-disclosing error. Run the full browser-heavy unit suite separately from a production build on a resource-constrained machine.

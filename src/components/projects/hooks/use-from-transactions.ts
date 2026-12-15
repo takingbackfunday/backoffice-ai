@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
+import { useAssignmentConfirmation } from '@/components/transactions/hooks/use-assignment-confirmation'
 import {
   normalizeTx,
   toggleCachedSelection,
@@ -29,6 +30,7 @@ interface TxListResponse {
 const PAGE_SIZE = 50
 
 export function useFromTransactions({ projectId }: UseFromTransactionsProps) {
+  const { confirmAssignment, assignmentDialog } = useAssignmentConfirmation()
   const [tab, setTabState] = useState<'project' | 'all'>('project')
   const [search, setSearchState] = useState('')
   const [amountMode, setAmountModeState] = useState<AmountMode>('all')
@@ -190,33 +192,27 @@ export function useFromTransactions({ projectId }: UseFromTransactionsProps) {
     for (const id of ids) {
       setTaggingIds(prev => new Set(prev).add(id))
       try {
-        const res = await fetch(`/api/transactions/${id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ workspaceId: projectId }),
-        })
-        const json = (await res.json().catch(() => null)) as { data?: unknown; error?: string | null } | null
-        if (!res.ok) throw new Error(json?.error ?? 'Failed to tag transaction')
-        const updated = normalizeTx(json?.data)
-        // PATCH response doesn’t include receipts/splits — preserve what we already have.
-        setTransactions(prev => prev.map(t => (t.id === id ? { ...updated, receipts: t.receipts, splits: updated.splits.length ? updated.splits : t.splits } : t)))
+        const choice = await confirmAssignment(id, projectId)
+        if (!choice) return 'Assignment cancelled. Earlier confirmations are saved.'
+        const assign = (tx: TxForPicker) => ({ ...tx, workspace: { id: projectId, name: choice.name } })
+        setTransactions(prev => prev.map(t => t.id === id ? assign(t) : t))
         setSelectionCache(prev => {
           if (!prev.has(id)) return prev
           const next = new Map(prev)
-          const cached = prev.get(id)
-          next.set(id, { ...updated, receipts: cached?.receipts ?? updated.receipts, splits: updated.splits.length ? updated.splits : (cached?.splits ?? []) })
+          next.set(id, assign(prev.get(id)!))
           return next
         })
         setPendingTagIds(prev => { const next = new Set(prev); next.delete(id); return next })
       } catch (e) {
         firstError = e instanceof Error ? e.message : 'Failed to tag transaction'
         setError(firstError)
+        break
       } finally {
         setTaggingIds(prev => { const next = new Set(prev); next.delete(id); return next })
       }
     }
     return firstError
-  }, [projectId])
+  }, [projectId, confirmAssignment])
 
   const getSelectedTransactions = useCallback(
     () => cacheToList(selectionCache),
@@ -275,6 +271,7 @@ export function useFromTransactions({ projectId }: UseFromTransactionsProps) {
     deselectAll,
     clearSelection,
     togglePendingTag,
+    assignmentDialog,
     applyPendingTags,
     getSelectedTransactions,
   }

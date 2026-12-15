@@ -902,7 +902,7 @@ describe('finance MCP', () => {
       mocks.findMatchedMovement.mockResolvedValue(null)
       mocks.findCategories.mockResolvedValue([{ id: 'cat-rent' }])
       mocks.findUserPreference.mockResolvedValue({ businessType: 'property' })
-      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY' }])
+      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' }])
       mocks.updateManyTransactions.mockResolvedValue({ count: 1 })
       mocks.splitDeleteMany.mockResolvedValue({ count: 1 })
       mocks.splitCreateMany.mockResolvedValue({ count: 2 })
@@ -946,7 +946,7 @@ describe('finance MCP', () => {
       await runThroughPrisma()
       mocks.findTransaction.mockResolvedValue(splitParent({ splitRevision: 3 }))
       mocks.findUserPreference.mockResolvedValue({ businessType: 'property' })
-      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY' }])
+      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' }])
       mocks.splitFindMany.mockResolvedValue([
         storedLine(),
         storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', workspaceId: null, sortOrder: 1 }),
@@ -973,7 +973,7 @@ describe('finance MCP', () => {
       mocks.findMatchedMovement.mockResolvedValue(null)
       mocks.findCategories.mockResolvedValue([{ id: 'cat-rent' }])
       mocks.findUserPreference.mockResolvedValue({ businessType: 'property' })
-      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY' }])
+      mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' }])
       mocks.updateManyTransactions.mockResolvedValue({ count: 1 })
       mocks.splitDeleteMany.mockResolvedValue({ count: 1 })
       mocks.splitFindMany.mockResolvedValue([])
@@ -992,6 +992,7 @@ describe('finance MCP', () => {
 
     it('refuses foreign category, workspace and debt ids without leaking them', async () => {
       await runThroughPrisma()
+      mocks.findUserPreference.mockResolvedValue({ businessType: 'property' })
       mocks.findTransaction.mockResolvedValue(splitParent())
       mocks.findMatchedMovement.mockResolvedValue(null)
       mocks.findCategories.mockResolvedValue([{ id: 'cat-rent' }])
@@ -2092,7 +2093,7 @@ describe('finance MCP', () => {
 
   describe('1099 readiness', () => {
     it('is absent unless the flag is exactly 1 and then adds exactly the six tools', async () => {
-      type Listed = { name: string; title?: string; outputSchema?: unknown; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }
+      type Listed = { name: string; title?: string; inputSchema?: unknown; outputSchema?: unknown; annotations: { readOnlyHint: boolean; destructiveHint: boolean } }
       const tools = async () => (await rpcBody(await rpc('tools/list'))).result.tools as Listed[]
       vi.stubEnv('TAX_1099_ENABLED', undefined)
       const off = await tools()

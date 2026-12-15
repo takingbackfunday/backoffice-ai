@@ -22,6 +22,8 @@
 import type { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { assertDatesUnlocked } from '@/lib/period-locks/guard'
+import { lockRows } from '@/lib/domain/scope'
+import { DomainError } from '@/lib/domain/errors'
 import { centsFromDecimal, centsToString, type Cents } from '@/lib/tax-close/types'
 import { ledgerLineId, orderSplitLines } from './ledger-lines'
 import {
@@ -75,6 +77,7 @@ const notFound = () => new SplitServiceError('Record not found.', 404)
 const txSelect = {
   id: true, amount: true, date: true, categoryId: true, category: true, workspaceId: true, splitRevision: true,
   account: { select: { currency: true } },
+  bill: { select: { id: true } }, securityDepositEvent: { select: { id: true } }, invoicePayment: { select: { voidedAt: true } },
 } satisfies Prisma.TransactionSelect
 
 type OwnedTransaction = Prisma.TransactionGetPayload<{ select: typeof txSelect }>
@@ -201,6 +204,7 @@ async function writeSplits(
   if (input.idempotencyKey !== undefined && (input.idempotencyKey.length < 1 || input.idempotencyKey.length > 200)) {
     throw new SplitServiceError('idempotencyKey must be 1–200 characters.', 400)
   }
+  await lockRows(tx, userId, [transactionId])
   const record = await loadOwnedTransaction(tx, userId, transactionId)
 
   // CAS: a stale expected revision is either an idempotent replay of the write
@@ -214,6 +218,9 @@ async function writeSplits(
   }
 
   await assertDatesUnlocked(tx, userId, [record.date])
+  if (record.bill || record.securityDepositEvent || (record.invoicePayment && !record.invoicePayment.voidedAt)) {
+    throw new SplitServiceError('Correct the linked payment, deposit or bill before splitting.', 409, 'CASH_ROW_ALREADY_LINKED')
+  }
 
   const intent = splitSaveIntent(input.lines.length)
   if (intent.kind === 'INVALID') throw new SplitServiceError(intent.reason, 400)
@@ -263,6 +270,7 @@ async function writeSplits(
 }
 
 function mapWriteError(error: unknown): never {
+  if (error instanceof DomainError && error.status === 404) throw notFound()
   if (splitSumMismatchFromError(error)) {
     throw new SplitServiceError('The split lines must sum to the transaction amount exactly; nothing was written.', 409, SPLIT_SUM_MISMATCH)
   }

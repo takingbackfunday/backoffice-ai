@@ -119,6 +119,7 @@ export function FromTransactionsModal({ projectId, projectName, onClose, onAddIt
   return (
     <Dialog open onOpenChange={open => { if (!open) onClose() }}>
       <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col">
+        {picker.assignmentDialog}
         <DialogHeader>
           <DialogTitle className="flex items-center justify-between">
             <span>Add from transactions</span>
