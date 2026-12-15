@@ -9,6 +9,8 @@ import { isSerializationConflict } from '@/lib/db-conflicts'
 import { assertCashRowUnlinked, CashRowConflictError } from '@/lib/cash-row-exclusivity'
 
 export const depositLifecycleEnabled = () => process.env.DEPOSIT_LIFECYCLE_ENABLED === '1'
+export const requiresAdvanceRent = (required: boolean, memo: string) =>
+  required && /\blast\s+month(?:['’]s)?\s+rent\b/i.test(memo)
 const cashKind = z.enum(['HELD', 'RETURNED'])
 const common = { leaseId: id, date: z.iso.date(), amount: z.string().regex(/^(?:0|[1-9]\d{0,9})\.\d{2}$/), evidence: z.string().trim().min(1).max(500).optional() }
 export const depositEventInput = z.discriminatedUnion('kind', [
@@ -141,7 +143,7 @@ export function depositService(db: Db) {
           throw conflict('The cash row must match the lease property, date, currency, sign and full amount.')
         }
         if (input.kind === 'HELD') {
-          if (requireLastMonth && /\blast\s+month(?:['’]s)?\s+rent\b/i.test(source.description)) throw conflict('The memo describes last month’s rent required by this property. Review as advance rent, not a refundable deposit.')
+          if (requiresAdvanceRent(requireLastMonth, source.description)) throw conflict('The memo describes last month’s rent required by this property. Review as advance rent, not a refundable deposit.')
           const rent = centsFromDecimal(lease.monthlyRent)
           if (advanceRent(amountCents, rent, source.description)) {
             warnings.push('ADVANCE_RENT_AS_DEPOSIT')

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Prisma } from '@/generated/prisma/client'
 import { DomainError, invalid, missing, stale } from './errors'
-import type { ScopeInput } from './review-schemas'
+import { IsoDateSchema, type ScopeInput } from './review-schemas'
 
 export type Tx = Prisma.TransactionClient
 export const day = (date: Date) => date.toISOString().slice(0, 10)
@@ -16,7 +16,8 @@ export function range(scope: Scope) {
   return { gte: new Date(scope.periodStart), lt }
 }
 export async function ownedAccounts(db: Tx, userId: string, scope: Scope) {
-  if (!scope.accountIds.length || scope.periodEnd < scope.periodStart) throw invalid('Select accounts and a valid date range.')
+  if (!scope.accountIds.length || scope.periodEnd < scope.periodStart || !IsoDateSchema.safeParse(scope.periodStart).success ||
+    !IsoDateSchema.safeParse(scope.periodEnd).success) throw invalid('Select accounts and a valid date range.')
   const accounts = await db.account.findMany({ where: { userId, id: { in: scope.accountIds } },
     select: { id: true, name: true, currency: true, lastImportAt: true }, orderBy: { id: 'asc' } })
   if (accounts.length !== scope.accountIds.length) throw missing()

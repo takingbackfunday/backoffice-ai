@@ -161,6 +161,7 @@ export async function POST(request: Request) {
             data: newRows.map((row) => ({
               accountId,
               importBatchId: importBatch.id,
+              importOverlap: row.overlapWarning,
               date: new Date(row.date),
               amount: row.amount,
               description: row.description,

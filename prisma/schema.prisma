@@ -144,6 +144,7 @@ model Transaction {
   workspace                 Workspace?                 @relation(fields: [workspaceId], references: [id])
   importBatchId             String?
   importBatch               ImportBatch?               @relation(fields: [importBatchId], references: [id])
+  importOverlap             Boolean                    @default(false)
   categoryId                String?
   categoryRef               Category?                  @relation(fields: [categoryId], references: [id])
   payeeId                   String?
@@ -2472,6 +2473,7 @@ model FinancialReview {
   accountIds     String[]              // explicit in-scope Account IDs
   status         FinancialReviewStatus @default(IN_PROGRESS)
   lastPreparedAt DateTime?
+  preparedVersion String?
   completedAt    DateTime?
   importLinks    ReviewImportLink[]
   itemStates     ReviewItemState[]
@@ -2503,6 +2505,7 @@ model ReviewItemState {
   itemKey     String
   itemType    String                // "CATEGORY_GROUP" | "RENT_CREDIT_EXCEPTION" | "OUTLIER_TX" | "OVERLAP_AMBIGUOUS"
   disposition ReviewItemDisposition @default(OPEN)
+  factsVersion String?
   note        String?
   updatedAt   DateTime              @updatedAt
 

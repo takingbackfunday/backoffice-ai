@@ -6,7 +6,7 @@ import { DomainError } from './errors'
 const category = { select: { id: true, name: true, userId: true, statementRole: true } }
 const workspace = { select: { ...assignmentSelect, userId: true } }
 export const rowSelect = {
-  id: true, date: true, amount: true, updatedAt: true, splitRevision: true, description: true, payeeId: true,
+  id: true, date: true, amount: true, updatedAt: true, splitRevision: true, description: true, payeeId: true, importOverlap: true,
   accountId: true, account: { select: { name: true, currency: true } },
   category: true, categoryId: true, categoryRef: category, workspaceId: true, workspace,
   splits: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: {

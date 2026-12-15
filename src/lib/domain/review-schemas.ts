@@ -33,7 +33,7 @@ const confirmation = { expectedVersion: RowVersionSchema, previewVersion: id, id
 export const RentDecisionCommitBodySchema = z.discriminatedUnion('purpose', [
   rent.extend(confirmation), deposit.extend({ ...confirmation, confirmedRefundable: z.literal(true) }),
 ])
-export const ReverseReceiptBodySchema = z.object({ reason: z.string().trim().min(1).max(300), idempotencyKey: key }).strict()
+export const ReverseReceiptBodySchema = z.object({ reason: z.string().trim().min(1).max(300), idempotencyKey: key, previewVersion: id }).strict()
 export type ScopeInput = z.infer<typeof CreateReviewBodySchema>
 export type AssignmentInput = z.infer<typeof AssignmentCommitBodySchema>
 export type CategoryInput = z.infer<typeof CategoryBatchPreviewBodySchema>

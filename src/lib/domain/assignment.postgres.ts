@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { PrismaPg } from '@prisma/adapter-pg'
 import { afterAll, expect, it } from 'vitest'
-import { PrismaClient } from '@/generated/prisma/client'
 import { commitAssignment, previewAssignment } from './assignment'
 import { getObservedCoverage } from './observed-coverage'
 import { getPerCurrencySummary } from './currency-summary'
+import { previewCorrection, reverseReviewReceipt } from './corrections'
+import { db, owner } from './postgres-fixture'
 
-const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.SPLITS_TEST_DATABASE_URL }) })
 afterAll(() => db.$disconnect())
 
 it('rechecks assignment facts, preserves bank amounts and issues only one receipt across retries', async () => {
@@ -36,4 +35,34 @@ it('rechecks assignment facts, preserves bank amounts and issues only one receip
   expect((await getPerCurrencySummary(db, userId, scope)).totals).toMatchObject([{
     inflow: '45.00', outflow: '345.00', assignedInflow: '0.00', assignedOutflow: '250.00', transactionCount: 3,
   }])
+  const { previewVersion } = await previewCorrection(db, userId, a.id)
+  await reverseReviewReceipt(db, userId, a.id, { previewVersion, reason: 'Correct purchase', idempotencyKey: randomUUID() })
+  expect((await getPerCurrencySummary(db, userId, scope)).totals).toMatchObject([{
+    inflow: '45.00', outflow: '345.00', assignedInflow: '0.00', assignedOutflow: '295.00', transactionCount: 3,
+  }])
+})
+
+it('binds draft close impact, refuses protected allocations, and restores a legacy destination only by correction', async () => {
+  const { userId, base, scope, reviewId, lock } = await owner()
+  const legacy = await db.workspace.create({ data: { userId, name: 'Business', slug: 'business', type: 'PROPERTY', accountingRole: 'UNATTRIBUTED' } })
+  const personal = await db.workspace.create({ data: { userId, name: 'Family', slug: 'family', type: 'OTHER', accountingRole: 'PERSONAL' } })
+  const row = await db.transaction.create({ data: { ...base, workspaceId: legacy.id, duplicateHash: randomUUID() } })
+  const read = () => previewAssignment(db, userId, row.id, reviewId)
+  const choose = async () => (await read()).choices.find(c => c.projectId === personal.id)!.previewVersion
+  const input = { projectId: personal.id, reviewId, previewVersion: await choose(), idempotencyKey: randomUUID() }
+  const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: scope.accountIds } })
+  expect((await read()).impact).toMatchObject([{ closeId: close.id }])
+  const apply = () => commitAssignment(db, userId, row.id, input)
+  await expect(apply()).rejects.toMatchObject({ code: 'STALE_PREVIEW' })
+  input.previewVersion = await choose()
+  const receipt = await apply()
+  const { previewVersion } = await previewCorrection(db, userId, receipt.id)
+  await reverseReviewReceipt(db, userId, receipt.id, { previewVersion, reason: 'Wrong choice', idempotencyKey: randomUUID() })
+  expect((await read()).current.projectId).toBe(legacy.id)
+  expect((await read()).choices.some(c => c.projectId === legacy.id)).toBe(false)
+  const allocation = await db.allocationSet.create({ data: { userId, transactionId: row.id, currency: 'USD', sourceAmount: row.amount, closeId: close.id } })
+  expect((await read()).blocked).toContain('allocation')
+  await lock()
+  expect((await read()).blocked).toContain('locked')
+  expect(await db.allocationSet.findUnique({ where: { id: allocation.id } })).toEqual(allocation)
 })
