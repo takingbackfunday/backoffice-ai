@@ -1,8 +1,10 @@
 # SDD: Periodic Financial Review & Shared-Foundation Assistant (Stage B)
 
-**Product:** Backoffice · **Status:** Proposed (implementation-ready for Stage B pilot) · **Date:** 2026-12-14
+**Product:** Backoffice · **Status:** Stage B milestone 1 in development, local only · **Date:** 2026-12-15
 
-**Companion PRD:** [PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant](./prd-mcp-first-hitl-assistant.md) (Rev 5) · **Source baseline:** `4837c8f`
+**Companion PRD:** [PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant](./prd-mcp-first-hitl-assistant.md) (Rev 6) · **Stage B baseline:** `dfc9e13` · [Assignment UX decisions](./assignment-experience.md)
+
+**Resuming development?** The [Milestone 1 handover](../archive/handover-2026-12-15-stage-b-assignments.md) records the local checkpoint, remaining work and checks run. This SDD describes the target.
 
 > **Prerequisite:** This SDD assumes **Stage A** security, trust and operational hardening has shipped (fail-closed `/api/rent/generate`, tenant IDOR fix, central `role !== 'tenant'` enforcement, removal of silent invoice auto-matching and direct LLM write tools, `fx.ts` fix, `BackgroundJob` atomic claim + stale-`RUNNING` reaper, `Invoice`/`InvoicePayment` period locks, tracked DB migrations, and chat mobile/transcript fixes).
 
@@ -372,6 +374,10 @@ Use one picker and the existing transaction route for Transactions and Review. V
 
 Offer overhead and **Mark as personal** only in Property and Freelance. Reuse existing destinations by role, not name or `isDefault`. Provision missing ones once alongside business setup or when upgrading an existing business owner. If several qualify, let the owner select the specific destination. Never change a project's role to classify one transaction.
 
+**Legacy and upgrade contract (2026-12-15).** `OTHER` is the storage type for *new* built-ins. An active legacy `PROPERTY` or `CLIENT` carrying `PERSONAL` or `SHARED_OVERHEAD` remains that role. Do not copy its history, relabel it as a standard activity, or create a duplicate `OTHER` just to normalize its type. Restrict ordinary choices to active, owned `STANDARD` destinations of the allowed type. Keep historical and archived names readable in filters. For a legacy `UNATTRIBUTED` destination show its original name plus “Unassigned”; a new clear writes `null`. Preserve IDs on rename.
+
+Use `src/lib/assignments.ts` for client-safe eligibility and labels, `src/lib/business-type.ts` for owner-scoped checks and `src/lib/setup/assignment-destinations.ts` inside serializable setup. An existing typed owner needs an explicit upgrade path even if they never return to onboarding. Replace both hubs' old `isDefault` prompts and generic `POST /api/projects` calls with the same role-aware setup. Never provision by writing during a page GET. A setup retry may add missing destinations, never reseed categories, post transactions, or mutate roles on existing records.
+
 1. **Preview.** Load the unsplit row once with its account, amount, current assignment, eligible choices, reporting effects and affected draft closes. Reuse the snapshot and close-impact checks in `src/lib/finance/property-changes/`. Show pending conflicts; distinguish suggestions from posted links (`editableTransactionWhere` also blocks dismissed suggestions). For a partly personal purchase, use the existing split editor or defer.
 2. **Confirm.** Inside a serializable transaction recheck ownership, scope, lock, row and split versions, destination, role, draft impact and active payment/deposit/bill links. Reject stale or protected rows. Update only the assignment and write one idempotent `ASSIGNMENT_SET` receipt with before/after IDs, labels, roles and versions. Keep the amount and category. Assigning a credit never records a payment or deposit.
 3. **Refresh or correct.** Refresh the queue and both bank and business summaries. Recheck eligibility before showing or accepting an old suggestion. Reversal uses the same checks and verifies the current row still matches the receipt.
@@ -387,17 +393,19 @@ Show all owned accounts, including those with no rows. Save only the period and 
 ### 4.2 Preserve individual assignments on import (`HA-I2`, `HA-I3`, `HA-R2`)
 
 1. Include `suggestedProjectId: match?.workspaceId ?? null` in `categorizeRows()` and show the destination in the CSV, Excel and PDF previews. Keep the owner's override separate from the rule suggestion.
-2. `ImportRowSchema` accepts `projectId: z.string().min(1).nullable().optional()`. For a new row resolve `row.projectId !== undefined ? row.projectId : validatedRule?.workspaceId ?? null`. Explicit `null` means **leave unassigned**. Revalidate the active rule server-side; stale suggestions require a refreshed preview.
+2. `ImportRowSchema` accepts `projectId: z.string().min(1).nullable().optional()`. An explicit row choice wins, including `null` (**leave unassigned**). Otherwise use the server-revalidated rule destination, then the optional file default, then `null`. A default applies only to new rows in that file. Keep its source separate from an explicit override; stale suggestions require a refreshed preview.
 3. Validate a non-null result against §3.7 inside the import transaction. Reject invalid destinations visibly rather than substituting another destination. Persist via Prisma `Transaction.workspaceId`. Keep original bank data and duplicate hashes independent of the assignment. Existing rows skipped as duplicates retain their assignments.
 4. Apply the same policy to attended bank imports. A bank statement containing personal entries is valid. Include those rows in imported counts, observed dates and bank totals; omit their lines only from business measures and payment matching.
 
+The shared preview sends `fileIndex` (filenames can collide), `matchedRuleId`, `suggestedProjectId`, `isDuplicate` and `overlapWarning`. Submit the complete ordered files including skipped positions. `skip` records exclusions; `includeOverlap` records an explicit choice on an ambiguous repeat. The server verifies row hashes, locks the owned account, reconstructs occurrences and rechecks the rule and destination inside the write transaction. Treat new ambiguity without a decision as stale preview. A skipped duplicate must never overwrite a stored assignment. The normal bank-download flow returns to the same Upload mapper; verify parity there before adding any alternate writer.
+
 ### 4.3 Hardening `src/lib/dedup.ts` for Overlapping Multi-File Uploads (`HA-R3`, `T28`)
 
-**The bug today:** `buildDuplicateHash()` appends `#${occurrence}` using a **per-file** 0-based counter. If File A (Oct 1–31) has two identical $60 Bright Cleaning charges on Oct 31 (`#0` and `#1`), and File B (Oct 31–Nov 30) contains only one of them (or both in a different slice), per-file occurrence numbering can either silently drop a genuine repeat or double-import an overlapping row.
+**Problem at the Stage A baseline:** `buildDuplicateHash()` appends `#${occurrence}` using a **per-file** 0-based counter. If File A (Oct 1–31) has two identical $60 Bright Cleaning charges on Oct 31 (`#0` and `#1`), and File B (Oct 31–Nov 30) contains only one of them (or both in a different slice), per-file occurrence numbering can either silently drop a genuine repeat or double-import an overlapping row.
 
 **Backward-compatible fix (no existing hash migration needed):**
 1. Keep `buildDuplicateHash()` format unchanged for stored rows (`#0` = no suffix, `#1`, `#2`...).
-2. Add a pure helper `reconcileImportDuplicates(incomingRows, existingCountsByBaseKey)` in `src/lib/dedup.ts`:
+2. Use `reconcileImportDuplicates(incomingRows, existingCountsByBaseKey, accountId, storedHashes)` in `src/lib/dedup.ts`:
    - `baseKey = "${accountId}|${YYYY-MM-DD}|${amount}|${description.trim().toLowerCase()}"`.
    - Before inserting a file, query existing `Transaction` counts grouped by `baseKey` for the file's `(accountId, minDate..maxDate)`.
    - For each `baseKey` in the incoming file with count `N` and existing DB count `E`:
@@ -407,7 +415,7 @@ Show all owned accounts, including those with no rows. Save only the period and 
        - In `/api/upload` preview, flag these rows with `overlapWarning: true` and show them in the preview so the owner can include or skip them.
        - If imported, assign occurrences starting at `E` (`E..N-1`) so `duplicateHash` remains unique and deterministic.
 3. Also return `outOfPeriodCount` when a `reviewId` is passed to `/api/upload` so the UI warns about out-of-period rows before import without silently expanding review scope (`HA-R2`).
-4. **Import-time enforcement (preview is advisory):** `/api/upload` is only a preview; the import happens later and currently relies on client-supplied `occurrence`/`duplicateHash` verified by `verifyRowHashes()` (`src/lib/import-rows.ts`). Inside `POST /api/transactions/import` (per account, inside the import transaction, with a lock on the account/date range), recompute existing base-key counts `E` and reassign occurrences deterministically before inserting, so a concurrent/overlapping upload cannot duplicate rows or raise `ImportHashMismatchError`. Update `verifyRowHashes` to accept the server-assigned occurrence (or validate the base key + raw row instead of trusting the client occurrence). Keep preview flags advisory and return counts (`imported`, `skipped`, `overlapAmbiguous`) truthfully.
+4. **Import-time enforcement (preview is advisory):** `verifyRowHashes()` (`src/lib/import-rows.ts`) checks the submitted row contents against the submitted hashes. Inside `POST /api/transactions/import`, lock the owned account, recompute existing base-key counts `E` and assign occurrences deterministically before inserting. A concurrent exact duplicate is skipped. A newly ambiguous row without an owner decision requires a refreshed preview (`409`). Advance history between files using only rows actually inserted. Return accurate counts (`imported`, `skipped`, `overlapAmbiguous`) and report locked rows separately.
 
 ### 4.4 Post-Upload → `/review` Handoff (`HA-R1`, `HA-R2`)
 - Update the completion `Dialog` in `src/components/upload/` (`step === 'done'`):
@@ -422,7 +430,7 @@ All routes use `authedRoute` from `src/lib/api-handler.ts`, owner-scoped lookups
 
 **Individual assignments use `/api/transactions/[id]` on both screens.** Add a read-only `GET` to the existing route for §3.7's preview, returning a `previewVersion` per choice. Extend its `PATCH` for confirmation (§9.1). Review passes `reviewId` to both calls; the server binds the preview to that scope and links the receipt. Standalone edits use the same checks without a review. Gate only review-specific use behind the pilot flag.
 
-**Migration order for the assignment PATCH contract (required):** requiring `previewVersion` + `idempotencyKey` on every assignment change breaks current callers that send only `{ workspaceId }`: `src/components/transactions/hooks/use-inline-edit.ts` (maps UI `projectId` → `workspaceId`), `src/components/projects/hooks/use-from-transactions.ts` (bulk tagging), and the new-row create path in `transaction-table.tsx` (sends `projectId` to `POST /api/transactions`, which currently reads `workspaceId`). Move all of those screens to the preview/confirm flow in the same milestone before tightening the schema; until they are migrated, keep accepting the legacy `workspaceId` alias for assignment-only PATCHes and reject conflicting alias pairs. The split editor uses `/api/transactions/[id]/splits` and is unaffected. `POST /api/transactions` must persist `projectId` after §3.7 validation.
+**Migration order for the assignment PATCH contract (required):** At `3e1c36d`, `use-inline-edit.ts` sends `projectId`, `use-from-transactions.ts` still sends `workspaceId`, and neither sends `previewVersion` or `idempotencyKey`. Migrate callers to preview/confirm in the same milestone before requiring those tokens. Continue accepting the legacy alias and reject conflicting pairs. Manual creation in `transaction-table.tsx` now persists `projectId` via `POST /api/transactions`; keep §3.7 validation there. The split editor uses `/api/transactions/[id]/splits`.
 
 | Method & Path | Purpose | Domain Service Called |
 |---|---|---|
@@ -640,6 +648,8 @@ Normalize legacy `workspaceId` to `projectId` for transaction list filters, manu
 - `409`: Period locked, stale `updatedAt`/`splitRevision`, cash row already linked (`InvoicePayment`/`SecurityDepositEvent`/`Bill`), split transaction, currency/amount mismatch, draft lease, or receipt already reversed. Response shape: `{ error: string, code: string }`.
 
 ### 9.2 Sequential Build Checklist
+
+The assignment UX workstreams map to these milestones; they do not create a second milestone sequence. M1 covers storage, provisioning and import integrity; M2 covers financial treatment, previews, commits and receipts; M3 covers owner routes and compatible callers; M4 covers shared controls and Review UI; M5 covers Omni and smoke gates. See [assignment acceptance examples](./assignment-experience.md#acceptance-examples). Rich bulk assignment, allocation analytics and a guided history cleanup are later work.
 
 #### Milestone 1 — Review schema and import/dedup hardening
 1. Edit `prisma/schema.prisma`: add `SecurityDepositEvent` reversal fields, `InvoicePayment.reversedTransactionId`, and the 4 new Review models/enums (§2). Keep `@unique` on `transactionId`.

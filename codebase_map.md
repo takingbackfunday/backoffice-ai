@@ -450,8 +450,8 @@ Post-import work (rules agent, invoice matching, receipt matching) is enqueued a
 
 ### Onboarding
 
-First-time user flow. `/dashboard` guards `UserPreference.data.businessType`; if unset it redirects to `/categories`. After the user picks a type, the flow diverges:
-- **Freelance** → `/studio?onboarding=1` → banner prompts "Add client" → `/projects/new?type=CLIENT`
+First-time user flow. `/dashboard` guards `UserPreference.businessType`; if unset it redirects to `/categories`. After the user picks a type, the flow diverges:
+- **Freelance** → `/setup/work-profile` → Client Hub → `/projects/new?type=CLIENT`
 - **Property** → `/portfolio?onboarding=1` → banner prompts "Add property" → `/projects/new?type=PROPERTY`
 - **Personal** → `/bank-accounts?onboarding=1` → `/accounts/new?onboarding=1` → `/upload?onboarding=1`
 
@@ -470,7 +470,11 @@ The onboarding wizard uses `?onboarding=1` query params on existing pages rather
 | Studio onboarding step (freelance) | `src/app/studio/page.tsx` |
 | Portfolio onboarding step (property) | `src/app/portfolio/page.tsx` |
 | Bank accounts onboarding step | `src/app/bank-accounts/page.tsx` |
-| Preference tracking | `UserPreference.data.onboardingStep` / `businessType` in `src/types/preferences.ts` |
+| Preference tracking | `UserPreference.data.onboardingStep` / typed `UserPreference.businessType` |
+| Business setup and built-in assignment destinations | `src/lib/setup/business-type.ts` → `src/lib/setup/assignment-destinations.ts` |
+| Assignment eligibility and labels | `src/lib/assignments.ts`, `src/lib/business-type.ts`, `src/lib/terminology.ts` |
+| Upload assignment preview and commit | `src/app/api/upload/route.ts`, `src/components/upload/preview-table.tsx`, `src/app/api/transactions/import/route.ts`, `src/lib/dedup.ts` |
+| Stage B target and acceptance cases | [Assignment experience](docs/proposals/assignment-experience.md) · [Stage B execution order](docs/proposals/sdd-mcp-first-hitl-assistant.md#92-sequential-build-checklist) |
 
 ---
 

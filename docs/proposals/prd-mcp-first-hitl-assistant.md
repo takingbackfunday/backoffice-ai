@@ -1,10 +1,12 @@
 # PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant
 
-**Product:** Backoffice · **Status:** Proposed, scoped for Stage A hardening and lean Stage B pilot · **Revision:** 5 · **Date:** 2026-12-14
+**Product:** Backoffice · **Status:** Stage A shipped; Stage B pilot in development · **Revision:** 6 · **Date:** 2026-12-15
 
 **Primary user:** A person managing their own finances, rental properties or freelance work
 
-**Delivery order:** [Stage A hardening and business type](./sdd-stage-a-hardening.md) → [Stage B review](./sdd-mcp-first-hitl-assistant.md) · **Source baseline:** `4837c8f`
+**Delivery order:** [Stage A hardening and business type](./sdd-stage-a-hardening.md) → [Stage B review](./sdd-mcp-first-hitl-assistant.md) · **Original source baseline:** `4837c8f` · **Stage B base:** `dfc9e13`
+
+Revision 6 records the [approved assignment design and examples](./assignment-experience.md). Treat the capability and evidence tables below as the pre-Stage A audit, not a live implementation checklist.
 
 > **“I haven't looked at my finances in three months. Here are my statements. Get me caught up.”**
 
@@ -123,6 +125,14 @@ Ask **“What are you managing?”** once: **Personal finances**, **Rental prope
 | **HA-I3** | B | In Property and Freelance, offer **Mark as personal**, **Business overhead** and **Unassigned** alongside named destinations. Personal purchases and refunds remain in bank history, cash movement and reconciliation, but are excluded from business income, expenses and payment matching. Overhead is a business cost; unassigned is undecided. Show consequences, a receipt and correction. For a partly personal purchase use the existing split flow or defer. |
 
 One checking account can handle Oak Street rent, a Pine Street repair, a bookkeeping subscription and personal groceries. Import the statement once. Only the groceries need **Mark as personal**. Multiple sets of books under one login are deferred.
+
+### Assignment decisions (2026-12-15)
+
+- Category answers **what was it?** Assignment answers **what was it for?** They are independent on each unsplit transaction or split line. Keep bank accounts separate from both.
+- In Property and Freelance, **Business overhead** and **Personal** are built-in, renameable destinations. Identify each by its accounting role, even on legacy records. They are never additional properties, units, clients or tenants. **Unassigned** is a decision still to make, not a business expense classification. In Personal, projects are optional; no project is an ordinary state.
+- Never infer treatment from a name such as “Business” or a default flag. Show the existing name and role together when helpful. Keep ambiguous history in place for owner review. An assignment never posts income, a payment or a deposit.
+- Use the same choices and consequences across Transactions, splits, Rules, Upload and Review. Use **Assigned to** for mixed lists. Surface business-wide costs separately from named activities. Allocation is an explicit reporting decision, not a rewrite of bank activity.
+- The [experience sketches](./assignment-experience.md) include later enhancements. Stage B still confirms one assignment at a time; the only pilot batch is a single category with exclusions. The [SDD §9.2](./sdd-mcp-first-hitl-assistant.md#92-sequential-build-checklist) remains the gated execution order.
 
 ### Release boundaries
 

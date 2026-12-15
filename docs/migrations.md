@@ -31,22 +31,27 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
    `freelance`) whose project history isn't conflicting. Missing/unknown/`both`/
    conflicting owners stay `NULL` and must choose; no categories are reseeded and no
    history moves.
+3. `20261215000100_review_assignments` — **local Stage B checkpoint only**.
+   Adds four review tables, three enums and nullable reversal metadata for
+   `InvoicePayment` and `SecurityDepositEvent`. The unique transaction links
+   remain in place. No data backfill, role changes or account migration.
+   Rehearsed from the baseline on disposable PostgreSQL on 2026-12-15 with
+   guards and SQL validation. Apply before serving code that reads `reversedAt`.
+   Do not infer production approval from the Stage A record below.
 
 ## Drift check & existing databases
 
-- Rehearsed on local disposable Postgres:
+- Stage A rehearsal on local disposable Postgres:
   - baseline apply → `prisma migrate diff --from-config-datasource --to-schema` = no diff;
   - baseline + additive matrix verified (personal, explicit property with conflicting
     CLIENT left NULL, freelance compatible, `both`/unknown left NULL, personal with
     OTHER compatible);
-  - fresh DB `prisma migrate deploy` applies both migrations with zero residual diff.
+  - fresh DB `prisma migrate deploy` applied both Stage A migrations with zero residual diff.
 - Manual `docs/sql` objects (view/functions/triggers) are intentionally outside the
   Prisma baseline; they are installed/verified by `pnpm db:guards`.
-- **Before first production deploy:** owner must read-only introspect the live Neon
-  schema against the baseline (report any drift caused by prior manual DDL/`db push`),
-  then authorize `prisma migrate resolve --applied 20261214000000_baseline` on the
-  existing production database before `prisma migrate deploy` for the additive
-  migration and `pnpm db:guards`. Do not point tests or `db push` at production.
+- **Existing production database:** the one-time baseline resolution is complete
+  (record below). Do not repeat it for Stage B. Rehearse pending migrations and
+  guards on a disposable database before requesting approval for a production change.
 
 ## Production application record (2026-12-14, owner-approved)
 

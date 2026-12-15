@@ -1,8 +1,8 @@
 # SDD: Stage A — Security, Trust & Operational Hardening
 
-**Product:** Backoffice · **Status:** Proposed (implementation-ready; prerequisite for Stage B) · **Date:** 2026-12-14
+**Product:** Backoffice · **Status:** Shipped in web release `v367` (`dfc9e13`, including FX refresh) · **Date:** 2026-12-15
 
-**Companion PRD:** [PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant](./prd-mcp-first-hitl-assistant.md) (Rev 5) · **Source baseline:** `4837c8f`
+**Companion PRD:** [PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant](./prd-mcp-first-hitl-assistant.md) (implemented against Rev 5) · **Source baseline:** `4837c8f`
 
 > **Purpose:** Close every P0 security, auth, silent-write, financial-math, `BackgroundJob`, period-lock, chat-UI, and operational-migration gap **before** Stage B (`/review`) begins. Execute the 6 milestones in §7 **in order**.
 

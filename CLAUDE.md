@@ -47,7 +47,9 @@ pnpm build                    # Build for production (includes prisma generate +
 pnpm lint                     # Run ESLint
 pnpm run build:capabilities   # Regenerate src/lib/agent/site-capabilities.generated.ts from page sidecars
 pnpm run build:capabilities --check  # Same, but exit non-zero if any page.tsx is missing a sidecar
-pnpm db:push      # Push Prisma schema changes to database
+pnpm db:push      # Disposable test databases only
+pnpm db:migrate:deploy  # Apply tracked migrations to the intended database
+pnpm db:guards    # Install and verify docs/sql objects separately
 pnpm db:seed      # Seed database with initial data
 pnpm db:studio    # Open Prisma Studio (DB browser)
 fly deploy        # Deploy to Fly.io
@@ -57,7 +59,7 @@ fly ssh console   # SSH into the running container
 
 **DB CLI commands require `DIRECT_URL` (non-pooled connection):**
 ```bash
-DIRECT_URL="<direct-connection-string>" pnpm db:push
+DIRECT_URL="<disposable-test-connection-string>" pnpm db:migrate:deploy
 DIRECT_URL="<direct-connection-string>" pnpm prisma generate
 ```
 
@@ -146,8 +148,8 @@ Row numbers in parse errors are 1-based indexes within the **data rows** (after 
 ### Job model — no `isActive` field
 Use `{ status: 'ACTIVE' }`, not `{ isActive: true }`.
 
-### Schema drift — db:push before deploying new models
-New Prisma models/enum values must be pushed to Neon before deploying or the app crashes with `P2022`. When dropping/renaming an enum value with live data: add new values via raw SQL first, migrate rows, then run `db:push --accept-data-loss`.
+### Schema drift — tracked migrations before deploying new models
+Follow `docs/migrations.md`. Rehearse tracked migrations and guards on a disposable Postgres database before deployment. Production schema changes need owner approval; never use `db push` against production. The Fly web deployment does not apply the migrations.
 
 ### Fly.io — NEXT_PUBLIC_* vars are build-time
 Add to both `fly.toml` `[build.args]` and the Dockerfile `ARG`/`ENV` declarations.
@@ -187,8 +189,8 @@ Raw SQL (`$queryRaw`/`$executeRaw`) bypasses both Prisma's type-checking and its
 ### Transaction — `projectId` vs `workspaceId` field name split
 The DB column is `projectId` but Prisma maps it to `workspaceId` via `@map("projectId")`. Consequence:
 - The `GET /api/transactions` query param is `projectId` (client-facing) — do not rename to `workspaceId` on the client.
-- The `PATCH /api/transactions/[id]` body must use `workspaceId` (Prisma field) — sending `projectId` is silently ignored by the zod schema.
-- The UI field name in `commitEdit` is `projectId`; map it to `workspaceId` before sending to the API.
+- In the Stage B tree, use `projectId` for manual POST, inline PATCH and import. POST/PATCH still accept the legacy `workspaceId` alias and reject conflicting values. Omission leaves an existing assignment alone; explicit `null` clears it. An omitted import assignment can come from a revalidated active rule.
+- Use `src/lib/assignments.ts` and `src/lib/business-type.ts` for assignment eligibility. `PERSONAL` and `SHARED_OVERHEAD` are accounting roles, not names or `isDefault` flags. See `docs/proposals/assignment-experience.md`.
 
 ### React Hooks — top-level only
 `useState`/`useReducer` must be at the top level of component functions. The linter enforces `react-hooks/rules-of-hooks`.
@@ -300,7 +302,7 @@ Target ≤ 400 lines for new and refactored component files (several legacy comp
 
 ### Clerk redirect fallbacks must point to existing routes
 
-The app has no `/onboarding` or `/home` routes. New-user onboarding starts at `/categories` (business-type picker), driven by `UserPreference.data.businessType`. `/dashboard` redirects to `/categories` when `businessType` is unset.
+The app has no `/onboarding` or `/home` routes. New-user onboarding starts at `/categories` (business-type picker), driven by the typed `UserPreference.businessType` column. `/dashboard` redirects to `/categories` when `businessType` is unset.
 
 In Clerk Dashboard → Configure → User redirects:
 - **After sign-up fallback** must be `https://backoffice.cv/dashboard` (not `/onboarding`).
@@ -309,9 +311,9 @@ In Clerk Dashboard → Configure → User redirects:
 
 ### Onboarding flow
 
-New users: sign-up → Clerk redirects to `/dashboard` → `/dashboard` redirects to `/categories` (no `businessType`) → user picks type → `POST /api/setup/business-type` seeds categories, creates a "Business Overhead" workspace for `freelance`/`property`, sets `UserPreference.data.onboardingStep` to `'accounts'`, and returns `redirectTo`:
+New users: sign-up → Clerk redirects to `/dashboard` → `/dashboard` redirects to `/categories` (no `businessType`) → user picks type → `POST /api/setup/business-type` seeds categories, provisions missing Business overhead and Personal destinations for `freelance`/`property`, sets `UserPreference.data.onboardingStep` to `'accounts'`, and returns `redirectTo`. Existing owners and same-choice retries do not reseed categories or move historical assignments.
 
-- **Freelance** → `/studio?onboarding=1` → banner prompts "Add client" → `/projects/new?type=CLIENT`
+- **Freelance** → `/setup/work-profile` → Client Hub → `/projects/new?type=CLIENT`
 - **Property** → `/portfolio?onboarding=1` → banner prompts "Add property" → `/projects/new?type=PROPERTY`
 - **Personal** → `/bank-accounts?onboarding=1` → `/accounts/new?onboarding=1` → `/upload?onboarding=1`
 
