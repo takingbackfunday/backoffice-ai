@@ -37,6 +37,8 @@ RUN pnpm prisma generate && \
     echo "export * from './client'" > src/generated/prisma/index.ts
 
 ENV NEXT_TELEMETRY_DISABLED=1
+# Stage B's expanded type surface exceeds Node's default heap during `next build`.
+ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN pnpm build
 
 # ── Runner ─────────────────────────────────────────────────────────────────────
