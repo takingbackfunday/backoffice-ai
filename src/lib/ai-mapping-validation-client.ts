@@ -12,9 +12,9 @@ export interface MappingValidationRequest {
  *
  * Always reads the user's AI preferences first and skips
  * POST /api/llm/validate-mapping entirely unless BOTH `aiSettings.enabled` and
- * `aiSettings.csvMappingValidation` are on (legacy users without `aiSettings`
- * default to off). Manual mapping continues to work with zero rows sent to
- * OpenRouter when AI is off.
+ * `aiSettings.csvMappingValidation` are effectively on. Users without stored
+ * AI settings default to ON; an explicit `false` skips with zero rows sent to
+ * OpenRouter. Manual mapping always works.
  */
 export async function requestMappingValidation(
   params: MappingValidationRequest,

@@ -13,6 +13,8 @@ export function useMappingValidation(args: {
   source: UploadFile['source']
   profileHit: ImportProfile | null
   profileStatus: 'idle' | 'loading' | 'done'
+  /** Effective AI column-help consent; null while preferences are loading. */
+  aiHelpEnabled: boolean | null
   mapping: Partial<CsvMapping>
   setMapping: Dispatch<SetStateAction<Partial<CsvMapping>>>
   touchedRef: MutableRefObject<Set<string>>
@@ -25,7 +27,7 @@ export function useMappingValidation(args: {
   undoAiChanges: () => void
   clearAiField: (field: string) => void
 } {
-  const { csvHeaders, files, source, profileHit, profileStatus, mapping, setMapping, touchedRef } = args
+  const { csvHeaders, files, source, profileHit, profileStatus, aiHelpEnabled, mapping, setMapping, touchedRef } = args
   const [validation, setValidation] = useState<MappingValidation | null>(null)
   const [validating, setValidating] = useState(false)
   const [aiChanges, setAiChanges] = useState<AiMappingChange[]>([])
@@ -35,6 +37,7 @@ export function useMappingValidation(args: {
   useEffect(() => { mappingRef.current = mapping }, [mapping])
 
   useEffect(() => {
+    if (aiHelpEnabled !== true) return
     if (!csvHeaders.length || !files.length || profileHit || profileStatus !== 'done') return
     if (source === 'pdf') return
     const firstFile = files[0]
@@ -85,7 +88,24 @@ export function useMappingValidation(args: {
       controller.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [csvHeaders.join(','), files[0]?.csvText, profileHit, profileStatus])
+  }, [csvHeaders.join(','), files[0]?.csvText, profileHit, profileStatus, aiHelpEnabled])
+
+  // Turning AI column help OFF stops requests and reverts only still-unconfirmed
+  // AI mapping changes; manual edits and already-kept changes stay put.
+  useEffect(() => {
+    if (aiHelpEnabled !== false) return
+    setValidation(null)
+    setValidating(false)
+    setAiChanges([])
+    const fields = [...pendingFields]
+    if (fields.length === 0) return
+    undo((snapshot) => setMapping((m) => {
+      const next = { ...m }
+      for (const field of fields) next[field as AiMappedField] = snapshot[field as AiMappedField]
+      return next
+    }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiHelpEnabled])
 
   return {
     validation,

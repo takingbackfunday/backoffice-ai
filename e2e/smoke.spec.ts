@@ -2,9 +2,11 @@ import { test, expect } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { authStatePath } from './fixtures/env'
 import {
+  clearAiSettingsPreference,
   clerkUserIdForRole,
   countCategoryGroups,
   countInvoicePayments,
+  readAiSettingsPreference,
   readPreferenceBusinessType,
   readTransactionWorkspace,
   resetFreshUserClerkId,
@@ -23,7 +25,7 @@ test.beforeAll(async () => {
 })
 
 test.beforeEach(async () => {
-  // Known owner state for UI smoke tests; AI settings stay off by default.
+  // Known owner state for UI smoke tests; AI settings are explicitly disabled.
   await upsertPreference(ownerClerkId, 'property', {
     dashboardCurrency: 'USD',
     aiSettings: { enabled: false, csvMappingValidation: false },
@@ -104,8 +106,31 @@ test('T14 AI disabled CSV upload sends zero mapping-validation requests', async 
   await expect(page.getByTestId('column-mapper-form')).toBeVisible()
   // Manual mapping controls remain usable while AI validation is skipped.
   await expect(page.locator('select').first()).toBeVisible()
+  await expect(page.getByTestId('ai-column-help-toggle')).toHaveAttribute('aria-checked', 'false')
   await page.waitForTimeout(500)
   expect(validationRequests).toHaveLength(0)
+})
+
+// CSV column help defaults ON when preferences have no aiSettings; one click turns it OFF and persists.
+test('CSV column help defaults ON on Upload and turns OFF from the mapping screen', async ({ page }) => {
+  await clearAiSettingsPreference(ownerClerkId)
+  const validationRequests: string[] = []
+  page.on('request', req => {
+    if (req.url().includes('/api/llm/validate-mapping')) validationRequests.push(req.url())
+  })
+  await page.goto('/upload', { waitUntil: 'networkidle' })
+  await page.getByTestId('csv-file-input').setInputFiles('e2e/fixtures/unfamiliar.csv')
+  await expect(page.getByTestId('column-mapper-form')).toBeVisible()
+  const toggle = page.getByTestId('ai-column-help-toggle')
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect.poll(() => validationRequests.length, { timeout: 15_000 }).toBe(1)
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect.poll(() => readAiSettingsPreference(ownerClerkId), { timeout: 15_000 }).toEqual({
+    enabled: true,
+    csvMappingValidation: false,
+  })
 })
 
 // T01: project assignment on /transactions only assigns project; zero InvoicePayment rows.

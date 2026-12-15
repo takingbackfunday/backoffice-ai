@@ -64,7 +64,7 @@ database. They are skipped unless `E2E_REVIEW_ENABLED=1` is set for the runner.
 
 1. `T29` — unauthenticated `/transactions` → sign-in; tenant `/transactions` → `/portal`; tenant `POST /api/agent/omni` → JSON 403.
 2. `T13` — chat overlay at 375×812, no horizontal clipping, close/reopen transcript persistence, Clear empties UI/turns.
-3. `T14` — owner with AI settings off uploads an unfamiliar CSV; zero requests to `/api/llm/validate-mapping`; manual mapping remains available.
+3. `T14` — owner with AI settings explicitly off uploads an unfamiliar CSV; zero requests to `/api/llm/validate-mapping`; manual mapping remains available.
 4. `T01` — assigning the seeded “Security deposit” credit on `/transactions` only updates the project; zero `InvoicePayment` rows.
 5. Dashboard loads with zero browser console errors.
 6. `T30` — fresh owner setup (property), second-device/context refresh keeps the type, category reset keeps the typed choice and re-seeds for it.

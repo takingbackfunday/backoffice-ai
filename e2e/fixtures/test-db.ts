@@ -53,6 +53,24 @@ export async function upsertPreference(
   })
 }
 
+export async function clearAiSettingsPreference(clerkUserId: string) {
+  await withTestDb(async (db) => {
+    await db.query(
+      `update "UserPreference" set data = data - 'aiSettings', "updatedAt" = now() where "userId" = $1`,
+      [clerkUserId],
+    )
+  })
+}
+
+export async function readAiSettingsPreference(
+  clerkUserId: string,
+): Promise<{ enabled: boolean; csvMappingValidation: boolean } | null> {
+  return withTestDb(async (db) => {
+    const res = await db.query(`select data -> 'aiSettings' as ai from "UserPreference" where "userId" = $1`, [clerkUserId])
+    return (res.rows[0]?.ai as { enabled: boolean; csvMappingValidation: boolean } | null) ?? null
+  })
+}
+
 export async function resetFreshUserClerkId(clerkUserId: string) {
   await withTestDb(async (db) => {
     await db.query('delete from "UserPreference" where "userId" = $1', [clerkUserId])

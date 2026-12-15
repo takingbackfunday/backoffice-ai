@@ -47,11 +47,12 @@ export interface UserPreferenceData {
   // Dashboard display currency
   dashboardCurrency?: 'USD' | 'EUR' | 'GBP'
 
-  // AI features (opt-in — absent/false = off for new AND existing users)
+  // AI features (CSV column help defaults ON when absent; rule suggestions stay opt-in)
   /**
    * AI master switch + CSV mapping consent. When present, `enabled` gates all
    * AI features and `csvMappingValidation` additionally gates sending CSV
-   * sample rows to OpenRouter. Absent = legacy mode (see lib/ai-settings.ts).
+   * sample rows to OpenRouter. Absent = defaults ON for CSV column help (see
+   * lib/ai-settings.ts). An explicit `false` is always respected.
    */
   aiSettings?: AiSettings
   aiRuleSuggestions?: boolean

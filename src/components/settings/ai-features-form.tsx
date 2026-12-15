@@ -9,9 +9,10 @@ import { resolveAiSettings } from '@/lib/ai-settings'
  *
  * Precedence: `aiSettings.enabled` is the single master switch. CSV mapping
  * validation requires `aiSettings.csvMappingValidation` too; rule suggestions
- * keep the existing `aiRuleSuggestions` opt-in as a sub-toggle. Missing/false
- * values default to OFF for new and existing users; legacy users without
- * `aiSettings` keep an explicit `aiRuleSuggestions: true` opt-in.
+ * keep the existing `aiRuleSuggestions` opt-in as a sub-toggle. Missing
+ * preferences default to ON for CSV column help; any stored `false` is
+ * respected. Legacy users without `aiSettings` keep an explicit
+ * `aiRuleSuggestions: true` opt-in for rule suggestions only.
  */
 export function AiFeaturesForm({
   initialAiRuleSuggestions = false,
@@ -22,7 +23,10 @@ export function AiFeaturesForm({
 }) {
   const effective = resolveAiSettings({ aiSettings: initialAiSettings, aiRuleSuggestions: initialAiRuleSuggestions })
   const [aiEnabled, setAiEnabled] = useState(effective.enabled)
-  const [csvMappingValidation, setCsvMappingValidation] = useState(initialAiSettings?.csvMappingValidation === true)
+  // Keep the stored CSV consent so re-enabling the master restores it; absent → ON.
+  const [csvMappingValidation, setCsvMappingValidation] = useState(
+    initialAiSettings ? initialAiSettings.csvMappingValidation !== false : true,
+  )
   const [ruleSuggestions, setRuleSuggestions] = useState(effective.ruleSuggestions)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -95,7 +99,7 @@ export function AiFeaturesForm({
           <span>
             <span className="block text-xs font-medium">Enable AI features</span>
             <span className="block text-[11px] text-muted-foreground mt-0.5">
-              Master switch for AI-assisted features below. Off by default.
+              Master switch for AI-assisted features below. CSV column help is on by default.
             </span>
           </span>
         </label>
@@ -111,7 +115,7 @@ export function AiFeaturesForm({
           <span>
             <span className="block text-xs font-medium">CSV column mapping validation</span>
             <span className="block text-[11px] text-muted-foreground mt-0.5">
-              Send column headers and up to 20 CSV sample rows to OpenRouter to suggest column mappings. Manual mapping always works without this.
+              Send column headers and up to 20 CSV sample rows to OpenRouter to suggest column mappings. On by default for CSV uploads — turn off here or on Upload. Manual mapping always works.
             </span>
           </span>
         </label>

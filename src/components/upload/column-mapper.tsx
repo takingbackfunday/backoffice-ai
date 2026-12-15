@@ -20,7 +20,9 @@ import { PreviewTotals } from './preview-totals'
 import { ConfirmDialog } from './confirm-dialog'
 import { ReconciliationNotices } from './reconciliation-notices'
 import { AiMappingBanner } from './ai-mapping-banner'
+import { AiColumnHelpToggle } from './ai-column-help-toggle'
 import { FileListPanel } from './file-list-panel'
+import { useAiColumnHelp } from './hooks/use-ai-column-help'
 import { useImportPreview } from './hooks/use-import-preview'
 import { useImportSubmit } from './hooks/use-import-submit'
 import { useMappingValidation } from './hooks/use-mapping-validation'
@@ -69,6 +71,7 @@ export function ColumnMapper({
   const [partialImportOpen, setPartialImportOpen] = useState(false)
 
   const touchedRef = useRef<Set<string>>(new Set())
+  const aiColumnHelp = useAiColumnHelp()
 
   const isValid = isMappingComplete(mapping)
   const {
@@ -114,6 +117,7 @@ export function ColumnMapper({
     source,
     profileHit,
     profileStatus,
+    aiHelpEnabled: aiColumnHelp.loaded ? aiColumnHelp.enabled : null,
     mapping,
     setMapping,
     touchedRef,
@@ -227,6 +231,16 @@ export function ColumnMapper({
           <p className="text-xs font-semibold text-foreground">Map columns</p>
           <p className="text-xs text-muted-foreground mt-0.5 break-all">{displayFilename}</p>
         </div>
+
+        {source !== 'pdf' && !profileHit && (
+          <AiColumnHelpToggle
+            enabled={aiColumnHelp.enabled}
+            loaded={aiColumnHelp.loaded}
+            saving={aiColumnHelp.saving}
+            error={aiColumnHelp.error}
+            onToggle={(next) => { void aiColumnHelp.setEnabled(next) }}
+          />
+        )}
 
         {aiChanges.length > 0 && (
           <AiMappingBanner changes={aiChanges} onUndo={undoAiChanges} onKeep={keepAiChanges} />

@@ -12,7 +12,8 @@ function jsonResponse(data: unknown, ok = true) {
 }
 
 function mockFetch(prefsData: unknown) {
-  return vi.fn(async (input: RequestInfo | URL) => {
+  const fn = vi.fn<typeof fetch>()
+  fn.mockImplementation(async (input) => {
     const url = String(input)
     if (url === '/api/preferences') return jsonResponse({ data: prefsData, error: null })
     if (url === '/api/llm/validate-mapping') {
@@ -20,22 +21,30 @@ function mockFetch(prefsData: unknown) {
     }
     throw new Error(`Unexpected fetch ${url}`)
   })
+  return fn
 }
 
-describe('requestMappingValidation CSV AI opt-in (T14)', () => {
-  it('sends zero rows to /api/llm/validate-mapping when AI settings are absent (default off)', async () => {
+describe('requestMappingValidation CSV AI consent (T14)', () => {
+  it('posts sample rows when preferences are absent (CSV column help defaults ON)', async () => {
     const fetchImpl = mockFetch({})
     const result = await requestMappingValidation(params, { fetchImpl: fetchImpl as never })
-    expect(result).toEqual({ skipped: true })
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(result.skipped).toBe(false)
+    expect(result.data).toMatchObject({ dateCol: { col: 'Date' } })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
     expect(String(fetchImpl.mock.calls[0][0])).toBe('/api/preferences')
+    expect(String(fetchImpl.mock.calls[1][0])).toBe('/api/llm/validate-mapping')
+    const init = fetchImpl.mock.calls[1][1] as RequestInit
+    expect(init.method).toBe('POST')
+    const body = JSON.parse(String(init.body))
+    expect(body.headers).toEqual(params.headers)
+    expect(body.sampleRows).toHaveLength(1)
   })
 
-  it('skips validate-mapping when master is off or CSV consent is off', async () => {
+  it('skips validate-mapping when master or CSV consent is explicitly OFF', async () => {
     for (const prefs of [
       { aiSettings: { enabled: false, csvMappingValidation: true } },
       { aiSettings: { enabled: true, csvMappingValidation: false } },
-      { aiRuleSuggestions: true }, // legacy rule opt-in does not imply CSV consent
+      { aiSettings: { enabled: false, csvMappingValidation: false } },
     ]) {
       const fetchImpl = mockFetch(prefs)
       const result = await requestMappingValidation(params, { fetchImpl: fetchImpl as never })
@@ -45,23 +54,18 @@ describe('requestMappingValidation CSV AI opt-in (T14)', () => {
     }
   })
 
-  it('posts the CSV sample rows only when both AI switches are on', async () => {
+  it('posts the CSV sample rows when both AI switches are explicitly on', async () => {
     const fetchImpl = mockFetch({ aiSettings: { enabled: true, csvMappingValidation: true } })
     const result = await requestMappingValidation(params, { fetchImpl: fetchImpl as never })
     expect(result.skipped).toBe(false)
     expect(result.data).toMatchObject({ dateCol: { col: 'Date' } })
     expect(fetchImpl).toHaveBeenCalledTimes(2)
     expect(String(fetchImpl.mock.calls[1][0])).toBe('/api/llm/validate-mapping')
-    const init = fetchImpl.mock.calls[1][1] as RequestInit
-    expect(init.method).toBe('POST')
-    const body = JSON.parse(String(init.body))
-    expect(body.headers).toEqual(params.headers)
-    expect(body.sampleRows).toHaveLength(1)
   })
 
   it('fails closed (skips) when preferences cannot be loaded and forwards the abort signal', async () => {
     const controller = new AbortController()
-    const fetchImpl = vi.fn(async () => jsonResponse(null, false))
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(null, false))
     const result = await requestMappingValidation(params, { fetchImpl: fetchImpl as never, signal: controller.signal })
     expect(result).toEqual({ skipped: true })
     expect(fetchImpl).toHaveBeenCalledTimes(1)
