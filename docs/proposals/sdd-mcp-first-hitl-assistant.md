@@ -1,6 +1,6 @@
 # SDD: Periodic Financial Review & Shared-Foundation Assistant (Stage B)
 
-**Product:** Backoffice · **Status:** Stage B milestone 1 in development, local only · **Date:** 2026-12-15
+**Product:** Backoffice · **Status:** Stage B milestone 2 in development, local only · **Date:** 2026-12-15
 
 **Companion PRD:** [PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant](./prd-mcp-first-hitl-assistant.md) (Rev 6) · **Stage B baseline:** `dfc9e13` · [Assignment UX decisions](./assignment-experience.md)
 

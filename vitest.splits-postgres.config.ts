@@ -23,6 +23,7 @@ export default defineConfig({
       'src/lib/background-jobs.postgres.ts',
       'src/lib/setup/business-type.postgres.ts',
       'src/lib/import.postgres.ts',
+      'src/lib/domain/**/*.postgres.ts',
     ],
     // Each suite applies idempotent docs/sql DDL in beforeAll; run files
     // sequentially so DDL locks never deadlock with another file's fixtures.

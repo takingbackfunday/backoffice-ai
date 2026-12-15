@@ -111,7 +111,7 @@ async function verifiedRow(db: Prisma.TransactionClient, userId: string, payload
   }
 }
 
-async function closeImpact(db: Prisma.TransactionClient, userId: string, row: ReviewTransaction) {
+export async function closeImpact(db: Prisma.TransactionClient, userId: string, row: Pick<ReviewTransaction, 'id' | 'date' | 'accountId'>) {
   const closes = await db.taxClose.findMany({ where: { userId, status: 'DRAFT' }, select: { id: true, taxYear: true, accountIds: true } })
   const entries: Payload['closeImpact'] = []
   for (const close of closes) {

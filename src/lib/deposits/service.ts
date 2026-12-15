@@ -24,7 +24,7 @@ export const depositRollforwardOutput = z.strictObject({ leaseId: id, workspaceI
 const notFound = () => new TaxCloseServiceError('Record not found.', 404)
 const conflict = (message: string) => new TaxCloseServiceError(message, 409)
 const day = (date: Date) => date.toISOString().slice(0, 10)
-const advanceRent = (amount: number, rent: number, description: string) =>
+export const advanceRent = (amount: number, rent: number, description: string) =>
   (rent > 0 && [rent, rent * 2].includes(amount)) ||
   /\b(?:rent|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i.test(description)
 type Tx = Prisma.TransactionClient
@@ -64,7 +64,7 @@ async function requireLease(tx: Tx, userId: string, leaseId: string) {
   return lease
 }
 
-function verifyTimeline(events: readonly DepositEvent[]) {
+export function verifyTimeline(events: readonly DepositEvent[]) {
   const opening = events.filter(event => event.kind === 'OPENING_BALANCE')
   if (opening.length > 1 || (opening.length && events.some(event => event.date < opening[0].date))) {
     throw conflict('Use one opening balance dated on or before any other deposit event.')
@@ -170,9 +170,12 @@ export function depositService(db: Db) {
   async function remove(userId: string, eventId: string) {
     if (!depositLifecycleEnabled()) throw notFound()
     return write(async tx => {
-      const event = await tx.securityDepositEvent.findFirst({ where: { id: eventId, userId, lease: ownedDepositLease(userId) },
+      const event = await tx.securityDepositEvent.findFirst({ where: { id: eventId, userId, reversedAt: null, lease: ownedDepositLease(userId) },
         select: { id: true, leaseId: true, pairedEventId: true } })
       if (!event) throw notFound()
+      if (await tx.reviewReceipt.findFirst({ where: { userId, actionType: 'DEPOSIT_HELD_RECORD', targetIds: { has: event.id } } })) {
+        throw conflict('Correct this event from its review receipt.')
+      }
       const paired = event.pairedEventId ? await tx.securityDepositEvent.findFirst({ where: { id: event.pairedEventId,
         userId, pairedEventId: event.id, lease: ownedDepositLease(userId) }, select: { id: true, leaseId: true } }) : null
       if (event.pairedEventId && !paired) throw conflict('The transfer pair cannot be verified.')
