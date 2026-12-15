@@ -88,6 +88,7 @@ export async function POST(request: Request) {
     }
 
     const { name, type, description, isActive, isDefault, client, property, units } = parsed.data
+    if (isDefault) return badRequest('Business destinations are managed in Settings → Business setup.')
 
     // Authenticated userId first; one typed business type controls allowed project types.
     await assertProjectCreationAllowed(userId, type)
@@ -106,8 +107,6 @@ export async function POST(request: Request) {
         type,
         description,
         isActive,
-        isDefault,
-        ...(isDefault ? { accountingRole: 'SHARED_OVERHEAD' } : {}),
         ...(type === 'CLIENT' ? {
           clientProfile: {
             create: {

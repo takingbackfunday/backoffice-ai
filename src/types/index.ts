@@ -36,6 +36,11 @@ export interface PreviewRow {
   duplicateHash: string
   occurrence?: number
   isDuplicate: boolean
+  fileIndex?: number
+  overlapWarning?: boolean
+  includeOverlap?: boolean
+  suggestedProjectId?: string | null
+  projectId?: string | null
   rawData: Record<string, string>
   filename?: string
   // Populated by the rules engine on the server

@@ -65,7 +65,7 @@ export async function fetchStudioKpis(userId: string): Promise<StudioKpis> {
       SELECT cp."id" AS cp_id
       FROM "ClientProfile" cp
       JOIN "Project" w ON w."id" = cp."projectId"
-      WHERE w."userId" = ${userId} AND w."type" = 'CLIENT' AND w."isActive" = true
+      WHERE w."userId" = ${userId} AND w."accountingRole" = 'STANDARD' AND w."type" = 'CLIENT' AND w."isActive" = true
     ),
     invoice_agg AS (
       SELECT
@@ -175,7 +175,7 @@ export async function fetchClientCardSummaries(userId: string): Promise<ClientCa
         cp."billingType"
       FROM "ClientProfile" cp
       JOIN "Project" w ON w."id" = cp."projectId"
-      WHERE w."userId" = ${userId} AND w."type" = 'CLIENT' AND w."isActive" = true
+      WHERE w."userId" = ${userId} AND w."accountingRole" = 'STANDARD' AND w."type" = 'CLIENT' AND w."isActive" = true
     ),
     invoice_data AS (
       SELECT
@@ -282,7 +282,7 @@ export async function fetchInvoicePickerClients(userId: string): Promise<Invoice
       w."isActive" AS is_active
     FROM "ClientProfile" cp
     JOIN "Project" w ON w."id" = cp."projectId"
-    WHERE w."userId" = ${userId} AND w."type" = 'CLIENT'
+    WHERE w."userId" = ${userId} AND w."accountingRole" = 'STANDARD' AND w."type" = 'CLIENT'
     ORDER BY w."isActive" DESC, w."name" ASC
   `
   return rows.map(r => ({
@@ -350,7 +350,7 @@ export async function fetchLightweightQuotes(userId: string): Promise<Lightweigh
     JOIN "ClientProfile" cp ON cp."id" = q."clientProfileId"
     JOIN "Project" w ON w."id" = cp."projectId"
     LEFT JOIN "Job" j ON j."id" = q."jobId"
-    WHERE w."userId" = ${userId} AND w."type" = 'CLIENT' AND w."isActive" = true
+    WHERE w."userId" = ${userId} AND w."accountingRole" = 'STANDARD' AND w."type" = 'CLIENT' AND w."isActive" = true
       AND q."status" IN ('ACCEPTED', 'SENT')
     ORDER BY q."createdAt" DESC
   `
@@ -632,7 +632,7 @@ export async function fetchLightweightInvoices(userId: string): Promise<Lightwei
     JOIN "Project" w ON w."id" = cp."projectId"
     LEFT JOIN "InvoiceLineItem" li ON li."invoiceId" = i."id"
     LEFT JOIN "Job" j ON j."id" = i."jobId"
-    WHERE w."userId" = ${userId} AND w."type" = 'CLIENT' AND w."isActive" = true
+    WHERE w."userId" = ${userId} AND w."accountingRole" = 'STANDARD' AND w."type" = 'CLIENT' AND w."isActive" = true
     GROUP BY i."id", i."invoiceNumber", i."status", i."issueDate", i."dueDate", i."currency",
              j."name", w."id", cp."id", w."name", w."slug", cp."company"
     ORDER BY i."createdAt" DESC
@@ -714,7 +714,7 @@ export async function fetchPortfolioKpis(userId: string): Promise<PortfolioKpis>
       SELECT pp."id" AS pp_id, pp."projectId" AS ws_id
       FROM "PropertyProfile" pp
       JOIN "Project" w ON w."id" = pp."projectId"
-      WHERE w."userId" = ${userId} AND w."type" = 'PROPERTY' AND w."isActive" = true
+      WHERE w."userId" = ${userId} AND w."accountingRole" = 'STANDARD' AND w."type" = 'PROPERTY' AND w."isActive" = true
     ),
     all_units AS (
       SELECT u."id", u."status", u."monthlyRent"
@@ -894,7 +894,7 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
       FROM "Unit" u
       JOIN "PropertyProfile" pp ON pp."id" = u."propertyProfileId"
       JOIN "Project" w ON w."id" = pp."projectId"
-      WHERE w."userId" = ${userId} AND w."type" = 'PROPERTY' AND w."isActive" = true
+      WHERE w."userId" = ${userId} AND w."accountingRole" = 'STANDARD' AND w."type" = 'PROPERTY' AND w."isActive" = true
     ),
     active_leases AS (
       SELECT DISTINCT ON (l."unitId")

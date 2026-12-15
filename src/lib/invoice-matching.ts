@@ -194,7 +194,7 @@ export async function matchInvoicePayments(userId: string, newTxIds: string[]): 
       id: { in: newTxIds },
       amount: { gt: 0 },
       invoicePayment: null,
-      workspace: { userId, type: { in: ['CLIENT', 'PROPERTY'] } },
+      workspace: { userId, type: { in: ['CLIENT', 'PROPERTY'] }, accountingRole: 'STANDARD', isActive: true },
     },
     include: {
       account: { select: { currency: true } },

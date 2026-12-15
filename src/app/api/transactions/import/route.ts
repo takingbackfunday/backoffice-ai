@@ -1,7 +1,11 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse, businessTypeErrorResponse, conflict } from '@/lib/api-response'
+import { assertAssignmentsAllowed } from '@/lib/business-type'
+import { importHistory } from '@/lib/dedup'
+import { loadUserRules } from '@/lib/rules/user-rules'
+import { categorizeRows } from '@/lib/rules/categorize-batch'
 import { enqueueJob } from '@/lib/background-jobs'
 import { headerSignature } from '@/lib/import-signature'
 import { logger } from '@/lib/log'
@@ -20,6 +24,11 @@ const ImportRowSchema = z.object({
   category: z.string().nullable().optional(),
   categoryId: z.string().nullable().optional(),
   payeeId: z.string().nullable().optional(),
+  projectId: z.string().min(1).nullable().optional(),
+  suggestedProjectId: z.string().min(1).nullable().optional(),
+  matchedRuleId: z.string().nullable().optional(),
+  skip: z.boolean().optional(),
+  includeOverlap: z.boolean().optional(),
   duplicateHash: z.string(),
   occurrence: z.number().int().min(0).optional(),
   rawData: z.record(nullableString),
@@ -89,27 +98,47 @@ export async function POST(request: Request) {
     })
     if (scrubbedTotal > 0) logger.warn('import', 'dropped foreign category/payee refs', { userId, scrubbedTotal })
 
-    // Gather all hashes across files to check for existing duplicates
-    const allHashes = cleanFiles.flatMap((f) => f.rows.map((r) => r.duplicateHash))
-    const existing = await prisma.transaction.findMany({
-      where: { duplicateHash: { in: allHashes }, account: { userId } },
-      select: { duplicateHash: true },
-    })
-    const existingHashes = new Set(existing.map((e) => e.duplicateHash))
-
-    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows } = await prisma.$transaction(
+    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous } = await prisma.$transaction(
       async (tx) => {
         await acquirePeriodLockGate(tx, userId, false)
+        const [current] = await tx.$queryRaw<{ name: string; currency: string }[]>`
+          SELECT "name", "currency" FROM "Account" WHERE id = ${accountId} AND "userId" = ${userId} FOR UPDATE`
+        if (!current) throw new ImportHashMismatchError()
         const through = await lockedThrough(tx, userId)
-        const lockedRows = splitLockedRows(cleanFiles.flatMap(file => file.rows), through, row => new Date(row.date)).lockedRows
+        const allRows = cleanFiles.flatMap(file => file.rows)
+        const history = await importHistory(tx, accountId, allRows)
+        const rules = await loadUserRules(userId, tx)
+        const lockedRows = splitLockedRows(allRows, through, row => new Date(row.date)).lockedRows
         let totalImported = 0
         let totalSkipped = 0
+        let overlapAmbiguous = 0
         const batchIds: string[] = []
         const allImportedIds: string[] = []
 
         for (const file of cleanFiles) {
           const { unlocked } = splitLockedRows(file.rows, through, row => new Date(row.date))
-          const newRows = unlocked.filter((r) => !existingHashes.has(r.duplicateHash))
+          const candidates = history.reconcile(unlocked)
+          const fresh = candidates.filter(row => {
+            if (row.isDuplicate) return false
+            if (row.overlapWarning) {
+              overlapAmbiguous++
+              if (!row.skip && row.includeOverlap === undefined) throw new ImportHashMismatchError()
+              return !row.skip && row.includeOverlap
+            }
+            return !row.skip
+          })
+          const validated = categorizeRows(fresh.map(row => ({
+            ...row, accountName: current.name, currency: current.currency,
+          })), rules)
+          const newRows = fresh.map((row, i) => {
+            const suggestion = validated[i]
+            if (row.projectId === undefined && (
+              (row.suggestedProjectId !== undefined && row.suggestedProjectId !== suggestion.suggestedProjectId) ||
+              (row.matchedRuleId !== undefined && row.matchedRuleId !== suggestion.matchedRuleId)
+            )) throw new ImportHashMismatchError()
+            return { ...row, projectId: row.projectId !== undefined ? row.projectId : suggestion.suggestedProjectId }
+          })
+          await assertAssignmentsAllowed(userId, [...new Set(newRows.flatMap(row => row.projectId ? [row.projectId] : []))], tx)
           if (newRows.length === 0) {
             totalSkipped += unlocked.length
             continue
@@ -130,12 +159,14 @@ export async function POST(request: Request) {
               category: row.category ?? null,
               categoryId: row.categoryId ?? null,
               payeeId: row.payeeId ?? null,
+              workspaceId: row.projectId,
               duplicateHash: row.duplicateHash,
               rawData: row.rawData,
               tags: [],
             })),
             skipDuplicates: true,
           })
+          newRows.forEach(history.remember)
 
           if (count === 0) {
             await tx.importBatch.delete({ where: { id: importBatch.id } })
@@ -162,7 +193,7 @@ export async function POST(request: Request) {
           await tx.account.update({ where: { id: accountId }, data: { lastImportAt: new Date() } })
         }
 
-        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows }
+        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous }
       },
       { maxWait: 10_000, timeout: 60_000 }
     )
@@ -215,12 +246,14 @@ export async function POST(request: Request) {
     return ok({
       imported: totalImported,
       skipped: totalSkipped,
+      overlapAmbiguous,
       batchIds,
       jobIds,
       lockedRows,
     })
   } catch (err) {
-    const locked = periodLockResponse(err)
+    if (err instanceof ImportHashMismatchError) return conflict(err.message)
+    const locked = periodLockResponse(err) ?? businessTypeErrorResponse(err)
     if (locked) return locked
     logger.error('import', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to import transactions')

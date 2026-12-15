@@ -142,7 +142,7 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
         body: JSON.stringify({
           accountId: newRow.accountId,
           date: newRow.date,
-          amount: parseFloat(newRow.amount),
+          amount: newRow.amount,
           description: newRow.description,
           ...(newRow.categoryId ? { categoryId: newRow.categoryId } : {}),
           ...(newRow.payeeId ? { payeeId: newRow.payeeId } : {}),

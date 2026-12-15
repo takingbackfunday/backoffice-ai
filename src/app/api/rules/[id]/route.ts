@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, notFound, serverError, businessTypeErrorResponse } from '@/lib/api-response'
 import { resolveRulePayee, conflictsForSavedRule } from '@/lib/rules/rule-write'
-import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
+import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
 
 const ConditionDefSchema = z.object({
   field: z.enum([
@@ -59,10 +59,10 @@ export async function PATCH(
     if (rest.workspaceId) {
       const project = await prisma.workspace.findFirst({
         where: { id: rest.workspaceId, userId },
-        select: { id: true, type: true },
+        select: assignmentSelect,
       })
       if (!project) return badRequest('Project not found or does not belong to you')
-      await assertWorkspaceAssignmentAllowed(userId, project.type)
+      assertAssignmentAllowed(await getUserBusinessType(userId), project)
     }
 
     // Payees are never created implicitly — resolve an existing one or reject.

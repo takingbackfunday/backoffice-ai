@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
+import { canAssignProject, type AssignmentProject } from './assignments'
 
 export type BusinessType = 'freelance' | 'property' | 'personal'
 export const BUSINESS_TYPES: readonly BusinessType[] = ['freelance', 'property', 'personal'] as const
@@ -30,18 +31,6 @@ export function canCreateProjectType(businessType: BusinessType | null | undefin
   return false
 }
 
-/**
- * Assignments/rules/imports/splits/matching: business users may also use the
- * existing OTHER accounting destinations (e.g. Business Overhead).
- */
-export function canAssignWorkspaceType(businessType: BusinessType | null | undefined, workspaceType: string): boolean {
-  if (!businessType) return false
-  if (businessType === 'personal') return workspaceType === 'OTHER'
-  if (businessType === 'property') return workspaceType === 'PROPERTY' || workspaceType === 'OTHER'
-  if (businessType === 'freelance') return workspaceType === 'CLIENT' || workspaceType === 'OTHER'
-  return false
-}
-
 type BusinessTypeDb = Pick<PrismaClient, 'userPreference'>
 
 /** Read the single typed choice from UserPreference.businessType (never legacy JSON). */
@@ -60,12 +49,25 @@ export async function assertProjectCreationAllowed(userId: string, type: string,
   }
 }
 
-export async function assertWorkspaceAssignmentAllowed(userId: string, workspaceType: string, db?: BusinessTypeDb): Promise<void> {
-  const businessType = await getUserBusinessType(userId, db)
+export const assignmentSelect = { id: true, name: true, type: true, accountingRole: true, isActive: true } as const
+
+export function assertAssignmentAllowed(businessType: BusinessType | null, project: AssignmentProject | undefined) {
   if (!businessType) {
     throw new BusinessTypeError('Choose how you use Backoffice before assigning projects.', BUSINESS_TYPE_REQUIRED)
   }
-  if (!canAssignWorkspaceType(businessType, workspaceType)) {
-    throw new BusinessTypeError(`Your business type (${businessType}) cannot assign ${workspaceType} projects.`, PROJECT_TYPE_NOT_ALLOWED)
+  if (!project || !canAssignProject(businessType, project)) {
+    throw new BusinessTypeError('This assignment is unavailable. Choose an active destination for your business type.')
   }
+}
+
+export async function assertAssignmentsAllowed(
+  userId: string, ids: string[], db: Pick<PrismaClient, 'userPreference' | 'workspace'> = prisma,
+) {
+  if (!ids.length) return
+  const [bt, projects] = await Promise.all([
+    getUserBusinessType(userId, db),
+    db.workspace.findMany({ where: { userId, id: { in: ids } }, select: assignmentSelect }),
+  ])
+  const byId = new Map(projects.map(p => [p.id, p]))
+  for (const id of ids) assertAssignmentAllowed(bt, byId.get(id))
 }

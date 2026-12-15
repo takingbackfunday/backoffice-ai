@@ -23,7 +23,7 @@ beforeEach(() => {
   storedDate = originalDate
   mocks.auth.mockResolvedValue({ userId: 'synthetic-owner' })
   mocks.findFirst.mockResolvedValue({ id: 'synthetic-row', date: storedDate, workspaceId: null })
-  mocks.workspaceFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner', type: 'CLIENT' })
+  mocks.workspaceFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner', isActive: true, accountingRole: 'STANDARD', type: 'CLIENT' })
   mocks.splitCount.mockResolvedValue(0)
   mocks.prefFindUnique.mockResolvedValue({ businessType: 'freelance' })
   mocks.update.mockImplementation(async ({ data }) => {
@@ -82,7 +82,7 @@ describe('PATCH transaction calendar date with mocked storage', () => {
   })
 
   it('rejects assigning a project type incompatible with the typed business type (T30)', async () => {
-    mocks.workspaceFindFirst.mockResolvedValue({ id: 'prop-1', userId: 'synthetic-owner', type: 'PROPERTY' })
+    mocks.workspaceFindFirst.mockResolvedValue({ id: 'prop-1', userId: 'synthetic-owner', isActive: true, accountingRole: 'STANDARD', type: 'PROPERTY' })
     const response = await patch({ workspaceId: 'prop-1' })
     expect(response.status).toBe(409)
     expect(await response.json()).toMatchObject({ meta: { code: 'PROJECT_TYPE_NOT_ALLOWED' } })

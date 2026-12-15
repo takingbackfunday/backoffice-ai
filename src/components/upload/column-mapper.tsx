@@ -68,6 +68,9 @@ export function ColumnMapper({
   const isValid = isMappingComplete(mapping)
   const {
     previewRows,
+    projects,
+    businessType,
+    setPreviewRows,
     totalRows,
     skippedCount,
     duplicateCount,
@@ -297,7 +300,9 @@ export function ColumnMapper({
 
         <PreviewTotals rows={previewRows} loading={previewLoading} />
 
-        <PreviewTable rows={previewRows} loading={previewLoading} />
+        <PreviewTable rows={previewRows} loading={previewLoading} projects={projects} businessType={businessType}
+          disabled={importing} onEdit={(index, patch) => setPreviewRows(rows =>
+            rows.map((row, i) => i === index ? { ...row, ...patch } : row))} />
       </div>
       <ConfirmDialog
         open={startOverOpen}

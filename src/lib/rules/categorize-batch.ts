@@ -30,6 +30,8 @@ export interface CategorizableRow {
   payeeName?: string | null
   amount: number
   currency?: string
+  accountName?: string
+  notes?: string | null
   date: string // ISO string
   duplicateHash: string
 }
@@ -37,7 +39,7 @@ export interface CategorizableRow {
 export function categorizeRows(
   rows: CategorizableRow[],
   userRules: Rule<TransactionFact, CategorizationResult>[] = []
-): Array<CategorizableRow & { suggestedCategory: string | null; suggestedCategoryId: string | null; suggestedPayeeId: string | null; suggestionConfidence: 'high' | 'medium' | null; matchedRuleId: string | null }> {
+) {
   const allRules = [...userRules]
 
   return rows.map((row) => {
@@ -48,8 +50,8 @@ export function categorizeRows(
       currency: row.currency ?? 'USD',
       date: new Date(row.date),
       rawDescription: row.description,
-      accountName: '',
-      notes: null,
+      accountName: row.accountName ?? '',
+      notes: row.notes ?? null,
       tags: [],
     }
 
@@ -61,6 +63,7 @@ export function categorizeRows(
       suggestedCategory: match?.categoryName ?? null,
       suggestedCategoryId: match?.categoryId ?? null,
       suggestedPayeeId: match?.payeeId ?? null,
+      suggestedProjectId: match?.workspaceId ?? null,
       suggestionConfidence: match?.confidence ?? null,
       matchedRuleId: match?.ruleId ?? null,
     }

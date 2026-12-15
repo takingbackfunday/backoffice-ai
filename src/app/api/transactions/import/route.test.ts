@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   categoryFindMany: vi.fn(),
   payeeFindMany: vi.fn(),
   existingFindMany: vi.fn(),
+  loadRules: vi.fn(),
+  checkAssignments: vi.fn(),
   runTransaction: vi.fn(),
   batchCreate: vi.fn(),
   batchUpdate: vi.fn(),
@@ -19,6 +21,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
+vi.mock('@/lib/rules/user-rules', () => ({ loadUserRules: mocks.loadRules }))
+vi.mock('@/lib/business-type', () => ({ assertAssignmentsAllowed: mocks.checkAssignments }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findFirst: mocks.accountFindFirst },
   category: { findMany: mocks.categoryFindMany },
@@ -46,10 +50,10 @@ const row = {
   duplicateHash: 'hash-1', rawData: {},
 }
 
-function request() {
+function request(extra: Record<string, unknown> = {}) {
   return new Request('http://localhost/api/transactions/import', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ accountId: 'acct-1', filename: 'statement.csv', rows: [row] }),
+    body: JSON.stringify({ accountId: 'acct-1', filename: 'statement.csv', rows: [{ ...row, ...extra }] }),
   })
 }
 
@@ -60,6 +64,7 @@ beforeEach(() => {
   mocks.categoryFindMany.mockResolvedValue([])
   mocks.payeeFindMany.mockResolvedValue([])
   mocks.existingFindMany.mockResolvedValue([])
+  mocks.loadRules.mockResolvedValue([])
   mocks.batchCreate.mockResolvedValue({ id: 'batch-1' })
   mocks.batchUpdate.mockResolvedValue({})
   mocks.batchDelete.mockResolvedValue({})
@@ -69,11 +74,16 @@ beforeEach(() => {
   mocks.enqueueJob.mockResolvedValue('job-1')
   mocks.scrubForeignRefs.mockImplementation((rows: unknown[]) => ({ rows, scrubbed: 0 }))
   const tx = {
+    $queryRaw: vi.fn(async () => [{ name: 'Checking', currency: 'USD' }]),
     importBatch: { create: mocks.batchCreate, update: mocks.batchUpdate, delete: mocks.batchDelete },
-    transaction: { createMany: mocks.createMany, findMany: mocks.importedFindMany },
+    transaction: {
+      createMany: mocks.createMany,
+      findMany: (input: { where: { accountId?: string } }) =>
+        input.where.accountId ? mocks.existingFindMany(input) : mocks.importedFindMany(input),
+    },
     account: { update: mocks.accountUpdate },
   }
-  mocks.runTransaction.mockImplementation(async (cb: (tx: typeof tx) => unknown) => cb(tx))
+  mocks.runTransaction.mockImplementation(async (cb: (db: typeof tx) => unknown) => cb(tx))
 })
 
 describe('POST /api/transactions/import lastImportAt sync (MX-R1.4c)', () => {
@@ -88,10 +98,25 @@ describe('POST /api/transactions/import lastImportAt sync (MX-R1.4c)', () => {
   })
 
   it('leaves lastImportAt untouched when every row is a duplicate', async () => {
-    mocks.existingFindMany.mockResolvedValue([{ duplicateHash: 'hash-1' }])
+    mocks.existingFindMany.mockResolvedValue([row])
     const response = await POST(request())
     expect(response.status).toBe(200)
     await expect(response.clone().json()).resolves.toMatchObject({ data: { imported: 0 } })
     expect(mocks.accountUpdate).not.toHaveBeenCalled()
+  })
+
+  it('keeps an explicit clear separate from a validated rule suggestion', async () => {
+    mocks.loadRules.mockResolvedValue([{ id: 'r', priority: 1, condition: () => true,
+      action: () => ({ ruleId: 'r', workspaceId: 'oak' }) }])
+    expect((await POST(request({ suggestedProjectId: 'oak', projectId: null }))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[0][0].data[0].workspaceId).toBeNull()
+    expect((await POST(request({ suggestedProjectId: 'oak' }))).status).toBe(200)
+    expect(mocks.checkAssignments).toHaveBeenCalledWith('user-1', ['oak'], expect.anything())
+    expect(mocks.createMany.mock.calls[1][0].data[0].workspaceId).toBe('oak')
+  })
+
+  it('requires a new preview when a rule destination disappears', async () => {
+    expect((await POST(request({ suggestedProjectId: 'oak' }))).status).toBe(409)
+    expect(mocks.createMany).not.toHaveBeenCalled()
   })
 })

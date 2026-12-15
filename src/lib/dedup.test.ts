@@ -1,5 +1,24 @@
 import { describe, it, expect } from 'vitest'
-import { buildDuplicateHash } from '@/lib/dedup'
+import { buildDuplicateHash, importBaseKey, reconcileImportDuplicates } from '@/lib/dedup'
+
+describe('overlapping statements', () => {
+  const row = { date: '2026-10-31', description: 'Cleaning', amount: -60 }
+  const repeated = [row, { ...row, description: ' cleaning ' }]
+  const key = importBaseKey('a', row)
+  it('preserves same-day repeats in the first file and skips the overlapping slice', () => {
+    const first = reconcileImportDuplicates(repeated, new Map(), 'a')
+    expect(first.map(r => [r.occurrence, r.isDuplicate, r.overlapWarning])).toEqual([[0, false, false], [1, false, false]])
+    expect(reconcileImportDuplicates([row], new Map([[key, 2]]), 'a')[0].isDuplicate).toBe(true)
+  })
+  it('identifies only the excess occurrence as ambiguous and keeps account scopes separate', () => {
+    const counts = new Map([[key, 1]])
+    const result = reconcileImportDuplicates(repeated, counts, 'a')
+    expect(result[0]).toMatchObject({ isDuplicate: true, overlapWarning: false })
+    expect(result[1]).toMatchObject({ isDuplicate: false, overlapWarning: true,
+      duplicateHash: buildDuplicateHash({ ...row, accountId: 'a', occurrence: 1 }) })
+    expect(reconcileImportDuplicates([row], counts, 'b')[0].isDuplicate).toBe(false)
+  })
+})
 
 describe('buildDuplicateHash', () => {
   const params = {

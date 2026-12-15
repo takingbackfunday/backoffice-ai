@@ -14,6 +14,30 @@ const userId = () => `business-type-${randomUUID()}`
 afterAll(async () => db.$disconnect())
 
 describe('business-type setup on disposable Postgres (T30)', () => {
+  it('reuses renamed and legacy destinations by role without reclassifying history', async () => {
+    const user = userId()
+    await db.userPreference.create({ data: { userId: user, businessType: 'property', data: {} } })
+    await db.workspace.createMany({ data: [
+      { userId: user, slug: 'business', name: 'Business', type: 'PROPERTY', accountingRole: 'UNATTRIBUTED', isDefault: true },
+      { userId: user, slug: 'private', name: 'Family', type: 'PROPERTY', accountingRole: 'PERSONAL' },
+      { userId: user, slug: 'shared', name: 'General costs', type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' },
+    ] })
+    await setupBusinessType(db, user, 'property')
+    const projects = await db.workspace.findMany({ where: { userId: user } })
+    expect(projects).toHaveLength(3)
+    expect(projects.find(p => p.name === 'Business')?.accountingRole).toBe('UNATTRIBUTED')
+  })
+
+  it('adds only missing roles under concurrent same-choice upgrades', async () => {
+    const user = userId()
+    await db.userPreference.create({ data: { userId: user, businessType: 'freelance', data: {} } })
+    await db.workspace.create({ data: { userId: user, name: 'Personal', type: 'CLIENT', slug: 'personal' } })
+    await Promise.all([setupBusinessType(db, user, 'freelance'), setupBusinessType(db, user, 'freelance')])
+    const rows = await db.workspace.findMany({ where: { userId: user } })
+    expect(rows.map(p => p.accountingRole).sort()).toEqual(['PERSONAL', 'SHARED_OVERHEAD', 'STANDARD'])
+    expect(rows.find(p => p.slug === 'personal')?.accountingRole).toBe('STANDARD')
+  })
+
   it('sets up all three choices with the right seeding and no duplicate overhead', async () => {
     const freelance = userId()
     const property = userId()
@@ -21,7 +45,7 @@ describe('business-type setup on disposable Postgres (T30)', () => {
 
     const f = await setupBusinessType(db, freelance, 'freelance')
     expect(f).toMatchObject({ businessType: 'freelance', redirectTo: '/setup/work-profile', resolvedWithoutSeeding: false })
-    expect(f.overheadWorkspace).toMatchObject({ name: 'Business Overhead' })
+    expect(f.overheadWorkspace).toMatchObject({ name: 'Business overhead' })
     expect(await db.categoryGroup.count({ where: { userId: freelance } })).toBeGreaterThan(0)
     const fOverhead = await db.workspace.findFirst({ where: { userId: freelance, isDefault: true } })
     expect(fOverhead).toMatchObject({ type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' })
@@ -75,7 +99,7 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     const winner = (fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof setupBusinessType>>>).value.businessType
     const pref = await db.userPreference.findUniqueOrThrow({ where: { userId: user } })
     expect(pref.businessType).toBe(winner)
-    expect(await db.workspace.count({ where: { userId: user } })).toBe(1)
+    expect(await db.workspace.count({ where: { userId: user } })).toBe(2)
     const groups = await db.categoryGroup.findMany({ where: { userId: user }, select: { scheduleRef: true } })
     expect(groups.length).toBeGreaterThan(0)
     if (winner === 'property') expect(groups.some(g => g.scheduleRef?.includes('E'))).toBe(true)
@@ -99,7 +123,7 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     })
 
     const result = await setupBusinessType(db, user, 'property')
-    expect(result).toMatchObject({ businessType: 'property', overheadWorkspace: null, resolvedWithoutSeeding: true })
+    expect(result).toMatchObject({ businessType: 'property', resolvedWithoutSeeding: true })
 
     const pref = await db.userPreference.findUniqueOrThrow({ where: { userId: user } })
     expect(pref.businessType).toBe('property')

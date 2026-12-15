@@ -24,23 +24,19 @@ export function useImportSubmit({
   const setStep = useUploadStore((s) => s.setStep)
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
-  const newRows = previewRows.filter((r) => !r.isDuplicate)
-
   const submit = async () => {
-    if (!accountId || newRows.length === 0) return
+    if (!accountId || !previewRows.some(r => !r.isDuplicate && (!r.overlapWarning || r.includeOverlap))) return
     setImporting(true)
     setImportError(null)
     try {
-      const fileMap = new Map<string, typeof newRows>()
-      for (const row of newRows) {
-        const fname = row.filename ?? files[0]?.filename ?? 'upload.csv'
-        if (!fileMap.has(fname)) fileMap.set(fname, [])
-        fileMap.get(fname)!.push(row)
-      }
+      // Include skipped rows to preserve occurrence positions. Bank exports can
+      // have identical filenames, so group by server-supplied file index.
+      const byFile = files.map(() => [] as PreviewRow[])
+      for (const row of previewRows) byFile[row.fileIndex ?? 0].push(row)
       const importFiles = files
-        .map((f) => ({
+        .map((f, index) => ({
           filename: f.filename,
-          rows: (fileMap.get(f.filename) ?? []).map((r) => ({
+          rows: byFile[index].map((r) => ({
             date: r.date,
             amount: r.amount,
             description: r.description,
@@ -48,6 +44,11 @@ export function useImportSubmit({
             category: r.suggestedCategory ?? null,
             categoryId: r.suggestedCategoryId ?? null,
             payeeId: r.payeeId ?? null,
+            suggestedProjectId: r.suggestedProjectId,
+            matchedRuleId: r.matchedRuleId,
+            projectId: r.projectId,
+            skip: r.isDuplicate || (r.overlapWarning && !r.includeOverlap),
+            includeOverlap: r.includeOverlap,
             duplicateHash: r.duplicateHash,
             occurrence: r.occurrence ?? 0,
             rawData: r.rawData,

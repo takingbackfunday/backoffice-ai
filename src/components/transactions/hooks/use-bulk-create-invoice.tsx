@@ -7,7 +7,7 @@ import { CreateInvoiceProjectPicker, type CreateInvoiceProjectOption } from '../
 interface BulkCreateOptions {
   localRows: Array<Record<string, unknown> & { id: string }>
   selectedIds: Set<string>
-  projects: Array<{ id: string; name: string; slug: string; type?: string; isActive?: boolean }>
+  projects: Array<{ id: string; name: string; slug: string; type?: string; isActive?: boolean; accountingRole?: string }>
   onExitSelectMode?: () => void
 }
 
@@ -17,7 +17,7 @@ export function useBulkCreateInvoice({ localRows, selectedIds, projects, onExitS
 
   const pickerProjects = useMemo<CreateInvoiceProjectOption[]>(
     () => projects
-      .filter(p => p.type === 'CLIENT' && p.isActive !== false)
+      .filter(p => p.type === 'CLIENT' && p.isActive !== false && p.accountingRole === 'STANDARD')
       .map(p => ({ id: p.id, name: p.name, slug: p.slug })),
     [projects],
   )

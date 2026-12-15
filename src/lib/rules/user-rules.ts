@@ -19,11 +19,11 @@ export function buildCondition(
 // ── Public loader ─────────────────────────────────────────────────────────────
 
 export async function loadUserRules(
-  userId: string
+  userId: string, db: Pick<typeof prisma, 'categorizationRule'> = prisma,
 ): Promise<Rule<TransactionFact, CategorizationResult>[]> {
-  const rows = await prisma.categorizationRule.findMany({
+  const rows = await db.categorizationRule.findMany({
     where: { userId, isActive: true },
-    orderBy: { priority: 'asc' },
+    orderBy: [{ priority: 'asc' }, { id: 'asc' }],
   })
 
   return rows.map((row) => {

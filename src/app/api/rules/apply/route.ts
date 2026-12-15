@@ -7,7 +7,8 @@ import type { TransactionFact } from '@/lib/rules/categorization'
 import { toDisplay } from '@/lib/money'
 import { logger } from '@/lib/log'
 import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/period-locks/guard'
-import { canAssignWorkspaceType, getUserBusinessType } from '@/lib/business-type'
+import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
+import { canAssignProject } from '@/lib/assignments'
 
 export async function POST() {
   try {
@@ -20,11 +21,11 @@ export async function POST() {
     // Rules can only assign projects allowed by the owner's typed business type.
     const businessType = await getUserBusinessType(userId)
     const workspaces = businessType
-      ? await prisma.workspace.findMany({ where: { userId }, select: { id: true, type: true } })
+      ? await prisma.workspace.findMany({ where: { userId }, select: assignmentSelect })
       : []
     const allowedWorkspaceIds = new Set(
       workspaces
-        .filter(w => businessType && canAssignWorkspaceType(businessType, w.type))
+        .filter(w => canAssignProject(businessType, w))
         .map(w => w.id),
     )
     const canAssignRuleWorkspace = (id: string) => allowedWorkspaceIds.has(id)

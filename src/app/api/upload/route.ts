@@ -7,7 +7,9 @@ import type { CsvMapping } from '@/lib/csv-processor'
 import { categorizeRows } from '@/lib/rules/categorize-batch'
 import { loadUserRules } from '@/lib/rules/user-rules'
 import { logger } from '@/lib/log'
-import { markSessionDuplicates } from '@/lib/session-dedup'
+import { importHistory } from '@/lib/dedup'
+import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
+import { canAssignProject } from '@/lib/assignments'
 
 const MappingSchema = z.object({
   dateCol: z.string(),
@@ -56,7 +58,7 @@ export async function POST(request: Request) {
 
     // Process each file and accumulate rows
     const perFile: { filename: string; rowCount: number }[] = []
-    const allRows: ({ filename: string } & ReturnType<typeof processCSV>['rows'][number])[] = []
+    const parsedFiles = []
     const allErrors: string[] = []
     const reconciliations: ({ filename: string } & NonNullable<ReturnType<typeof processCSV>['reconciliation']>)[] = []
     let totalParsed = 0
@@ -65,29 +67,32 @@ export async function POST(request: Request) {
     for (const file of files) {
       const result = processCSV(file.csvText, mapping as CsvMapping, accountId)
       perFile.push({ filename: file.filename, rowCount: result.totalParsed })
-      allRows.push(...result.rows.map((r) => ({ ...r, filename: file.filename })))
+      parsedFiles.push(result.rows)
       allErrors.push(...result.errors)
       if (result.reconciliation) reconciliations.push({ filename: file.filename, ...result.reconciliation })
       totalParsed += result.totalParsed
       totalSkipped += result.skippedCount
     }
 
-    // Dedup against existing transactions (scoped to this user's accounts)
-    const hashes = allRows.map((r) => r.duplicateHash)
-    const existing = await prisma.transaction.findMany({
-      where: { duplicateHash: { in: hashes }, account: { userId } },
-      select: { duplicateHash: true },
+    const history = await importHistory(prisma, accountId, parsedFiles.flat())
+    const allRows = parsedFiles.flatMap((rows, fileIndex) => {
+      const candidates = history.reconcile(rows)
+      candidates.filter(row => !row.isDuplicate).forEach(history.remember)
+      return candidates.map(row => ({ ...row, fileIndex, filename: files[fileIndex].filename }))
     })
-    const existingHashes = new Set(existing.map((e) => e.duplicateHash))
-    const sessionDuplicate = markSessionDuplicates(allRows.map((r) => r.duplicateHash))
 
     // Run categorization rules
-    const userRules = await loadUserRules(userId)
+    const [userRules, businessType, projects] = await Promise.all([
+      loadUserRules(userId),
+      getUserBusinessType(userId),
+      prisma.workspace.findMany({ where: { userId, isActive: true }, select: assignmentSelect, orderBy: { name: 'asc' } }),
+    ])
     const baseRows = allRows.map((row) => ({
       description: row.description,
       notes: row.notes ?? null,
       amount: row.amount,
       currency: account.currency,
+      accountName: account.name,
       date: row.date.toISOString(),
       duplicateHash: row.duplicateHash,
     }))
@@ -113,11 +118,14 @@ export async function POST(request: Request) {
         notes: originalRow?.notes ?? null,
         duplicateHash: row.duplicateHash,
         occurrence: originalRow.occurrence,
-        isDuplicate: existingHashes.has(row.duplicateHash) || sessionDuplicate[i],
+        isDuplicate: originalRow.isDuplicate,
+        overlapWarning: originalRow.overlapWarning,
+        fileIndex: originalRow.fileIndex,
         rawData: originalRow?.rawData ?? {},
         filename: originalRow?.filename,
         suggestedCategory: row.suggestedCategory,
         suggestedCategoryId: resolvedCategoryId,
+        suggestedProjectId: row.suggestedProjectId,
         payeeId: resolvedPayeeId,
         suggestionConfidence: row.suggestionConfidence,
         matchedRuleId: row.matchedRuleId,
@@ -125,6 +133,8 @@ export async function POST(request: Request) {
     })
 
     return ok(preview, {
+      businessType,
+      projects: projects.filter(project => canAssignProject(businessType, project)),
       totalRows: totalParsed,
       parsedRows: allRows.length,
       duplicateCount: preview.filter((r) => r.isDuplicate).length,

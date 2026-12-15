@@ -1,8 +1,9 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
 import { ok, created, badRequest, unauthorized, notFound, serverError, businessTypeErrorResponse } from '@/lib/api-response'
-import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
+import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
 import { buildDuplicateHash } from '@/lib/dedup'
+import { parseAmount } from '@/lib/amount'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
 import type { Prisma } from '@/generated/prisma/client'
@@ -50,10 +51,13 @@ export async function GET(request: Request) {
     // unsplit parent row or a split line for that project. The workspace
     // clause and the global-search clause both use OR, so combine them
     // under AND instead of letting one key overwrite the other.
+    const assignment = workspaceId === 'unassigned'
+      ? { OR: [{ workspaceId: null }, { workspace: { is: { accountingRole: 'UNATTRIBUTED' as const } } }] }
+      : { workspaceId }
     const workspaceClause = workspaceId ? {
       OR: [
-        { workspaceId, splits: { none: {} } },
-        { splits: { some: { workspaceId } } },
+        { ...assignment, splits: { none: {} } },
+        { splits: { some: assignment } },
       ],
     } : null
     const searchClause = search ? {
@@ -131,7 +135,12 @@ export async function POST(request: Request) {
     if (!userId) return unauthorized()
 
     const body = await request.json()
-    const { accountId, date, amount, description, categoryId, payeeId, workspaceId, notes } = body
+    const { accountId, date, amount, description, categoryId, payeeId, notes } = body
+    if (body.projectId !== undefined && body.workspaceId !== undefined && body.projectId !== body.workspaceId) {
+      return badRequest('Conflicting assignment fields.')
+    }
+    const workspaceId = body.projectId !== undefined ? body.projectId : body.workspaceId
+    if (workspaceId != null && (typeof workspaceId !== 'string' || !workspaceId.trim())) return badRequest('Invalid assignment.')
 
     if (!accountId || !date || amount === undefined || amount === '' || !description) {
       return badRequest('accountId, date, amount and description are required')
@@ -143,14 +152,14 @@ export async function POST(request: Request) {
     if (workspaceId) {
       const project = await prisma.workspace.findFirst({
         where: { id: workspaceId, userId },
-        select: { id: true, type: true },
+        select: assignmentSelect,
       })
       if (!project) return badRequest('Project not found or does not belong to you')
-      await assertWorkspaceAssignmentAllowed(userId, project.type)
+      assertAssignmentAllowed(await getUserBusinessType(userId), project)
     }
 
-    const parsedAmount = parseFloat(String(amount))
-    if (isNaN(parsedAmount)) return badRequest('Invalid amount')
+    const parsedAmount = typeof amount === 'number' ? amount : parseAmount(String(amount), false)
+    if (parsedAmount == null || !Number.isFinite(parsedAmount)) return badRequest('Invalid amount')
 
     const duplicateHash = buildDuplicateHash({ accountId, date, amount: parsedAmount, description })
 

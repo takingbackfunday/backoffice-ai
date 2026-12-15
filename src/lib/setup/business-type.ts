@@ -3,6 +3,7 @@ import { seedDefaultCategories } from '@/lib/seed-categories'
 import { isSerializationConflict } from '@/lib/db-conflicts'
 import { isBusinessType, type BusinessType } from '@/lib/business-type'
 import { parsePreferences } from '@/types/preferences'
+import { provisionDestinations } from './assignment-destinations'
 
 export class BusinessTypeConflictError extends Error {
   readonly status = 409
@@ -36,7 +37,7 @@ function isUniqueConstraint(error: unknown): boolean {
  * - Retry of the same choice succeeds without seeding again.
  * - A competing different choice throws BusinessTypeConflictError (409).
  * - Resolving an existing owner (existing categories/projects/accounts) sets
- *   the choice only and never runs destructive category seeding or moves history.
+ *   the choice and adds missing destinations without reseeding or moving history.
  * - Concurrent setup requests serialize via Serializable transactions.
  */
 export async function setupBusinessType(
@@ -57,7 +58,7 @@ export async function setupBusinessType(
           // Same-choice retry always succeeds without seeding again.
           return {
             businessType: requested,
-            overheadWorkspace: null,
+            overheadWorkspace: await provisionDestinations(tx, userId, requested),
             redirectTo: redirectForBusinessType(requested),
             resolvedWithoutSeeding: false,
           }
@@ -70,37 +71,8 @@ export async function setupBusinessType(
         ])
         const hasExistingHistory = categoryCount > 0 || projectCount > 0 || accountCount > 0
 
-        let overheadWorkspace: BusinessTypeSetupResult['overheadWorkspace'] = null
-        if (!hasExistingHistory) {
-          await seedDefaultCategories(userId, tx, requested)
-          if (requested !== 'personal') {
-            const existingDefault = await tx.workspace.findFirst({
-              where: { userId, isDefault: true },
-              select: { id: true },
-            })
-            if (!existingDefault) {
-              let slug = 'business-overhead'
-              let suffix = 1
-              while (await tx.workspace.findUnique({ where: { userId_slug: { userId, slug } }, select: { id: true } })) {
-                suffix++
-                slug = `business-overhead-${suffix}`
-              }
-              overheadWorkspace = await tx.workspace.create({
-                data: {
-                  userId,
-                  name: 'Business Overhead',
-                  slug,
-                  type: 'OTHER',
-                  description:
-                    'General business expenses not tied to a specific client or property — subscriptions, insurance, office costs, etc.',
-                  isDefault: true,
-                  accountingRole: 'SHARED_OVERHEAD',
-                },
-                select: { id: true, name: true, slug: true },
-              })
-            }
-          }
-        }
+        if (!hasExistingHistory) await seedDefaultCategories(userId, tx, requested)
+        const overheadWorkspace = await provisionDestinations(tx, userId, requested)
 
         // Retire the legacy JSON copy on resolution without altering other prefs.
         const cleanData = { ...(parsePreferences(pref?.data) as Record<string, unknown>) }

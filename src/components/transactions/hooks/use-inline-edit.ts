@@ -234,9 +234,7 @@ export function useInlineEdit(opts: {
     setSavingIds((s) => new Set(s).add(id))
 
     try {
-      // projectId is the UI field name but the API/Prisma field is workspaceId.
-      const apiField = field === 'projectId' ? 'workspaceId' : field
-      const patchBody: Record<string, unknown> = { [apiField]: patchValue }
+      const patchBody: Record<string, unknown> = { [field]: patchValue }
       if (field === 'categoryId') {
         const allCats = categoryGroups.flatMap((g) => g.categories)
         const cat = rawValue ? allCats.find((c) => c.id === rawValue) : null

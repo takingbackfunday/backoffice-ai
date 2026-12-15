@@ -39,7 +39,7 @@ const eventSelect = { id: true, leaseId: true, workspaceId: true, kind: true, am
 
 /** Checked values from the current ledger; no document/evidence is returned to MCP. */
 export async function loadDepositEvents(tx: Tx, userId: string, scope: { leaseId?: string; workspaceId?: string | null } = {}) {
-  const records = await tx.securityDepositEvent.findMany({ where: { userId, lease: ownedDepositLease(userId),
+  const records = await tx.securityDepositEvent.findMany({ where: { userId, reversedAt: null, lease: ownedDepositLease(userId),
     ...(scope.leaseId && { leaseId: scope.leaseId }), ...(scope.workspaceId && { workspaceId: scope.workspaceId }) }, select: eventSelect,
     take: 20_001, orderBy: [{ date: 'asc' }, { id: 'asc' }] })
   if (records.length > 20_000) throw new TaxCloseServiceError('Too many deposit events to review without truncation.', 400)

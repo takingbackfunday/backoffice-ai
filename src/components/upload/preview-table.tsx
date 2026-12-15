@@ -1,16 +1,33 @@
 'use client'
 
 import type { PreviewRow } from '@/types'
+import { useState } from 'react'
+import type { AssignmentProject } from '@/lib/assignments'
+import type { BusinessType } from '@/lib/business-type'
+import { AssignmentOptions } from '@/components/assignment-options'
+import { assignmentLabel } from '@/lib/terminology'
 
 export function PreviewTable({
   rows,
   loading,
+  projects, businessType, onEdit, disabled,
 }: {
   rows: PreviewRow[]
   loading: boolean
+  projects: AssignmentProject[]
+  businessType: BusinessType | null
+  onEdit: (index: number, patch: Partial<PreviewRow>) => void
+  disabled: boolean
 }) {
+  const [limit, setLimit] = useState(100)
+  const label = assignmentLabel(businessType, projects)
+  const overlaps = rows.filter(r => r.overlapWarning).length
   return (
     <div className="overflow-x-auto rounded-lg border">
+      {overlaps > 0 && <p className="bg-amber-50 p-3 text-sm text-amber-950" role="status">
+        Possible repeats: {overlaps}. These match other rows on date, amount and description.
+        They’re skipped unless you select Include.
+      </p>}
       <table className="w-full text-xs" aria-label="Transaction preview" data-testid="preview-table">
         <thead className="bg-muted text-xs uppercase tracking-wide">
           <tr>
@@ -20,18 +37,19 @@ export function PreviewTable({
             <th className="px-3 py-2 text-right font-medium whitespace-nowrap">Amount</th>
             <th className="px-3 py-2 text-left font-medium">Payee</th>
             <th className="px-3 py-2 text-left font-medium">Category</th>
+            <th className="px-3 py-2 text-left font-medium">{label}</th>
             <th className="px-3 py-2 text-left font-medium">Status</th>
           </tr>
         </thead>
         <tbody>
           {rows.length === 0 && !loading ? (
             <tr>
-              <td colSpan={7} className="px-3 py-8 text-center text-muted-foreground">
+              <td colSpan={8} className="px-3 py-8 text-center text-muted-foreground">
                 Preview will appear here.
               </td>
             </tr>
           ) : (
-            rows.slice(0, 100).map((row, i) => (
+            rows.slice(0, limit).map((row, i) => (
               <tr
                 key={`${i}-${row.duplicateHash}`}
                 className={`border-t ${row.isDuplicate ? 'opacity-40' : ''}`}
@@ -71,7 +89,24 @@ export function PreviewTable({
                   )}
                 </td>
                 <td className="px-3 py-1.5">
-                  {row.isDuplicate
+                  {row.isDuplicate ? '—' : <select aria-label={`${label}, row ${i + 1}`}
+                    className="max-w-44 rounded border p-1" disabled={disabled}
+                    value={row.projectId === undefined ? row.suggestedProjectId ?? '' : row.projectId ?? ''}
+                    onChange={e => onEdit(i, { projectId: e.target.value || null })}>
+                    <AssignmentOptions businessType={businessType} projects={projects}
+                      value={row.projectId === undefined ? row.suggestedProjectId : row.projectId} />
+                  </select>}
+                  {!row.isDuplicate && row.suggestedProjectId && row.projectId === undefined &&
+                    <span className="block text-muted-foreground">From rule</span>}
+                </td>
+                <td className="px-3 py-1.5">
+                  {row.overlapWarning ? <label className="flex items-center gap-1">
+                    <input type="checkbox" checked={!!row.includeOverlap} disabled={disabled}
+                      aria-label={`Include possible repeat, row ${i + 1}`}
+                      onChange={e => onEdit(i, { includeOverlap: e.target.checked })} />
+                    Include
+                  </label> :
+                  row.isDuplicate
                     ? <span className="text-muted-foreground">duplicate</span>
                     : <span className="text-green-600">new</span>}
                 </td>
@@ -80,9 +115,10 @@ export function PreviewTable({
           )}
         </tbody>
       </table>
-      {rows.length > 100 && (
+      {rows.length > limit && (
         <p className="px-3 py-2 text-xs text-muted-foreground" data-testid="preview-truncated">
-          Showing first 100 of {rows.length} rows
+          Showing first {limit} of {rows.length} rows.{' '}
+          <button type="button" className="underline" onClick={() => setLimit(n => n + 100)}>Show more</button>
         </p>
       )}
     </div>
@@ -90,5 +126,5 @@ export function PreviewTable({
 }
 
 export function previewNewCount(rows: PreviewRow[]): number {
-  return rows.filter((r) => !r.isDuplicate).length
+  return rows.filter((r) => !r.isDuplicate && (!r.overlapWarning || r.includeOverlap)).length
 }

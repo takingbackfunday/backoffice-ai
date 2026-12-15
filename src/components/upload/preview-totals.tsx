@@ -15,7 +15,7 @@ export interface PreviewTotals {
 
 /** Totals over rows that will actually be imported (duplicates excluded). */
 export function computePreviewTotals(rows: PreviewRow[]): PreviewTotals {
-  const fresh = rows.filter((r) => !r.isDuplicate)
+  const fresh = rows.filter((r) => !r.isDuplicate && (!r.overlapWarning || r.includeOverlap))
   const expenses = fresh.filter((r) => r.amount < 0)
   const revenue = fresh.filter((r) => r.amount > 0)
 

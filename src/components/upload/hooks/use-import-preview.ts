@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { CsvMapping } from '@/lib/csv-processor'
 import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 import type { ReconciliationMeta } from '../reconciliation-notices'
+import type { AssignmentProject } from '@/lib/assignments'
+import type { BusinessType } from '@/lib/business-type'
 
 export function useImportPreview({
   mapping,
@@ -15,6 +17,8 @@ export function useImportPreview({
   files: UploadFile[]
 }) {
   const [previewRows, setPreviewRows] = useState<PreviewRow[]>([])
+  const [projects, setProjects] = useState<AssignmentProject[]>([])
+  const [businessType, setBusinessType] = useState<BusinessType | null>(null)
   const [totalRows, setTotalRows] = useState(0)
   const [skippedCount, setSkippedCount] = useState(0)
   const [duplicateCount, setDuplicateCount] = useState(0)
@@ -28,8 +32,11 @@ export function useImportPreview({
   useEffect(() => {
     if (!isValid || !accountId || files.length === 0) {
       setPreviewRows([])
+      setPreviewLoading(false)
       return
     }
+    const controller = new AbortController()
+    setPreviewRows([])
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(async () => {
       setPreviewLoading(true)
@@ -37,6 +44,7 @@ export function useImportPreview({
       setParseErrors([])
       try {
         const res = await fetch('/api/upload', {
+          signal: controller.signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -46,12 +54,15 @@ export function useImportPreview({
           }),
         })
         const json = await res.json()
+        if (controller.signal.aborted) return
         if (!res.ok || json.error) {
           setPreviewError(json.error ?? 'Failed to preview. Check your column mapping.')
           setPreviewRows([])
           return
         }
         setPreviewRows(json.data ?? [])
+        setProjects(json.meta?.projects ?? [])
+        setBusinessType(json.meta?.businessType ?? null)
         setTotalRows(json.meta?.totalRows ?? 0)
         setSkippedCount(json.meta?.skippedCount ?? 0)
         setDuplicateCount(json.meta?.duplicateCount ?? 0)
@@ -59,16 +70,22 @@ export function useImportPreview({
         setParseErrors(json.meta?.errors ?? [])
         setReconciliations(json.meta?.reconciliations ?? [])
       } catch {
-        setPreviewError('Network error while loading preview.')
+        if (!controller.signal.aborted) setPreviewError('Network error while loading preview.')
       } finally {
-        setPreviewLoading(false)
+        if (!controller.signal.aborted) setPreviewLoading(false)
       }
     }, 400)
-    return () => { if (debounceRef.current) clearTimeout(debounceRef.current) }
+    return () => {
+      controller.abort()
+      if (debounceRef.current) clearTimeout(debounceRef.current)
+    }
   }, [mapping, isValid, accountId, files])
 
   return {
     previewRows,
+    setPreviewRows,
+    projects,
+    businessType,
     totalRows,
     skippedCount,
     duplicateCount,

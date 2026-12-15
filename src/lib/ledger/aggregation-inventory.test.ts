@@ -32,7 +32,7 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'app/api/rules/preview/route.ts': { classification: 'exempt', reason: 'bounded condition-match preview; no category/project totals' },
   'app/api/transactions/import/route.ts': { classification: 'exempt', reason: 'import dedup only' },
   'app/api/transactions/route.ts': { classification: 'display-only', reason: 'list includes splits' },
-  'app/api/upload/route.ts': { classification: 'exempt', reason: 'import dedup only' },
+  'lib/dedup.ts': { classification: 'exempt', reason: 'bank row identities for import dedup only' },
   'app/api/widgets/cashflow/route.ts': { classification: 'migrated', reason: 'line-aware cash flow' },
   'app/api/widgets/kpi/route.ts': { classification: 'migrated', reason: 'line-aware KPIs' },
   'app/api/widgets/networth/route.ts': { classification: 'migrated', reason: 'line-aware net worth' },

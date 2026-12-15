@@ -4,7 +4,8 @@ import { ok, badRequest, conflict } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
 import { hasSplitsRefusal } from '@/lib/ledger/splits'
 import { transactionHasSplits } from '@/lib/ledger/splits-service'
-import { assertWorkspaceAssignmentAllowed } from '@/lib/business-type'
+import { editableTransactionWhere } from '@/lib/mcp/finance-scope'
+import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
 
 const ParamsSchema = z.object({ id: z.string() })
 
@@ -16,9 +17,12 @@ const UpdateTransactionSchema = z.object({
   categoryId: z.string().nullable().optional(),
   payeeId: z.string().nullable().optional(),
   notes: z.string().nullable().optional(),
-  workspaceId: z.string().nullable().optional(),
+  workspaceId: z.string().min(1).nullable().optional(),
+  projectId: z.string().min(1).nullable().optional(),
   tags: z.array(z.string()).optional(),
-})
+}).refine(data => data.projectId === undefined || data.workspaceId === undefined || data.projectId === data.workspaceId,
+  'Conflicting assignment fields.').transform(({ projectId, ...rest }) =>
+  projectId === undefined ? rest : { ...rest, workspaceId: projectId })
 
 export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactionSchema>>({
   paramsSchema: ParamsSchema,
@@ -49,14 +53,21 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
     if (body.workspaceId) {
       const project = await prisma.workspace.findFirst({
         where: { id: body.workspaceId, userId },
-        select: { id: true, type: true },
+        select: assignmentSelect,
       })
       if (!project) return badRequest('Project not found or does not belong to you')
-      await assertWorkspaceAssignmentAllowed(userId, project.type)
+      assertAssignmentAllowed(await getUserBusinessType(userId), project)
     }
 
+    const assigning = body.workspaceId !== undefined && body.workspaceId !== existing.workspaceId
     const updated = await prisma.transaction.update({
-      where: { id: params.id },
+      where: {
+        id: params.id,
+        ...(assigning ? {
+          updatedAt: existing.updatedAt, splits: { none: {} }, securityDepositEvent: null,
+          AND: [editableTransactionWhere(userId)],
+        } : {}),
+      },
       data: body,
       include: {
         account: true,
@@ -64,7 +75,11 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
         categoryRef: { include: { group: true } },
         payee: true,
       },
+    }).catch(error => {
+      if (assigning && error?.code === 'P2025') return null
+      throw error
     })
+    if (!updated) return conflict('This transaction changed or is linked. Refresh before changing its assignment.')
 
     return ok(updated)
   },

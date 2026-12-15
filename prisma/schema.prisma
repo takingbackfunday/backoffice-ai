@@ -198,6 +198,7 @@ model TransactionSplit {
 }
 
 model ImportBatch {
+  reviewLinks ReviewImportLink[]
   id           String        @id @default(cuid())
   accountId    String
   account      Account       @relation(fields: [accountId], references: [id])
@@ -636,6 +637,7 @@ model InvoiceLineItem {
 }
 
 model InvoicePayment {
+  reversedTransactionId String?
   id            String       @id @default(cuid())
   invoiceId     String
   invoice       Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
@@ -823,6 +825,10 @@ enum SecurityDepositEventKind {
 }
 
 model SecurityDepositEvent {
+  reversedAt            DateTime?
+  reversedBy            String?
+  reversalReason        String?
+  reversedTransactionId String?
   id            String                   @id @default(cuid())
   userId        String
   leaseId       String
@@ -2430,4 +2436,97 @@ model FinancialStatementSnapshot {
   createdAt       DateTime              @default(now())
 
   @@unique([setId, revision])
+}
+
+// Financial review scope, progress and action receipts
+enum FinancialReviewStatus {
+  IN_PROGRESS
+  COMPLETED
+  COMPLETED_WITH_OPEN_ITEMS
+}
+
+enum ReviewItemDisposition {
+  OPEN
+  DEFERRED
+  DISMISSED
+  RESOLVED
+}
+
+enum ReviewActionType {
+  ASSIGNMENT_SET
+  ASSIGNMENT_REVERSE
+  CATEGORY_BATCH_APPLY
+  CATEGORY_BATCH_REVERSE
+  RENT_PAYMENT_RECORD
+  RENT_PAYMENT_REVERSE
+  DEPOSIT_HELD_RECORD
+  DEPOSIT_HELD_REVERSE
+}
+
+model FinancialReview {
+  id             String                @id @default(cuid())
+  userId         String
+  periodStart    DateTime              @db.Date
+  periodEnd      DateTime              @db.Date
+  periodLabel    String                // e.g. "Q4 2026" or "December 2026"
+  accountIds     String[]              // explicit in-scope Account IDs
+  status         FinancialReviewStatus @default(IN_PROGRESS)
+  lastPreparedAt DateTime?
+  completedAt    DateTime?
+  importLinks    ReviewImportLink[]
+  itemStates     ReviewItemState[]
+  receipts       ReviewReceipt[]
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@index([userId, status, updatedAt])
+  @@index([userId, periodStart, periodEnd])
+}
+
+model ReviewImportLink {
+  id            String          @id @default(cuid())
+  reviewId      String
+  review        FinancialReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  importBatchId String
+  importBatch   ImportBatch     @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+  createdAt     DateTime        @default(now())
+
+  @@unique([reviewId, importBatchId])
+  @@index([reviewId])
+}
+
+model ReviewItemState {
+  id          String                @id @default(cuid())
+  reviewId    String
+  review      FinancialReview       @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  // One item per credit, e.g. "rent_credit:<transactionId>" or "group:<currency>:<normKey>"
+  itemKey     String
+  itemType    String                // "CATEGORY_GROUP" | "RENT_CREDIT_EXCEPTION" | "OUTLIER_TX" | "OVERLAP_AMBIGUOUS"
+  disposition ReviewItemDisposition @default(OPEN)
+  note        String?
+  updatedAt   DateTime              @updatedAt
+
+  @@unique([reviewId, itemKey])
+  @@index([reviewId, disposition])
+}
+
+model ReviewReceipt {
+  id                  String           @id @default(cuid())
+  reviewId            String?
+  review              FinancialReview? @relation(fields: [reviewId], references: [id], onDelete: SetNull)
+  userId              String
+  idempotencyKey      String
+  actionType          ReviewActionType
+  summary             String           // plain-language owner-visible summary
+  targetIds           String[]         // affected Transaction / InvoicePayment / SecurityDepositEvent IDs
+  beforeState         Json             // exact pre-commit snapshot for audit & reversal
+  afterState          Json             // exact post-commit snapshot
+  reversesReceiptId   String?          @unique
+  reversesReceipt     ReviewReceipt?   @relation("ReceiptReversal", fields: [reversesReceiptId], references: [id])
+  reversedByReceipt   ReviewReceipt?   @relation("ReceiptReversal")
+  createdAt           DateTime         @default(now())
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([reviewId, createdAt])
 }

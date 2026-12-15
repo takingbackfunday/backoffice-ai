@@ -133,7 +133,9 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
 
     const existing = await prisma.workspace.findFirst({ where: { id, userId } })
     if (!existing) return notFound('Project not found')
-    if (existing.isDefault) return badRequest('Cannot delete the default overhead workspace')
+    if (existing.isDefault || existing.accountingRole === 'PERSONAL' || existing.accountingRole === 'SHARED_OVERHEAD') {
+      return badRequest('Built-in assignment destinations cannot be deleted here.')
+    }
 
     // Split lines reference their project with FK Restrict; refuse with a
     // friendly message instead of surfacing a foreign-key error (SDD §2.2).
