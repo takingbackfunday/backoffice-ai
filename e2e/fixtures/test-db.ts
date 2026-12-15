@@ -140,3 +140,134 @@ export async function countCategoryGroups(clerkUserId: string): Promise<number> 
     return res.rows[0]?.count ?? 0
   })
 }
+
+/**
+ * Isolated review fixture on a disposable local database. Creates one property
+ * with a lease/rent charge, a 3-row category group, a matching rent credit, a
+ * personal purchase/refund pair, and an empty account so coverage is honest.
+ */
+export async function seedReviewFixture(clerkUserId: string, token: string) {
+  return withTestDb(async (db) => {
+    const ids = {
+      reviewId: `review-${token}`, checkingId: `review-checking-${token}`, emptyId: `review-empty-${token}`,
+      propertyId: `review-property-${token}`, profileId: `review-profile-${token}`, unitId: `review-unit-${token}`,
+      tenantId: `review-tenant-${token}`, leaseId: `review-lease-${token}`, invoiceId: `review-invoice-${token}`,
+      lineId: `review-line-${token}`, categoryGroupId: `review-cat-group-${token}`, categoryId: `review-cat-${token}`,
+      personalWorkspaceId: `review-personal-${token}`, personalPurchaseId: `review-personal-buy-${token}`,
+      personalRefundId: `review-personal-refund-${token}`, rentTransactionId: `review-rent-${token}`,
+      groupTransactionIds: [0, 1, 2].map(index => `review-group-${token}-${index}`),
+      groupDescription: `Bright Cleaning ${token}`,
+      categoryName: `Cleaning ${token}`,
+      propertyName: `Oak ${token}`,
+    }
+    let inst = await db.query('select id from "InstitutionSchema" limit 1')
+    if (!inst.rowCount) {
+      inst = await db.query(
+        `insert into "InstitutionSchema" (id, name, country, "csvMapping", "updatedAt") values ($1, 'Review Bank', 'US', '{}'::jsonb, now()) returning id`,
+        [`review-inst-${token}`],
+      )
+    }
+    const institutionId = inst.rows[0].id
+    await db.query(
+      `insert into "Account" (id, "userId", "institutionSchemaId", name, type, currency, "updatedAt")
+       values ($1, $2, $3, $4, 'CHECKING', 'USD', now()), ($5, $2, $3, $6, 'CHECKING', 'USD', now())`,
+      [ids.checkingId, clerkUserId, institutionId, `Review Checking ${token}`, ids.emptyId, `Review Empty ${token}`],
+    )
+    await db.query(
+      `insert into "Project" (id, "userId", name, slug, type, "updatedAt") values ($1, $2, $3, $4, 'PROPERTY', now())`,
+      [ids.propertyId, clerkUserId, ids.propertyName, `review-oak-${token}`],
+    )
+    await db.query(
+      `insert into "PropertyProfile" (id, "projectId", address, "updatedAt") values ($1, $2, '1 Oak Street', now())`,
+      [ids.profileId, ids.propertyId],
+    )
+    await db.query(
+      `insert into "Unit" (id, "propertyProfileId", "unitLabel", "updatedAt") values ($1, $2, 'Apartment 2', now())`,
+      [ids.unitId, ids.profileId],
+    )
+    await db.query(
+      `insert into "Tenant" (id, "userId", name, email, "updatedAt") values ($1, $2, 'Review Renter', $3, now())`,
+      [ids.tenantId, clerkUserId, `review-${token}@example.test`],
+    )
+    await db.query(
+      `insert into "Lease" (id, "unitId", "tenantId", "startDate", "endDate", "monthlyRent", status, currency, "updatedAt")
+       values ($1, $2, $3, '2031-01-01', '2031-12-31', 1200, 'ACTIVE', 'USD', now())`,
+      [ids.leaseId, ids.unitId, ids.tenantId],
+    )
+    await db.query(
+      `insert into "Invoice" (id, "invoiceNumber", status, "issueDate", "dueDate", currency, period, "leaseId", "tenantId", "updatedAt")
+       values ($1, $2, 'SENT', '2031-01-25', '2031-02-01', 'USD', '2031-02', $3, $4, now())`,
+      [ids.invoiceId, `RENT-${token}`, ids.leaseId, ids.tenantId],
+    )
+    await db.query(
+      `insert into "InvoiceLineItem" (id, "invoiceId", description, quantity, "unitPrice", "chargeType")
+       values ($1, $2, 'Rent', 1, 1200, 'RENT')`,
+      [ids.lineId, ids.invoiceId],
+    )
+    await db.query(
+      `insert into "CategoryGroup" (id, "userId", name, "updatedAt") values ($1, $2, $3, now())`,
+      [ids.categoryGroupId, clerkUserId, `Review Group ${token}`],
+    )
+    await db.query(
+      `insert into "Category" (id, "userId", name, "groupId", "updatedAt") values ($1, $2, $3, $4, now())`,
+      [ids.categoryId, clerkUserId, ids.categoryName, ids.categoryGroupId],
+    )
+    const personal = await db.query(
+      `select id from "Project" where "userId" = $1 and "accountingRole" = 'PERSONAL' and "isActive" = true order by id limit 1`,
+      [clerkUserId],
+    )
+    let personalWorkspaceId = personal.rows[0]?.id as string | undefined
+    if (!personalWorkspaceId) {
+      await db.query(
+        `insert into "Project" (id, "userId", name, slug, type, "accountingRole", "updatedAt")
+         values ($1, $2, 'Personal', $3, 'OTHER', 'PERSONAL', now())`,
+        [ids.personalWorkspaceId, clerkUserId, `review-personal-${token}`],
+      )
+      personalWorkspaceId = ids.personalWorkspaceId
+    }
+    const insertTransaction = (id: string, description: string, amount: string, extra: { workspaceId?: string } = {}) =>
+      db.query(
+        `insert into "Transaction" (id, "accountId", date, amount, description, tags, "rawData", "duplicateHash", "projectId", "updatedAt")
+         values ($1, $2, '2031-02-10', $3, $4, '{}', '{}'::jsonb, $5, $6, now())`,
+        [id, ids.checkingId, amount, description, `review-dup-${id}`, extra.workspaceId ?? null],
+      )
+    for (const id of ids.groupTransactionIds) await insertTransaction(id, ids.groupDescription, '-60.00')
+    await insertTransaction(ids.rentTransactionId, `Rent February ${token}`, '1200.00', { workspaceId: ids.propertyId })
+    await insertTransaction(ids.personalPurchaseId, `Personal purchase ${token}`, '-45.00', { workspaceId: personalWorkspaceId })
+    await insertTransaction(ids.personalRefundId, `Personal refund ${token}`, '45.00', { workspaceId: personalWorkspaceId })
+    await db.query(
+      `insert into "FinancialReview" (id, "userId", "periodStart", "periodEnd", "periodLabel", "accountIds", status, "updatedAt")
+       values ($1, $2, '2031-02-01', '2031-02-28', $3, $4::text[], 'IN_PROGRESS', now())`,
+      [ids.reviewId, clerkUserId, `Review ${token}`, [ids.checkingId, ids.emptyId]],
+    )
+    return { ...ids, personalWorkspaceId }
+  })
+}
+
+export async function countReviewReceipts(reviewId: string): Promise<number> {
+  return withTestDb(async (db) => {
+    const res = await db.query('select count(*)::int as count from "ReviewReceipt" where "reviewId" = $1', [reviewId])
+    return res.rows[0]?.count ?? 0
+  })
+}
+
+export async function readTransactionCategories(ids: string[]): Promise<Record<string, string | null>> {
+  return withTestDb(async (db) => {
+    const res = await db.query('select id, "categoryId" from "Transaction" where id = any($1::text[])', [ids])
+    return Object.fromEntries(res.rows.map(row => [row.id, row.categoryId]))
+  })
+}
+
+export async function countInvoicePaymentsForTransaction(transactionId: string): Promise<number> {
+  return withTestDb(async (db) => {
+    const res = await db.query('select count(*)::int as count from "InvoicePayment" where "transactionId" = $1', [transactionId])
+    return res.rows[0]?.count ?? 0
+  })
+}
+
+export async function readReviewStatus(reviewId: string): Promise<string | null> {
+  return withTestDb(async (db) => {
+    const res = await db.query('select status from "FinancialReview" where id = $1', [reviewId])
+    return res.rows[0]?.status ?? null
+  })
+}

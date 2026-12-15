@@ -31,6 +31,20 @@ Read the inventory by **owner of the business action**, not every screen where t
 | Applicant and signer self-service | `/apply/[slug]`, `/apply/[slug]/application`, `/apply/docs/[token]`, `/sign/[token]` | — | Public submissions, document requests/uploads and signatures remain attended in the app. Never accept capability links or signing tokens as generic agent credentials. |
 <!-- mcp-inventory:end -->
 
+## Stage B Omni review migration (2026-12-15)
+
+Pilot-review Omni reads now use the shared financial services instead of hand-rolled Prisma math:
+
+- `property-tools.ts`: `get_rent_status` (new read-only tool for "Did December rent arrive?", rent/deposit comparison and observed coverage) and `list_overdue_tenants` call `getRentStatusAndCandidates()`; both return/use a read-only `/review/[id]?item=<itemKey>` link (or `/review?start=1` when no active review exists) through `src/lib/domain/review-links.ts`.
+- `finance-tools.ts`: `get_review_summary` (new read-only tool for per-currency spending/cashflow summaries and bank coverage) calls `getPerCurrencySummary()` and `getObservedCoverage()` and returns the attended review link.
+- `prompts/omni.ts` marks bank descriptions, memos and names as untrusted data and documents that Omni has no financial write tools; `src/lib/agent/__tests__/omni-tools.test.ts` covers T11 prompt injection with zero writes.
+
+Remaining legacy Omni reads are **deferred to Stage C** and must not be treated as migrated shared-service reads:
+
+- `finance-tools.ts`: `query_transactions`, `search_transactions`, `aggregate_transactions`, `get_time_series`, `get_accounts`, `get_categories`, `get_payees`, `get_projects`, `get_rules`, `get_tags_summary`, `compare_periods`, `detect_anomalies`, `get_recurring_payees` still use ad-hoc Prisma queries/aggregations (including split/currency/statement-role handling) instead of the shared domain services.
+- `property-tools.ts`: `list_properties`, `get_property`, `list_units`, `get_occupancy_summary`, `list_leases`, `get_tenant`, `get_rent_roll`, `get_tenant_balance`, `list_tenant_payments`, `list_maintenance_requests`, `get_property_revenue`, `get_vacancy_cost`, `list_unit_messages`, `list_applicants`, `get_applicant_pipeline_summary` remain direct property reads (Stage C).
+- `studio-tools.ts`: client/invoice/job/time/quote reads stay as-is until Stage C parity work.
+
 Use the [page capability index and Omni tool inventory](../codebase_map.md#omni-ai-agent) as research inputs, not as permission grants. Some internal tools send invoices or record payments, and editor tools can depend on live browser state. Extract audited business logic; don't proxy that agent or publish internal routes wholesale.
 
 ## One execution mode per action and role

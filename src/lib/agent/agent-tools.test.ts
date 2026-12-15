@@ -8,6 +8,11 @@ const mocks = vi.hoisted(() => ({
   tenantFindMany: vi.fn(),
   invoicePaymentFindMany: vi.fn(),
   transactionFindMany: vi.fn(),
+  accountFindMany: vi.fn(),
+  financialReviewFindFirst: vi.fn(),
+  getRentStatus: vi.fn(),
+  getPerCurrencySummary: vi.fn(),
+  getObservedCoverage: vi.fn(),
 }))
 
 vi.mock('@/lib/prisma', () => ({
@@ -19,7 +24,21 @@ vi.mock('@/lib/prisma', () => ({
     tenant: { findMany: mocks.tenantFindMany },
     invoicePayment: { findMany: mocks.invoicePaymentFindMany },
     transaction: { findMany: mocks.transactionFindMany },
+    account: { findMany: mocks.accountFindMany },
+    financialReview: { findFirst: mocks.financialReviewFindFirst },
   },
+}))
+vi.mock('@/lib/domain/rent-status', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/domain/rent-status')>()),
+  getRentStatusAndCandidates: mocks.getRentStatus,
+}))
+vi.mock('@/lib/domain/currency-summary', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/domain/currency-summary')>()),
+  getPerCurrencySummary: mocks.getPerCurrencySummary,
+}))
+vi.mock('@/lib/domain/observed-coverage', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/domain/observed-coverage')>()),
+  getObservedCoverage: mocks.getObservedCoverage,
 }))
 
 import { STUDIO_TOOLS, dispatchStudioTool } from '@/lib/agent/studio-tools'
@@ -88,44 +107,60 @@ describe('get_outstanding_summary per-currency derivation (T05/T16)', () => {
 })
 
 describe('Property read tools per-currency and overdue math (T05/T16)', () => {
-  it('list_overdue_tenants only counts derived OVERDUE invoices and groups currency', async () => {
-    const today = new Date()
-    mocks.leaseFindMany.mockResolvedValue([
-      {
-        tenant: { name: 'Alice', email: 'alice@example.com' },
-        unit: { unitLabel: 'A', propertyProfile: { workspace: { name: 'Oak' } } },
-        invoices: [
-          { currency: 'USD', status: 'SENT', dueDate: new Date('2020-01-01'), lineItems: [{ quantity: 1, unitPrice: 100 }], payments: [] },
-          { currency: 'USD', status: 'SENT', dueDate: new Date('2099-01-01'), lineItems: [{ quantity: 1, unitPrice: 50 }], payments: [] },
-          { currency: 'USD', status: 'SENT', dueDate: today, lineItems: [{ quantity: 1, unitPrice: 20 }], payments: [] },
-          { currency: 'USD', status: 'DRAFT', dueDate: new Date('2020-01-01'), lineItems: [{ quantity: 1, unitPrice: 999 }], payments: [] },
-          { currency: 'USD', status: 'VOID', dueDate: new Date('2020-01-01'), lineItems: [{ quantity: 1, unitPrice: 999 }], payments: [] },
-        ],
-      },
-      {
-        tenant: { name: 'Bob', email: 'bob@example.com' },
-        unit: { unitLabel: 'B', propertyProfile: { workspace: { name: 'Pine' } } },
-        invoices: [
-          { currency: 'EUR', status: 'SENT', dueDate: new Date('2020-01-01'), lineItems: [{ quantity: 1, unitPrice: 200 }], payments: [] },
-        ],
-      },
-      {
-        tenant: { name: 'Cara', email: 'cara@example.com' },
-        unit: { unitLabel: 'C', propertyProfile: { workspace: { name: 'Birch' } } },
-        invoices: [
-          { currency: 'USD', status: 'DRAFT', dueDate: new Date('2020-01-01'), lineItems: [{ quantity: 1, unitPrice: 999 }], payments: [] },
-          { currency: 'USD', status: 'SENT', dueDate: new Date('2099-01-01'), lineItems: [{ quantity: 1, unitPrice: 100 }], payments: [] },
-        ],
-      },
-    ])
-
-    const out = await dispatchPropertyTool('user-1', 'list_overdue_tenants', {})
+  it('list_overdue_tenants uses the shared rent-status service and groups currency', async () => {
+    mocks.getRentStatus.mockResolvedValue({
+      status: 'CHECKED',
+      units: [
+        { propertyName: 'Oak', unitLabel: 'A', tenantName: 'Alice', currency: 'USD', charges: [
+          { currency: 'USD', status: 'OVERDUE', overdue: true, outstanding: '100.00' },
+          { currency: 'USD', status: 'OPEN', overdue: false, outstanding: '50.00' },
+        ] },
+        { propertyName: 'Pine', unitLabel: 'B', tenantName: 'Bob', currency: 'EUR', charges: [
+          { currency: 'EUR', status: 'OVERDUE', overdue: true, outstanding: '200.00' },
+        ] },
+        { propertyName: 'Birch', unitLabel: 'C', tenantName: 'Cara', currency: 'USD', charges: [
+          { currency: 'USD', status: 'PAID', overdue: false, outstanding: '0.00' },
+        ] },
+      ],
+    })
+    const out = await dispatchPropertyTool('user-1', 'list_overdue_tenants', { periodMonth: '2026-12' })
+    expect(mocks.getRentStatus).toHaveBeenCalledWith(expect.anything(), 'user-1', { periodMonth: '2026-12' })
     expect(out).toContain('Alice')
     expect(out).toContain('USD 100')
     expect(out).toContain('Bob')
     expect(out).toContain('EUR 200')
     expect(out).not.toContain('Cara')
     expect(out).not.toContain('$')
+  })
+
+  it('get_rent_status returns shared facts, coverage and the attended review link', async () => {
+    mocks.getRentStatus.mockResolvedValue({
+      status: 'CHECKED',
+      units: [{ propertyName: 'Oak', unitLabel: 'Apartment 2', tenantName: 'Alice', currency: 'USD', charges: [] }],
+      candidates: [{ transactionId: 'tx-1', date: '2026-12-10', description: 'Rent', amount: '1200.00', currency: 'USD',
+        account: 'Checking', status: 'COMPARE', options: [{ propertyName: 'Oak', unitLabel: 'Apartment 2', leaseId: 'lease-1',
+          projectId: 'p1', unitId: 'u1', currency: 'USD', conflicts: [], eligibleForDeposit: true, charges: [] }] }],
+      coverage: [{ accountName: 'Checking', currency: 'USD', latestTxDateInPeriod: '2026-12-10', latestTxDateOverall: '2026-12-10',
+        hasZeroRowsInPeriod: false, hasTrailingGap: false }],
+    })
+    const raw = await dispatchPropertyTool('user-1', 'get_rent_status', { periodMonth: '2026-12', reviewId: 'review-1' })
+    const data = JSON.parse(raw)
+    expect(mocks.getRentStatus).toHaveBeenCalledWith(expect.anything(), 'user-1', { periodMonth: '2026-12', reviewId: 'review-1' })
+    expect(data.coverage[0].latestTxDateInPeriod).toBe('2026-12-10')
+    expect(data.reviewLink).toBe('/review/review-1?item=rent_credit%3Atx-1')
+    expect(data.reviewMarkdownLink).toBe('[Review Oak · Apartment 2 credit](/review/review-1?item=rent_credit%3Atx-1)')
+    expect(data.untrustedBankData).toMatch(/untrusted/)
+  })
+
+  it('get_rent_status uses all owned accounts for an unscoped month and links to start when no review exists', async () => {
+    mocks.financialReviewFindFirst.mockResolvedValue(null)
+    mocks.accountFindMany.mockResolvedValue([{ id: 'acc-1' }])
+    mocks.getRentStatus.mockResolvedValue({ status: 'NO_CHARGE_RECORDED', units: [], candidates: [], coverage: [] })
+    const raw = await dispatchPropertyTool('user-1', 'get_rent_status', { periodMonth: '2026-12' })
+    expect(mocks.getRentStatus).toHaveBeenCalledWith(expect.anything(), 'user-1', {
+      periodMonth: '2026-12', scope: { accountIds: ['acc-1'], periodStart: '2026-12-01', periodEnd: '2026-12-31' },
+    })
+    expect(JSON.parse(raw)).toMatchObject({ reviewLink: '/review?start=1', reviewMarkdownLink: '[Open review](/review?start=1)' })
   })
 
   it('list_properties groups monthly revenue by lease currency', async () => {
@@ -158,5 +193,21 @@ describe('Finance read tools per-currency totals (T16)', () => {
     expect(out).toContain('Income (EUR): 30.00')
     expect(out).toContain('EUR 30.00; USD 30.00')
     expect(out).not.toContain('60.00')
+  })
+
+  it('get_review_summary uses shared per-currency summary and observed coverage with an attended link', async () => {
+    mocks.accountFindMany.mockResolvedValue([{ id: 'acc-1', name: 'Checking', currency: 'USD' }])
+    mocks.getPerCurrencySummary.mockResolvedValue({ totals: [{ currency: 'USD', inflow: '0.00', outflow: '60.00', net: '-60.00' }], truncated: false })
+    mocks.getObservedCoverage.mockResolvedValue([{ accountName: 'Checking', latestTxDateInPeriod: '2026-12-10', hasTrailingGap: false }])
+    mocks.financialReviewFindFirst.mockResolvedValue({ id: 'review-1' })
+    const data = JSON.parse(await dispatchTool('user-1', 'get_review_summary', { dateFrom: '2026-12-01', dateTo: '2026-12-31' }))
+    const scope = { accountIds: ['acc-1'], periodStart: '2026-12-01', periodEnd: '2026-12-31' }
+    expect(mocks.getPerCurrencySummary).toHaveBeenCalledWith(expect.anything(), 'user-1', scope)
+    expect(mocks.getObservedCoverage).toHaveBeenCalledWith(expect.anything(), 'user-1', scope)
+    expect(data.totals[0]).toMatchObject({ currency: 'USD', net: '-60.00' })
+    expect(data.coverage[0].latestTxDateInPeriod).toBe('2026-12-10')
+    expect(data.reviewLink).toBe('/review/review-1')
+    expect(data.reviewMarkdownLink).toBe('[Open review](/review/review-1)')
+    expect(JSON.stringify(data)).not.toContain('$')
   })
 })

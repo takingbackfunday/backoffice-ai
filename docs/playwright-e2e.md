@@ -43,6 +43,23 @@ If the Clerk test instance is not provisioned locally/CI, the setup project fail
 explicit message (no silent skip). Record the smoke gate as **blocked on owner test-instance
 provisioning** until the above secrets/accounts exist; run locally/against staging then.
 
+## Strictly local review E2E (Stage B M4/M5)
+
+The review specs (`e2e/review-flow.spec.ts`, `e2e/review-mobile.spec.ts`) require a
+pilot-enabled app server (`REVIEW_PILOT_ENABLED=1`) on a disposable loopback `_test`
+database. They are skipped unless `E2E_REVIEW_ENABLED=1` is set for the runner.
+
+- Set `E2E_DATABASE_URL` to the same explicit-port loopback `_test` Postgres used by
+  the app; fixtures seed isolated rows via SQL (`seedReviewFixture`) and assert through
+  read-only SQL. Never point this at a remote/shared database.
+- Run the local app with `PRISMA_LOCAL_PG=1` so `src/lib/prisma.ts` uses `PrismaPg`
+  instead of Neon WebSockets. The adapter refuses non-loopback or non-`_test` URLs.
+- Keep `OPENROUTER_API_KEY=""` while running so the review flow proves deterministic
+  behavior with no AI provider. The existing Clerk TEST-instance auth fixture is
+  reused; pass test-instance keys and seeded `+clerk_test` owner/tenant/fresh emails —
+  never production keys.
+- Run: `E2E_REVIEW_ENABLED=1 E2E_BASE_URL=http://localhost:3000 ... pnpm test:e2e`.
+
 ## Covered smoke tests (T29, T13, T14, T01, dashboard, T30)
 
 1. `T29` — unauthenticated `/transactions` → sign-in; tenant `/transactions` → `/portal`; tenant `POST /api/agent/omni` → JSON 403.

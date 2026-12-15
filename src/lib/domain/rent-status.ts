@@ -35,7 +35,7 @@ export async function rentBook(db: Tx, userId: string, scope: Pick<Scope, 'perio
       } },
     },
     select: { id: true, currency: true, status: true, updatedAt: true, monthlyRent: true, securityDeposit: true,
-      tenantId: true, startDate: true, endDate: true,
+      tenantId: true, startDate: true, endDate: true, tenant: { select: { name: true } },
       unit: { select: { id: true, unitLabel: true, propertyProfile: { select: {
         requireLastMonth: true, workspace: { select: { id: true, name: true } },
       } } } },
@@ -67,7 +67,7 @@ export async function rentBook(db: Tx, userId: string, scope: Pick<Scope, 'perio
     })
     return { leaseId: lease.id, startDate: day(lease.startDate), endDate: day(lease.endDate),
       projectId: project.id, propertyName: project.name, unitId: lease.unit.id,
-      unitLabel: lease.unit.unitLabel, currency: lease.currency, charges, lease }
+      unitLabel: lease.unit.unitLabel, tenantName: lease.tenant.name, currency: lease.currency, charges, lease }
   })
 }
 export type RentBook = Awaited<ReturnType<typeof rentBook>>
@@ -131,8 +131,8 @@ export async function getRentStatusAndCandidates(db: Tx, userId: string, query: 
   if (scope && (scope.periodEnd < start || scope.periodStart > day(end))) throw invalid('Month outside the selected period.')
   const book = await rentBook(db, userId, { periodStart: start, periodEnd: day(end) }, query)
   if (query.leaseId && !book.length) throw missing()
-  const units = book.map(({ projectId, propertyName, unitLabel, unitId, leaseId, charges, currency }) => ({
-    projectId, propertyName, unitLabel, unitId, leaseId, currency, charges,
+  const units = book.map(({ projectId, propertyName, unitLabel, unitId, leaseId, tenantName, charges, currency }) => ({
+    projectId, propertyName, unitLabel, unitId, leaseId, tenantName, currency, charges,
     status: !charges.length ? 'NO_CHARGE_RECORDED' : charges.length === 1 ? charges[0].status : 'MULTIPLE_CHARGES',
   }))
   const matches = !query.leaseId && query.unitLabel ? await db.unit.findMany({

@@ -24,7 +24,9 @@ export function ReviewCategoryPicker({ categories, value, onChange, disabled = f
   }, [categories, query])
 
   useEffect(() => {
-    if (open) inputRef.current?.focus()
+    if (!open) return
+    const frame = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
   }, [open])
   usePortalOutsideClick(anchorRef, () => { setOpen(false); buttonRef.current?.focus() }, { enabled: open })
 
@@ -73,7 +75,7 @@ export function ReviewCategoryPicker({ categories, value, onChange, disabled = f
       </button>
       <PortalDropdown anchorRef={anchorRef} open={open} widthFromAnchor className="z-[60]">
         <div className="overflow-hidden rounded-lg border bg-background text-sm shadow-lg">
-          <input ref={inputRef} className="min-h-11 w-full border-b bg-background px-3 text-sm outline-none"
+          <input ref={inputRef} autoFocus className="min-h-11 w-full border-b bg-background px-3 text-sm outline-none"
             placeholder="Search categories…" aria-label="Search categories" autoComplete="off"
             value={query} onChange={event => { setQuery(event.target.value); setActive(0) }} onKeyDown={onKeyDown} />
           <ul role="listbox" aria-label="Categories" className="max-h-60 overflow-y-auto">
