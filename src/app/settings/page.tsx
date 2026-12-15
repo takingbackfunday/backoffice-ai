@@ -13,19 +13,13 @@ import { WorkProfileEditor } from '@/components/settings/work-profile-editor'
 import { SettingsNav } from '@/components/settings/settings-nav'
 import { BusinessSetup } from '@/components/settings/business-setup'
 import { assignmentContext } from '@/lib/business-type'
-import { getLegacyView } from '@/lib/domain/legacy-view'
-import { LegacyViewNotice } from '@/components/legacy-view-notice'
 import { parsePreferences } from '@/types/preferences'
 
 export default async function SettingsPage() {
   const { userId } = await auth()
   if (!userId) redirect('/sign-in')
 
-  const [prefs, assignments, legacyView] = await Promise.all([
-    prisma.userPreference.findUnique({ where: { userId } }),
-    assignmentContext(userId),
-    getLegacyView(prisma, userId),
-  ])
+  const [prefs, assignments] = await Promise.all([prisma.userPreference.findUnique({ where: { userId } }), assignmentContext(userId)])
   const data = parsePreferences(prefs?.data)
   const paymentMethods = data.paymentMethods ?? {}
   const businessName = data.businessName ?? ''
@@ -52,7 +46,7 @@ export default async function SettingsPage() {
         <Header title="Settings" />
         <main className="flex-1 p-6" role="main">
           <h2 className="text-lg font-semibold mb-1">Settings</h2>
-          <SettingsNav showWhatChanged={legacyView.legacy} />
+          <SettingsNav />
           <PaymentSettingsForm
             initial={paymentMethods}
             initialBusinessName={businessName}
@@ -70,12 +64,6 @@ export default async function SettingsPage() {
           />
 
           <div className="max-w-xl space-y-8 mt-8">
-            {legacyView.legacy && (
-              <Section title="What changed" id="what-changed"
-                description="Why Bank view and Business view can differ after the assignment update.">
-                <LegacyViewNotice snapshot={legacyView} compact />
-              </Section>
-            )}
             <BusinessSetup {...assignments} />
             <Section title="Quote defaults" description="Default validity period and terms applied to every new quote." id="quote-defaults">
               <QuoteDefaultsForm />

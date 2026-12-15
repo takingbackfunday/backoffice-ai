@@ -5,7 +5,6 @@ import { ProjectPageShell, getHubRoute } from '@/components/layout/project-page-
 import { money, toDisplay } from '@/lib/money'
 import { getUserBusinessType } from '@/lib/business-type'
 import { operatingLine } from '@/lib/domain/treatment'
-import { isLegacyDualViewActive } from '@/lib/domain/legacy-view'
 
 interface PageParams { params: Promise<{ slug: string }> }
 
@@ -21,7 +20,7 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
 
   if (!project) notFound()
 
-  const [transactions, receipts, type, legacyActive] = await Promise.all([
+  const [transactions, receipts, type] = await Promise.all([
     prisma.transaction.findMany({
       // Ledger lines, not transactions (SDD §3.9): a split row's lines carry
       // the project, the parent row itself is unassigned while split.
@@ -47,7 +46,6 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
       orderBy: { createdAt: 'desc' },
     }),
     getUserBusinessType(userId),
-    isLegacyDualViewActive(prisma, userId),
   ])
 
   // One display line per ledger line: a split row shows its lines on this
@@ -66,12 +64,7 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
       }])
 
   const totals = new Map<string, { income: ReturnType<typeof money>; expenses: ReturnType<typeof money> }>()
-  const bankTotals = new Map<string, { income: ReturnType<typeof money>; expenses: ReturnType<typeof money> }>()
   for (const line of lines) {
-    const bank = bankTotals.get(line.currency) ?? { income: money(0), expenses: money(0) }
-    if (line.amount.gt(0)) bank.income = bank.income.plus(line.amount)
-    else bank.expenses = bank.expenses.minus(line.amount)
-    bankTotals.set(line.currency, bank)
     if (!line.operating) continue
     const bucket = totals.get(line.currency) ?? { income: money(0), expenses: money(0) }
     if (line.amount.gt(0)) bucket.income = bucket.income.plus(line.amount)
@@ -79,9 +72,6 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
     totals.set(line.currency, bucket)
   }
   const fmt = (d: ReturnType<typeof money>, currency: string) => new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(toDisplay(d))
-  const currencies = legacyActive ? [...new Set([...bankTotals.keys(), ...totals.keys()])] : [...totals.keys()]
-  const zero = () => ({ income: money(0), expenses: money(0) })
-  const roleHidden = project.accountingRole === 'UNATTRIBUTED' || project.accountingRole === 'PERSONAL'
 
   const hub = getHubRoute(project.type)
 
@@ -91,85 +81,24 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
       slug={slug}
       breadcrumb={[hub, { label: project.name, href: `/projects/${slug}` }, { label: 'Financials' }]}
     >
-      {legacyActive && (
-        <div role="status" className="mb-4 space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-          <p><strong>Bank view vs Business view:</strong> Bank view includes every entry linked to this project. Business measures include only assigned operating lines.</p>
-          {roleHidden && (
-            <p>
-              This project is {project.accountingRole === 'PERSONAL' ? 'a Personal destination' : 'Unassigned (legacy Unattributed)'}.
-              Its activity is shown in Bank view but excluded from business measures and reports until each entry is assigned.
-            </p>
-          )}
-        </div>
-      )}
       {/* KPI row */}
-      {currencies.map(currency => legacyActive ? (
-        <div key={currency} className="space-y-3 mb-6">
-          <div className="grid grid-cols-3 gap-4">
-            {(() => {
-              const { income, expenses } = bankTotals.get(currency) ?? zero()
-              return <>
-                <div className="rounded-lg border p-4">
-                  <p className="text-xs text-muted-foreground mb-1">Bank view income · {currency}</p>
-                  <p className="text-xl font-semibold text-green-700">{fmt(income, currency)}</p>
-                </div>
-                <div className="rounded-lg border p-4">
-                  <p className="text-xs text-muted-foreground mb-1">Bank view expenses</p>
-                  <p className="text-xl font-semibold text-red-700">{fmt(expenses, currency)}</p>
-                </div>
-                <div className="rounded-lg border p-4">
-                  <p className="text-xs text-muted-foreground mb-1">Bank view net</p>
-                  <p className={`text-xl font-semibold ${income.gte(expenses) ? 'text-green-700' : 'text-red-700'}`}>
-                    {fmt(income.minus(expenses), currency)}
-                  </p>
-                </div>
-              </>
-            })()}
-          </div>
-          <div className="grid grid-cols-3 gap-4">
-            {(() => {
-              const { income, expenses } = totals.get(currency) ?? zero()
-              return <>
-                <div className="rounded-lg border p-4">
-                  <p className="text-xs text-muted-foreground mb-1">Business measures income (assigned only) · {currency}</p>
-                  <p className="text-xl font-semibold text-green-700">{fmt(income, currency)}</p>
-                </div>
-                <div className="rounded-lg border p-4">
-                  <p className="text-xs text-muted-foreground mb-1">Business measures expenses</p>
-                  <p className="text-xl font-semibold text-red-700">{fmt(expenses, currency)}</p>
-                </div>
-                <div className="rounded-lg border p-4">
-                  <p className="text-xs text-muted-foreground mb-1">Business measures net</p>
-                  <p className={`text-xl font-semibold ${income.gte(expenses) ? 'text-green-700' : 'text-red-700'}`}>
-                    {fmt(income.minus(expenses), currency)}
-                  </p>
-                </div>
-              </>
-            })()}
-          </div>
+      {[...totals].map(([currency, { income, expenses }]) => (
+      <div key={currency} className="grid grid-cols-3 gap-4 mb-6">
+        <div className="rounded-lg border p-4">
+          <p className="text-xs text-muted-foreground mb-1">Income · {currency}</p>
+          <p className="text-xl font-semibold text-green-700">{fmt(income, currency)}</p>
         </div>
-      ) : (
-        <div key={currency} className="grid grid-cols-3 gap-4 mb-6">
-          {(() => {
-            const { income, expenses } = totals.get(currency) ?? zero()
-            return <>
-              <div className="rounded-lg border p-4">
-                <p className="text-xs text-muted-foreground mb-1">Income · {currency}</p>
-                <p className="text-xl font-semibold text-green-700">{fmt(income, currency)}</p>
-              </div>
-              <div className="rounded-lg border p-4">
-                <p className="text-xs text-muted-foreground mb-1">Expenses</p>
-                <p className="text-xl font-semibold text-red-700">{fmt(expenses, currency)}</p>
-              </div>
-              <div className="rounded-lg border p-4">
-                <p className="text-xs text-muted-foreground mb-1">Net</p>
-                <p className={`text-xl font-semibold ${income.gte(expenses) ? 'text-green-700' : 'text-red-700'}`}>
-                  {fmt(income.minus(expenses), currency)}
-                </p>
-              </div>
-            </>
-          })()}
+        <div className="rounded-lg border p-4">
+          <p className="text-xs text-muted-foreground mb-1">Expenses</p>
+          <p className="text-xl font-semibold text-red-700">{fmt(expenses, currency)}</p>
         </div>
+        <div className="rounded-lg border p-4">
+          <p className="text-xs text-muted-foreground mb-1">Net</p>
+          <p className={`text-xl font-semibold ${income.gte(expenses) ? 'text-green-700' : 'text-red-700'}`}>
+            {fmt(income.minus(expenses), currency)}
+          </p>
+        </div>
+      </div>
       ))}
 
       {/* Transactions table */}

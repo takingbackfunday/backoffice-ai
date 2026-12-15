@@ -9,7 +9,7 @@ import { convertAmounts } from '@/lib/fx'
 import type { DashboardCurrency } from '@/lib/fx'
 import { toDisplay } from '@/lib/money'
 import type Decimal from 'decimal.js'
-import { getBusinessView, type LegacyViewState } from '@/lib/domain/legacy-view'
+import { getUndecidedBusinessView, type UndecidedBusinessView } from '@/lib/domain/undecided-view'
 import { logger } from '@/lib/log'
 
 export interface KpiData {
@@ -26,8 +26,8 @@ export interface KpiData {
   currency: string
   /** Currencies excluded because no FX rate was available (never silently 1:1). */
   missingCurrencies: string[]
-  /** Display-only Undecided / legacy Bank-vs-Business overview; never part of the measures above. */
-  businessView?: LegacyViewState
+  /** Display-only Undecided overview; never part of the measures above. */
+  undecidedView?: UndecidedBusinessView
 }
 
 export async function fetchKpi(userId: string, currency: DashboardCurrency): Promise<KpiData> {
@@ -139,7 +139,7 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
   }
 
   const month = `${lastMonth.getFullYear()}-${String(lastMonth.getMonth() + 1).padStart(2, '0')}`
-  const businessView = await getBusinessView(prisma, userId)
+  const undecidedView = await getUndecidedBusinessView(prisma, userId)
 
   const result: KpiData = {
     revenue: Math.round(thisStats.revenue * 100) / 100,
@@ -155,7 +155,7 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
     month,
     currency,
     missingCurrencies,
-    ...(businessView ? { businessView } : {}),
+    ...(undecidedView ? { undecidedView } : {}),
   }
 
   return result

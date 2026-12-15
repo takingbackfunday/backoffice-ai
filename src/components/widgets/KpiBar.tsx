@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import type { KpiData } from '@/app/api/widgets/kpi/route'
 import type { DashboardCurrency } from '@/lib/currency'
 import { CURRENCY_SYMBOLS, DEFAULT_CURRENCY } from '@/lib/currency'
-import { LegacyViewNotice } from '@/components/legacy-view-notice'
+import { UndecidedBusinessNotice } from '@/components/undecided-business-notice'
 
 function fmt(value: number | null | undefined, currency: string): string {
   if (value == null || !isFinite(value)) return ''
@@ -124,7 +124,7 @@ export function KpiBar({ currency }: KpiBarProps) {
           </p>
         )}
       </div>
-      {data.businessView?.active && <LegacyViewNotice snapshot={data.businessView} />}
+      {data.undecidedView && <UndecidedBusinessNotice snapshot={data.undecidedView} />}
     </div>
   )
 }

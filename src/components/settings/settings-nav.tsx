@@ -3,7 +3,6 @@
 import { useCallback } from 'react'
 
 const SECTIONS = [
-  { id: 'what-changed', label: 'What changed' },
   { id: 'business-setup', label: 'Business setup' },
   { id: 'business-profile', label: 'Business profile' },
   { id: 'invoice-template', label: 'Invoice template' },
@@ -18,7 +17,7 @@ const SECTIONS = [
   { id: 'ai-features', label: 'AI features' },
 ]
 
-export function SettingsNav({ showWhatChanged = false }: { showWhatChanged?: boolean }) {
+export function SettingsNav() {
   const scrollTo = useCallback((id: string) => {
     const el = document.getElementById(id)
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -26,7 +25,7 @@ export function SettingsNav({ showWhatChanged = false }: { showWhatChanged?: boo
 
   return (
     <nav className="flex flex-wrap gap-1.5 mb-6" role="tablist" aria-label="Settings sections">
-      {(showWhatChanged ? SECTIONS : SECTIONS.filter(s => s.id !== 'what-changed')).map(s => (
+      {SECTIONS.map(s => (
         <button
           key={s.id}
           onClick={() => scrollTo(s.id)}
