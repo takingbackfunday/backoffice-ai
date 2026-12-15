@@ -12,6 +12,8 @@ export const PatchReviewBodySchema = CreateReviewBodySchema.partial().extend({
   preparedVersion: id.optional(),
 })
 export const LinkImportBodySchema = z.object({ importBatchId: id }).strict()
+export const StartImportReviewSchema = z.object({ batchIds: ids }).strict()
+export const ReviewRefSchema = z.object({ id })
 export const PatchReviewItemBodySchema = z.object({
   itemKey: id, itemType: z.enum(['CATEGORY_GROUP', 'RENT_CREDIT_EXCEPTION', 'OUTLIER_TX', 'OVERLAP_AMBIGUOUS']),
   disposition: z.enum(['OPEN', 'DEFERRED', 'DISMISSED']),
@@ -56,6 +58,7 @@ export const ReviewListSchema = z.object({
   accounts: named.extend({ currency: text }).array(), reviews: ReviewSchema.array(),
   suggested: CreateReviewBodySchema.extend({ accountIds: id.array() }),
 })
+export type ReviewList = z.infer<typeof ReviewListSchema>
 export const ReceiptSchema = z.object({
   id, actionType: text, summary: text, createdAt: text, idempotencyKey: key, targetIds: id.array(),
   reversesReceiptId: id.nullable(), reversedByReceipt: z.object({ id }).nullable().optional(),
@@ -64,7 +67,9 @@ export const ReceiptSchema = z.object({
 const side = z.object({ projectId: id.nullable(), name: text, role: text.nullable() })
 export const AssignmentPreviewSchema = z.object({
   transactionId: id, date: IsoDateSchema, description: text, amount, account: text, currency: text, category: text.nullable(),
-  current: side, blocked: text.nullable(), pendingSuggestions: z.number(), businessType: text.nullable(),
+  current: side, blocked: text.nullable(), pendingSuggestions: z.number(), businessType: z.enum(['property', 'freelance', 'personal']).nullable(),
+  projects: named.extend({ type: z.enum(['CLIENT', 'PROPERTY', 'OTHER']), isActive: z.boolean(),
+    accountingRole: z.enum(['STANDARD', 'SHARED_OVERHEAD', 'PERSONAL', 'UNATTRIBUTED']) }).array(),
   choices: side.extend({ effect: text, previewVersion: id }).array(),
   impact: z.object({ closeId: id, taxYear: z.number() }).array(),
 })
@@ -109,3 +114,7 @@ export type ReviewDetail = z.infer<typeof ReviewDetailSchema>
 export type ReviewItem = z.infer<typeof item>
 export type ReviewRow = z.infer<typeof row>
 export type ReceiptData = z.infer<typeof ReceiptSchema>
+export type AssignmentPreview = z.infer<typeof AssignmentPreviewSchema>
+export type CategoryPreview = z.infer<typeof CategoryPreviewSchema>
+export type RentPreview = z.infer<typeof RentPreviewSchema>
+export type CorrectionPreview = z.infer<typeof CorrectionPreviewSchema>

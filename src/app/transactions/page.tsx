@@ -73,7 +73,7 @@ export default async function TransactionsPage({
         <Header title="Transactions" />
         <main className="flex-1 p-6" role="main">
           <AssignmentUpgrade projects={projects} businessType={prefRow?.businessType ?? null} />
-          <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)}>
+          <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)} businessType={prefRow?.businessType}>
             <TransactionTable
               initialRows={transactions as never}
               initialTotal={total}

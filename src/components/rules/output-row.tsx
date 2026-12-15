@@ -1,6 +1,7 @@
 'use client'
 
-import { useAssignmentLabel } from '@/components/assignment-label'
+import { useAssignmentLabel, useAssignmentType } from '@/components/assignment-label'
+import { AssignmentOptions } from '@/components/assignment-options'
 import type { Workspace } from '@/generated/prisma/client'
 import { CategoryCombobox } from '@/components/ui/category-combobox'
 import { PayeeCombobox } from '@/components/ui/payee-combobox'
@@ -31,6 +32,7 @@ export function OutputRow({
   onPayeeCreated?: (p: Payee) => void
 }) {
   const assignment = useAssignmentLabel()
+  const businessType = useAssignmentType()
   const s = OUTPUT_STYLES[action.type]
   const pillInput = `bg-transparent text-[13px] ${s.text} ${s.value} border-none outline-none flex-1 min-w-0`
 
@@ -41,8 +43,7 @@ export function OutputRow({
         <select value={action.value} onChange={(e) => onChange({ ...action, value: e.target.value })}
           className={`bg-transparent text-[13px] ${s.text} ${s.value} border-none outline-none cursor-pointer flex-1`}
           aria-label={assignment}>
-          <option value="">— None —</option>
-          {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          <AssignmentOptions projects={projects} businessType={businessType} value={action.value} emptyLabel="Keep current assignment" />
         </select>
       ) : action.type === 'payee' ? (
         <PayeeCombobox

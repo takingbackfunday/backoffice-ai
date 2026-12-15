@@ -6,6 +6,7 @@ import type { AssignmentProject } from '@/lib/assignments'
 import type { BusinessType } from '@/lib/business-type'
 
 export function useImportPreview({
+  reviewId,
   mapping,
   isValid,
   accountId,
@@ -14,6 +15,7 @@ export function useImportPreview({
   mapping: Partial<CsvMapping>
   isValid: boolean
   accountId: string | null
+  reviewId?: string
   files: UploadFile[]
 }) {
   const [previewRows, setPreviewRows] = useState<PreviewRow[]>([])
@@ -21,6 +23,7 @@ export function useImportPreview({
   const [businessType, setBusinessType] = useState<BusinessType | null>(null)
   const [totalRows, setTotalRows] = useState(0)
   const [skippedCount, setSkippedCount] = useState(0)
+  const [outside, setOutside] = useState(0)
   const [defaults, setDefaults] = useState<Record<number, string>>({})
   const [revision, refresh] = useState(0)
   const [perFile, setPerFile] = useState<FilePreviewMeta[]>([])
@@ -35,6 +38,7 @@ export function useImportPreview({
     setPerFile([])
     setTotalRows(0)
     setSkippedCount(0)
+    setOutside(0)
     setReconciliations([])
     if (!isValid || !accountId || files.length === 0) {
       setPreviewRows([])
@@ -54,7 +58,7 @@ export function useImportPreview({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            accountId,
+            accountId, reviewId,
             mapping,
             files: files.map((f) => ({ filename: f.filename, csvText: f.csvText })),
           }),
@@ -71,6 +75,7 @@ export function useImportPreview({
         setBusinessType(json.meta?.businessType ?? null)
         setTotalRows(json.meta?.totalRows ?? 0)
         setSkippedCount(json.meta?.skippedCount ?? 0)
+        setOutside(json.meta?.outOfPeriodCount ?? 0)
         setPerFile(json.meta?.perFile ?? [])
         setParseErrors(json.meta?.errors ?? [])
         setReconciliations(json.meta?.reconciliations ?? [])
@@ -84,7 +89,7 @@ export function useImportPreview({
       controller.abort()
       if (debounceRef.current) clearTimeout(debounceRef.current)
     }
-  }, [mapping, isValid, accountId, files, revision])
+  }, [mapping, isValid, accountId, files, revision, reviewId])
 
   return {
     previewRows,
@@ -93,6 +98,7 @@ export function useImportPreview({
     businessType,
     totalRows,
     skippedCount,
+    outside,
     duplicateCount: previewRows.filter(r => r.isDuplicate).length,
     defaults, setDefaults, refreshPreview: () => refresh(n => n + 1),
     perFile,

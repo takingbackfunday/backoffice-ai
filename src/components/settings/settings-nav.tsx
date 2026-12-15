@@ -3,6 +3,7 @@
 import { useCallback } from 'react'
 
 const SECTIONS = [
+  { id: 'business-setup', label: 'Business setup' },
   { id: 'business-profile', label: 'Business profile' },
   { id: 'invoice-template', label: 'Invoice template' },
   { id: 'payment-methods', label: 'Payments' },

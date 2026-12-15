@@ -32,7 +32,7 @@ function NavLink({ href, label, icon, indent = false, collapsed, pathname, pendi
 }) {
   const currentPath = pathname ?? ''
   const isTaxRoute = currentPath === '/tax' || currentPath.startsWith('/tax-close') || currentPath.startsWith('/tax-1099') || currentPath.startsWith('/financial-statements') || currentPath.startsWith('/fixed-assets') || currentPath.startsWith('/mileage')
-  const isActive = href === '/tax' ? isTaxRoute : href === '/projects' ? currentPath === href || currentPath.startsWith('/projects/') : currentPath === href
+  const isActive = href === '/tax' ? isTaxRoute : currentPath === href || (['/projects', '/review'].includes(href) && currentPath.startsWith(`${href}/`))
   const isPending = pending === href && !isActive
   return (
     <li>
@@ -106,6 +106,7 @@ export function Sidebar() {
   const [importOpen, setImportOpen] = useState(true)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [businessType, setBusinessType] = useState<string | null>(null)
+  const [reviewEnabled, setReviewEnabled] = useState(false)
 
   useEffect(() => {
     const stored = localStorage.getItem('sidebar-collapsed')
@@ -122,6 +123,7 @@ export function Sidebar() {
       .then(json => {
         if (!active) return
         const bt = (json.data as UserPreferenceData)?.businessType
+        setReviewEnabled(json.meta?.reviewEnabled === true)
         setBusinessType(bt === 'freelance' || bt === 'property' || bt === 'personal' ? bt : null)
       })
       .catch(() => {})
@@ -186,7 +188,8 @@ export function Sidebar() {
     <nav
       className={cn(
         'flex-shrink-0 border-r bg-background flex flex-col py-6 transition-all duration-200 h-screen sticky top-0 overflow-y-auto shadow-[4px_0_16px_-4px_rgba(0,0,0,0.08)]',
-        collapsed ? 'w-14' : 'w-56'
+        collapsed ? 'w-14' : 'w-56',
+        pathname.startsWith('/review') && 'max-md:hidden'
       )}
       aria-label="Main navigation"
       data-testid="sidebar"
@@ -216,6 +219,8 @@ export function Sidebar() {
         />
         {(financeOpen || collapsed) && (
           <>
+            {reviewEnabled && <NavLink label="Review" href="/review" icon="✓" indent collapsed={collapsed}
+              pathname={pathname} pending={pending} setPending={setPending} />}
             {FINANCE_ITEMS.map(item => (
               <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
             ))}

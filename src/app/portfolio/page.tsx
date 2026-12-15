@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { assignmentContext } from '@/lib/business-type'
 import { AssignmentUpgrade } from '@/components/assignment-upgrade'
+import { BusinessWide } from '@/components/business-wide'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { PortfolioClient } from '@/components/portfolio/portfolio-client'
@@ -155,6 +156,7 @@ export default async function PortfolioPage({ searchParams }: PageProps) {
         <main className="flex-1 p-6" role="main">
           <AssignmentUpgrade {...assignments} />
           <PortfolioClient properties={properties} kpis={kpiData} isOnboarding={isOnboarding} />
+          <BusinessWide {...assignments} />
         </main>
       </div>
     </div>

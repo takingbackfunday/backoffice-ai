@@ -74,7 +74,7 @@ export default async function RulesPage() {
       <div className="flex flex-1 flex-col">
         <Header title="Rules" />
         <main className="flex-1 p-6 max-w-4xl" role="main">
-          <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)}>
+          <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)} businessType={prefRow?.businessType}>
             <div className="mb-6">
               <h1 className="text-2xl font-bold">Rules</h1>
               <p className="text-sm text-muted-foreground mt-1">

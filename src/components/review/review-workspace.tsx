@@ -1,0 +1,120 @@
+'use client'
+
+import Link from 'next/link'
+import { useState } from 'react'
+import type { ReviewItem } from '@/lib/domain/review-schemas'
+import { CategoryGroupDrawer } from './category-group-drawer'
+import { useFinancialReview } from './hooks/use-financial-review'
+import { FinishReviewDialog } from './review-finish-dialog'
+import { RentDecisionDrawer } from './rent-decision-drawer'
+import { ReviewCoverageCard } from './review-coverage-card'
+import { ReviewExceptionDrawer } from './review-exception-drawer'
+import { ReviewQueueList } from './review-queue-list'
+import { ReviewStartPanel } from './review-start-panel'
+import { ReviewSummaryPanel } from './review-summary-panel'
+import { ReviewTotals } from './review-totals'
+import { actions as actionRow, button, primary, statuses } from './styles'
+
+export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string }) {
+  const { review, refresh, error, clearError, actions } = useFinancialReview(id)
+  const [selected, setSelected] = useState<ReviewItem | null>(null)
+  const [deepLinkOpen, setDeepLinkOpen] = useState(true)
+  const [editingScope, setEditingScope] = useState(false)
+  const [finishing, setFinishing] = useState(false)
+
+  if (!review) {
+    return error
+      ? <p role="alert">{error} <button type="button" className={button} onClick={() => void refresh()}>Retry</button></p>
+      : <p role="status">Loading review…</p>
+  }
+
+  const allItems = [...review.queue.exceptions, ...review.queue.groups]
+  const liveSelected = selected
+    ? allItems.find(item => item.itemKey === selected.itemKey && item.itemType === selected.itemType)
+    : undefined
+  const deepLinked = deepLinkOpen && itemKey ? allItems.find(item => item.itemKey === itemKey) : undefined
+  const drawerItem = selected ? (liveSelected ?? selected) : (deepLinked ?? null)
+
+  async function disposition(item: ReviewItem, next: 'OPEN' | 'DEFERRED' | 'DISMISSED') {
+    await actions.patch({ itemKey: item.itemKey, itemType: item.itemType, disposition: next, version: item.version }, '/items')
+  }
+  function openItem(item: ReviewItem) {
+    clearError()
+    setSelected(item)
+  }
+  function closeDrawer() {
+    clearError()
+    setSelected(null)
+    setDeepLinkOpen(false)
+  }
+  async function finish() {
+    const saved = await actions.patch({ status: 'COMPLETED', preparedVersion: review!.preparedVersion })
+    if (saved) setFinishing(false)
+  }
+
+  return (
+    <div className="min-w-0 space-y-5">
+      <header className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-1">
+          <p className="text-muted-foreground">Financial review</p>
+          <h1 className="text-2xl font-semibold">{review.periodLabel}</h1>
+          <p>{review.periodStart} – {review.periodEnd} · Selected accounts: {review.accountIds.length} · {statuses[review.status]}</p>
+          <p className="text-muted-foreground">Progress is saved automatically. You can resume from Review on any device.</p>
+        </div>
+        <div className={actionRow}>
+          <Link className={button} href="/review">All reviews</Link>
+          <button type="button" className={button} onClick={() => setEditingScope(open => !open)}>
+            {editingScope ? 'Close scope editor' : 'Edit dates and accounts'}
+          </button>
+          {review.status === 'IN_PROGRESS' ? (
+            <button type="button" className={primary} onClick={() => setFinishing(true)}>Finish review</button>
+          ) : (
+            <button type="button" className={button} disabled={actions.busy}
+              onClick={() => void actions.patch({ status: 'IN_PROGRESS' })}>Reopen review</button>
+          )}
+        </div>
+      </header>
+
+      {error && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/50 bg-destructive/5 p-3 text-destructive">
+          <span>{error}</span>
+          <button type="button" className={button} onClick={clearError}>Dismiss</button>
+        </div>
+      )}
+
+      {editingScope ? (
+        <ReviewStartPanel current={{
+          id: review.id, periodStart: review.periodStart, periodEnd: review.periodEnd,
+          periodLabel: review.periodLabel, accountIds: review.accountIds,
+        }} onSaved={async () => { setEditingScope(false); await refresh() }} />
+      ) : (
+        <>
+          <ReviewCoverageCard coverage={review.coverage} reviewId={review.id} />
+          <ReviewTotals totals={review.totals} />
+          <ReviewQueueList review={review} busy={actions.busy} onSelect={openItem}
+            onDisposition={disposition} onChanged={refresh} />
+          <ReviewSummaryPanel review={review} actions={actions} error={error}
+            onSelectNext={openItem} onEditScope={() => setEditingScope(true)} onFinish={() => setFinishing(true)} />
+        </>
+      )}
+
+      {drawerItem?.itemType === 'RENT_CREDIT_EXCEPTION' && (
+        <RentDecisionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
+          businessType={review.businessType} actions={actions} error={error} onChanged={refresh} onClose={closeDrawer} />
+      )}
+      {drawerItem && (drawerItem.itemType === 'CATEGORY_GROUP' || drawerItem.itemType === 'OUTLIER_TX') && (
+        <CategoryGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
+          categories={review.categories} actions={actions} error={error} onClose={closeDrawer} />
+      )}
+      {drawerItem?.itemType === 'OVERLAP_AMBIGUOUS' && (
+        <ReviewExceptionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
+          businessType={review.businessType} actions={actions} error={error} onChanged={refresh} onClose={closeDrawer} />
+      )}
+
+      {finishing && (
+        <FinishReviewDialog review={review} busy={actions.busy} error={error}
+          onCancel={() => { clearError(); setFinishing(false) }} onConfirm={finish} />
+      )}
+    </div>
+  )
+}

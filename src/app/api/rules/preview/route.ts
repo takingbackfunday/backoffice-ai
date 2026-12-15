@@ -1,4 +1,5 @@
 import { auth } from '@clerk/nextjs/server'
+import { assignmentName } from '@/lib/assignments'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, serverError } from '@/lib/api-response'
@@ -78,7 +79,7 @@ export async function POST(request: Request) {
         accountName: tx.account.name,
         category: tx.category,
         payeeName: tx.payee?.name ?? null,
-        projectName: tx.workspace?.name ?? null,
+        projectName: tx.workspace ? assignmentName(tx.workspace) : null,
       })),
       { matchCount }
     )

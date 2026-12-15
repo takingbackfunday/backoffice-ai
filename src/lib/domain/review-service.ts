@@ -118,3 +118,26 @@ export async function attachImport(tx: Tx, userId: string, reviewId: string, imp
 export function linkReviewImport(db: PrismaClient, userId: string, reviewId: string, importBatchId: string) {
   return serializable(db, tx => attachImport(tx, userId, reviewId, importBatchId))
 }
+
+/** Standalone upload: scope to the persisted rows, not client hints or duplicate files.
+ * Only reuse an identical scope; never extend a saved review to fit another file. */
+export function reviewImportedRows(db: PrismaClient, userId: string, batchIds: string[]) {
+  return serializable(db, async tx => {
+    if (!await getUserBusinessType(userId, tx)) throw new DomainError('Choose how you use Backoffice before review.')
+    const batches = await tx.importBatch.findMany({ where: { id: { in: batchIds }, account: { userId } }, select: { accountId: true } })
+    if (batches.length !== batchIds.length || !batches.length) throw missing()
+    const accountId = batches[0].accountId
+    if (batches.some(b => b.accountId !== accountId)) throw invalid('Choose one account for this import.')
+    const dates = await tx.transaction.aggregate({ where: { accountId, account: { userId }, importBatchId: { in: batchIds } },
+      _min: { date: true }, _max: { date: true } })
+    if (!dates._min.date || !dates._max.date) throw missing()
+    const first = day(dates._min.date), last = day(dates._max.date)
+    const scope = { accountIds: [accountId], periodStart: new Date(first), periodEnd: new Date(last) }
+    const review = await tx.financialReview.findFirst({ where: { userId, ...scope, accountIds: { equals: scope.accountIds } },
+      orderBy: { updatedAt: 'desc' }, select: { id: true } }) ?? await tx.financialReview.create({
+      data: { userId, ...scope, periodLabel: first === last ? first : `${first} – ${last}` }, select: { id: true },
+    })
+    for (const id of batchIds) await attachImport(tx, userId, review.id, id)
+    return review
+  })
+}

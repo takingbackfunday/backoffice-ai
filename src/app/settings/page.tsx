@@ -11,13 +11,15 @@ import { QuoteTemplatesEditor } from '@/components/settings/quote-templates-edit
 import { QuoteDefaultsForm } from '@/components/settings/quote-defaults-form'
 import { WorkProfileEditor } from '@/components/settings/work-profile-editor'
 import { SettingsNav } from '@/components/settings/settings-nav'
+import { BusinessSetup } from '@/components/settings/business-setup'
+import { assignmentContext } from '@/lib/business-type'
 import { parsePreferences } from '@/types/preferences'
 
 export default async function SettingsPage() {
   const { userId } = await auth()
   if (!userId) redirect('/sign-in')
 
-  const prefs = await prisma.userPreference.findUnique({ where: { userId } })
+  const [prefs, assignments] = await Promise.all([prisma.userPreference.findUnique({ where: { userId } }), assignmentContext(userId)])
   const data = parsePreferences(prefs?.data)
   const paymentMethods = data.paymentMethods ?? {}
   const businessName = data.businessName ?? ''
@@ -62,6 +64,7 @@ export default async function SettingsPage() {
           />
 
           <div className="max-w-xl space-y-8 mt-8">
+            <BusinessSetup {...assignments} />
             <Section title="Quote defaults" description="Default validity period and terms applied to every new quote." id="quote-defaults">
               <QuoteDefaultsForm />
             </Section>

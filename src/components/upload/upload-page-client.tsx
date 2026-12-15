@@ -1,6 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { reviewError, reviewRequest } from '@/lib/domain/review-client'
+import { ReviewRefSchema } from '@/lib/domain/review-schemas'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Sidebar } from '@/components/layout/sidebar'
@@ -64,7 +66,11 @@ function toDisplayStep(step: string): DisplayStep {
   return step as DisplayStep
 }
 
-export function UploadPageClient({ initialAccounts, onboarding, bankImportId, bankImportEnabled, initialAccountId, assignments }: {
+export function UploadPageClient({ initialAccounts, onboarding, bankImportId, bankImportEnabled, initialAccountId, assignments,
+  reviewId, reviewLabel, reviewEnabled }: {
+  reviewId?: string
+  reviewLabel?: string
+  reviewEnabled?: boolean
   assignments?: AssignmentContext
   initialAccounts?: Account[]
   onboarding?: boolean
@@ -74,6 +80,8 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   initialAccountId?: string
 }) {
   const router = useRouter()
+  const [opening, setOpening] = useState(false)
+  const [handoffError, setHandoffError] = useState('')
   const step = useUploadStore((s) => s.step)
   const lastImport = useUploadStore((s) => s.lastImport)
   const reset = useUploadStore((s) => s.reset)
@@ -178,7 +186,23 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
     await finishOnboardingIfNeeded()
     resetUploadDropzone()
     reset()
-    if (onboarding || bankImportId) router.replace('/upload')
+    setHandoffError('')
+    if (initialAccountId) setAccountId(initialAccountId)
+    if (onboarding || bankImportId) router.replace(reviewId ? `/upload?reviewId=${reviewId}` : '/upload')
+  }
+
+  async function openReview() {
+    setOpening(true)
+    setHandoffError('')
+    try {
+      // Scoped uploads already linked every batch in the import transaction.
+      const id = reviewId ?? (await reviewRequest('/api/reviews/from-import', ReviewRefSchema, { batchIds: lastImport?.batchIds })).id
+      await finishOnboardingIfNeeded()
+      resetUploadDropzone()
+      reset()
+      router.push(`/review/${id}`)
+    } catch (e) { setHandoffError(reviewError(e)) }
+    finally { setOpening(false) }
   }
 
   async function handleGoToTransactions() {
@@ -195,7 +219,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
     bankImportHandoff.reset()
     resetUploadDropzone()
     reset()
-    if (bankImportId) router.replace('/upload')
+    if (bankImportId) router.replace(reviewId ? `/upload?reviewId=${reviewId}` : '/upload')
   }
 
   const displayStep = toDisplayStep(step)
@@ -207,6 +231,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
         <Header title="Import transactions" />
         <main className="flex-1 p-6 flex flex-col" role="main">
           {assignments && <AssignmentUpgrade {...assignments} />}
+          {reviewId && <p className="mb-4 text-sm">Adding files to <Link className="underline" href={`/review/${reviewId}`}>{reviewLabel}</Link>. Choose an account in this review.</p>}
 
           {onboarding && (
             <OnboardingBanner
@@ -269,6 +294,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
           {/* Step 2: Select account + Map columns + live preview + import */}
           {(step === 'map-columns' || step === 'preview') && (
             <ColumnMapper
+              reviewId={reviewId}
               assignments={assignments}
               accounts={accounts}
               loadingAccounts={loadingAccounts}
@@ -282,7 +308,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
 
       {viewingOriginal && <OriginalFileDialog original={viewingOriginal} onClose={() => setViewingOriginal(null)} />}
       <Dialog open={step === 'done'}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] overflow-auto">
           <DialogHeader>
             <DialogTitle>{lastImport && lastImport.imported === 0 ? 'Nothing new to import' : 'Import complete!'}</DialogTitle>
             <DialogDescription>
@@ -324,9 +350,12 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
             </div>
           )}
 
-          <DialogFooter>
-            <Button variant="outline" onClick={handleImportAnother}>Import another file</Button>
-            <Button onClick={handleGoToTransactions}>Go to transactions</Button>
+          {handoffError && <p role="alert" className="text-sm text-destructive">{handoffError}</p>}
+          <DialogFooter className="mt-4 flex-col sm:flex-col">
+            {reviewEnabled && (reviewId || !!lastImport?.batchIds?.length) &&
+              <Button disabled={opening} className="min-h-11" onClick={openReview}>{reviewId ? 'Back to review' : 'Review imported transactions'}</Button>}
+            <Button disabled={opening} className="min-h-11" variant="outline" onClick={handleImportAnother}>Import another file</Button>
+            <Button disabled={opening} className="min-h-11" variant={reviewEnabled ? 'ghost' : 'default'} onClick={handleGoToTransactions}>Go to transactions</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

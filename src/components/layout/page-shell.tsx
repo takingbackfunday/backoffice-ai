@@ -15,11 +15,11 @@ export function PageShell({ breadcrumb, children, contentWidth }: PageShellProps
   return (
     <div className="flex min-h-screen">
       <Sidebar />
-      <div className="flex flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         <Header>
           <PageBreadcrumb items={breadcrumb} />
         </Header>
-        <main className="flex-1 p-6" role="main">
+        <main className="flex-1 p-4 md:p-6" role="main">
           {contentWidth ? (
             <div className={contentWidthClass(contentWidth)}>
               {children}

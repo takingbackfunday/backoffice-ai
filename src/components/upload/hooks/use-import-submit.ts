@@ -5,6 +5,7 @@ import type { CsvMapping } from '@/lib/csv-processor'
 import type { PreviewRow, UploadFile } from '@/types'
 
 export function useImportSubmit({
+  reviewId,
   accountId,
   files,
   previewRows,
@@ -15,6 +16,7 @@ export function useImportSubmit({
   defaults, perFile,
 }: {
   accountId: string | null
+  reviewId?: string
   files: UploadFile[]
   previewRows: PreviewRow[]
   csvHeaders: string[]
@@ -65,7 +67,7 @@ export function useImportSubmit({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          accountId,
+          accountId, reviewId,
           files: importFiles,
           profile: { headers: csvHeaders, mapping, source },
         }),

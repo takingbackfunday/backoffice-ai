@@ -27,12 +27,13 @@ import { useMappingValidation } from './hooks/use-mapping-validation'
 import { ProfileHitBanner } from './profile-hit-banner'
 
 export function ColumnMapper({
+  reviewId,
   assignments,
   accounts: initialAccounts = [],
   loadingAccounts = false,
   onAccountCreated,
   onStartOver,
-}: { assignments?: AssignmentContext; accounts?: Account[]; loadingAccounts?: boolean; onAccountCreated?: (account: Account) => void; onStartOver: () => void | Promise<void> }) {
+}: { reviewId?: string; assignments?: AssignmentContext; accounts?: Account[]; loadingAccounts?: boolean; onAccountCreated?: (account: Account) => void; onStartOver: () => void | Promise<void> }) {
   const { files, accountId, profileHit, profileStatus, setAccountId, clearProfileHit } = useUploadStore()
   const csvHeaders = files[0]?.headers ?? []
   const source = files[0]?.source ?? 'csv'
@@ -84,10 +85,12 @@ export function ColumnMapper({
     reconciliations,
     previewLoading,
     previewError,
-  } = useImportPreview({ mapping, isValid, accountId, files })
+    outside,
+  } = useImportPreview({ mapping, isValid, accountId, files, reviewId })
   const { projects, businessType } = assignments ?? { projects: previewProjects, businessType: previewType }
 
   const { importing, importError, submit: handleImport } = useImportSubmit({
+    reviewId,
     accountId,
     files,
     previewRows,
@@ -230,6 +233,8 @@ export function ColumnMapper({
         )}
 
         <FileListPanel importing={importing || discarding} onRemoveLastFile={() => setStartOverOpen(true)} />
+        {!!outside && <p className="text-sm text-amber-800" role="status">{outside} rows outside the review dates.
+          New entries will go into Transactions. The review period stays the same.</p>}
         {previewRows.length > 0 && perFile.map((file, i) => (
           <label key={i} className="text-sm break-all">
             File default (optional) · {i + 1}. {file.filename}

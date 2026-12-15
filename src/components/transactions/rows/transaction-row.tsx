@@ -18,6 +18,8 @@ import type { MakeRuleSnapType } from '../hooks/make-rule-snap'
 import { usePayeeCreatePrompt, upsertPayee } from '../hooks/use-payee-create-prompt'
 import { RuleEditorSubRow } from './rule-editor-sub-row'
 import { SplitAffordanceRow } from './split-affordance-row'
+import { assignmentName } from '@/lib/assignments'
+import { useAssignmentType } from '@/components/assignment-label'
 
 export function renderEditableCell(
   row: TransactionWithRelations,
@@ -28,6 +30,7 @@ export function renderEditableCell(
     savingIds: Set<string>
     errorIds: Set<string>
     projects: Workspace[]
+    emptyAssignment?: string
     categoryGroups: CategoryGroup[]
     payees: Payee[]
     startEdit: (id: string, field: EditableField) => void
@@ -46,7 +49,7 @@ export function renderEditableCell(
   const hasError = errorIds.has(row.id)
   let displayValue: string
   if (field === 'projectId') {
-    displayValue = row.workspace?.name ?? '—'
+    displayValue = row.workspace ? assignmentName(row.workspace) : opts.emptyAssignment ?? 'Unassigned'
   } else if (field === 'categoryId') {
     displayValue = row.categoryRef?.name ?? row.category ?? '—'
   } else if (field === 'payeeId') {
@@ -69,6 +72,9 @@ export function renderEditableCell(
     field === 'amount' && toDisplay(row.amount) < 0 ? 'text-red-600' : '',
   ].filter(Boolean).join(' ')
 
+  if (row.splits?.length && (field === 'projectId' || field === 'categoryId')) {
+    return <td key={field} className="px-3 text-sm">Split ({row.splits.length})</td>
+  }
   if (isEditing) {
     if (field === 'projectId') {
       return (
@@ -253,6 +259,7 @@ export function TransactionRow({
   onOpenSplits?: (row: TransactionWithRelations) => void
 }) {
   const isDeleting = deletingIds.has(row.id)
+  const emptyAssignment = useAssignmentType() === 'personal' ? 'No project' : 'Unassigned'
   const isSelected = selectedIds.has(row.id)
   const isRowEditing = editingRowId === row.id
   const payeePrompt = usePayeeCreatePrompt({
@@ -332,7 +339,7 @@ export function TransactionRow({
           {row.categoryRef?.group?.name ?? '—'}
         </td>
         {renderEditableCell(row, 'notes', cellOpts)}
-        {renderEditableCell(row, 'projectId', cellOpts)}
+        {renderEditableCell(row, 'projectId', { ...cellOpts, emptyAssignment })}
         {isRowEditing ? (
           <td className="px-2 py-0.5 whitespace-nowrap">
             <button

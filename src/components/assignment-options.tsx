@@ -22,7 +22,8 @@ export function AssignmentOptions({ projects, businessType, value, emptyLabel }:
       {named.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
     </optgroup>}
     {special.length > 0 && <optgroup label="Other assignments">
-      {special.map(p => <option key={p.id} value={p.id}>{assignmentName(p)}</option>)}
+      {special.map(p => <option key={p.id} value={p.id}>{p.accountingRole === 'PERSONAL'
+        ? `Mark as personal · ${p.name}` : assignmentName(p)}</option>)}
     </optgroup>}
   </>
 }

@@ -413,7 +413,7 @@ export function PortfolioClient({ properties, kpis, isOnboarding = false }: {
       {isOnboarding && properties.length === 0 && (
         <OnboardingBanner
           message="Add your first property to start managing units and tenants."
-          actionLabel="Add Property"
+          actionLabel="Add property"
           actionHref="/projects/new?type=PROPERTY"
           onSkip={() => router.replace('/portfolio')}
         />

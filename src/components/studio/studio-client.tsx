@@ -244,7 +244,7 @@ export function StudioClient({ clients, pickerClients, flatInvoices, flatQuotes,
       {isOnboarding && clients.length === 0 && (
         <OnboardingBanner
           message="Add your first client to start tracking invoices and jobs."
-          actionLabel="Add Client"
+          actionLabel="Add client"
           actionHref="/projects/new?type=CLIENT"
           onSkip={() => router.replace('/studio')}
         />

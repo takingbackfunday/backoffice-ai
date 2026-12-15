@@ -1,5 +1,8 @@
 'use client'
 
+import { useAssignmentType } from '@/components/assignment-label'
+import { isBusiness } from '@/lib/assignments'
+
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Workspace } from '@/generated/prisma/client'
 import type { TransactionWithRelations } from '@/types'
@@ -130,6 +133,13 @@ export function SplitDrawer({
     ? (parsedCents as number[]).reduce((sum, value) => sum + value, 0)
     : null
   const differenceCents = state && totalCents !== null ? state.amountCents - totalCents : null
+  const business = isBusiness(useAssignmentType())
+  const portions = { business: 0, personal: 0, unassigned: 0 }
+  if (business) lines.forEach((line, i) => {
+    const role = projects.find(p => p.id === line.workspaceId)?.accountingRole
+    const key = role === 'PERSONAL' ? 'personal' : !role || role === 'UNATTRIBUTED' ? 'unassigned' : 'business'
+    portions[key] += parsedCents[i] ?? 0
+  })
 
   function patchLine(key: string, patch: Partial<SplitLineDraft>) {
     setLines((prev) => prev.map((line) => (line.key === key ? { ...line, ...patch } : line)))
@@ -313,7 +323,8 @@ export function SplitDrawer({
                 + Add line
               </button>
 
-              <div className="flex items-center justify-between rounded-md border border-black/10 bg-muted/20 px-3 py-2 text-xs">
+              {business && totalCents !== null && <p className="text-sm">Business {centsToString(portions.business)} · Personal {centsToString(portions.personal)} · Unassigned {centsToString(portions.unassigned)} {state.currency}</p>}
+              <div className="flex items-center justify-between rounded-md border border-black/10 bg-muted/20 px-3 py-2 text-sm">
                 <span>Lines total: {totalCents !== null ? `${centsToString(totalCents)} ${state.currency}` : '—'}</span>
                 <span className={differenceCents === 0 ? 'text-green-700' : 'text-muted-foreground'}>
                   {differenceCents === 0

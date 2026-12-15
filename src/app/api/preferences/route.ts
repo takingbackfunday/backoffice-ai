@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { ok, unauthorized, badRequest, serverError } from '@/lib/api-response'
 import { parsePreferences } from '@/types/preferences'
 import { logger } from '@/lib/log'
+import { reviewPilotEnabled } from '@/lib/domain/review-pilot'
 
 export async function GET() {
   try {
@@ -13,7 +14,7 @@ export async function GET() {
     const data = parsePreferences(row?.data)
     // Serve businessType from the typed column only (ignore legacy JSON copy).
     delete (data as Record<string, unknown>).businessType
-    return ok({ ...data, businessType: row?.businessType ?? null })
+    return ok({ ...data, businessType: row?.businessType ?? null }, reviewPilotEnabled() ? { reviewEnabled: true } : undefined)
   } catch (err) {
     logger.error('preferences', 'GET error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to load preferences')

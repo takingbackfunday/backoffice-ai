@@ -3,6 +3,7 @@
 import { useAssignmentLabel } from '@/components/assignment-label'
 import { useRef, useState, useEffect, useCallback } from 'react'
 import type { Workspace } from '@/generated/prisma/client'
+import { assignmentName } from '@/lib/assignments'
 import type { CategoryGroup, ConditionDef, ConditionOp, OutputAction, Payee } from './rule-types'
 
 interface PreviewTx {
@@ -119,7 +120,8 @@ export function LivePreview({ conditions, op, outputs, categoryGroups, projects,
     ? (payees.find((p) => p.id === payeeOutput.value)?.name ?? payeeOutput.label?.trim() ?? null)
     : null
   const newWorkspaceId = outputs.find((o) => o.type === 'project')?.value || null
-  const newWorkspaceName = newWorkspaceId ? (projects.find((p) => p.id === newWorkspaceId)?.name ?? null) : null
+  const selectedProject = projects.find(p => p.id === newWorkspaceId)
+  const newWorkspaceName = selectedProject ? assignmentName(selectedProject) : null
 
   const PREVIEW_ROWS = 2
   const visible = results.slice(0, showAll ? undefined : PREVIEW_ROWS)

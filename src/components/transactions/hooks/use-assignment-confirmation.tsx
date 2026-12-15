@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { z } from 'zod'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { AssignmentPreviewSchema, CorrectionPreviewSchema, ReceiptSchema, type ReceiptData } from '@/lib/domain/review-schemas'
@@ -11,8 +11,16 @@ type Pending = { preview: Preview; choice: Preview['choices'][number]; idempoten
 const button = 'min-h-11 rounded-lg border px-4 text-sm font-medium disabled:opacity-50'
 
 /** Both existing callers await an individual decision. A lost response keeps
- * the same idempotency key and a correction is a second, attended operation. */
-export function useAssignmentConfirmation() {
+ * the same idempotency key and a correction is a second, attended operation.
+ * Review passes its reviewId so receipts stay linked and corrections use the
+ * review-scoped reversal route. */
+export function useAssignmentConfirmation(opts: {
+  reviewId?: string
+  onChanged?: () => void | Promise<void>
+} = {}) {
+  const { reviewId, onChanged } = opts
+  const changed = useRef(onChanged)
+  useEffect(() => { changed.current = onChanged })
   const [pending, setPending] = useState<Pending>()
   const [receipt, setReceipt] = useState<ReceiptData>()
   const [correction, setCorrection] = useState<z.infer<typeof CorrectionPreviewSchema> & { idempotencyKey: string }>()
@@ -25,7 +33,8 @@ export function useAssignmentConfirmation() {
     if (busy.current) throw new Error('Finish the current assignment first.')
     busy.current = true
     try {
-      const preview = await reviewRequest(`/api/transactions/${id}`, AssignmentPreviewSchema)
+      const query = reviewId ? `?reviewId=${encodeURIComponent(reviewId)}` : ''
+      const preview = await reviewRequest(`/api/transactions/${id}${query}`, AssignmentPreviewSchema)
       if (preview.blocked) throw new Error(preview.blocked)
       if (preview.current.projectId === projectId) return preview.current
       const choice = preview.choices.find(c => c.projectId === projectId)
@@ -37,12 +46,14 @@ export function useAssignmentConfirmation() {
       const saved = await new Promise<boolean>(resolve => setPending({ preview, choice, idempotencyKey: crypto.randomUUID(), resolve }))
       return saved ? choice : null
     } finally { busy.current = false }
-  }, [])
+  }, [reviewId])
 
   function close() {
     if (saving || !pending) return
+    const changedOnServer = !!receipt
     pending.resolve(!!receipt && !receipt.reversesReceiptId)
     setPending(undefined)
+    if (changedOnServer) void changed.current?.()
   }
   async function submit() {
     if (!pending || saving) return
@@ -52,9 +63,10 @@ export function useAssignmentConfirmation() {
       if (!receipt) {
         const { preview, choice, idempotencyKey } = pending
         setReceipt(await reviewRequest(`/api/transactions/${preview.transactionId}`, ReceiptSchema,
-          { projectId: choice.projectId, previewVersion: choice.previewVersion, idempotencyKey }, 'PATCH'))
+          { ...(reviewId && { reviewId }), projectId: choice.projectId, previewVersion: choice.previewVersion, idempotencyKey }, 'PATCH'))
       } else {
-        const url = `/api/transactions/receipts/${receipt.id}/reverse`
+        const base = reviewId ? '/api/reviews/receipts' : '/api/transactions/receipts'
+        const url = `${base}/${receipt.id}/reverse`
         if (!correction) setCorrection({ ...await reviewRequest(url, CorrectionPreviewSchema), idempotencyKey: crypto.randomUUID() })
         else {
           setReceipt(await reviewRequest(url, ReceiptSchema, {

@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma'
 import { assignmentContext } from '@/lib/business-type'
 import { liveSuggestions } from '@/lib/invoice-matching'
 import { AssignmentUpgrade } from '@/components/assignment-upgrade'
+import { BusinessWide } from '@/components/business-wide'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { StudioClient } from '@/components/studio/studio-client'
@@ -109,6 +110,7 @@ export default async function StudioPage({ searchParams }: PageProps) {
             recentPaymentsCount={recentPaymentsCount}
             isOnboarding={isOnboarding}
           />
+          <BusinessWide {...assignments} />
         </main>
       </div>
     </div>

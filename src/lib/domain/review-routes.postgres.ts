@@ -6,6 +6,7 @@ import { GET as detail } from '@/app/api/reviews/[id]/route'
 import { GET as choices, PATCH as assign } from '@/app/api/transactions/[id]/route'
 import { POST as upload } from '@/app/api/upload/route'
 import { POST as save } from '@/app/api/transactions/import/route'
+import { PATCH as patchItem } from '@/app/api/reviews/[id]/items/route'
 
 const session = vi.hoisted(() => ({ userId: '', sessionClaims: { metadata: { role: 'owner' } } }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: () => session }))
@@ -66,4 +67,30 @@ it('discloses out-of-period rows and attaches the fresh import atomically withou
   expect(data.imported).toBe(2)
   const result = await detail(request(), { params: Promise.resolve({ id: reviewId }) })
   expect((await result.json()).data).toMatchObject({ importBatchIds: data.batchIds, queue: { total: 2 } })
+})
+
+it('T07 defers a rent credit without financial writes and reveals live facts after reload', async () => {
+  const { userId, reviewId, row } = await rental()
+  session.userId = userId
+  vi.stubEnv('REVIEW_PILOT_ENABLED', '1')
+  const params = { params: Promise.resolve({ id: reviewId }) }
+  const read = async () => (await (await detail(request(), params)).json()).data
+  const patch = (body: object) => patchItem(new Request('http://localhost/', { method: 'PATCH', body: JSON.stringify(body) }), params)
+
+  const first = await read()
+  const credit = first.queue.exceptions[0]
+  expect(credit).toMatchObject({ itemType: 'RENT_CREDIT_EXCEPTION', disposition: 'OPEN', candidate: { status: 'COMPARE' } })
+  const deferred = await patch({ itemKey: credit.itemKey, itemType: credit.itemType, disposition: 'DEFERRED', version: credit.version })
+  expect(deferred.status).toBe(200)
+  expect((await deferred.json()).data).toMatchObject({ disposition: 'DEFERRED' })
+  expect(await db.invoicePayment.count({ where: { transactionId: row.id } })).toBe(0)
+  expect(await db.securityDepositEvent.count({ where: { transactionId: row.id } })).toBe(0)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).workspaceId).not.toBeNull()
+  expect((await read()).queue.exceptions[0]).toMatchObject({ disposition: 'DEFERRED' })
+
+  // A later bank-row change invalidates the deferred facts and reopens the item.
+  await db.transaction.update({ where: { id: row.id }, data: { notes: 'Bank corrected memo' } })
+  expect((await read()).queue.exceptions[0]).toMatchObject({ disposition: 'OPEN', itemType: 'RENT_CREDIT_EXCEPTION' })
+  const stale = await patch({ itemKey: credit.itemKey, itemType: credit.itemType, disposition: 'DISMISSED', version: credit.version })
+  expect(stale.status).toBe(409)
 })
