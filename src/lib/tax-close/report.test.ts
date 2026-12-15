@@ -118,6 +118,18 @@ describe('preview-bound final handoff', () => {
     mocks.createSnapshot.mockResolvedValue({ id: 'snapshot-final' })
   })
 
+  it('keeps a personal credit on the bank bridge while flagging conflicting rent without changing its allocation', async () => {
+    mocks.ledger.mockResolvedValue([{ ...ledgerRow, workspace: { accountingRole: 'PERSONAL' } }])
+    const { report, finalReview } = await previewFinalTaxClose('owner', 'close-1')
+    expect(report.bridge.ties).toBe(true)
+    expect(report.candidateTaxLines.rentIncomeCents).toBe(0)
+    expect(report.propertyTotals).toEqual([])
+    expect(finalReview.previewHash).toBeNull()
+    expect(allocation.lines[0].treatment).toBe('RENT_INCOME')
+    mocks.allocations.mockResolvedValue([])
+    expect((await previewFinalTaxClose('owner', 'close-1')).report.bridge.buckets.excluded.inflowCents).toBe(10000)
+  })
+
   it('freezes the same reviewed hash and records the signed-in approver', async () => {
     const { finalReview } = await previewFinalTaxClose('owner', 'close-1')
     expect(finalReview).toMatchObject({ blockers: [], unreadyPeriods: 0, previewHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
@@ -234,7 +246,10 @@ describe('preview-bound final handoff', () => {
     const { finalReview } = await previewFinalTaxClose('owner', 'close-1')
     expect(mocks.properties).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: 'owner', id: { in: ['prop'] } } }))
     expect(finalReview.previewHash).toBeNull()
-    expect(finalReview.blockers).toEqual([expect.stringContaining('1 candidate line(s) lack valid attribution (100.00 inflows, 0.00 outflows)')])
+    expect(finalReview.blockers).toEqual([
+      ...(accountingRole === 'PERSONAL' ? ['1 allocation item(s) remain unresolved.'] : []),
+      expect.stringContaining('1 candidate line(s) lack valid attribution (100.00 inflows, 0.00 outflows)'),
+    ])
     await expect(approveFinalTaxClose('owner', 'close-1', '0'.repeat(64))).rejects.toMatchObject({ status: 409 })
     expect(mocks.createSnapshot).not.toHaveBeenCalled()
   })

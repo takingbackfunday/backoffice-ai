@@ -5,6 +5,8 @@ import { format } from 'date-fns'
 import { convertAmounts } from '@/lib/fx'
 import { toDisplay } from '@/lib/money'
 import { categoryValueMatch, isDeductible } from './line-filters'
+import { getUserBusinessType } from '@/lib/business-type'
+import { measureDeposit, measureProject, operatingLine } from '@/lib/domain/treatment'
 
 export interface RawDataRow {
   date: Date
@@ -21,6 +23,7 @@ export async function fetchWidgetData(
   currency = 'USD',
 ): Promise<{ rows: RawDataRow[]; missingCurrencies: string[] }> {
   const { start, end } = resolveDateRange(config.dateRange)
+  const type = await getUserBusinessType(userId)
 
   const categoryFilter = config.filters.find((f) => f.field === 'category')
   const hasCategoryFilter = Boolean(categoryFilter && categoryFilter.values.length > 0)
@@ -35,11 +38,12 @@ export async function fetchWidgetData(
     select: {
       date: true,
       amount: true,
-      categoryRef: { select: { name: true, group: { select: { name: true, taxType: true } } } },
+      workspace: measureProject, securityDepositEvent: measureDeposit,
+      categoryRef: { select: { name: true, statementRole: true, group: { select: { name: true, taxType: true } } } },
       payee: { select: { name: true } },
       account: { select: { name: true, currency: true } },
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true, taxType: true } } } } },
+        select: { amount: true, sortOrder: true, workspace: measureProject, category: { select: { statementRole: true, name: true, group: { select: { name: true, taxType: true } } } } },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -57,6 +61,7 @@ export async function fetchWidgetData(
     currency: string
   }
   const lines: Line[] = rows.flatMap((row) => {
+    if (row.securityDepositEvent && !row.securityDepositEvent.reversedAt) return []
     const shared = {
       date: row.date,
       payee: row.payee?.name ?? null,
@@ -64,6 +69,7 @@ export async function fetchWidgetData(
       currency: row.account?.currency ?? 'USD',
     }
     if (row.splits.length === 0) {
+      if (!operatingLine(type, row.workspace?.accountingRole, row.categoryRef?.statementRole)) return []
       return [{
         ...shared, amount: row.amount,
         categoryName: row.categoryRef?.name ?? null,
@@ -71,7 +77,7 @@ export async function fetchWidgetData(
         groupTaxType: row.categoryRef?.group?.taxType ?? null,
       }]
     }
-    return row.splits.map((split) => ({
+    return row.splits.filter(s => operatingLine(type, s.workspace?.accountingRole, s.category?.statementRole)).map((split) => ({
       ...shared, amount: split.amount,
       categoryName: split.category?.name ?? null,
       categoryGroup: split.category?.group?.name ?? null,

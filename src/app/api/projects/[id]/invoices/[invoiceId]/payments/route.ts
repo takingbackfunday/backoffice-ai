@@ -4,7 +4,9 @@ import { ok, badRequest } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
 import { computeInvoiceTotals, money } from '@/lib/money'
 import { recalcInvoiceStatus } from '@/lib/invoice-status'
-import { assertCashRowUnlinked } from '@/lib/cash-row-exclusivity'
+import { assertCashRowUnlinked, CashRowConflictError } from '@/lib/cash-row-exclusivity'
+import { invoiceOnProject, matchableCredit } from '@/lib/invoice-matching'
+import { lockRows } from '@/lib/domain/scope'
 
 const ParamsSchema = z.object({ id: z.string(), invoiceId: z.string() })
 
@@ -45,7 +47,7 @@ export const POST = authedRoute<{ id: string; invoiceId: string }, z.infer<typeo
     const txId = body.transactionId ?? null
     if (txId) {
       const linkedTx = await prisma.transaction.findFirst({
-        where: { id: txId, workspace: { id: params.id } },
+        where: { id: txId, ...matchableCredit(userId, params.id) },
         include: { invoicePayment: true },
       })
       if (!linkedTx) return badRequest('Transaction not found on this project')
@@ -53,7 +55,15 @@ export const POST = authedRoute<{ id: string; invoiceId: string }, z.infer<typeo
     }
 
     const payment = await prisma.$transaction(async tx => {
+      if (txId) await lockRows(tx, userId, [txId])
+      const live = await tx.invoice.findFirst({ where: { id: invoice.id, updatedAt: invoice.updatedAt,
+        ...(txId ? invoiceOnProject(userId, params.id) : {}) }, include: { payments: true, lineItems: true } })
+      if (!live || money(body.amount).gt(computeInvoiceTotals(live).balance)) throw new CashRowConflictError('Refresh the invoice balance.')
       if (txId) {
+        const row = await tx.transaction.findFirst({ where: { id: txId, ...matchableCredit(userId, params.id) },
+          select: { amount: true, date: true, account: { select: { currency: true } } } })
+        if (!row || row.account.currency !== live.currency || !row.amount.eq(body.amount) ||
+          row.date.toISOString().slice(0, 10) !== body.paidDate.slice(0, 10)) throw new CashRowConflictError('Match the full bank amount, currency, project and date.')
         // Serialize cash-row claims with deposits and bills inside the same tx.
         await assertCashRowUnlinked(tx, txId)
       }
@@ -73,7 +83,7 @@ export const POST = authedRoute<{ id: string; invoiceId: string }, z.infer<typeo
 
       if (txId) {
         await tx.invoicePaymentSuggestion.updateMany({
-          where: { transactionId: txId, status: 'PENDING' },
+          where: { userId, transactionId: txId, status: 'PENDING' },
           data: { status: 'DISMISSED' },
         })
       }

@@ -1,7 +1,8 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
 import { ok, unauthorized, notFound, serverError } from '@/lib/api-response'
-import { toDisplay, money, lineTotal } from '@/lib/money'
+import { toDisplay, money, computeInvoiceTotals } from '@/lib/money'
+import { liveSuggestions } from '@/lib/invoice-matching'
 
 interface RouteParams { params: Promise<{ id: string; unitId: string }> }
 
@@ -26,37 +27,21 @@ export async function GET(_request: Request, { params }: RouteParams) {
 
     const [invoices, suggestions] = await Promise.all([
       prisma.invoice.findMany({
-        where: { leaseId: lease.id, status: { not: 'VOID' } },
+        where: { leaseId: lease.id, status: { notIn: ['VOID', 'DRAFT'] } },
         include: {
           lineItems: true,
           payments: true,
         },
         orderBy: { dueDate: 'desc' },
       }),
-      prisma.invoicePaymentSuggestion.findMany({
-        where: {
-          invoice: { leaseId: lease.id },
-          status: 'PENDING',
-        },
-        include: {
-          transaction: { select: { id: true, description: true, date: true, amount: true } },
-          invoice: { select: { id: true, invoiceNumber: true } },
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
+      liveSuggestions(prisma, userId, { leaseId: lease.id, projectId: id }),
     ])
 
     let totalCharged = money(0)
     let totalPaid = money(0)
 
     const mappedInvoices = invoices.map(inv => {
-      const lineItemTotal = inv.lineItems
-        .filter(li => !li.forgivenAt && !li.isTaxLine)
-        .reduce((s, li) => s.plus(lineTotal(li.quantity, li.unitPrice)), money(0))
-      const paymentTotal = inv.payments
-        .filter(p => !p.voidedAt)
-        .reduce((s, p) => s.plus(p.amount), money(0))
-      const outstanding = lineItemTotal.minus(paymentTotal)
+      const { total: lineItemTotal, paid: paymentTotal, balance: outstanding } = computeInvoiceTotals(inv)
 
       totalCharged = totalCharged.plus(lineItemTotal)
       totalPaid = totalPaid.plus(paymentTotal)

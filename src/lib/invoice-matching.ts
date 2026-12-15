@@ -25,7 +25,50 @@
 
 import Decimal from 'decimal.js'
 import { prisma } from '@/lib/prisma'
-import { money, computeInvoiceTotals, isClose, fmtMoney } from '@/lib/money'
+import { money, computeInvoiceTotals, fmtMoney } from '@/lib/money'
+import type { Prisma } from '@/generated/prisma/client'
+
+export const matchableCredit = (userId: string, projectId?: string): Prisma.TransactionWhereInput => ({
+  account: { userId }, amount: { gt: 0 }, invoicePayment: null, securityDepositEvent: null, bill: null, splits: { none: {} },
+  workspace: { id: projectId, userId, type: { in: ['CLIENT', 'PROPERTY'] }, accountingRole: 'STANDARD', isActive: true },
+})
+
+export const invoiceOnProject = (userId: string, projectId: string): Prisma.InvoiceWhereInput => ({
+  OR: [
+    { clientProfile: { workspace: { userId, id: projectId } } },
+    { lease: { tenant: { userId }, unit: { propertyProfile: { workspace: { userId, id: projectId } } } } },
+    { applicant: { propertyProfile: { workspace: { userId, id: projectId } } } },
+  ],
+})
+
+/** Pending suggestions are historical hints; never present one as actionable
+ * after its bank row moved to a different project or the balance changed. */
+export async function liveSuggestions(db: Prisma.TransactionClient, userId: string, filter: {
+  invoiceId?: string; projectId?: string; leaseId?: string; clientsOnly?: boolean; id?: string
+} = {}) {
+  const pending = await db.invoicePaymentSuggestion.findMany({
+    where: { userId, id: filter.id, invoiceId: filter.invoiceId, status: 'PENDING',
+      transaction: matchableCredit(userId, filter.projectId),
+      invoice: { leaseId: filter.leaseId, status: { notIn: ['VOID', 'PAID'] },
+        ...(filter.clientsOnly && { clientProfile: { workspace: { userId } } }) } },
+    include: {
+      transaction: { select: { id: true, description: true, date: true, amount: true, workspaceId: true,
+        account: { select: { currency: true } } } },
+      invoice: { select: { id: true, invoiceNumber: true, currency: true, lineItems: true, payments: true,
+        clientProfile: { select: { workspaceId: true } },
+        lease: { select: { tenant: { select: { userId: true } }, unit: { select: { propertyProfile: { select: { workspaceId: true } } } } } },
+        applicant: { select: { propertyProfile: { select: { workspaceId: true } } } } } },
+    }, orderBy: { createdAt: 'desc' },
+  })
+  return pending.flatMap(({ transaction, invoice, ...hint }) => {
+    const projectId = invoice.clientProfile?.workspaceId ?? invoice.lease?.unit.propertyProfile.workspaceId ??
+      invoice.applicant?.propertyProfile.workspaceId
+    if (!projectId || projectId !== transaction.workspaceId || (invoice.lease && invoice.lease.tenant.userId !== userId) ||
+      invoice.currency !== transaction.account.currency || transaction.amount.gt(computeInvoiceTotals(invoice).balance)) return []
+    const { id, description, date, amount } = transaction
+    return [{ ...hint, transaction: { id, description, date, amount }, invoice: { id: invoice.id, invoiceNumber: invoice.invoiceNumber } }]
+  })
+}
 
 export type OpenInvoice = {
   id: string
@@ -94,8 +137,7 @@ export function matchTransactionToInvoices(opts: {
     inv.invoiceNumber && txDesc.includes(inv.invoiceNumber.toLowerCase())
   )
 
-  // Exact amount match (±0.01)
-  const exactMatches = invoicesWithBalance.filter(({ balance }) => isClose(balance, txAmountDec))
+  const exactMatches = invoicesWithBalance.filter(({ balance }) => balance.eq(txAmountDec))
 
   // High confidence: invoice number in description, or single exact amount match
   const highConfidenceTarget = invoiceNumberMatch ?? (exactMatches.length === 1 ? exactMatches[0] : null)
@@ -128,7 +170,7 @@ export function matchTransactionToInvoices(opts: {
 
   for (const { inv: fi, balance } of missing) {
     const diff = txAmountDec.minus(balance)
-    const diffNote = isClose(diff, 0) && diff.lte(0)
+    const diffNote = diff.eq(0)
       ? 'exact balance match'
       : diff.gt(0)
         ? `${fmtMoney(diff.abs())} over balance`
@@ -192,9 +234,7 @@ export async function matchInvoicePayments(userId: string, newTxIds: string[]): 
   const txs = await prisma.transaction.findMany({
     where: {
       id: { in: newTxIds },
-      amount: { gt: 0 },
-      invoicePayment: null,
-      workspace: { userId, type: { in: ['CLIENT', 'PROPERTY'] }, accountingRole: 'STANDARD', isActive: true },
+      ...matchableCredit(userId),
     },
     include: {
       account: { select: { currency: true } },

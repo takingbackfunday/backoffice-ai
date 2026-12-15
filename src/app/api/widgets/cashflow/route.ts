@@ -8,6 +8,8 @@ import type { DashboardCurrency } from '@/lib/fx'
 import { toDisplay } from '@/lib/money'
 import { categoryValueMatch, isDeductible } from '@/lib/widgets/line-filters'
 import { logger } from '@/lib/log'
+import { getUserBusinessType } from '@/lib/business-type'
+import { measureDeposit, measureProject, operatingLine } from '@/lib/domain/treatment'
 
 export interface CashflowPoint {
   label: string
@@ -31,6 +33,7 @@ export async function fetchCashflow(
   const { start, end } = resolveDateRange(dateRange)
 
   const names = categoryNames ?? []
+  const type = await getUserBusinessType(userId)
 
   // Category filters and the non-deductible exclusion apply per ledger line
   // so split rows match on their own categories (SDD §3.9).
@@ -41,9 +44,10 @@ export async function fetchCashflow(
     },
     select: {
       date: true, amount: true, account: { select: { currency: true } },
-      categoryRef: { select: { name: true, group: { select: { taxType: true } } } },
+      workspace: measureProject, securityDepositEvent: measureDeposit,
+      categoryRef: { select: { name: true, statementRole: true, group: { select: { taxType: true } } } },
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { taxType: true } } } } },
+        select: { amount: true, sortOrder: true, workspace: measureProject, category: { select: { name: true, statementRole: true, group: { select: { taxType: true } } } } },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -51,11 +55,13 @@ export async function fetchCashflow(
   })
   type Line = { date: Date; amount: (typeof rows)[number]['amount']; currency: string; categoryName: string | null; groupTaxType: string | null }
   const lines: Line[] = rows.flatMap((row) => {
+    if (row.securityDepositEvent && !row.securityDepositEvent.reversedAt) return []
     if (row.splits.length === 0) {
+      if (!operatingLine(type, row.workspace?.accountingRole, row.categoryRef?.statementRole)) return []
       return [{ date: row.date, amount: row.amount, currency: row.account.currency,
         categoryName: row.categoryRef?.name ?? null, groupTaxType: row.categoryRef?.group?.taxType ?? null }]
     }
-    return row.splits.map((split) => ({
+    return row.splits.filter(s => operatingLine(type, s.workspace?.accountingRole, s.category?.statementRole)).map((split) => ({
       date: row.date, amount: split.amount, currency: row.account.currency,
       categoryName: split.category?.name ?? null, groupTaxType: split.category?.group?.taxType ?? null,
     }))

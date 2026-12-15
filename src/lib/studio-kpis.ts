@@ -74,10 +74,9 @@ export async function fetchStudioKpis(userId: string): Promise<StudioKpis> {
         i."issueDate",
         i."dueDate",
         COALESCE(SUM(CASE WHEN li."forgivenAt" IS NULL THEN li."quantity" * li."unitPrice" ELSE 0 END), 0) AS total,
-        COALESCE(SUM(CASE WHEN p."voidedAt" IS NULL THEN p."amount" ELSE 0 END), 0) AS paid
+        COALESCE((SELECT SUM(p."amount") FROM "InvoicePayment" p WHERE p."invoiceId" = i."id" AND p."voidedAt" IS NULL), 0) AS paid
       FROM "Invoice" i
       JOIN "InvoiceLineItem" li ON li."invoiceId" = i."id"
-      LEFT JOIN "InvoicePayment" p ON p."invoiceId" = i."id"
       WHERE i."clientProfileId" IN (SELECT cp_id FROM client_workspaces)
       GROUP BY i."id", i."clientProfileId", i."status", i."issueDate", i."dueDate"
     ),
@@ -185,10 +184,9 @@ export async function fetchClientCardSummaries(userId: string): Promise<ClientCa
         i."dueDate",
         i."issueDate",
         COALESCE(SUM(CASE WHEN li."forgivenAt" IS NULL THEN li."quantity" * li."unitPrice" ELSE 0 END), 0) AS total,
-        COALESCE(SUM(CASE WHEN p."voidedAt" IS NULL THEN p."amount" ELSE 0 END), 0) AS paid
+        COALESCE((SELECT SUM(p."amount") FROM "InvoicePayment" p WHERE p."invoiceId" = i."id" AND p."voidedAt" IS NULL), 0) AS paid
       FROM "Invoice" i
       JOIN "InvoiceLineItem" li ON li."invoiceId" = i."id"
-      LEFT JOIN "InvoicePayment" p ON p."invoiceId" = i."id"
       WHERE i."clientProfileId" IN (SELECT cp_id FROM client_data)
       GROUP BY i."id", i."clientProfileId", i."status", i."dueDate", i."issueDate"
     ),
@@ -419,7 +417,7 @@ export interface ClientDetail {
  */
 export async function fetchClientDetail(userId: string, clientProfileId: string): Promise<ClientDetail> {
   const profile = await prisma.clientProfile.findFirst({
-    where: { id: clientProfileId, workspace: { userId, type: 'CLIENT' } },
+    where: { id: clientProfileId, workspace: { userId, type: 'CLIENT', accountingRole: 'STANDARD' } },
     include: {
       jobs: { where: { status: 'ACTIVE' }, select: { id: true, name: true }, orderBy: { createdAt: 'desc' } },
     },
@@ -1071,7 +1069,7 @@ export interface UnitDetail {
 export async function fetchUnitDetail(userId: string, unitId: string): Promise<UnitDetail> {
   // Verify ownership
   const unit = await prisma.unit.findFirst({
-    where: { id: unitId, propertyProfile: { workspace: { userId, type: 'PROPERTY' } } },
+    where: { id: unitId, propertyProfile: { workspace: { userId, type: 'PROPERTY', accountingRole: 'STANDARD' } } },
   })
   if (!unit) return { maintenanceRequests: [], invoices: [], recentMessages: [] }
 

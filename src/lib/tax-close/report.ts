@@ -231,7 +231,9 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
       where: closeTransactionScope(userId, close),
       orderBy: { id: 'asc' },
       select: { id: true, amount: true, accountId: true, date: true, updatedAt: true, category: true, categoryId: true, workspaceId: true,
-        splitRevision: true, splits: { select: { id: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true } },
+        workspace: { select: { accountingRole: true } },
+        splitRevision: true, splits: { select: { id: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true,
+          workspace: { select: { accountingRole: true } } } },
         categoryRef: { select: { name: true, userId: true } }, account: { select: { currency: true, type: true } } },
     }),
     loadDepositEvents(db, userId),
@@ -282,14 +284,32 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     return false
   })
   const allocatedIds = new Set(acceptedSets.map(set => set.transactionId))
+  // Keep the stored allocation for the audit trail. A conflicting source line
+  // cannot supply tax income/expenses even when allocated to another project.
+  const personalConflicts = new Set<string>()
+  const destinations = [...new Set(acceptedSets.flatMap(s => s.lines.flatMap(l => l.workspaceId ? [l.workspaceId] : [])))]
+  const personalTargets = new Set(destinations.length ? (await db.workspace.findMany({
+    where: { userId, id: { in: destinations } }, select: { id: true, accountingRole: true },
+  })).filter(p => p.accountingRole === 'PERSONAL').map(p => p.id) : [])
+  for (const set of acceptedSets) {
+    const tx = ledger.get(set.transactionId)!
+    for (const line of set.lines) {
+      if (line.treatment !== 'RENT_INCOME' && line.treatment !== 'EXPENSE') continue
+      const personal = tx.splits?.length
+        ? tx.splits.some(s => (!line.splitId || line.splitId === s.id) && s.workspace?.accountingRole === 'PERSONAL')
+        : tx.workspace?.accountingRole === 'PERSONAL'
+      if (personal || (line.workspaceId && personalTargets.has(line.workspaceId))) personalConflicts.add(line.id)
+    }
+  }
   for (const set of acceptedSets) {
     allocationVersions[set.transactionId] = set.version
     for (const line of set.lines) {
-      const treatment = toTreatment(line.treatment)
+      const treatment = personalConflicts.has(line.id) ? 'unresolved' : toTreatment(line.treatment)
       const amountCents = centsFromDecimal(line.amount)
       lines.push({ transactionId: set.transactionId, amountCents, treatment })
       if (treatment === 'unresolved') {
-        unresolvedItems.push({ transactionId: set.transactionId, amountCents, reason: 'unresolved allocation' })
+        unresolvedItems.push({ transactionId: set.transactionId, amountCents, reason: personalConflicts.has(line.id)
+          ? 'allocation conflicts with a personal assignment' : 'unresolved allocation' })
       }
     }
   }
@@ -298,6 +318,18 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     if (allocatedIds.has(tx.id)) continue
     const conflict = rejectedAllocations.get(tx.id)
     const matched = conflict ? undefined : matchedById.get(tx.id)
+    if (!conflict && matched === undefined) {
+      const sources = tx.splits?.length ? tx.splits : [tx]
+      if (sources.some(s => s.workspace?.accountingRole === 'PERSONAL')) {
+        for (const source of sources) {
+          const amountCents = centsFromDecimal(source.amount)
+          const personal = source.workspace?.accountingRole === 'PERSONAL'
+          lines.push({ transactionId: tx.id, amountCents, treatment: personal ? 'excluded' : 'unresolved' })
+          if (!personal) unresolvedItems.push({ transactionId: tx.id, amountCents, reason: 'no allocation set' })
+        }
+        continue
+      }
+    }
     if (matched !== undefined) {
       lines.push({ transactionId: tx.id, amountCents: matched, treatment: 'excluded', isMatchedSettlement: true })
       if (matched === tx.cents) continue
@@ -309,15 +341,12 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
   }
 
   const bridge = buildBridge(lines, [...ledger.values()].reduce((sum, tx) => sum + tx.cents, 0))
-  const effects = allocationEffects(acceptedSets.flatMap(set => set.lines.map(line => ({
+  const effects = allocationEffects(acceptedSets.flatMap(set => set.lines.filter(line => !personalConflicts.has(line.id)).map(line => ({
     amountCents: centsFromDecimal(line.amount),
     treatment: toTreatment(line.treatment),
     workspaceId: line.workspaceId,
     depositRef: line.depositRef,
   }))))
-
-  const candidateLines = acceptedSets.flatMap(set => set.lines)
-    .filter(line => line.treatment === 'RENT_INCOME' || line.treatment === 'EXPENSE')
 
   // ── Property-accounting feeds (R2): posted depreciation + mileage ────────
   // Guarded like the category lookup below so narrower test doubles without
@@ -377,7 +406,9 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     }, orderBy: { id: 'asc' } }) : []
   const projectById = new Map(projects.map(project => [project.id, project]))
   const sharedOverheadTotals = effects.propertyTotals.filter(total => isSharedOverhead(projectById.get(total.workspaceId)))
-  const invalid = candidateLines.filter(line => {
+  const invalid = acceptedSets.flatMap(set => set.lines).filter(line => {
+    if (personalConflicts.has(line.id)) return true
+    if (line.treatment !== 'RENT_INCOME' && line.treatment !== 'EXPENSE') return false
     const project = line.workspaceId ? projectById.get(line.workspaceId) : undefined
     return (!isScheduleUnit(project) && !isSharedOverhead(project)) ||
       (close.workspaceId && line.workspaceId !== close.workspaceId) || !line.filingOwner?.trim()
@@ -442,7 +473,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     if (!tx) continue
     for (const line of set.lines) {
       const treatment = toTreatment(line.treatment)
-      if ((treatment !== 'rent_income' && treatment !== 'expense') || !line.workspaceId) continue
+      if (personalConflicts.has(line.id) || (treatment !== 'rent_income' && treatment !== 'expense') || !line.workspaceId) continue
       let facts: CategoryFacts | undefined
       let categoryName: string | null = null
       if (line.splitId) {
@@ -707,7 +738,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
     generatedAt: new Date().toISOString(),
     reconciliation,
     bridge,
-    propertyTotals: effects.propertyTotals.filter(total => !isSharedOverhead(projectById.get(total.workspaceId))),
+    propertyTotals: effects.propertyTotals.filter(total => isScheduleUnit(projectById.get(total.workspaceId))),
     ...(sharedOverheadTotals.length ? { sharedOverheadTotals } : {}),
     depositBalances: effects.depositBalances,
     ...(depositUnsubstantiatedCount ? { depositUnsubstantiatedCount } : {}),

@@ -9,11 +9,13 @@ export const CreateReviewBodySchema = z.object({
 }).strict()
 export const PatchReviewBodySchema = CreateReviewBodySchema.partial().extend({
   status: z.enum(['IN_PROGRESS', 'COMPLETED', 'COMPLETED_WITH_OPEN_ITEMS']).optional(),
+  preparedVersion: id.optional(),
 })
 export const LinkImportBodySchema = z.object({ importBatchId: id }).strict()
 export const PatchReviewItemBodySchema = z.object({
   itemKey: id, itemType: z.enum(['CATEGORY_GROUP', 'RENT_CREDIT_EXCEPTION', 'OUTLIER_TX', 'OVERLAP_AMBIGUOUS']),
   disposition: z.enum(['OPEN', 'DEFERRED', 'DISMISSED']),
+  version: id,
   note: z.string().trim().max(500).nullable().optional(),
 }).strict()
 export const RowVersionSchema = z.object({ updatedAt: z.string().datetime(), splitRevision: z.number().int().min(0) })
@@ -35,9 +37,75 @@ export const RentDecisionCommitBodySchema = z.discriminatedUnion('purpose', [
 ])
 export const ReverseReceiptBodySchema = z.object({ reason: z.string().trim().min(1).max(300), idempotencyKey: key, previewVersion: id }).strict()
 export type ScopeInput = z.infer<typeof CreateReviewBodySchema>
+export type ItemInput = z.infer<typeof PatchReviewItemBodySchema>
+export type ReviewPatch = z.infer<typeof PatchReviewBodySchema>
 export type AssignmentInput = z.infer<typeof AssignmentCommitBodySchema>
 export type CategoryInput = z.infer<typeof CategoryBatchPreviewBodySchema>
 export type CategoryCommit = z.infer<typeof CategoryBatchCommitBodySchema>
 export type RentInput = z.infer<typeof RentDecisionPreviewBodySchema>
 export type RentCommit = z.infer<typeof RentDecisionCommitBodySchema>
 export type ReverseInput = z.infer<typeof ReverseReceiptBodySchema>
+
+// Wire contracts: calendar dates and decimal strings stay lossless in the browser.
+const text = z.string()
+const amount = text.regex(/^-?\d+\.\d{2}$/)
+const named = z.object({ id, name: text })
+const status = z.enum(['IN_PROGRESS', 'COMPLETED', 'COMPLETED_WITH_OPEN_ITEMS'])
+export const ReviewSchema = CreateReviewBodySchema.extend({ id, status, completedAt: text.nullable(), updatedAt: text })
+export const ReviewListSchema = z.object({
+  accounts: named.extend({ currency: text }).array(), reviews: ReviewSchema.array(),
+  suggested: CreateReviewBodySchema.extend({ accountIds: id.array() }),
+})
+export const ReceiptSchema = z.object({
+  id, actionType: text, summary: text, createdAt: text, idempotencyKey: key, targetIds: id.array(),
+  reversesReceiptId: id.nullable(), reversedByReceipt: z.object({ id }).nullable().optional(),
+  beforeState: z.record(z.unknown()), afterState: z.record(z.unknown()),
+})
+const side = z.object({ projectId: id.nullable(), name: text, role: text.nullable() })
+export const AssignmentPreviewSchema = z.object({
+  transactionId: id, date: IsoDateSchema, description: text, amount, account: text, currency: text, category: text.nullable(),
+  current: side, blocked: text.nullable(), pendingSuggestions: z.number(), businessType: text.nullable(),
+  choices: side.extend({ effect: text, previewVersion: id }).array(),
+  impact: z.object({ closeId: id, taxYear: z.number() }).array(),
+})
+export const CategoryPreviewSchema = z.object({
+  itemKey: id, previewVersion: id, eligibleCount: z.number(), excludedCount: z.number(), totalAmount: amount,
+  currency: text, targetCategoryId: id, targetCategoryName: text, expectedVersions: z.record(RowVersionSchema),
+  blockedRows: z.object({ id, reason: text }).array(),
+})
+const charge = z.object({ invoiceId: id, invoiceNumber: text, period: text, currency: text, charged: amount, paid: amount,
+  outstanding: amount, status: text, manualPayment: z.boolean(), overdue: z.boolean(), dueDate: IsoDateSchema })
+const unit = z.object({ leaseId: id, propertyName: text, projectId: id, unitLabel: text, currency: text })
+export const RentPreviewSchema = unit.extend({
+  transactionId: id, date: IsoDateSchema, description: text, amount, account: text, itemKey: id, expectedVersion: RowVersionSchema,
+  previewVersion: id, invoiceId: id.nullable(), charges: charge.array(), beforeBalance: amount, afterBalance: amount,
+  rentBefore: amount.nullable(), rentAfter: amount.nullable(), conflicts: text.array(), warnings: text.array(), effect: text,
+})
+export const CorrectionPreviewSchema = z.object({ original: text, effect: text, previewVersion: id })
+const row = z.object({ id, date: IsoDateSchema, description: text, amount, account: text, currency: text,
+  personalLines: z.number(), assignment: text, projectId: id.nullable(), category: text.nullable(),
+  legacy: z.boolean(), split: z.boolean(), linked: z.boolean(), locked: z.boolean(), version: RowVersionSchema })
+const item = PatchReviewItemBodySchema.extend({
+  rows: row.array(), reason: text, rowCount: z.number(), totalAmount: amount, currency: text,
+  candidate: z.object({ status: text, transactionId: id, options: unit.extend({
+    conflicts: text.array(), eligibleForDeposit: z.boolean(), charges: charge.extend({
+      exactRentMatch: z.boolean(), eligibleForRent: z.boolean(), conflicts: text.array(),
+    }).array(),
+  }).array() }).optional(),
+}).strip()
+export const ReviewDetailSchema = CreateReviewBodySchema.extend({
+  id, status, businessType: z.enum(['personal', 'freelance', 'property']), preparedVersion: id, canComplete: z.boolean(),
+  gapCount: z.number(), openItems: z.number(), deferred: z.number(), categories: named.array(), receipts: ReceiptSchema.array(),
+  importBatchIds: id.array(),
+  queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
+    total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
+  coverage: z.object({ accountId: id, accountName: text, currency: text, rowCountInPeriod: z.number(),
+    earliestTxDateInPeriod: text.nullable(), latestTxDateInPeriod: text.nullable(), latestTxDateOverall: text.nullable(),
+    lastImportAt: text.nullable(), hasZeroRowsInPeriod: z.boolean(), hasTrailingGap: z.boolean(), reconciliationNote: text }).array(),
+  totals: z.object({ currency: text, transactionCount: z.number(), truncated: z.boolean(), inflow: amount, outflow: amount,
+    net: amount, assignedInflow: amount, assignedOutflow: amount, personalNet: amount, overheadNet: amount, undecidedLines: z.number() }).array(),
+}).strip()
+export type ReviewDetail = z.infer<typeof ReviewDetailSchema>
+export type ReviewItem = z.infer<typeof item>
+export type ReviewRow = z.infer<typeof row>
+export type ReceiptData = z.infer<typeof ReceiptSchema>

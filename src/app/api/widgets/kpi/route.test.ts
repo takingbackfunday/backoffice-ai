@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
+    userPreference: { findUnique: async () => ({ businessType: 'property' }) },
     transaction: { findMany: mocks.findMany },
     fxRate: { findUnique: mocks.fxFindUnique, findFirst: mocks.fxFindFirst },
   },
@@ -23,6 +24,7 @@ const row = (amount: number, currency: string) => ({
   amount,
   date: new Date('2025-01-15T00:00:00.000Z'),
   account: { currency },
+  workspace: { accountingRole: 'STANDARD' },
   categoryRef: { group: { taxType: null } },
   splits: [],
 })
@@ -37,7 +39,13 @@ beforeEach(() => {
 
 describe('GET /api/widgets/kpi missing FX rate handling (T16)', () => {
   it('excludes an unseeded currency from converted totals and labels it instead of 1:1', async () => {
-    const currentRows = [row(200, 'USD'), row(-100, 'USD'), row(-50, 'CAD')]
+    const personal = { accountingRole: 'PERSONAL' }
+    const currentRows = [row(200, 'USD'), row(-50, 'CAD'),
+      { ...row(45, 'USD'), workspace: personal },
+      { ...row(-145, 'USD'), splits: [
+        { amount: -100, workspace: { accountingRole: 'SHARED_OVERHEAD' } },
+        { amount: -45, workspace: personal },
+      ] }]
     mocks.findMany
       .mockResolvedValueOnce(currentRows) // this month
       .mockResolvedValueOnce([])          // previous month

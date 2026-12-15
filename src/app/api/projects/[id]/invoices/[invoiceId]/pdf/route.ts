@@ -30,7 +30,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
         tenant: { select: { name: true, email: true, phone: true } },
         lease: { include: { tenant: { select: { name: true, email: true, phone: true } } } },
         lineItems: true,
-        payments: { orderBy: { paidDate: 'asc' } },
+        payments: { where: { voidedAt: null }, orderBy: { paidDate: 'asc' } },
       },
     })
     if (!invoice) return notFound('Invoice not found')

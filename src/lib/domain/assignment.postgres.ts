@@ -4,9 +4,27 @@ import { commitAssignment, previewAssignment } from './assignment'
 import { getObservedCoverage } from './observed-coverage'
 import { getPerCurrencySummary } from './currency-summary'
 import { previewCorrection, reverseReviewReceipt } from './corrections'
-import { db, owner } from './postgres-fixture'
+import { db, owner, rental, property } from './postgres-fixture'
+import { liveSuggestions } from '@/lib/invoice-matching'
 
 afterAll(() => db.$disconnect())
+
+it('rechecks pending matches against the current owner, property, currency and role', async () => {
+  const { userId, row, invoice, project } = await rental()
+  await db.invoicePaymentSuggestion.create({ data: { userId, transactionId: row.id, invoiceId: invoice.id, confidence: 'high', reasoning: 'exact' } })
+  const read = () => liveSuggestions(db, userId)
+  expect(await read()).toHaveLength(1)
+  await db.invoice.update({ where: { id: invoice.id }, data: { currency: 'EUR' } })
+  expect(await read()).toHaveLength(0)
+  await db.invoice.update({ where: { id: invoice.id }, data: { currency: 'USD' } })
+  const other = await property(userId, 'Elm')
+  await db.transaction.update({ where: { id: row.id }, data: { workspaceId: other.project.id } })
+  expect(await read()).toHaveLength(0)
+  await db.transaction.update({ where: { id: row.id }, data: { workspaceId: project.id } })
+  await db.workspace.update({ where: { id: project.id }, data: { accountingRole: 'PERSONAL' } })
+  expect(await read()).toHaveLength(0)
+  expect(await liveSuggestions(db, randomUUID())).toHaveLength(0)
+})
 
 it('rechecks assignment facts, preserves bank amounts and issues only one receipt across retries', async () => {
   const userId = randomUUID()

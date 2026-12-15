@@ -2,6 +2,7 @@ import { auth } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { assignmentContext } from '@/lib/business-type'
+import { liveSuggestions } from '@/lib/invoice-matching'
 import { AssignmentUpgrade } from '@/components/assignment-upgrade'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
@@ -30,16 +31,11 @@ export default async function StudioPage({ searchParams }: PageProps) {
     fetchLightweightInvoices(userId),
     fetchLightweightQuotes(userId),
     assignmentContext(userId),
-    prisma.invoicePaymentSuggestion.count({ where: { userId, status: 'PENDING' } }),
+    liveSuggestions(prisma, userId, { clientsOnly: true }).then(list => list.length),
     prisma.invoicePayment.count({
       where: {
-        paidDate: { gte: sevenDaysAgo },
-        invoice: {
-          OR: [
-            { clientProfile: { workspace: { userId } } },
-            { lease: { unit: { propertyProfile: { workspace: { userId } } } } },
-          ],
-        },
+        paidDate: { gte: sevenDaysAgo }, voidedAt: null,
+        invoice: { clientProfile: { workspace: { userId, type: 'CLIENT', accountingRole: 'STANDARD', isActive: true } } },
       },
     }),
   ])

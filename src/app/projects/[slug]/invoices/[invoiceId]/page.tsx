@@ -1,4 +1,5 @@
 import { auth } from '@clerk/nextjs/server'
+import { liveSuggestions } from '@/lib/invoice-matching'
 import { redirect, notFound } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { ProjectPageShell, getHubRoute } from '@/components/layout/project-page-shell'
@@ -114,7 +115,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: PagePa
     include: {
       job: { select: { id: true, name: true } },
       lineItems: true,
-      payments: true,
+      payments: { where: { voidedAt: null } },
       clientProfile: { select: { email: true, contactName: true } },
       applicant: { select: { id: true, name: true, email: true, unit: { select: { unitLabel: true } } } },
       tenant: { select: { id: true, name: true, email: true } },
@@ -128,11 +129,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: PagePa
 
   const [prefs, rawSuggestions, historyChain] = await Promise.all([
     prisma.userPreference.findUnique({ where: { userId } }),
-    prisma.invoicePaymentSuggestion.findMany({
-      where: { invoiceId: invoice.id, status: 'PENDING' },
-      include: { transaction: { select: { id: true, description: true, date: true, amount: true } } },
-      orderBy: { createdAt: 'desc' },
-    }),
+    liveSuggestions(prisma, userId, { invoiceId: invoice.id, projectId: project.id }),
     loadRenegotiationChain(invoice.id),
   ])
   const parsedPrefs = parsePreferences(prefs?.data)

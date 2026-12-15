@@ -1,5 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
+import { matchableCredit } from '@/lib/invoice-matching'
 import { ok, unauthorized, notFound, serverError } from '@/lib/api-response'
 
 interface RouteParams { params: Promise<{ id: string }> }
@@ -16,12 +17,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
     if (!project) return notFound('Project not found')
 
     const transactions = await prisma.transaction.findMany({
-      where: {
-        workspaceId: id,
-        amount: { gt: 0 },
-        invoicePayment: null,
-        bill: null,
-      },
+      where: matchableCredit(userId, id),
       select: { id: true, description: true, date: true, amount: true },
       orderBy: { date: 'desc' },
       take: 50,

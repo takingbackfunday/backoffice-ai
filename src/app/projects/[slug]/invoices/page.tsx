@@ -22,7 +22,7 @@ export default async function ProjectInvoicesPage({ params }: PageParams) {
             include: {
               job: { select: { id: true, name: true } },
               lineItems: true,
-              payments: true,
+              payments: { where: { voidedAt: null } },
             },
             orderBy: { createdAt: 'desc' },
           },
@@ -102,7 +102,7 @@ export default async function ProjectInvoicesPage({ params }: PageParams) {
         tenant: { select: { id: true, name: true, email: true } },
         applicant: { select: { id: true, name: true, email: true, unit: { select: { unitLabel: true } } } },
         lineItems: true,
-        payments: true,
+        payments: { where: { voidedAt: null } },
       },
       orderBy: { createdAt: 'desc' },
     })

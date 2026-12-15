@@ -6,6 +6,7 @@ import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { centsFromDecimal, centsToString } from '@/lib/tax-close/types'
 import { DEPOSIT_KINDS, rollDepositForward, type DepositEvent } from './rollforward'
 import { isSerializationConflict } from '@/lib/db-conflicts'
+import { lockRows } from '@/lib/domain/scope'
 import { assertCashRowUnlinked, CashRowConflictError } from '@/lib/cash-row-exclusivity'
 
 export const depositLifecycleEnabled = () => process.env.DEPOSIT_LIFECYCLE_ENABLED === '1'
@@ -132,10 +133,12 @@ export function depositService(db: Db) {
         transactionId: 'transactionId' in input ? input.transactionId : null, pairedEventId: null } satisfies DepositEvent
       const warnings: string[] = []
       if (input.kind === 'HELD' || input.kind === 'RETURNED') {
-        const source = await tx.transaction.findFirst({ where: { id: input.transactionId, account: { userId } }, select: {
+        const source = await tx.transaction.findFirst({ where: { id: input.transactionId, account: { userId }, splits: { none: {} },
+          OR: [{ workspaceId: null }, { workspace: { userId, type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' } }] }, select: {
           date: true, amount: true, description: true, workspaceId: true, account: { select: { currency: true } },
         } })
         if (!source) throw notFound()
+        await lockRows(tx, userId, [input.transactionId])
         // One cash row cannot back multiple obligations (InvoicePayment / deposit / Bill).
         await assertCashRowUnlinked(tx, input.transactionId)
         if (day(source.date) !== input.date || source.account.currency !== lease.currency ||

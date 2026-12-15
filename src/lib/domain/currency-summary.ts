@@ -4,6 +4,7 @@ import { getUserBusinessType, type BusinessType } from '@/lib/business-type'
 import { isBusiness } from '@/lib/assignments'
 import { day, ownedAccounts, type Scope, type Tx } from './scope'
 import { loadRows, type BankRecord } from './records'
+import { operatingLine } from './treatment'
 
 export function summarize(rows: BankRecord[], businessType: BusinessType | null, truncated = false) {
   const totals = new Map<string, { inflow: number; outflow: number; count: number; personal: number; overhead: number;
@@ -12,12 +13,13 @@ export function summarize(rows: BankRecord[], businessType: BusinessType | null,
     const currency = row.account.currency
     const t = totals.get(currency) ?? { inflow: 0, outflow: 0, count: 0, personal: 0, overhead: 0, undecided: 0, operatingIn: 0, operatingOut: 0 }
     t.count++
+    const splitMap = new Map(row.splits.map(s => [s.id, s]))
     const lines = expandLedgerLine({
       ...row, transactionId: row.id, date: day(row.date), amountCents: centsFromDecimal(row.amount),
       splits: row.splits.map(s => ({ ...s, amountCents: centsFromDecimal(s.amount) })),
     })
-    for (const [index, line] of lines.entries()) {
-      const split = row.splits[index]
+    for (const line of lines) {
+      const split = line.splitId ? splitMap.get(line.splitId) : undefined
       const role = (split ?? row).workspace?.accountingRole
       const amount = line.amountCents
       if (amount > 0) t.inflow += amount
@@ -25,7 +27,8 @@ export function summarize(rows: BankRecord[], businessType: BusinessType | null,
       if (isBusiness(businessType) && role === 'PERSONAL') { t.personal += amount; continue }
       if (isBusiness(businessType) && (!role || role === 'UNATTRIBUTED')) { t.undecided++; continue }
       if (role === 'SHARED_OVERHEAD') t.overhead += amount
-      if ((split ? split.category : row.categoryRef)?.statementRole || row.securityDepositEvent) continue
+      if (!operatingLine(businessType, role, (split ? split.category : row.categoryRef)?.statementRole,
+        !!row.securityDepositEvent && !row.securityDepositEvent.reversedAt)) continue
       if (amount > 0) t.operatingIn += amount
       else t.operatingOut -= amount
     }

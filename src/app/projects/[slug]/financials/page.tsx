@@ -2,7 +2,9 @@ import { auth } from '@clerk/nextjs/server'
 import { redirect, notFound } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { ProjectPageShell, getHubRoute } from '@/components/layout/project-page-shell'
-import { Decimal } from 'decimal.js'
+import { money, toDisplay } from '@/lib/money'
+import { getUserBusinessType } from '@/lib/business-type'
+import { operatingLine } from '@/lib/domain/treatment'
 
 interface PageParams { params: Promise<{ slug: string }> }
 
@@ -18,20 +20,22 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
 
   if (!project) notFound()
 
-  const [transactions, receipts] = await Promise.all([
+  const [transactions, receipts, type] = await Promise.all([
     prisma.transaction.findMany({
       // Ledger lines, not transactions (SDD §3.9): a split row's lines carry
       // the project, the parent row itself is unassigned while split.
-      where: { OR: [
+      where: { account: { userId }, OR: [
         { workspaceId: project.id, splits: { none: {} } },
         { splits: { some: { workspaceId: project.id } } },
       ] },
       include: {
         categoryRef: true,
+        account: { select: { currency: true } },
+        securityDepositEvent: { select: { reversedAt: true } },
         payee: true,
         splits: {
           where: { workspaceId: project.id },
-          include: { category: { select: { name: true } } },
+          include: { category: { select: { name: true, statementRole: true } } },
           orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
         },
       },
@@ -41,6 +45,7 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
       where: { workspaceId: project.id, userId },
       orderBy: { createdAt: 'desc' },
     }),
+    getUserBusinessType(userId),
   ])
 
   // One display line per ledger line: a split row shows its lines on this
@@ -49,23 +54,24 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
     ? t.splits.map(split => ({
         key: split.id, date: t.date, description: t.description,
         categoryName: split.category?.name ?? '—', amount: split.amount,
+        currency: t.account.currency, operating: operatingLine(type, project.accountingRole, split.category?.statementRole),
       }))
     : [{
         key: t.id, date: t.date, description: t.description,
         categoryName: t.categoryRef?.name ?? t.category ?? '—', amount: t.amount,
+        currency: t.account.currency, operating: operatingLine(type, project.accountingRole, t.categoryRef?.statementRole,
+          !!t.securityDepositEvent && !t.securityDepositEvent.reversedAt),
       }])
 
-  const totalIncome = lines
-    .filter(line => new Decimal(line.amount.toString()).greaterThan(0))
-    .reduce((sum, line) => sum.plus(line.amount.toString()), new Decimal(0))
-
-  const totalExpenses = lines
-    .filter(line => new Decimal(line.amount.toString()).lessThan(0))
-    .reduce((sum, line) => sum.plus(line.amount.toString()), new Decimal(0))
-
-  const net = totalIncome.plus(totalExpenses)
-
-  const fmt = (d: Decimal) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(d.toNumber())
+  const totals = new Map<string, { income: ReturnType<typeof money>; expenses: ReturnType<typeof money> }>()
+  for (const line of lines) {
+    if (!line.operating) continue
+    const bucket = totals.get(line.currency) ?? { income: money(0), expenses: money(0) }
+    if (line.amount.gt(0)) bucket.income = bucket.income.plus(line.amount)
+    else bucket.expenses = bucket.expenses.minus(line.amount)
+    totals.set(line.currency, bucket)
+  }
+  const fmt = (d: ReturnType<typeof money>, currency: string) => new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(toDisplay(d))
 
   const hub = getHubRoute(project.type)
 
@@ -76,22 +82,24 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
       breadcrumb={[hub, { label: project.name, href: `/projects/${slug}` }, { label: 'Financials' }]}
     >
       {/* KPI row */}
-      <div className="grid grid-cols-3 gap-4 mb-6">
+      {[...totals].map(([currency, { income, expenses }]) => (
+      <div key={currency} className="grid grid-cols-3 gap-4 mb-6">
         <div className="rounded-lg border p-4">
-          <p className="text-xs text-muted-foreground mb-1">Income</p>
-          <p className="text-xl font-semibold text-green-700">{fmt(totalIncome)}</p>
+          <p className="text-xs text-muted-foreground mb-1">Income · {currency}</p>
+          <p className="text-xl font-semibold text-green-700">{fmt(income, currency)}</p>
         </div>
         <div className="rounded-lg border p-4">
           <p className="text-xs text-muted-foreground mb-1">Expenses</p>
-          <p className="text-xl font-semibold text-red-700">{fmt(totalExpenses.abs())}</p>
+          <p className="text-xl font-semibold text-red-700">{fmt(expenses, currency)}</p>
         </div>
         <div className="rounded-lg border p-4">
           <p className="text-xs text-muted-foreground mb-1">Net</p>
-          <p className={`text-xl font-semibold ${net.greaterThanOrEqualTo(0) ? 'text-green-700' : 'text-red-700'}`}>
-            {fmt(net)}
+          <p className={`text-xl font-semibold ${income.gte(expenses) ? 'text-green-700' : 'text-red-700'}`}>
+            {fmt(income.minus(expenses), currency)}
           </p>
         </div>
       </div>
+      ))}
 
       {/* Transactions table */}
       <div className="rounded-lg border overflow-hidden">
@@ -119,8 +127,8 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
                   </td>
                   <td className="px-4 py-2">{line.description}</td>
                   <td className="px-4 py-2 text-muted-foreground">{line.categoryName}</td>
-                  <td className={`px-4 py-2 text-right font-medium ${new Decimal(line.amount.toString()).greaterThan(0) ? 'text-green-700' : 'text-red-700'}`}>
-                    {fmt(new Decimal(line.amount.toString()))}
+                  <td className={`px-4 py-2 text-right font-medium ${line.amount.gt(0) ? 'text-green-700' : 'text-red-700'}`}>
+                    {fmt(money(line.amount), line.currency)}
                   </td>
                 </tr>
               ))

@@ -63,6 +63,7 @@ export default async function PortfolioPage({ searchParams }: PageProps) {
       JOIN "PropertyProfile" pp ON pp."id" = a."propertyProfileId"
       JOIN "Project" w ON w."id" = pp."projectId"
       WHERE w."userId" = ${userId}
+        AND w."accountingRole" = 'STANDARD' AND w."type" = 'PROPERTY' AND w."isActive"
         AND a."status" NOT IN ('REJECTED', 'WITHDRAWN', 'LEASE_SIGNED')
     `,
     prisma.$queryRaw<{ count: bigint }[]>`
@@ -74,6 +75,7 @@ export default async function PortfolioPage({ searchParams }: PageProps) {
       JOIN "PropertyProfile" pp ON pp."id" = u."propertyProfileId"
       JOIN "Project" w ON w."id" = pp."projectId"
       WHERE w."userId" = ${userId}
+        AND w."accountingRole" = 'STANDARD' AND w."type" = 'PROPERTY' AND w."isActive" AND p."voidedAt" IS NULL
         AND p."paidDate" >= ${sevenDaysAgo}
     `,
   ])

@@ -16,6 +16,8 @@
 import type { Prisma } from '@/generated/prisma/client'
 import { resolveLedgerCategory } from '@/lib/mcp/finance-data'
 import { scheduleUnitWhere } from '@/lib/workspaces/accounting-role'
+import { getUserBusinessType } from '@/lib/business-type'
+import { isBusiness } from '@/lib/assignments'
 import { isStaleDerivedAllocation, STALE_ALLOCATION_REASON } from '@/lib/tax-close/allocation-staleness'
 import { loadDepositEvents } from '@/lib/deposits/service'
 import { invalidDepositTransfers, rollDepositForward } from '@/lib/deposits/rollforward'
@@ -284,7 +286,13 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   })
   // A tenant liability belongs to the lease, not the bank that received the cash.
   // Keep its lifecycle together for the current and comparative P&Ls and both balance dates.
-  const excludedProjects = new Set(set.personalWorkspaceIds)
+  const business = isBusiness(await getUserBusinessType(userId, db))
+  const excludedProjects = new Set(business ? (await db.workspace.findMany({
+    where: { userId, accountingRole: 'PERSONAL' }, select: { id: true }, orderBy: { id: 'asc' },
+  })).map(p => p.id) : set.personalWorkspaceIds)
+  if (set.personalWorkspaceIds.some(id => !excludedProjects.has(id)) || [...excludedProjects].some(id => !set.personalWorkspaceIds.includes(id))) {
+    notes.push('Review the saved personal exclusions: they differ from current accounting roles. This preview uses the current roles.')
+  }
   const scopedLeases = leasesRaw.filter(lease => !excludedProjects.has(lease.unit.propertyProfile.workspaceId))
   const scopedLeaseIds = new Set(scopedLeases.map(lease => lease.id))
   const scopedDeposits = depositRecords.filter(event => scopedLeaseIds.has(event.leaseId))
@@ -379,6 +387,12 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     if (allocatedTx.has(allocation.transactionId)) continue
     const tx = txById.get(allocation.transactionId)
     if (!tx) continue
+    const personal = (id: string | null) => !!id && excludedProjects.has(id)
+    if (tx.splits.length && (tx.splits.some(s => personal(s.workspaceId)) || allocation.lines.some(l => personal(l.workspaceId))) &&
+        allocation.lines.some(l => !l.splitId)) {
+      notes.push(`Review allocation ${allocation.id}: it covers a split with personal lines. Classifying lines separately.`)
+      continue
+    }
     if (allocation.currency !== tx.account.currency) {
       notes.push(`Allocation set ${allocation.id} no longer matches its currency and was ignored.`)
       continue
@@ -397,7 +411,9 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
         continue
       }
       allocatedTx.add(tx.id)
-      allocationsByLineId.set(tx.id, allocation.lines.map(toPortion))
+      if (personal(tx.workspaceId) || allocation.lines.some(l => personal(l.workspaceId))) {
+        notes.push(`Review allocation ${allocation.id}: it conflicts with a personal assignment.`)
+      } else allocationsByLineId.set(tx.id, allocation.lines.map(toPortion))
     } else if (splitAware) {
       const splitIds = new Set(tx.splits.map(split => split.id))
       const bySplit = new Map<string, AllocationPortionInput[]>()
@@ -422,7 +438,12 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
         continue
       }
       allocatedTx.add(tx.id)
-      for (const [splitId, list] of bySplit) allocationsByLineId.set(ledgerLineId(tx.id, splitId), list)
+      for (const [splitId, list] of bySplit) {
+        if (personal(tx.splits.find(s => s.id === splitId)!.workspaceId) ||
+          allocation.lines.some(l => l.splitId === splitId && personal(l.workspaceId))) {
+          notes.push(`Review allocation ${allocation.id}: a portion conflicts with a personal assignment.`)
+        } else allocationsByLineId.set(ledgerLineId(tx.id, splitId), list)
+      }
     } else {
       // A legacy transaction-level set on a split row still applies at
       // transaction level; classification raises ALLOCATION_IGNORES_SPLITS.
@@ -434,6 +455,16 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
       allocationsByLineId.set(tx.id, allocation.lines.map(toPortion))
       allocationIgnoresSplits.add(tx.id)
     }
+  }
+
+  for (const event of depositEvents) {
+    if (!event.transactionId || !event.cashValid || !event.propertyValid) continue
+    const row = txById.get(event.transactionId)
+    if (!row || row.splits.length || (row.workspaceId && excludedProjects.has(row.workspaceId))) continue
+    if (allocationsByLineId.get(row.id)?.some(p => p.treatment !== 'refundable_deposit')) {
+      notes.push(`Review allocation on ${row.id}: it conflicts with a linked refundable deposit.`)
+    }
+    allocationsByLineId.set(row.id, [{ treatment: 'refundable_deposit', amountCents: centsFromDecimal(row.amount) }])
   }
 
   // ── Movement matches (rule 2), filtered to provably valid matches ────────
@@ -486,7 +517,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
       asOfDate: asOf,
       currency,
       accountIds: accounts.map(account => account.id),
-      personalWorkspaceIds: set.personalWorkspaceIds,
+      personalWorkspaceIds: [...excludedProjects],
       comparatives,
       includeDepreciation: set.includeDepreciation,
     },

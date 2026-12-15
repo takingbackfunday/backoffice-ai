@@ -573,7 +573,8 @@ export const LinkImportBodySchema = z.object({
 export const PatchReviewItemBodySchema = z.object({
   itemKey: z.string().min(1).max(200),
   itemType: z.enum(['CATEGORY_GROUP', 'RENT_CREDIT_EXCEPTION', 'OUTLIER_TX', 'OVERLAP_AMBIGUOUS']),
-  disposition: z.enum(['OPEN', 'DEFERRED', 'DISMISSED', 'RESOLVED']),
+  disposition: z.enum(['OPEN', 'DEFERRED', 'DISMISSED']), // RESOLVED is server-only
+  version: z.string().min(1),
   note: z.string().trim().max(500).nullable().optional(),
 })
 
@@ -596,6 +597,7 @@ export const CategoryBatchPreviewBodySchema = z.object({
 })
 
 export const CategoryBatchCommitBodySchema = CategoryBatchPreviewBodySchema.extend({
+  previewVersion: z.string().min(1),
   expectedVersions: z.record(z.string(), RowVersionSchema),
   idempotencyKey: z.string().uuid(),
 })
@@ -618,6 +620,7 @@ export const RentDecisionCommitBodySchema = z.discriminatedUnion('purpose', [
     purpose: z.literal('RENT'),
     transactionId: z.string().min(1),
     expectedVersion: RowVersionSchema,
+    previewVersion: z.string().min(1),
     invoiceId: z.string().min(1),
     itemKey: z.string().min(1).optional(),
     idempotencyKey: z.string().uuid(),
@@ -626,6 +629,7 @@ export const RentDecisionCommitBodySchema = z.discriminatedUnion('purpose', [
     purpose: z.literal('REFUNDABLE_DEPOSIT'),
     transactionId: z.string().min(1),
     expectedVersion: RowVersionSchema,
+    previewVersion: z.string().min(1),
     leaseId: z.string().min(1),
     confirmedRefundable: z.literal(true),
     itemKey: z.string().min(1).optional(),
@@ -634,6 +638,7 @@ export const RentDecisionCommitBodySchema = z.discriminatedUnion('purpose', [
 ])
 
 export const ReverseReceiptBodySchema = z.object({
+  previewVersion: z.string().min(1),
   reason: z.string().trim().min(1).max(300),
   idempotencyKey: z.string().uuid(),
 })
@@ -646,6 +651,8 @@ Normalize legacy `workspaceId` to `projectId` for transaction list filters, manu
 - `401` / `403`: Unauthenticated or `role === 'tenant'` (handled by `authedRoute`).
 - `404`: Review, account, transaction, invoice, lease, or receipt not found / not owned by `userId`.
 - `409`: Period locked, stale `updatedAt`/`splitRevision`, cash row already linked (`InvoicePayment`/`SecurityDepositEvent`/`Bill`), split transaction, currency/amount mismatch, draft lease, or receipt already reversed. Response shape: `{ error: string, code: string }`.
+
+The live wire schemas also define response shapes, strict dates and unique selections. `PATCH` completion can bind `preparedVersion`; review clients supply it. `GET` on the reversal path supplies the required correction preview. The additive evidence migration stores `FinancialReview.preparedVersion`, `ReviewItemState.factsVersion` and `Transaction.importOverlap`; old imports are not reclassified.
 
 ### 9.2 Sequential Build Checklist
 

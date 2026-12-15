@@ -3,7 +3,9 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse, cashRowConflictResponse } from '@/lib/api-response'
 import { recalcInvoiceStatus } from '@/lib/invoice-status'
-import { assertCashRowUnlinked } from '@/lib/cash-row-exclusivity'
+import { assertCashRowUnlinked, CashRowConflictError } from '@/lib/cash-row-exclusivity'
+import { liveSuggestions } from '@/lib/invoice-matching'
+import { lockRows } from '@/lib/domain/scope'
 
 const ReviewSchema = z.object({
   suggestionId: z.string().min(1),
@@ -19,18 +21,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url)
     const invoiceId = searchParams.get('invoiceId') ?? undefined
 
-    const suggestions = await prisma.invoicePaymentSuggestion.findMany({
-      where: {
-        userId,
-        status: 'PENDING',
-        ...(invoiceId ? { invoiceId } : {}),
-      },
-      include: {
-        transaction: { select: { id: true, description: true, date: true, amount: true } },
-        invoice: { select: { id: true, invoiceNumber: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-    })
+    const suggestions = await liveSuggestions(prisma, userId, { invoiceId })
 
     return ok(suggestions, { count: suggestions.length })
   } catch {
@@ -52,10 +43,6 @@ export async function POST(request: Request) {
 
     const suggestion = await prisma.invoicePaymentSuggestion.findFirst({
       where: { id: suggestionId, userId, status: 'PENDING' },
-      include: {
-        transaction: true,
-        invoice: { include: { lineItems: true, payments: true } },
-      },
     })
     if (!suggestion) return notFound('Suggestion not found')
 
@@ -67,28 +54,26 @@ export async function POST(request: Request) {
       return ok({ status: 'DISMISSED' })
     }
 
-    // accept — create InvoicePayment and update invoice status
-    const existingPayment = await prisma.invoicePayment.findFirst({
-      where: { transactionId: suggestion.transactionId },
-    })
-    if (existingPayment) return badRequest('Transaction is already linked to a payment')
-
     await prisma.$transaction(async tx => {
-      // Mutual exclusion: one cash row cannot back multiple obligations.
+      await lockRows(tx, userId, [suggestion.transactionId])
+      const [current] = await liveSuggestions(tx, userId, { id: suggestionId })
+      if (!current || current.transactionId !== suggestion.transactionId || current.invoiceId !== suggestion.invoiceId) {
+        throw new CashRowConflictError('Review the current assignment, currency and invoice balance.')
+      }
       await assertCashRowUnlinked(tx, suggestion.transactionId)
 
       await tx.invoicePayment.create({
         data: {
-          invoiceId: suggestion.invoice.id,
-          amount: suggestion.transaction.amount,
-          paidDate: suggestion.transaction.date,
+          invoiceId: current.invoiceId,
+          amount: current.transaction.amount,
+          paidDate: current.transaction.date,
           transactionId: suggestion.transactionId,
           notes: `Matched via suggestion (${suggestion.confidence} confidence)`,
         },
       })
 
       // DRAFT invoices are implicitly activated when a payment is accepted.
-      await recalcInvoiceStatus(tx, suggestion.invoice.id, { activateDraft: true })
+      await recalcInvoiceStatus(tx, current.invoiceId, { activateDraft: true })
 
       await tx.invoicePaymentSuggestion.update({
         where: { id: suggestionId },
@@ -97,7 +82,7 @@ export async function POST(request: Request) {
 
       // Dismiss any other pending suggestions for this same transaction
       await tx.invoicePaymentSuggestion.updateMany({
-        where: { transactionId: suggestion.transactionId, status: 'PENDING', id: { not: suggestionId } },
+        where: { userId, transactionId: suggestion.transactionId, status: 'PENDING', id: { not: suggestionId } },
         data: { status: 'DISMISSED' },
       })
     }, { isolationLevel: 'Serializable' })

@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@/generated/prisma/client'
 import { reverseAssignment } from './assignment'
 import { reverseRental } from './rent-deposit-commit'
+import { reverseCategoryBatch } from './category-batch'
 import { DomainError, missing, stale } from './errors'
 import { withReceipt, type Change } from './receipts'
 import type { ReverseInput } from './review-schemas'
@@ -19,6 +20,9 @@ async function correction(tx: Tx, userId: string, receiptId: string, input?: Rev
     case 'RENT_PAYMENT_RECORD':
     case 'DEPOSIT_HELD_RECORD':
       change = await reverseRental(tx, userId, receipt, input?.reason ?? '', !!input)
+      break
+    case 'CATEGORY_BATCH_APPLY':
+      change = await reverseCategoryBatch(tx, userId, receipt, !!input)
       break
     default: throw new DomainError('No correction is available for this receipt.')
   }

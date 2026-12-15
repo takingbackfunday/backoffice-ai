@@ -1,4 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
+import { getUserBusinessType } from '@/lib/business-type'
+import { measureDeposit, measureProject, operatingLine } from '@/lib/domain/treatment'
 import type { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { ok, unauthorized, serverError } from '@/lib/api-response'
@@ -41,13 +43,14 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
   // excluded individually (SDD §3.9); net worth stays transaction-level.
   const kpiSelect = {
     amount: true, date: true, account: { select: { currency: true } },
-    categoryRef: { select: { group: { select: { taxType: true } } } },
+    workspace: measureProject, securityDepositEvent: measureDeposit,
+    categoryRef: { select: { statementRole: true, group: { select: { taxType: true } } } },
     splits: {
-      select: { amount: true, sortOrder: true, category: { select: { group: { select: { taxType: true } } } } },
+      select: { amount: true, sortOrder: true, workspace: measureProject, category: { select: { statementRole: true, group: { select: { taxType: true } } } } },
       orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     },
   } satisfies Prisma.TransactionSelect
-  const [thisRows, prevRows, allRows] = await Promise.all([
+  const [thisRows, prevRows, allRows, type] = await Promise.all([
     prisma.transaction.findMany({
       where: { account: { userId }, date: { gte: thisStart, lte: thisEnd } },
       select: kpiSelect,
@@ -61,17 +64,19 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
       where: { account: { userId } },
       select: { amount: true, date: true, account: { select: { currency: true } } },
     }),
+    getUserBusinessType(userId),
   ])
 
   // Exclude lines in non-deductible category groups (e.g. "Account transfer",
   // "Transfers & other") — they inflate both revenue and expenses and are not
   // real income or spending regardless of the user's business-type config.
   const deductibleLines = (rows: (typeof thisRows)[number][]) =>
-    rows.flatMap(row => (row.splits.length === 0
-      ? [{ amount: row.amount, date: row.date, account: row.account, groupTaxType: row.categoryRef?.group?.taxType ?? null }]
-      : row.splits.map(split => ({ amount: split.amount, date: row.date, account: row.account,
-          groupTaxType: split.category?.group?.taxType ?? null }))))
-      .filter(line => line.groupTaxType !== 'non_deductible')
+    rows.flatMap(row => {
+      if (row.securityDepositEvent && !row.securityDepositEvent.reversedAt) return []
+      const lines = row.splits.length ? row.splits : [{ ...row, category: row.categoryRef }]
+      return lines.filter(l => operatingLine(type, l.workspace?.accountingRole, l.category?.statementRole) &&
+        l.category?.group?.taxType !== 'non_deductible').map(l => ({ amount: l.amount, date: row.date, account: row.account }))
+    })
 
   // Convert amounts to target currency using monthly rates. Rows whose currency
   // has no rate are excluded and reported via missingCurrencies (no 1:1 fallback).
@@ -122,7 +127,7 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
 
   const netWorth = allConverted.reduce((sum, amt) => sum + amt, 0)
   // Net worth previous month = netWorth minus this month's net
-  const thisNet = thisStats.revenue - thisStats.expenses
+  const thisNet = (await convertRows(thisRows)).amounts.reduce((sum, amount) => sum + amount, 0)
   const prevNetWorth = netWorth - thisNet
 
   function pctDelta(curr: number, prev: number): number | null {

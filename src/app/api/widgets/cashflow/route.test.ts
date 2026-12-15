@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
+    userPreference: { findUnique: async () => ({ businessType: 'personal' }) },
     transaction: { findMany: mocks.findMany },
     fxRate: { findUnique: mocks.fxFindUnique, findFirst: mocks.fxFindFirst },
   },

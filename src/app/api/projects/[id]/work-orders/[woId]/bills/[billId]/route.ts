@@ -2,7 +2,8 @@ import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, notFound, serverError, periodLockResponse, cashRowConflictResponse } from '@/lib/api-response'
-import { assertCashRowUnlinked } from '@/lib/cash-row-exclusivity'
+import { assertCashRowUnlinked, CashRowConflictError } from '@/lib/cash-row-exclusivity'
+import { lockRows } from '@/lib/domain/scope'
 
 const UpdateBillSchema = z.object({
   status: z.enum(['RECEIVED', 'APPROVED', 'PAID', 'VOID']).optional(),
@@ -31,6 +32,11 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       // Linking a different transaction must respect mutual exclusion across
       // InvoicePayment / SecurityDepositEvent / Bill (409 CASH_ROW_ALREADY_LINKED).
       if (parsed.data.transactionId && parsed.data.transactionId !== bill.transactionId) {
+        await lockRows(tx, userId, [parsed.data.transactionId])
+        if (!await tx.transaction.findFirst({ where: { id: parsed.data.transactionId, account: { userId }, splits: { none: {} },
+          OR: [{ workspaceId: null }, { workspace: { id, userId, isActive: true, accountingRole: 'STANDARD' } }] } })) {
+          throw new CashRowConflictError('Check the assignment and split lines before linking this bill.')
+        }
         await assertCashRowUnlinked(tx, parsed.data.transactionId)
       }
       return tx.bill.update({

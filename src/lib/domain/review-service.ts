@@ -1,0 +1,120 @@
+import type { PrismaClient } from '@/generated/prisma/client'
+import { getUserBusinessType } from '@/lib/business-type'
+import { summarize } from './currency-summary'
+import { DomainError, invalid, missing, stale } from './errors'
+import { getObservedCoverage } from './observed-coverage'
+import { serializable } from './receipts'
+import { prepareReview } from './review-grouping'
+import type { ItemInput, ReviewPatch, ScopeInput } from './review-schemas'
+import { day, fingerprint, ownedAccounts, reviewScope, type Tx } from './scope'
+
+const reviewSelect = { id: true, periodStart: true, periodEnd: true, periodLabel: true, status: true,
+  accountIds: true, completedAt: true, updatedAt: true } as const
+
+export async function listReviews(db: Tx, userId: string, today = new Date()) {
+  const accounts = await db.account.findMany({ where: { userId }, select: { id: true, name: true, currency: true }, orderBy: { name: 'asc' } })
+  const reviews = await db.financialReview.findMany({ where: { userId }, select: reviewSelect, orderBy: { updatedAt: 'desc' } })
+  const last = reviews.filter(r => r.completedAt).sort((a, b) => b.periodEnd.getTime() - a.periodEnd.getTime())[0]
+  const start = last ? new Date(last.periodEnd) : new Date(today)
+  if (last) start.setUTCDate(start.getUTCDate() + 1)
+  start.setUTCDate(1)
+  const end = new Date(start)
+  end.setUTCMonth(end.getUTCMonth() + 1, 0)
+  return { accounts, reviews: reviews.map(r => ({ ...r, periodStart: day(r.periodStart), periodEnd: day(r.periodEnd) })),
+    suggested: { periodStart: day(start), periodEnd: day(end), periodLabel: day(start).slice(0, 7),
+      accountIds: last?.accountIds.filter(id => accounts.some(a => a.id === id)) ?? [] } }
+}
+
+function scopeData(input: ScopeInput) {
+  return { accountIds: input.accountIds, periodLabel: input.periodLabel, periodStart: new Date(input.periodStart), periodEnd: new Date(input.periodEnd) }
+}
+
+export function createReview(db: PrismaClient, userId: string, input: ScopeInput) {
+  return serializable(db, async tx => {
+    if (!await getUserBusinessType(userId, tx)) throw new DomainError('Choose how you use Backoffice before review.')
+    await ownedAccounts(tx, userId, input)
+    return tx.financialReview.create({ data: { userId, ...scopeData(input) }, select: reviewSelect })
+  })
+}
+
+async function snapshot(db: Tx, userId: string, reviewId: string) {
+  const { review, rows, scope, businessType, queue } = await prepareReview(db, userId, reviewId)
+  const coverage = await getObservedCoverage(db, userId, scope)
+  const unresolved = [...queue.groups, ...queue.exceptions].filter(i => i.disposition === 'DEFERRED' || i.disposition === 'OPEN')
+  const gaps = coverage.filter(a => a.hasZeroRowsInPeriod || a.hasTrailingGap)
+  const canComplete = !queue.truncated && !unresolved.length && !gaps.length
+  const preparedVersion = fingerprint([scope, businessType, queue, gaps.map(g => g.accountId)])
+  const status = review.completedAt && review.preparedVersion !== preparedVersion ? 'IN_PROGRESS' : review.status
+  return { review, rows, businessType, queue, coverage, scope, preparedVersion, status, canComplete,
+    openItems: unresolved.length, gapCount: gaps.length, deferred: unresolved.filter(i => i.disposition === 'DEFERRED').length }
+}
+
+export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
+  const { review, rows, scope, preparedVersion, ...result } = await snapshot(db, userId, reviewId)
+  const receipts = await db.reviewReceipt.findMany({ where: { userId, reviewId },
+    select: { id: true, userId: true, actionType: true, createdAt: true, summary: true, targetIds: true, beforeState: true,
+      afterState: true, reversesReceiptId: true, reversedByReceipt: { select: { id: true } }, idempotencyKey: true },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] })
+  const categories = await db.category.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
+  return { ...result, ...scope, periodLabel: review.periodLabel, preparedVersion, categories, receipts,
+    importBatchIds: review.importLinks.map(l => l.importBatchId), totals: summarize(rows, result.businessType, result.queue.truncated) }
+}
+
+const reopened = { status: 'IN_PROGRESS', completedAt: null, preparedVersion: null } as const
+export function patchReview(db: PrismaClient, userId: string, reviewId: string, input: ReviewPatch) {
+  return serializable(db, async tx => {
+    const { review, scope } = await reviewScope(tx, userId, reviewId)
+    const where = { id: reviewId, userId }
+    if (input.status && input.status !== 'IN_PROGRESS') {
+      if (Object.keys(input).some(k => k !== 'status' && k !== 'preparedVersion')) throw invalid('Save scope changes before finishing.')
+      const live = await snapshot(tx, userId, reviewId)
+      if (input.preparedVersion && input.preparedVersion !== live.preparedVersion) throw stale()
+      if (live.queue.truncated) throw new DomainError(live.queue.warning!)
+      const now = new Date()
+      return tx.financialReview.update({ where, select: reviewSelect, data: {
+        status: live.canComplete ? 'COMPLETED' : 'COMPLETED_WITH_OPEN_ITEMS', lastPreparedAt: now,
+        preparedVersion: live.preparedVersion, completedAt: now,
+      } })
+    }
+    const next = { ...scope, periodLabel: review.periodLabel, ...input }
+    await ownedAccounts(tx, userId, next)
+    if (review.importLinks.some(l => !next.accountIds.includes(l.importBatch.accountId))) {
+      throw invalid('Keep accounts with linked imports or start a separate review.')
+    }
+    if ((input.periodStart || input.periodEnd || input.accountIds) && await tx.reviewReceipt.count({ where: { reviewId, userId } })) {
+      throw new DomainError('Start a separate review to change the scope of recorded decisions.')
+    }
+    return tx.financialReview.update({ where, select: reviewSelect, data: { ...scopeData(next), ...reopened } })
+  })
+}
+
+export function setReviewItem(db: PrismaClient, userId: string, reviewId: string, input: ItemInput) {
+  return serializable(db, async tx => {
+    const { queue } = await prepareReview(tx, userId, reviewId)
+    const { itemKey, itemType, disposition } = input
+    const item = [...queue.groups, ...queue.exceptions].find(i => i.itemKey === itemKey && i.itemType === itemType)
+    if (!item || item.version !== input.version || queue.truncated) throw stale()
+    const data = { disposition, note: input.note ?? null, factsVersion: item.factsVersion }
+    const saved = await tx.reviewItemState.upsert({ where: { reviewId_itemKey: { reviewId, itemKey } },
+      create: { reviewId, itemKey, itemType, ...data }, update: data })
+    await tx.financialReview.update({ where: { id: reviewId, userId }, data: { ...reopened, lastPreparedAt: new Date() } })
+    return saved
+  })
+}
+
+export async function attachImport(tx: Tx, userId: string, reviewId: string, importBatchId: string) {
+  const { scope } = await reviewScope(tx, userId, reviewId)
+  const batch = await tx.importBatch.findFirst({ where: { id: importBatchId, account: { userId } }, select: { accountId: true } })
+  if (!batch) throw missing()
+  if (!scope.accountIds.includes(batch.accountId)) throw invalid('Choose an account in this review.')
+  const link = await tx.reviewImportLink.createMany({ data: [{ reviewId, importBatchId }], skipDuplicates: true })
+  if (link.count) {
+    const live = await snapshot(tx, userId, reviewId)
+    if (live.status !== live.review.status) await tx.financialReview.update({ where: { id: reviewId, userId }, data: reopened })
+  }
+  return { reviewId, importBatchId }
+}
+
+export function linkReviewImport(db: PrismaClient, userId: string, reviewId: string, importBatchId: string) {
+  return serializable(db, tx => attachImport(tx, userId, reviewId, importBatchId))
+}

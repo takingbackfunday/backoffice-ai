@@ -29,6 +29,9 @@ export async function DELETE(_req: Request, { params }: RouteParams) {
     const { userId } = await auth()
     if (!userId) return unauthorized()
     const { id, invoiceId, paymentId } = await params
+    if (await prisma.reviewReceipt.findFirst({ where: { userId, actionType: 'RENT_PAYMENT_RECORD', targetIds: { has: paymentId } } })) {
+      return badRequest('Correct this payment from its review receipt.')
+    }
 
     const invoice = await getOwnedInvoice(userId, id, invoiceId)
     if (!invoice) return notFound('Invoice not found')
@@ -58,6 +61,9 @@ export async function PATCH(req: Request, { params }: RouteParams) {
     const { userId } = await auth()
     if (!userId) return unauthorized()
     const { id, invoiceId, paymentId } = await params
+    if (await prisma.reviewReceipt.findFirst({ where: { userId, actionType: 'RENT_PAYMENT_RECORD', targetIds: { has: paymentId } } })) {
+      return badRequest('Correct this payment from its review receipt.')
+    }
 
     const body = await req.json()
     const parsed = PatchSchema.safeParse(body)

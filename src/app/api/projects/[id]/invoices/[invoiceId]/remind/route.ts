@@ -34,7 +34,7 @@ export async function POST(request: Request, { params }: RouteParams) {
         tenant: { select: { id: true, name: true, email: true, phone: true } },
         lease: { include: { unit: true, tenant: { select: { name: true, email: true, phone: true } } } },
         lineItems: true,
-        payments: { orderBy: { paidDate: 'asc' } },
+        payments: { where: { voidedAt: null }, orderBy: { paidDate: 'asc' } },
       },
     })
 
