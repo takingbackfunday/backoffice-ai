@@ -74,14 +74,13 @@ export function useAiColumnHelp() {
   const setEnabled = useCallback(async (next: boolean) => {
     if (!settings || saving) return
     const prev = settings
-    const patch = aiColumnHelpPatch(prev, next)
     setSaving(true)
     setError(null)
-    setSettings({
-      enabled: patch.enabled,
-      csvMappingValidation: patch.enabled && patch.csvMappingValidation,
-      ruleSuggestions: patch.enabled && prev.ruleSuggestions,
-    })
+    // Turning OFF applies immediately to stop requests. Turning ON waits for the
+    // consent save so the validation gate cannot read stale preferences first.
+    if (!next) {
+      setSettings({ enabled: prev.enabled, csvMappingValidation: false, ruleSuggestions: prev.ruleSuggestions })
+    }
     try {
       const saved = await saveAiColumnHelpSetting(fetch, prev, next)
       setSettings(saved)

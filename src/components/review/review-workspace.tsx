@@ -33,8 +33,9 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
     ? allItems.find(item => item.itemKey === selected.itemKey && item.itemType === selected.itemType)
     : undefined
   const deepLinked = deepLinkOpen && itemKey ? allItems.find(item => item.itemKey === itemKey) : undefined
-  // Close the drawer when the item disappears after an assignment/category action.
-  const drawerItem = selected ? (liveSelected ?? null) : (deepLinked ?? null)
+  // Keep the selected drawer mounted through a receipt even if its item leaves the
+  // queue after the action. Exception drawers close explicitly after assignment.
+  const drawerItem = selected ? (liveSelected ?? selected) : (deepLinked ?? null)
 
   async function disposition(item: ReviewItem, next: 'OPEN' | 'DEFERRED' | 'DISMISSED') {
     await actions.patch({ itemKey: item.itemKey, itemType: item.itemType, disposition: next, version: item.version }, '/items')
@@ -109,7 +110,8 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       )}
       {drawerItem && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (
         <ReviewExceptionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
-          businessType={review.businessType} actions={actions} error={error} onChanged={refresh} onClose={closeDrawer} />
+          businessType={review.businessType} actions={actions} error={error}
+          onChanged={async () => { await refresh(); closeDrawer() }} onClose={closeDrawer} />
       )}
 
       {finishing && (

@@ -111,8 +111,8 @@ test('T14 AI disabled CSV upload sends zero mapping-validation requests', async 
   expect(validationRequests).toHaveLength(0)
 })
 
-// CSV column help defaults ON when preferences have no aiSettings; one click turns it OFF and persists.
-test('CSV column help defaults ON on Upload and turns OFF from the mapping screen', async ({ page }) => {
+// CSV column help requires one-time consent: absent aiSettings defaults OFF, turning it ON sends a request and persists consent, turning it OFF stops requests.
+test('CSV column help defaults OFF on Upload, turns ON only by explicit toggle, then turns OFF', async ({ page }) => {
   await clearAiSettingsPreference(ownerClerkId)
   const validationRequests: string[] = []
   page.on('request', req => {
@@ -122,8 +122,17 @@ test('CSV column help defaults ON on Upload and turns OFF from the mapping scree
   await page.getByTestId('csv-file-input').setInputFiles('e2e/fixtures/unfamiliar.csv')
   await expect(page.getByTestId('column-mapper-form')).toBeVisible()
   const toggle = page.getByTestId('ai-column-help-toggle')
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await page.waitForTimeout(500)
+  expect(validationRequests).toHaveLength(0)
+
+  await toggle.click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
   await expect.poll(() => validationRequests.length, { timeout: 15_000 }).toBe(1)
+  await expect.poll(() => readAiSettingsPreference(ownerClerkId), { timeout: 15_000 }).toEqual({
+    enabled: true,
+    csvMappingValidation: true,
+  })
 
   await toggle.click()
   await expect(toggle).toHaveAttribute('aria-checked', 'false')
@@ -131,6 +140,9 @@ test('CSV column help defaults ON on Upload and turns OFF from the mapping scree
     enabled: true,
     csvMappingValidation: false,
   })
+  const afterOff = validationRequests.length
+  await page.waitForTimeout(500)
+  expect(validationRequests).toHaveLength(afterOff)
 })
 
 // T01: project assignment on /transactions only assigns project; zero InvoicePayment rows.
