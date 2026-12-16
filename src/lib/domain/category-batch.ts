@@ -1,12 +1,52 @@
 import type { PrismaClient } from '@/generated/prisma/client'
-import { money } from '@/lib/money'
+import { money, toDisplay } from '@/lib/money'
 import { lockedThrough } from '@/lib/period-locks/guard'
+import { evaluateRules } from '@/lib/rules/engine'
+import { loadUserRules } from '@/lib/rules/user-rules'
+import type { TransactionFact } from '@/lib/rules/categorization'
 import { DomainError, invalid, missing, stale } from './errors'
 import { checkScope, checkVersion, day, fingerprint, lockRows, reviewScope, version, type Tx } from './scope'
 import { linked, loadRows } from './records'
 import { assignmentUndecided, prepareReview } from './review-grouping'
 import { withReceipt, type Change, type Receipt } from './receipts'
 import type { CategoryInput, CategoryCommit } from './review-schemas'
+
+/** Read-only existing-rule dry-run (C5b): evaluate active CategorizationRules
+ * against the selected rows. Never writes, never creates rules, never infers
+ * a category or assignment — informational only. */
+async function ruleDryRun(db: Tx, userId: string, selected: { id: string; description: string; payeeId: string | null;
+  amount: import('decimal.js').Decimal; date: Date; account: { name: string; currency: string } }[]) {
+  const rules = await loadUserRules(userId, db)
+  const payeeIds = [...new Set(selected.map(r => r.payeeId).filter((id): id is string => !!id))]
+  const payees = payeeIds.length ? await db.payee.findMany({ where: { userId, id: { in: payeeIds } }, select: { id: true, name: true } }) : []
+  const payeeName = new Map(payees.map(p => [p.id, p.name]))
+  let matchedCount = 0
+  const samples: { id: string; ruleId: string | null; ruleName: string | null; categoryName: string | null; projectId: string | null }[] = []
+  const SAMPLE_LIMIT = 20
+  for (const row of selected) {
+    const fact: TransactionFact = {
+      description: row.description,
+      payeeName: row.payeeId ? (payeeName.get(row.payeeId) ?? null) : null,
+      amount: toDisplay(row.amount),
+      currency: row.account.currency,
+      date: row.date,
+      rawDescription: row.description,
+      accountName: row.account.name,
+      notes: null,
+      tags: [],
+    }
+    const match = evaluateRules(fact, rules, 'first')[0] ?? null
+    if (match) {
+      matchedCount += 1
+      if (samples.length < SAMPLE_LIMIT) {
+        samples.push({ id: row.id, ruleId: match.ruleId, ruleName: rules.find(r => r.id === match.ruleId)?.name ?? null,
+          categoryName: match.categoryName, projectId: match.workspaceId })
+      }
+    }
+  }
+  return { activeRuleCount: rules.length, evaluatedCount: selected.length, matchedCount,
+    unmatchedCount: selected.length - matchedCount, samples }
+}
 
 export async function previewCategoryGroup(db: Tx, userId: string, reviewId: string, input: CategoryInput) {
   const ids = new Set(input.transactionIds)
@@ -22,10 +62,22 @@ export async function previewCategoryGroup(db: Tx, userId: string, reviewId: str
     if (owned.length !== ids.size) throw missing()
     throw stale()
   }
-  const item = [...queue.groups, ...queue.exceptions].find(i => i.rows.some(r => r.id === input.transactionIds[0]))
-  if (!item || (item.itemType !== 'CATEGORY_GROUP' && item.itemType !== 'OUTLIER_TX') ||
-    item.rows.filter(r => ids.has(r.id)).length !== ids.size) throw new DomainError('Choose entries in a single current category group.')
-  const chosen = item.rows.filter(r => ids.has(r.id))
+  // C5b cross-group: any mix of CATEGORY_GROUP / OUTLIER_TX items, one target
+  // category, one currency. Rent-credit / overlap exceptions stay out.
+  const allowed = [...queue.groups, ...queue.exceptions].filter(i => i.itemType === 'CATEGORY_GROUP' || i.itemType === 'OUTLIER_TX')
+  const byRow = new Map<string, { item: (typeof allowed)[number]; display: (typeof allowed)[number]['rows'][number] }>()
+  for (const item of allowed) {
+    for (const display of item.rows) byRow.set(display.id, { item, display })
+  }
+  const chosenPairs = input.transactionIds.map(id => byRow.get(id))
+  if (chosenPairs.some(p => !p)) throw new DomainError('Choose entries from category groups.')
+  const chosen = (chosenPairs as { item: (typeof allowed)[number]; display: (typeof allowed)[number]['rows'][number] }[]).map(p => p.display)
+  const touched = [...new Map(chosenPairs.map(p => [(p as { item: (typeof allowed)[number] }).item.itemKey, (p as { item: (typeof allowed)[number] }).item]))
+    .values()].sort((a, b) => a.itemKey.localeCompare(b.itemKey))
+  const itemKeys = touched.map(i => i.itemKey)
+  const currencies = new Set(chosen.map(r => r.currency))
+  if (currencies.size !== 1) throw invalid('Choose entries in a single currency.')
+  const itemCurrency = [...currencies][0]
   const allocations = await db.allocationSet.findMany({ where: { userId, transactionId: { in: [...ids] }, isActive: true },
     select: { transactionId: true } })
   const protectedIds = new Set(allocations.map(a => a.transactionId))
@@ -37,12 +89,16 @@ export async function previewCategoryGroup(db: Tx, userId: string, reviewId: str
   const eligible = chosen.filter(r => !blockedRows.some(b => b.id === r.id))
   const eligibleIds = new Set(eligible.map(r => r.id))
   const undecidedAssignmentCount = selected.filter(r => eligibleIds.has(r.id) && assignmentUndecided(r, businessType)).length
-  const preview = { itemKey: item.itemKey, targetCategoryId: category.id, targetCategoryName: category.name,
-    eligibleCount: eligible.length, excludedCount: item.rows.length - ids.size, currency: item.currency, blockedRows,
+  const excludedCount = touched.reduce((sum, i) => sum + i.rows.length, 0) - ids.size
+  const itemVersions = Object.fromEntries(touched.map(i => [i.itemKey, i.version]))
+  const preview = { itemKey: itemKeys[0], itemKeys, targetCategoryId: category.id, targetCategoryName: category.name,
+    eligibleCount: eligible.length, excludedCount, currency: itemCurrency, blockedRows,
     undecidedAssignmentCount,
     totalAmount: eligible.reduce((sum, r) => sum.plus(r.amount), money(0)).toFixed(2),
     expectedVersions: Object.fromEntries(chosen.map(r => [r.id, r.version])) }
-  return { ...preview, previewVersion: fingerprint([scope, businessType, category, item.version, preview]),
+  const dryRun = input.dryRun ? await ruleDryRun(db, userId, selected) : null
+  return { ...preview, previewVersion: fingerprint([scope, businessType, category, itemVersions, preview]),
+    ...(input.dryRun ? { ruleDryRun: dryRun } : {}),
     rows: selected.map(r => ({ id: r.id, categoryId: r.categoryId, category: r.category })) }
 }
 
@@ -62,14 +118,14 @@ export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: 
       select: { id: true, updatedAt: true, splitRevision: true },
     })
     if (saved.length !== ids.length) throw stale()
-    await tx.reviewItemState.updateMany({ where: { reviewId, itemKey: p.itemKey }, data: {
+    await tx.reviewItemState.updateMany({ where: { reviewId, itemKey: { in: p.itemKeys } }, data: {
       disposition: 'RESOLVED', factsVersion: null, note: null,
     } })
     return { actionType: 'CATEGORY_BATCH_APPLY', reviewId, targetIds: ids,
       summary: `${ids.length} entries · ${p.currency} ${p.totalAmount} → ${p.targetCategoryName}`,
       before: { rows: p.rows, versions: p.expectedVersions },
       after: { targetCategoryId: p.targetCategoryId, targetCategoryName: p.targetCategoryName, count: ids.length,
-        currency: p.currency, totalAmount: p.totalAmount, excludedCount: p.excludedCount,
+        currency: p.currency, totalAmount: p.totalAmount, excludedCount: p.excludedCount, itemKeys: p.itemKeys,
         undecidedAssignmentCount: p.undecidedAssignmentCount,
         versions: Object.fromEntries(saved.map(r => [r.id, version(r)])) } }
   })

@@ -1,6 +1,6 @@
 # Stage C — verification and rollout record
 
-The [Stage C SDD](proposals/sdd-stage-c-extensions.md) defines seven independent workstreams (C1–C7), each behind its own feature flag. This record covers **C5a only**: built and verified locally on a disposable database, then deployed and enabled in production (record below).
+The [Stage C SDD](proposals/sdd-stage-c-extensions.md) defines seven independent workstreams (C1–C7), each behind its own feature flag. This record covers **C5a** (deployed, see rollout record) and **C5b + C5c** (built + verified locally 2026-12-16, not yet deployed).
 
 ## C5a — Owner-selectable broad assignment batching (`REVIEW_BROAD_BATCH_ENABLED`)
 
@@ -29,8 +29,87 @@ Owner decision (2026-12-16): manual multi-select is the selection model for v1. 
 
 ### Not done / deferred
 
-- C5b (multi-category batches and rule dry-run) and C5c (tax-close bridge) are not built.
-- C1–C4, C6, C7 remain unbuilt.
+- C5b/C5c below: built + verified locally, not deployed. C1–C4, C6, C7 remain unbuilt.
+- Signed-in production smoke of the C5a batch UI and a first real owner-decided batch
+  on GMAS/U4/U5 remain owner-only (see Next steps in the handover).
+
+## C5b — Cross-group category batches + existing-rule dry-run (`REVIEW_BROAD_BATCH_ENABLED`)
+
+Owner decisions (2026-12-16): cross-group single-target (one target category across
+any mix of `CATEGORY_GROUP` / `OUTLIER_TX` items); existing-rule dry-run only
+(evaluate active `CategorizationRule`s against the selection, never write/create
+rules); reuse the existing `REVIEW_BROAD_BATCH_ENABLED` gate (no new flag).
+
+### What was added
+
+- **Domain `src/lib/domain/category-batch.ts`** (existing `/category-batch/{preview,commit}` routes):
+  - `previewCategoryGroup` no longer requires a single current category group. The
+    selection may span any number of `CATEGORY_GROUP` / `OUTLIER_TX` items with
+    **one** `targetCategoryId` in **one** currency (multi-currency → `400`
+    `Choose entries in a single currency.`; out-of-groups → `409`
+    `Choose entries from category groups.`). Rent-credit / overlap exceptions,
+    splits, linked rows, personal lines, locked periods and active tax
+    allocations stay blocked with the same per-row reasons as Stage B.
+  - Preview keeps `itemKey` (first touched item, sorted) for backward
+    compatibility and adds `itemKeys`; `excludedCount` counts untouched rows
+    across all touched items. `expectedVersions` / `previewVersion` span all
+    touched items. `dryRun: true` adds a read-only `ruleDryRun`
+    (`activeRuleCount`, `evaluatedCount`, `matchedCount`, `unmatchedCount`,
+    up to 20 matched samples with rule id/name, category and project) evaluated
+    via `loadUserRules` + `evaluateRules(..., 'first')`. It is excluded from
+    `previewVersion` (informational only) and never writes.
+  - `commitCategoryGroup` keeps all-or-nothing + idempotency + receipt semantics,
+    marks **each** touched item `RESOLVED`, and records `itemKeys` in the receipt.
+    `reverseCategoryBatch` is unchanged (restores the exact prior `category` /
+    `null` per row). No new `ReviewActionType` values; no migration.
+- **Schemas `src/lib/domain/review-schemas.ts`** — `dryRun` on
+  `CategoryBatchPreviewBodySchema` (hence on commit), `itemKeys` + `ruleDryRun`
+  on `CategoryPreviewSchema` (both optional; the existing drawer, browser test
+  and `review-service.postgres.ts` fixtures parse unchanged).
+- **UI:** the existing single-item `category-group-drawer` still works
+  (a single-item selection is a subset of the new pool). A multi-item selection
+  surface for cross-group batches is **not** in this increment — cross-group is
+  reachable via the API + tests; the drawer can follow in a UI increment.
+  No behavior change when the flag is off (routes unchanged).
+
+### Verification (local disposable Postgres `stagec_test`, 5 migrations + guards)
+
+- `src/lib/domain/category-batch.postgres.ts` (new): cross-group apply across
+  two groups + an outlier (`-175.00`, 3 itemKeys), idempotent retry, reversal;
+  mixed-currency `400` + out-of-groups `409` with zero writes; `dryRun` reports
+  `2/3` matched with zero `CategorizationRule` / `Transaction` writes.
+- `pnpm test:splits-postgres` — 15 files / **78 tests passed** (73 existing + 5 new:
+  3 category-batch + 2 bridge). `pnpm test` — 182 files / **1,773 tests passed**.
+  `tsc --noEmit` clean apart from the pre-existing clusters; `pnpm lint` 0 errors
+  / 73 warnings; `pnpm validate:sql` 26 OK; `build:capabilities --check` 58
+  unchanged; `pnpm build` passed.
+
+## C5c — Tax-close evidence bridge (domain only, read-only)
+
+### What was added
+
+- **Domain `src/lib/domain/tax-close-bridge.ts`** (no migration, no writes):
+  - `getTaxCloseReviewBridge(db, userId, closeId)` — owner-scoped (foreign/unknown
+    close → `404`); joins `TaxClose` / `StatementPeriod` statuses with
+    overlapping `FinancialReview`s (status, scope, receipts by `actionType`,
+    reversed-receipt counts) and `AccountObservedCoverage` (year scope) into
+    per-account-month readiness. Pure `assembleBridge` / `readinessFor` are
+    exported for unit tests.
+  - Readiness never conflates evidence: `RECONCILED` / `OWNER_ATTESTED` /
+    `NEEDS_REVIEW` / `MISMATCHED` map to bank tiers; `UNVERIFIED` maps to
+    `unverified_reviewed` (covered by a `COMPLETED*` review) or
+    `unverified_unreviewed`. A completed review never reconciles a statement;
+    observed gaps (`hasZeroRowsInPeriod` / `hasTrailingGap`) are disclosed.
+  - No route / MCP / UI surface in this increment; callers must gate with the
+    review pilot / broad-batch flags. No prod DDL.
+
+### Verification (local disposable Postgres `stagec_test`)
+
+- `src/lib/domain/tax-close-bridge.test.ts` (new, unit): readiness mapping +
+  pure assembly. `src/lib/domain/tax-close-bridge.postgres.ts` (new): per-month
+  overlay (incl. an unrelated fixture review and other-account review),
+  receipt/reversal counts, read-only assertion (receipt count unchanged),
+  owner scoping `404`s. Covered by the suite totals above.
 
 ## Production rollout record (2026-12-16, owner-approved "proceed")
 

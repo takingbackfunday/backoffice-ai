@@ -26,6 +26,9 @@ export const AssignmentCommitBodySchema = z.object({
 }).strict()
 export const CategoryBatchPreviewBodySchema = z.object({
   transactionIds: ids.refine(a => a.length <= 500), targetCategoryId: id,
+  // Stage C C5b: read-only existing-rule dry-run. Evaluates active
+  // CategorizationRules against the selection; never writes or creates rules.
+  dryRun: z.boolean().optional(),
 }).strict()
 export const CategoryBatchCommitBodySchema = CategoryBatchPreviewBodySchema.extend({
   expectedVersions: z.record(RowVersionSchema), previewVersion: id, idempotencyKey: key,
@@ -94,10 +97,18 @@ export const AssignmentPreviewSchema = z.object({
   impact: z.object({ closeId: id, taxYear: z.number() }).array(),
 })
 export const CategoryPreviewSchema = z.object({
-  itemKey: id, previewVersion: id, eligibleCount: z.number(), excludedCount: z.number(), totalAmount: amount,
+  itemKey: id, itemKeys: id.array().optional(), previewVersion: id, eligibleCount: z.number(), excludedCount: z.number(), totalAmount: amount,
   currency: text, targetCategoryId: id, targetCategoryName: text, expectedVersions: z.record(RowVersionSchema),
   blockedRows: z.object({ id, reason: text }).array(),
   undecidedAssignmentCount: z.number(),
+  // Read-only existing-rule dry-run (C5b dryRun:true). Informational only:
+  // never writes, never creates rules, never infers a category or assignment.
+  ruleDryRun: z.object({
+    activeRuleCount: z.number(), evaluatedCount: z.number(), matchedCount: z.number(), unmatchedCount: z.number(),
+    samples: z.object({
+      id, ruleId: id.nullable(), ruleName: text.nullable(), categoryName: text.nullable(), projectId: id.nullable(),
+    }).array(),
+  }).nullable().optional(),
 })
 const charge = z.object({ invoiceId: id, invoiceNumber: text, period: text, currency: text, charged: amount, paid: amount,
   outstanding: amount, status: text, manualPayment: z.boolean(), overdue: z.boolean(), dueDate: IsoDateSchema })
