@@ -20,3 +20,11 @@ export function requireReviewPilot() {
 export function broadBatchEnabled() {
   return process.env.REVIEW_BROAD_BATCH_ENABLED === '1'
 }
+
+/**
+ * Stage C C3: freelancer invoice follow-up drafts. Opt-in per deployment;
+ * off unless REVIEW_FREELANCER_ENABLED=1. Drafts never send email (Stage D).
+ */
+export function freelancerEnabled() {
+  return process.env.REVIEW_FREELANCER_ENABLED === '1'
+}

@@ -5,7 +5,7 @@ import { DomainError, invalid, missing, stale } from './errors'
 import { getObservedCoverage } from './observed-coverage'
 import { serializable } from './receipts'
 import { prepareReview } from './review-grouping'
-import { broadBatchEnabled } from './review-pilot'
+import { broadBatchEnabled, freelancerEnabled } from './review-pilot'
 import type { ItemInput, ReviewPatch, ScopeInput } from './review-schemas'
 import { day, fingerprint, ownedAccounts, reviewScope, type Tx } from './scope'
 
@@ -58,7 +58,7 @@ export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
     orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] })
   const categories = await db.category.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
   return { ...result, ...scope, periodLabel: review.periodLabel, preparedVersion, categories, receipts,
-    importBatchIds: review.importLinks.map(l => l.importBatchId), features: { broadBatch: broadBatchEnabled() },
+    importBatchIds: review.importLinks.map(l => l.importBatchId), features: { broadBatch: broadBatchEnabled(), freelancer: freelancerEnabled() },
     totals: summarize(rows, result.businessType, result.queue.truncated) }
 }
 

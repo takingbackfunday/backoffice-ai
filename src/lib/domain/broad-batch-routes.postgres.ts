@@ -26,11 +26,11 @@ it('gates assignment-batch routes behind the broad-batch flag and commits once t
   expect((await choices(request(), params)).status).toBe(404)
   expect((await preview(request({ transactionIds: [row.id], projectId: oak.id }), params)).status).toBe(404)
   const off = await (await detail(request(), params)).json()
-  expect(off.data.features).toEqual({ broadBatch: false })
+  expect(off.data.features).toEqual({ broadBatch: false, freelancer: false })
 
   vi.stubEnv('REVIEW_BROAD_BATCH_ENABLED', '1')
   const on = await (await detail(request(), params)).json()
-  expect(on.data.features).toEqual({ broadBatch: true })
+  expect(on.data.features).toEqual({ broadBatch: true, freelancer: false })
   const options = await (await choices(request(), params)).json()
   expect(options.data.choices.some((c: { projectId: string }) => c.projectId === oak.id)).toBe(true)
   const p = await (await preview(request({ transactionIds: [row.id], projectId: oak.id }), params)).json()

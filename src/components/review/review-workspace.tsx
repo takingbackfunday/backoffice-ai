@@ -7,6 +7,7 @@ import { AssignmentBatchDialog } from './assignment-batch-dialog'
 import { CategoryGroupDrawer } from './category-group-drawer'
 import { useFinancialReview } from './hooks/use-financial-review'
 import { FinishReviewDialog } from './review-finish-dialog'
+import { InvoiceFollowupDrawer } from './invoice-followup-drawer'
 import { RentDecisionDrawer } from './rent-decision-drawer'
 import { ReviewCoverageCard } from './review-coverage-card'
 import { ReviewExceptionDrawer } from './review-exception-drawer'
@@ -24,6 +25,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   const [finishing, setFinishing] = useState(false)
   const [batchIds, setBatchIds] = useState<Set<string>>(new Set())
   const [batchOpen, setBatchOpen] = useState(false)
+  const [followupOpen, setFollowupOpen] = useState(false)
 
   if (!review) {
     return error
@@ -86,6 +88,11 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         </div>
         <div className={actionRow}>
           <Link className={button} href="/review">All reviews</Link>
+          {review.businessType === 'freelance' && review.features.freelancer && (
+            <button type="button" className={button} onClick={() => { clearError(); setFollowupOpen(true) }}>
+              Follow up on an invoice…
+            </button>
+          )}
           <button type="button" className={button} onClick={() => setEditingScope(open => !open)}>
             {editingScope ? 'Close scope editor' : 'Edit dates and accounts'}
           </button>
@@ -159,6 +166,10 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
           actions={actions} onDeselect={deselectBatch}
           onDone={() => { setBatchOpen(false); setBatchIds(new Set()); clearError() }}
           onClose={() => { setBatchOpen(false); clearError() }} />
+      )}
+
+      {followupOpen && review.businessType === 'freelance' && review.features.freelancer && (
+        <InvoiceFollowupDrawer reviewId={review.id} onClose={() => { setFollowupOpen(false); clearError() }} />
       )}
     </div>
   )

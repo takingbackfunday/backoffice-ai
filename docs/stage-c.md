@@ -1,6 +1,6 @@
 # Stage C — verification and rollout record
 
-The [Stage C SDD](proposals/sdd-stage-c-extensions.md) defines seven independent workstreams (C1–C7), each behind its own feature flag. This record covers **C5a** and **C5b + C5c** (both deployed; rollout records below).
+The [Stage C SDD](proposals/sdd-stage-c-extensions.md) defines seven independent workstreams (C1–C7), each behind its own feature flag. This record covers **C5a**, **C5b + C5c** (both deployed; rollout records below), and **C3** (implemented + verified locally; not yet deployed).
 
 ## C5a — Owner-selectable broad assignment batching (`REVIEW_BROAD_BATCH_ENABLED`)
 
@@ -124,3 +124,30 @@ rules); reuse the existing `REVIEW_BROAD_BATCH_ENABLED` gate (no new flag).
 - **Verification:** `/api/health` 200, `/sign-in` 200, `/review` signed-out Clerk `protect-rewrite` (auth gate active), Fly health check 1 passing.
 - **Gating (known caveat):** the C5b category-batch routes are gated only by `REVIEW_PILOT_ENABLED` (no extra `REVIEW_BROAD_BATCH_ENABLED` gate), so cross-group previews are live with `/review` and cannot be flag-rolled-back — rollback is a code revert/redeploy. The existing single-item drawer is a subset of the new pool; cross-group is reachable via API/tests only (no multi-item UI in this increment). C5c is domain-only / unwired — no prod surface.
 - **Still not done:** signed-in prod smoke (C5a + C5b), first real owner-decided batches on GMAS/U4/U5, cross-group selection UI, MCP/route surface for the bridge.
+
+## C3 — Freelancer invoice follow-up drafts (`REVIEW_FREELANCER_ENABLED`)
+
+### What was added
+
+- **Flag** `REVIEW_FREELANCER_ENABLED` in `src/lib/domain/review-pilot.ts` (`freelancerEnabled()`); default off. Routes additionally require `REVIEW_PILOT_ENABLED` (kill switch). Set via `fly secrets set REVIEW_FREELANCER_ENABLED=1`; rollback is `fly secrets unset` / `0` (no deploy needed to flip).
+- **Domain `src/lib/domain/invoice-followup.ts`** (read-only, no migration, no writes):
+  - `getInvoiceCandidateCredits(db, userId, invoiceId, scope)` — requires Freelance; loads the owned CLIENT invoice and derives status/balance via `deriveInvoiceStatus` / `computeInvoiceTotals`. Searches the scope accounts/dates for unlinked positive credits (no splits, not linked, same currency). Assignment (role) is the only treatment signal: credits on this invoice's client project are candidates (`ASSIGNED_TO_CLIENT`); other projects and PERSONAL / SHARED_OVERHEAD are excluded (counted for transparency). Unassigned credits (null / legacy `UNATTRIBUTED`) surface as `AMBIGUOUS_UNASSIGNED` only when objectively plausible (exact balance match or invoice-number reference) and are asked about once per row in the UI; other unassigned credits are excluded. Candidates are flagged `exactBalanceMatch` / `referencesInvoice` / `possibleDuplicate`, sorted best-first, and the scope is validated with `ownedAccounts`.
+  - `buildReminderDraft(...)` — returns `{ status: 'DRAFT_NOT_SENT', invoice, candidateCredits, recipientEmail, recipientName, subject, body }`. Refuses (`409`) non-issued or settled invoices. Recipient is derived server-side from the owned client profile; the request body carries only `invoiceId`.
+  - `listOpenClientInvoices(db, userId)` — issued, unpaid CLIENT invoices for the picker.
+  - Pure `assembleDraft` / `candidateFlags` / `daysOverdue` exported for unit tests.
+- **Routes** (`POST .../invoice-followup/preview`, `POST .../invoice-followup/draft`, `GET .../invoice-followup/invoices`): scope derived from the owned review (accounts/dates), never from the client body. Gated by pilot + freelancer flags.
+- **UI `invoice-followup-drawer.tsx` + `review-workspace.tsx`**: a "Follow up on an invoice…" button shown only for Freelance reviews when the flag is on. The drawer lists open invoices, shows the invoice summary, assigned candidate credits, one ambiguous-credit question per Unassigned row, and an editable subject/body with **Copy draft** / **Save draft (.txt)** only. No send/email button; a persistent "Draft — not sent" banner keeps the no-send contract visible. The existing `POST /api/projects/[id]/invoices/[invoiceId]/remind` email-sending route is untouched and is not called by this UI.
+- **Schemas `review-schemas.ts`**: `InvoiceFollowupBodySchema`, preview/draft/list contracts; `ReviewDetail.features.freelancer` (optional — existing browser fixtures parse unchanged).
+
+### Verification (local disposable Postgres `stagec_test`, 5 migrations + guards)
+
+- `invoice-followup.test.ts` (unit): candidate flags, overdue days, draft assembly (`DRAFT_NOT_SENT` tag, warning, no send language). `invoice-followup.postgres.ts` (T19-C): same-client/ambiguous inclusion, other-client/personal/overhead/linked/split/currency/unassigned exclusion counts, read-only (zero Transaction writes, no InvoicePayment created), draft/paid `409`s, owner `404`s, Freelance-only gate. `invoice-followup-drawer.browser.test.tsx` (Chrome): draft-only actions, editable subject, per-row ambiguous question, no Send/Email affordance.
+- `pnpm test` — 184 files / **1,776 tests passed** (1,773 existing + new unit + Chrome drawer tests).
+  `pnpm test:splits-postgres` — 16 files / **82 tests passed** (78 existing + 4 new T19-C postgres tests; also updated `broad-batch-routes.postgres.ts` features assertions for the new `freelancer` flag).
+  `pnpm exec tsc --noEmit` clean apart from the pre-existing clusters (`work-order-row.browser.test.tsx`, `rule-service.test.ts`).
+  `pnpm lint` 0 errors / 73 pre-existing warnings; `pnpm validate:sql` 26 OK;
+  `pnpm run build:capabilities --check` 58 unchanged; `pnpm build` passed. No migration; no prod DDL.
+
+### Not done / deferred
+
+- Not deployed. Signed-in production smoke (open drawer → follow-up → preview → draft → copy/download) and the first real owner-drafted reminder remain owner-only. Email dispatch is Stage D (`reminder-dispatch.ts`) and is deliberately not built here.

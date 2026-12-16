@@ -47,6 +47,9 @@ export const RentDecisionCommitBodySchema = z.discriminatedUnion('purpose', [
   rent.extend(confirmation), deposit.extend({ ...confirmation, confirmedRefundable: z.literal(true) }),
 ])
 export const ReverseReceiptBodySchema = z.object({ reason: z.string().trim().min(1).max(300), idempotencyKey: key, previewVersion: id }).strict()
+// Stage C C3: freelancer invoice follow-up drafts. invoiceId is the only body;
+// the account/date scope is derived server-side from the review.
+export const InvoiceFollowupBodySchema = z.object({ invoiceId: id }).strict()
 export type ScopeInput = z.infer<typeof CreateReviewBodySchema>
 export type ItemInput = z.infer<typeof PatchReviewItemBodySchema>
 export type ReviewPatch = z.infer<typeof PatchReviewBodySchema>
@@ -119,6 +122,32 @@ export const RentPreviewSchema = unit.extend({
   rentBefore: amount.nullable(), rentAfter: amount.nullable(), conflicts: text.array(), warnings: text.array(), effect: text,
 })
 export const CorrectionPreviewSchema = z.object({ original: text, effect: text, previewVersion: id })
+// Stage C C3: freelancer follow-up draft contracts (DRAFT_NOT_SENT; no send).
+const invoiceSummary = z.object({
+  id, invoiceNumber: text, status: text, currency: text, total: amount, paid: amount, balance: amount,
+  dueDate: IsoDateSchema, issued: z.boolean(), canDraft: z.boolean(), reason: text.nullable(),
+  clientName: text, recipientEmail: text.nullable(), overdue: z.boolean(),
+})
+export const InvoiceCandidateCreditSchema = z.object({
+  id, date: IsoDateSchema, description: text, amount, currency: text, account: text, accountId: id,
+  assignment: z.enum(['ASSIGNED_TO_CLIENT', 'AMBIGUOUS_UNASSIGNED']),
+  exactBalanceMatch: z.boolean(), referencesInvoice: z.boolean(), possibleDuplicate: z.boolean(),
+})
+export const InvoiceFollowupPreviewSchema = z.object({
+  invoice: invoiceSummary, candidates: InvoiceCandidateCreditSchema.array(), ambiguousCount: z.number(),
+  excluded: z.object({ linked: z.number(), split: z.number(), currency: z.number(),
+    personalOrOverhead: z.number(), otherProject: z.number(), unassigned: z.number(), total: z.number() }),
+  truncated: z.boolean(), scope: z.object({ accountIds: id.array(), periodStart: IsoDateSchema, periodEnd: IsoDateSchema }),
+})
+export const OpenInvoiceSchema = z.object({
+  id, invoiceNumber: text, status: text, currency: text, balance: amount, dueDate: IsoDateSchema,
+  clientName: text, projectId: id.nullable(),
+})
+export const InvoiceFollowupListSchema = z.object({ invoices: OpenInvoiceSchema.array() })
+export const ReminderDraftSchema = z.object({
+  status: z.literal('DRAFT_NOT_SENT'), invoice: invoiceSummary, candidateCredits: InvoiceCandidateCreditSchema.array(),
+  recipientEmail: text.nullable(), recipientName: text, subject: text, body: text,
+})
 const row = z.object({ id, date: IsoDateSchema, description: text, amount, account: text, currency: text,
   personalLines: z.number(), assignment: text, projectId: id.nullable(), category: text.nullable(),
   legacy: z.boolean(), split: z.boolean(), linked: z.boolean(), locked: z.boolean(), version: RowVersionSchema })
@@ -133,7 +162,7 @@ const item = PatchReviewItemBodySchema.extend({
 export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   id, status, businessType: z.enum(['personal', 'freelance', 'property']), preparedVersion: id, canComplete: z.boolean(),
   gapCount: z.number(), openItems: z.number(), deferred: z.number(), categories: named.array(), receipts: ReceiptSchema.array(),
-  importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean() }),
+  importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional() }),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
     undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
   coverage: z.object({ accountId: id, accountName: text, currency: text, rowCountInPeriod: z.number(),
@@ -153,3 +182,7 @@ export type AssignmentBatchPreview = z.infer<typeof AssignmentBatchPreviewSchema
 export type CategoryPreview = z.infer<typeof CategoryPreviewSchema>
 export type RentPreview = z.infer<typeof RentPreviewSchema>
 export type CorrectionPreview = z.infer<typeof CorrectionPreviewSchema>
+export type InvoiceFollowupPreview = z.infer<typeof InvoiceFollowupPreviewSchema>
+export type InvoiceFollowupList = z.infer<typeof InvoiceFollowupListSchema>
+export type ReminderDraft = z.infer<typeof ReminderDraftSchema>
+export type OpenInvoice = z.infer<typeof OpenInvoiceSchema>
