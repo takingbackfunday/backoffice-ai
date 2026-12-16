@@ -1,6 +1,6 @@
 # Stage C — verification and rollout record
 
-The [Stage C SDD](proposals/sdd-stage-c-extensions.md) defines seven independent workstreams (C1–C7), each behind its own feature flag. This record covers **C5a** (deployed, see rollout record) and **C5b + C5c** (built + verified locally 2026-12-16, not yet deployed).
+The [Stage C SDD](proposals/sdd-stage-c-extensions.md) defines seven independent workstreams (C1–C7), each behind its own feature flag. This record covers **C5a** and **C5b + C5c** (both deployed; rollout records below).
 
 ## C5a — Owner-selectable broad assignment batching (`REVIEW_BROAD_BATCH_ENABLED`)
 
@@ -117,3 +117,10 @@ rules); reuse the existing `REVIEW_BROAD_BATCH_ENABLED` gate (no new flag).
 - **Migration:** rehearsed on a Neon temporary branch `br-royal-hat-alyqkeyr` (parent `br-lingering-tooth-aln5sbf3`, project `steep-frost-95906057`, `neondb`): verified 10 `ReviewActionType` values, 4 existing migration rows, 16,287 transactions unchanged. Applied to production with `complete_database_migration(apply_changes=true)`; temp branch deleted. Recorded `_prisma_migrations` row `20261216000100_assignment_batch` with checksum `2c6d50a6…c318ec1f` (5 finished rows total). Verified prod enum has both new values, 25 guard triggers intact, 16,287 transactions unchanged. No guard scripts reapplied (additive enum only).
 - **Flag:** `fly secrets set REVIEW_BROAD_BATCH_ENABLED=1 -a backoffice-ai` → Fly **v370**, health check passing (`/api/health` ok), `/sign-in` 200, `/review` 307 → sign-in without auth.
 - **Not done:** signed-in production browser smoke of the batch UI (select undecided rows → choose destination → preview → confirm → receipt) and a first real batch on GMAS/U4/U5 (owner decision only; no inferred assignments). `REVIEW_BROAD_BATCH_ENABLED=0` or removing the secret rolls the feature back without a deploy; `REVIEW_PILOT_ENABLED=0` remains the `/review` kill switch.
+
+### C5b + C5c deploy (2026-12-16, owner "proceed")
+
+- **Push / deploy:** `7066044` pushed to `main`; GitHub CI (4m20s) and Deploy to Fly.io (3m26s) both succeeded. Fly **v373** live from `7066044`. No schema/migration change (zero `prisma/` diff) — code-only release.
+- **Verification:** `/api/health` 200, `/sign-in` 200, `/review` signed-out Clerk `protect-rewrite` (auth gate active), Fly health check 1 passing.
+- **Gating (known caveat):** the C5b category-batch routes are gated only by `REVIEW_PILOT_ENABLED` (no extra `REVIEW_BROAD_BATCH_ENABLED` gate), so cross-group previews are live with `/review` and cannot be flag-rolled-back — rollback is a code revert/redeploy. The existing single-item drawer is a subset of the new pool; cross-group is reachable via API/tests only (no multi-item UI in this increment). C5c is domain-only / unwired — no prod surface.
+- **Still not done:** signed-in prod smoke (C5a + C5b), first real owner-decided batches on GMAS/U4/U5, cross-group selection UI, MCP/route surface for the bridge.
