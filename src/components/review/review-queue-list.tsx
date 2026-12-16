@@ -140,13 +140,15 @@ function RowCard({ row, reviewId, businessType, onChanged, busy, showLegacyLink 
 }
 
 export function ReviewQueueList({
-  review, busy, onSelect, onDisposition, onChanged,
+  review, busy, onSelect, onDisposition, onChanged, selectedIds, onToggleSelect,
 }: {
   review: ReviewDetail
   busy: boolean
   onSelect: (item: ReviewItem) => void
   onDisposition: (item: ReviewItem, disposition: 'OPEN' | 'DEFERRED' | 'DISMISSED') => void | Promise<void>
   onChanged: () => void | Promise<void>
+  selectedIds?: Set<string>
+  onToggleSelect?: (transactionId: string) => void
 }) {
   const { queue } = review
   const undecided = queue.undecided ?? []
@@ -180,10 +182,27 @@ export function ReviewQueueList({
             These business entries have no destination yet (Unassigned or Unattributed). They stay in bank history but are excluded
             from business measures until you choose an assignment or defer/dismiss them.
           </p>
+          {selectedIds && onToggleSelect && (
+            <p className="text-muted-foreground">
+              Select entries with a checkbox to assign several to one destination at once. The preview shows exactly what changes.
+            </p>
+          )}
           <PagedSlice items={undecided}>
-            {slice => slice.map(item => (
-              <ItemCard key={`${item.itemType}:${item.itemKey}`} item={item} busy={busy} onSelect={onSelect} onDisposition={onDisposition} />
-            ))}
+            {slice => slice.map(item => {
+              const row = item.rows[0]
+              const card = <ItemCard item={item} busy={busy} onSelect={onSelect} onDisposition={onDisposition} />
+              if (!selectedIds || !onToggleSelect || !row) {
+                return <div key={`${item.itemType}:${item.itemKey}`}>{card}</div>
+              }
+              return (
+                <div key={`${item.itemType}:${item.itemKey}`} className="flex min-w-0 items-start gap-2">
+                  <input type="checkbox" className="mt-4 size-5 shrink-0" checked={selectedIds.has(row.id)}
+                    onChange={() => onToggleSelect(row.id)} disabled={busy}
+                    aria-label={`Select ${row.description} on ${row.date} for batch assignment`} />
+                  <div className="min-w-0 flex-1">{card}</div>
+                </div>
+              )
+            })}
           </PagedSlice>
         </div>
       )}

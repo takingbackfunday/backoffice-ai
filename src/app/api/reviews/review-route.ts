@@ -8,9 +8,10 @@ import { previewCorrection, reverseReviewReceipt } from '@/lib/domain/correction
 import { prisma } from '@/lib/prisma'
 
 export function reviewAction<B>(bodySchema: z.ZodType<B>,
-  action: (db: PrismaClient, userId: string, reviewId: string, input: B) => Promise<unknown>) {
+  action: (db: PrismaClient, userId: string, reviewId: string, input: B) => Promise<unknown>,
+  extra?: () => boolean) {
   return authedRoute<{ id: string }, B>({
-    enabled, paramsSchema: z.object({ id: z.string().min(1) }), bodySchema,
+    enabled: () => enabled() && (!extra || extra()), paramsSchema: z.object({ id: z.string().min(1) }), bodySchema,
     handler: async ({ userId, params, body }) => ok(await action(prisma, userId, params.id, body)),
   })
 }

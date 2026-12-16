@@ -32,6 +32,8 @@ export const dispositionLabels: Record<string, string> = {
 export const actionLabels: Record<string, string> = {
   ASSIGNMENT_SET: 'Assignment changed',
   ASSIGNMENT_REVERSE: 'Assignment corrected',
+  ASSIGNMENT_BATCH_APPLY: 'Assignment batch applied',
+  ASSIGNMENT_BATCH_REVERSE: 'Assignment batch corrected',
   CATEGORY_BATCH_APPLY: 'Category applied',
   CATEGORY_BATCH_REVERSE: 'Category corrected',
   RENT_PAYMENT_RECORD: 'Rent payment recorded',

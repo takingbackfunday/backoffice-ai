@@ -38,6 +38,11 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
    Rehearsed from the baseline on disposable PostgreSQL on 2026-12-15 with
    guards and SQL validation. Apply before serving code that reads `reversedAt`.
    Do not infer production approval from the Stage A record below.
+4. `20261216000100_assignment_batch` — **local Stage C C5a checkpoint only**.
+   Additive enum values `ASSIGNMENT_BATCH_APPLY` and `ASSIGNMENT_BATCH_REVERSE` on
+   `ReviewActionType`. No table, column or data change. Applied on disposable
+   `stagec_test` on 2026-12-16 with guards. **Not applied to production**; the
+   feature stays dark behind `REVIEW_BROAD_BATCH_ENABLED` until approved.
 
 ## Drift check & existing databases
 

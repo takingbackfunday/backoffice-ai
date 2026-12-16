@@ -30,6 +30,12 @@ export const CategoryBatchPreviewBodySchema = z.object({
 export const CategoryBatchCommitBodySchema = CategoryBatchPreviewBodySchema.extend({
   expectedVersions: z.record(RowVersionSchema), previewVersion: id, idempotencyKey: key,
 })
+export const AssignmentBatchPreviewBodySchema = z.object({
+  transactionIds: ids.refine(a => a.length <= 500), projectId: id.nullable(),
+}).strict()
+export const AssignmentBatchCommitBodySchema = AssignmentBatchPreviewBodySchema.extend({
+  expectedVersions: z.record(RowVersionSchema), previewVersion: id, idempotencyKey: key,
+})
 const rent = z.object({ purpose: z.literal('RENT'), transactionId: id, invoiceId: id }).strict()
 const deposit = z.object({ purpose: z.literal('REFUNDABLE_DEPOSIT'), transactionId: id, leaseId: id }).strict()
 export const RentDecisionPreviewBodySchema = z.discriminatedUnion('purpose', [rent, deposit])
@@ -44,6 +50,8 @@ export type ReviewPatch = z.infer<typeof PatchReviewBodySchema>
 export type AssignmentInput = z.infer<typeof AssignmentCommitBodySchema>
 export type CategoryInput = z.infer<typeof CategoryBatchPreviewBodySchema>
 export type CategoryCommit = z.infer<typeof CategoryBatchCommitBodySchema>
+export type AssignmentBatchInput = z.infer<typeof AssignmentBatchPreviewBodySchema>
+export type AssignmentBatchCommit = z.infer<typeof AssignmentBatchCommitBodySchema>
 export type RentInput = z.infer<typeof RentDecisionPreviewBodySchema>
 export type RentCommit = z.infer<typeof RentDecisionCommitBodySchema>
 export type ReverseInput = z.infer<typeof ReverseReceiptBodySchema>
@@ -65,6 +73,18 @@ export const ReceiptSchema = z.object({
   beforeState: z.record(z.unknown()), afterState: z.record(z.unknown()),
 })
 const side = z.object({ projectId: id.nullable(), name: text, role: text.nullable() })
+export const AssignmentBatchChoicesSchema = z.object({
+  reviewId: id, businessType: z.enum(['personal', 'freelance', 'property']),
+  choices: side.extend({ effect: text }).array(),
+})
+export const AssignmentBatchPreviewSchema = z.object({
+  reviewId: id, previewVersion: id, targetProjectId: id.nullable(), targetName: text, targetRole: text.nullable(),
+  businessType: z.enum(['personal', 'freelance', 'property']), totalSelected: z.number(), eligibleCount: z.number(),
+  blockedRows: z.object({ id, reason: text, description: text }).array(),
+  currencyTotals: z.object({ currency: text, count: z.number(), totalAmount: amount }).array(),
+  pendingSuggestionCount: z.number(), impact: z.object({ closeId: id, taxYear: z.number() }).array(),
+  expectedVersions: z.record(RowVersionSchema),
+})
 export const AssignmentPreviewSchema = z.object({
   transactionId: id, date: IsoDateSchema, description: text, amount, account: text, currency: text, category: text.nullable(),
   current: side, blocked: text.nullable(), pendingSuggestions: z.number(), businessType: z.enum(['property', 'freelance', 'personal']).nullable(),
@@ -102,7 +122,7 @@ const item = PatchReviewItemBodySchema.extend({
 export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   id, status, businessType: z.enum(['personal', 'freelance', 'property']), preparedVersion: id, canComplete: z.boolean(),
   gapCount: z.number(), openItems: z.number(), deferred: z.number(), categories: named.array(), receipts: ReceiptSchema.array(),
-  importBatchIds: id.array(),
+  importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean() }),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
     undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
   coverage: z.object({ accountId: id, accountName: text, currency: text, rowCountInPeriod: z.number(),
@@ -117,6 +137,8 @@ export type ReviewItem = z.infer<typeof item>
 export type ReviewRow = z.infer<typeof row>
 export type ReceiptData = z.infer<typeof ReceiptSchema>
 export type AssignmentPreview = z.infer<typeof AssignmentPreviewSchema>
+export type AssignmentBatchChoices = z.infer<typeof AssignmentBatchChoicesSchema>
+export type AssignmentBatchPreview = z.infer<typeof AssignmentBatchPreviewSchema>
 export type CategoryPreview = z.infer<typeof CategoryPreviewSchema>
 export type RentPreview = z.infer<typeof RentPreviewSchema>
 export type CorrectionPreview = z.infer<typeof CorrectionPreviewSchema>

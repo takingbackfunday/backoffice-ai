@@ -12,3 +12,11 @@ export function reviewPilotEnabled() {
 export function requireReviewPilot() {
   if (!reviewPilotEnabled()) throw missing()
 }
+
+/**
+ * Stage C C5a: owner-selectable multi-row assignment batches inside a review.
+ * Opt-in per deployment; off unless REVIEW_BROAD_BATCH_ENABLED=1.
+ */
+export function broadBatchEnabled() {
+  return process.env.REVIEW_BROAD_BATCH_ENABLED === '1'
+}

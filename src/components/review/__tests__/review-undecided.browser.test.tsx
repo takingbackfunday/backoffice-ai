@@ -15,6 +15,7 @@ const detail = {
   id: 'r1', status: 'IN_PROGRESS', periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026',
   accountIds: ['a1'], businessType: 'property', preparedVersion: 'pv-ready', canComplete: false, gapCount: 0,
   openItems: 1, deferred: 0, categories: [{ id: 'cat-1', name: 'Cleaning' }], receipts: [], importBatchIds: [],
+  features: { broadBatch: false },
   queue: { groups: [], exceptions: [], personal: [], alreadyCategorized: [], undecided: [item], total: 1, truncated: false, warning: null },
   coverage: [{
     accountId: 'a1', accountName: 'Checking', currency: 'USD', rowCountInPeriod: 1,

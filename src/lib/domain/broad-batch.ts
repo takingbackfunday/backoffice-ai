@@ -1,0 +1,185 @@
+import type { PrismaClient } from '@/generated/prisma/client'
+import { assignmentSelect, getUserBusinessType, type BusinessType } from '@/lib/business-type'
+import { assignmentName, builtIns, canAssignProject, isBuiltIn, type AssignmentProject } from '@/lib/assignments'
+import { lockedThrough } from '@/lib/period-locks/guard'
+import { money } from '@/lib/money'
+import { DomainError, invalid, missing, stale } from './errors'
+import { checkScope, checkVersion, day, fingerprint, lockRows, reviewScope, version, type Tx } from './scope'
+import { linked, loadRows, type BankRecord } from './records'
+import { prepareReview } from './review-grouping'
+import { withReceipt, type Change, type Receipt } from './receipts'
+import type { AssignmentBatchCommit, AssignmentBatchInput } from './review-schemas'
+
+function side(project: AssignmentProject | null, personal: boolean) {
+  return { projectId: project?.id ?? null, name: project ? assignmentName(project) : personal ? 'No project' : 'Unassigned',
+    role: project?.accountingRole ?? null }
+}
+
+function effect(project: AssignmentProject | null, businessType: BusinessType) {
+  if (!project) return businessType === 'personal' ? 'Leave without a project.' : 'Leave undecided.'
+  return isBuiltIn(project.accountingRole) ? builtIns[project.accountingRole].detail : 'Include in this activity.'
+}
+
+/** Explicit destinations the owner may choose for a batch: active assignable
+ * projects for the saved business type plus the explicit no-project choice.
+ * The legacy UNATTRIBUTED project is never offered. */
+export async function assignmentBatchChoices(db: Tx, userId: string, reviewId: string) {
+  await reviewScope(db, userId, reviewId)
+  const businessType = await getUserBusinessType(userId, db)
+  if (!businessType) throw new DomainError('Choose how you use Backoffice before starting review.')
+  const projects = await db.workspace.findMany({ where: { userId, isActive: true }, select: assignmentSelect, orderBy: { name: 'asc' } })
+  const choices = [...projects.filter(p => canAssignProject(businessType, p)), null].map(project => ({
+    ...side(project, businessType === 'personal'), effect: effect(project, businessType),
+  }))
+  return { reviewId, businessType, choices }
+}
+
+async function resolveTarget(db: Tx, userId: string, businessType: BusinessType, projectId: string | null) {
+  if (projectId === null) return { project: null, ...side(null, businessType === 'personal') }
+  const project = await db.workspace.findFirst({ where: { id: projectId, userId, isActive: true }, select: assignmentSelect })
+  if (!project) throw missing()
+  if (!canAssignProject(businessType, project)) throw invalid('Choose an active destination for this business type.')
+  return { project, ...side(project, businessType === 'personal') }
+}
+
+async function batchCloseImpact(db: Tx, userId: string, rows: BankRecord[]) {
+  const closes = await db.taxClose.findMany({ where: { userId, status: 'DRAFT' }, select: { id: true, taxYear: true, accountIds: true } })
+  const entries: { closeId: string; taxYear: number }[] = []
+  for (const close of closes) {
+    const from = new Date(Date.UTC(close.taxYear, 0, 1))
+    const to = new Date(Date.UTC(close.taxYear + 1, 0, 1))
+    if (rows.some(r => close.accountIds.includes(r.accountId) && r.date >= from && r.date < to)) {
+      entries.push({ closeId: close.id, taxYear: close.taxYear })
+    }
+  }
+  return entries.sort((a, b) => a.closeId.localeCompare(b.closeId))
+}
+
+export async function previewAssignmentBatch(db: Tx, userId: string, reviewId: string, input: AssignmentBatchInput) {
+  const ids = new Set(input.transactionIds)
+  if (!ids.size || ids.size > 500 || ids.size !== input.transactionIds.length) throw invalid('Choose 1–500 distinct entries.')
+  const { scope, rows, queue, businessType } = await prepareReview(db, userId, reviewId)
+  if (queue.truncated) throw new DomainError(queue.warning!)
+  const target = await resolveTarget(db, userId, businessType, input.projectId)
+  const selected = rows.filter(r => ids.has(r.id))
+  if (selected.length !== ids.size) {
+    const owned = (await loadRows(db, userId, undefined, [...ids])).rows
+    if (owned.length !== ids.size) throw missing()
+    throw stale()
+  }
+  const through = await lockedThrough(db, userId)
+  const allocations = await db.allocationSet.findMany({ where: { userId, transactionId: { in: [...ids] }, isActive: true },
+    select: { transactionId: true } })
+  const protectedIds = new Set(allocations.map(a => a.transactionId))
+  const protectedCloses = await db.taxClose.findMany({ where: { userId, status: { not: 'DRAFT' } },
+    select: { taxYear: true, accountIds: true } })
+  const blockedRows = selected.flatMap(r => {
+    const reason = r.splits.length ? 'Use the split editor for this transaction.'
+      : linked(r) ? 'This transaction is linked to a payment, deposit or bill.'
+      : through && day(r.date) <= through ? 'The period is locked.'
+      : protectedIds.has(r.id) ? 'Review the active tax allocation before changing this assignment.'
+      : protectedCloses.some(c => c.accountIds.includes(r.accountId) && c.taxYear === r.date.getUTCFullYear())
+        ? 'Review the closed period before changing this assignment.'
+      : r.workspaceId === target.projectId ? 'Already assigned to this destination.'
+      : null
+    return reason ? [{ id: r.id, reason, description: r.description }] : []
+  })
+  const eligible = selected.filter(r => !blockedRows.some(b => b.id === r.id))
+  const byCurrency = new Map<string, { currency: string; count: number; total: ReturnType<typeof money> }>()
+  for (const r of eligible) {
+    const current = byCurrency.get(r.account.currency) ?? { currency: r.account.currency, count: 0, total: money(0) }
+    current.count += 1
+    current.total = current.total.plus(r.amount)
+    byCurrency.set(r.account.currency, current)
+  }
+  const currencyTotals = [...byCurrency.values()].map(c => ({ currency: c.currency, count: c.count, totalAmount: c.total.toFixed(2) }))
+  const preview = { reviewId, targetProjectId: target.projectId, targetName: target.name, targetRole: target.role,
+    businessType, totalSelected: selected.length, eligibleCount: eligible.length, blockedRows, currencyTotals,
+    pendingSuggestionCount: selected.filter(r => r.invoicePaymentSuggestions.length > 0).length,
+    impact: await batchCloseImpact(db, userId, eligible),
+    expectedVersions: Object.fromEntries(selected.map(r => [r.id, version(r)])) }
+  return { ...preview, previewVersion: fingerprint([scope, businessType, target, preview]),
+    rows: selected.map(r => ({ id: r.id, projectId: r.workspaceId,
+      assignment: r.workspace ? assignmentName(r.workspace) : businessType === 'personal' ? 'No project' : 'Unassigned' })) }
+}
+
+export function commitAssignmentBatch(db: PrismaClient, userId: string, reviewId: string, input: AssignmentBatchCommit) {
+  return withReceipt(db, userId, input.idempotencyKey, { reviewId, input }, async tx => {
+    const ids = input.transactionIds
+    await lockRows(tx, userId, ids)
+    const p = await previewAssignmentBatch(tx, userId, reviewId, input)
+    if (p.blockedRows.length) throw new DomainError(p.blockedRows[0].reason)
+    if (p.eligibleCount === 0) throw stale()
+    if (input.previewVersion !== p.previewVersion || ids.some(id => {
+      const expected = input.expectedVersions[id], live = p.expectedVersions[id]
+      return !expected || expected.updatedAt !== live.updatedAt || expected.splitRevision !== live.splitRevision
+    })) throw stale()
+    const saved = await tx.transaction.updateManyAndReturn({
+      where: { account: { userId }, id: { in: ids }, splits: { none: {} } },
+      data: { workspaceId: p.targetProjectId },
+      select: { id: true, updatedAt: true, splitRevision: true },
+    })
+    if (saved.length !== ids.length) throw stale()
+    const totals = p.currencyTotals.map(c => `${c.currency} ${c.totalAmount}`).join(' · ')
+    return { actionType: 'ASSIGNMENT_BATCH_APPLY', reviewId, targetIds: ids,
+      summary: `${ids.length} ${ids.length === 1 ? 'entry' : 'entries'}${totals ? ` · ${totals}` : ''} → ${p.targetName}`,
+      before: { rows: p.rows, versions: p.expectedVersions },
+      after: { targetProjectId: p.targetProjectId, targetName: p.targetName, targetRole: p.targetRole, count: ids.length,
+        currencyTotals: p.currencyTotals, versions: Object.fromEntries(saved.map(r => [r.id, version(r)])) } }
+  })
+}
+
+export async function reverseAssignmentBatch(tx: Tx, userId: string, receipt: Receipt, write: boolean): Promise<Change> {
+  const { targetIds: ids, reviewId } = receipt
+  if (!reviewId) throw missing()
+  if (write) await lockRows(tx, userId, ids)
+  const { scope } = await reviewScope(tx, userId, reviewId)
+  const businessType = await getUserBusinessType(userId, tx)
+  if (!businessType) throw new DomainError('Choose how you use Backoffice before starting review.')
+  const { rows } = await loadRows(tx, userId, undefined, ids)
+  if (rows.length !== ids.length) throw stale()
+  const through = await lockedThrough(tx, userId)
+  const prior = receipt.beforeState as { rows: { id: string; projectId: string | null; assignment: string }[] }
+  const saved = receipt.afterState as { targetProjectId: string | null; targetName: string;
+    versions: Record<string, { updatedAt: string; splitRevision: number }> }
+  if (await tx.allocationSet.count({ where: { userId, transactionId: { in: ids }, isActive: true } })) {
+    throw new DomainError('Review the active tax allocation first.')
+  }
+  const protectedCloses = await tx.taxClose.findMany({ where: { userId, status: { not: 'DRAFT' } },
+    select: { taxYear: true, accountIds: true } })
+  for (const row of rows) {
+    checkScope(row, scope)
+    checkVersion(row, saved.versions[row.id])
+    if (through && day(row.date) <= through) throw new DomainError('The period is locked.', 409, 'PERIOD_LOCKED')
+    if (protectedCloses.some(c => c.accountIds.includes(row.accountId) && c.taxYear === row.date.getUTCFullYear())) {
+      throw new DomainError('Review the closed period before changing this assignment.')
+    }
+    if (row.splits.length || linked(row) || row.workspaceId !== saved.targetProjectId) throw stale()
+  }
+  // The exact prior destination must still be available. A legacy UNATTRIBUTED
+  // project is restorable only through this original receipt.
+  const priorIds = [...new Set(prior.rows.map(r => r.projectId).filter((id): id is string => !!id))]
+  if (priorIds.length) {
+    const projects = await tx.workspace.findMany({ where: { id: { in: priorIds }, userId, isActive: true }, select: assignmentSelect })
+    const byId = new Map(projects.map(p => [p.id, p]))
+    for (const id of priorIds) {
+      const project = byId.get(id)
+      if (!project || (project.accountingRole !== 'UNATTRIBUTED' && !canAssignProject(businessType, project))) {
+        throw new DomainError('The former destination is no longer available. Choose a new assignment instead.')
+      }
+    }
+  }
+  if (write) {
+    const byProject = new Map<string | null, string[]>()
+    for (const row of prior.rows) byProject.set(row.projectId, [...(byProject.get(row.projectId) ?? []), row.id])
+    for (const [projectId, originalIds] of byProject) {
+      const restored = await tx.transaction.updateMany({
+        where: { account: { userId }, id: { in: originalIds }, workspaceId: saved.targetProjectId },
+        data: { workspaceId: projectId },
+      })
+      if (restored.count !== originalIds.length) throw stale()
+    }
+  }
+  return { reviewId, targetIds: ids, actionType: 'ASSIGNMENT_BATCH_REVERSE',
+    summary: `Restore the prior assignment for ${ids.length} ${ids.length === 1 ? 'entry' : 'entries'}.`, before: saved, after: prior }
+}

@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import type { ReviewItem } from '@/lib/domain/review-schemas'
+import { AssignmentBatchDialog } from './assignment-batch-dialog'
 import { CategoryGroupDrawer } from './category-group-drawer'
 import { useFinancialReview } from './hooks/use-financial-review'
 import { FinishReviewDialog } from './review-finish-dialog'
@@ -21,6 +22,8 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   const [deepLinkOpen, setDeepLinkOpen] = useState(true)
   const [editingScope, setEditingScope] = useState(false)
   const [finishing, setFinishing] = useState(false)
+  const [batchIds, setBatchIds] = useState<Set<string>>(new Set())
+  const [batchOpen, setBatchOpen] = useState(false)
 
   if (!review) {
     return error
@@ -43,6 +46,24 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   function openItem(item: ReviewItem) {
     clearError()
     setSelected(item)
+  }
+  const broadBatch = review.features.broadBatch
+  const undecidedRowIds = new Set((review.queue.undecided ?? []).flatMap(item => item.rows.map(row => row.id)))
+  const activeBatchIds = [...batchIds].filter(id => undecidedRowIds.has(id))
+  const selectedBatchIds = new Set(activeBatchIds)
+  function toggleBatch(id: string) {
+    setBatchIds(previous => {
+      const next = new Set(previous)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })
+  }
+  function deselectBatch(ids: string[]) {
+    setBatchIds(previous => {
+      const next = new Set(previous)
+      for (const id of ids) next.delete(id)
+      return next
+    })
   }
   function closeDrawer() {
     clearError()
@@ -93,8 +114,22 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         <>
           <ReviewCoverageCard coverage={review.coverage} reviewId={review.id} />
           <ReviewTotals totals={review.totals} />
+          {broadBatch && activeBatchIds.length > 0 && (
+            <div role="region" aria-label="Batch assignment selection"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-3">
+              <span>{activeBatchIds.length} {activeBatchIds.length === 1 ? 'entry' : 'entries'} selected</span>
+              <div className={actionRow}>
+                <button type="button" className={button} disabled={actions.busy} onClick={() => setBatchIds(new Set())}>Clear selection</button>
+                <button type="button" className={primary} disabled={actions.busy} onClick={() => { clearError(); setBatchOpen(true) }}>
+                  Assign selected…
+                </button>
+              </div>
+            </div>
+          )}
           <ReviewQueueList review={review} busy={actions.busy} onSelect={openItem}
-            onDisposition={disposition} onChanged={refresh} />
+            onDisposition={disposition} onChanged={refresh}
+            selectedIds={broadBatch ? selectedBatchIds : undefined}
+            onToggleSelect={broadBatch ? toggleBatch : undefined} />
           <ReviewSummaryPanel review={review} actions={actions} error={error}
             onSelectNext={openItem} onEditScope={() => setEditingScope(true)} onFinish={() => setFinishing(true)} />
         </>
@@ -117,6 +152,13 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       {finishing && (
         <FinishReviewDialog review={review} busy={actions.busy} error={error}
           onCancel={() => { clearError(); setFinishing(false) }} onConfirm={finish} />
+      )}
+
+      {batchOpen && broadBatch && (
+        <AssignmentBatchDialog reviewId={review.id} businessType={review.businessType} selectedIds={activeBatchIds}
+          actions={actions} onDeselect={deselectBatch}
+          onDone={() => { setBatchOpen(false); setBatchIds(new Set()); clearError() }}
+          onClose={() => { setBatchOpen(false); clearError() }} />
       )}
     </div>
   )

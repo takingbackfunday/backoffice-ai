@@ -6,6 +6,7 @@ const detail = {
   id: 'r1', status: 'IN_PROGRESS', periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026',
   accountIds: ['a1'], businessType: 'personal', preparedVersion: 'pv-ready', canComplete: true, gapCount: 0,
   openItems: 0, deferred: 0, categories: [{ id: 'cat-1', name: 'General' }], receipts: [], importBatchIds: [],
+  features: { broadBatch: false },
   queue: {
     groups: [], exceptions: [], personal: [], undecided: [], total: 1, truncated: false, warning: null,
     alreadyCategorized: [{
