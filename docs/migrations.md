@@ -31,18 +31,27 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
    `freelance`) whose project history isn't conflicting. Missing/unknown/`both`/
    conflicting owners stay `NULL` and must choose; no categories are reseeded and no
    history moves.
-3. `20261215000100_review_assignments` — **local Stage B checkpoint only**.
-   Adds four review tables, three enums and nullable reversal metadata for
-   `InvoicePayment` and `SecurityDepositEvent`. The unique transaction links
-   remain in place. No data backfill, role changes or account migration.
-   Rehearsed from the baseline on disposable PostgreSQL on 2026-12-15 with
-   guards and SQL validation. Apply before serving code that reads `reversedAt`.
-   Do not infer production approval from the Stage A record below.
-4. `20261216000100_assignment_batch` — **local Stage C C5a checkpoint only**.
-   Additive enum values `ASSIGNMENT_BATCH_APPLY` and `ASSIGNMENT_BATCH_REVERSE` on
-   `ReviewActionType`. No table, column or data change. Applied on disposable
-   `stagec_test` on 2026-12-16 with guards. **Not applied to production**; the
-   feature stays dark behind `REVIEW_BROAD_BATCH_ENABLED` until approved.
+3. `20261215000100_review_assignments` — adds four review tables, three enums and
+   nullable reversal metadata for `InvoicePayment` and `SecurityDepositEvent`. The
+   unique transaction links remain in place. No data backfill, role changes or
+   account migration. Rehearsed from the baseline on disposable PostgreSQL on
+   2026-12-15 with guards and SQL validation. **Applied to production on
+   2026-12-15** via Neon temp-branch rehearsal and `complete_database_migration`;
+   `_prisma_migrations` row recorded.
+4. `20261215000200_review_evidence_versions` — additive Stage B evidence versions:
+   saves an explicit overlap flag for new imports, a per-item evidence version and
+   a completion fingerprint; makes no historical classification. **Applied to
+   production on 2026-12-15** via Neon temp-branch rehearsal and
+   `complete_database_migration`; `_prisma_migrations` row recorded.
+5. `20261216000100_assignment_batch` — additive Stage C C5a enum values
+   `ASSIGNMENT_BATCH_APPLY` and `ASSIGNMENT_BATCH_REVERSE` on `ReviewActionType`.
+   No table, column or data change. Applied on disposable `stagec_test` on
+   2026-12-16 with guards, then **applied to production on 2026-12-16** via Neon
+   temp-branch rehearsal (`br-royal-hat-alyqkeyr`) and
+   `complete_database_migration(apply_changes=true)`; `_prisma_migrations` row
+   recorded (checksum `2c6d50a6…c318ec1f`). `REVIEW_BROAD_BATCH_ENABLED=1` was set
+   after the deploy to Fly v369; guard scripts were not reapplied (25 triggers
+   verified intact).
 
 ## Drift check & existing databases
 
