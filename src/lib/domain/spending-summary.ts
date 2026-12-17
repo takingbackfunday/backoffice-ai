@@ -1,4 +1,5 @@
 import { expandLedgerLine } from '@/lib/ledger/ledger-lines'
+import { money } from '@/lib/money'
 import { centsFromDecimal, centsToString } from '@/lib/tax-close/types'
 import { getUserBusinessType, type BusinessType } from '@/lib/business-type'
 import { isBusiness } from '@/lib/assignments'
@@ -264,7 +265,7 @@ export function applyFxToTotal(total: CentsEntry, targetCurrency: string, rate: 
       missingFx: true,
     }
   }
-  const conv = (cents: number) => centsToString(Math.round(cents * rate))
+  const conv = (cents: number) => centsToString(money(cents).times(rate).round().toNumber())
   return {
     fx: { rate, rateSource: FX_RATE_SOURCE, rateMonth } as SpendingFxMeta,
     converted: {

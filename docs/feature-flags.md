@@ -1,6 +1,6 @@
 # Feature-flag audit (Stage A)
 
-Date: 2026-12-14 · Scope: every `process.env.*_ENABLED*` read in `src/` (22 vars).
+Date: 2026-12-17 · Scope: every `process.env.*_ENABLED*` read in `src/` (25 vars). Stage C rows updated 2026-12-17; 22 vars at audit time.
 Audit command:
 
 ```bash
@@ -34,9 +34,9 @@ Decisions:
 | `MCP_TAX_INTAKE_ENABLED` | `src/lib/mcp/tax-intake-data.ts` | Keep | Only flag explicitly enabled in `fly.toml`; MCP tax intake gate. |
 | `PERIOD_LOCKS_ENABLED` | `src/lib/period-locks/guard.ts` | Graduate | Shipped period locks; DB triggers are already installed via `docs/sql/period-lock-guard.sql`. |
 | `PROPERTY_ACCOUNTING_ENABLED` | `src/lib/tax-close/proration-service.ts` | Graduate | Shipped Schedule E Phase 3 property accounting/proration. |
-| `REVIEW_BROAD_BATCH_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C5a owner-selectable multi-row assignment batching + C5b cross-group category batches and existing-rule dry-run (domain `category-batch.ts`); default off, requires `REVIEW_PILOT_ENABLED` (kill switch). C5c tax-close bridge is domain-only/read-only in this increment and ships no new gate. |
+| `REVIEW_BROAD_BATCH_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C5a owner-selectable multi-row assignment batching (gated pilot **+** broad-batch) + C5b cross-group category batches and existing-rule dry-run (pilot-only gate, no independent broad-batch rollback — rollback is code revert/redeploy); default off. C5c tax-close bridge is domain-only/read-only and ships no new gate. |
 | `REVIEW_FREELANCER_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C3 freelancer invoice follow-up drafts (read-only candidate credits + editable `DRAFT_NOT_SENT` draft, no email send); default off, requires `REVIEW_PILOT_ENABLED` (kill switch). |
-| `REVIEW_SPENDING_FX_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C4 personal spending & FX explanations (read-only per-currency summary; spending separated from transfers, card settlements and loan principal; explicit ECB/Frankfurter FX only); default off. Domain-only/unwired in this increment — no route, MCP, or UI surface yet. |
+| `REVIEW_SPENDING_FX_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C4 personal spending & FX explanations (read-only per-currency summary; spending separated from transfers, card settlements and loan principal; explicit ECB/Frankfurter FX only). Domain `spending-summary.ts` + gated POST preview route + `SpendingFxPanel` in /review; default off, requires `REVIEW_PILOT_ENABLED` (kill switch). No MCP surface yet. |
 | `TAX_1099_ENABLED` | `src/lib/tax-1099/config.ts` | Graduate | Shipped Phase 2 1099 readiness service with dedicated Postgres suite. |
 | `TAX_CLOSE_FINAL_APPROVAL_ENABLED` | `src/app/api/finance/tax-close/[closeId]/approve/route.ts`, `.../report/route.ts` | Keep | Tax-close final approval pilot; explicitly off in prod per `docs/tax-close-final-approval.md`. |
 

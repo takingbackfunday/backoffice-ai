@@ -15,6 +15,7 @@ import { ReviewQueueList } from './review-queue-list'
 import { ReviewStartPanel } from './review-start-panel'
 import { ReviewSummaryPanel } from './review-summary-panel'
 import { ReviewTotals } from './review-totals'
+import { SpendingFxPanel } from './spending-fx-panel'
 import { actions as actionRow, button, primary, statuses } from './styles'
 
 export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string }) {
@@ -121,6 +122,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         <>
           <ReviewCoverageCard coverage={review.coverage} reviewId={review.id} />
           <ReviewTotals totals={review.totals} />
+          {review.features.spendingFx && <SpendingFxPanel reviewId={review.id} />}
           {broadBatch && activeBatchIds.length > 0 && (
             <div role="region" aria-label="Batch assignment selection"
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-3">

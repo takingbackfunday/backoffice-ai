@@ -50,6 +50,11 @@ export const ReverseReceiptBodySchema = z.object({ reason: z.string().trim().min
 // Stage C C3: freelancer invoice follow-up drafts. invoiceId is the only body;
 // the account/date scope is derived server-side from the review.
 export const InvoiceFollowupBodySchema = z.object({ invoiceId: id }).strict()
+// Stage C C4: spending preview. targetCurrency is optional/null for no FX.
+// Scope is derived server-side from the review; body never carries scope.
+export const SpendingPreviewBodySchema = z.object({
+  targetCurrency: z.string().trim().regex(/^[A-Za-z]{3}$/).optional().nullable(),
+}).strict()
 export type ScopeInput = z.infer<typeof CreateReviewBodySchema>
 export type ItemInput = z.infer<typeof PatchReviewItemBodySchema>
 export type ReviewPatch = z.infer<typeof PatchReviewBodySchema>
@@ -148,6 +153,43 @@ export const ReminderDraftSchema = z.object({
   status: z.literal('DRAFT_NOT_SENT'), invoice: invoiceSummary, candidateCredits: InvoiceCandidateCreditSchema.array(),
   recipientEmail: text.nullable(), recipientName: text, subject: text, body: text,
 })
+// Stage C C4: spending & FX wire contract (read-only; explicit FX only).
+// Amounts are lossless strings (amount regex). converted is null when no
+// target is chosen; fields are null (never 1:1) when a rate is missing.
+const convertedTotals = z.object({
+  spendingInflow: amount.nullable(), spendingOutflow: amount.nullable(),
+  transferInflow: amount.nullable(), transferOutflow: amount.nullable(),
+  cardSettlementInflow: amount.nullable(), cardSettlementOutflow: amount.nullable(),
+  loanPrincipalInflow: amount.nullable(), loanPrincipalOutflow: amount.nullable(),
+  loanInterestOutflow: amount.nullable(),
+})
+export const SpendingTotalSchema = z.object({
+  currency: text, transactionCount: z.number(), truncated: z.boolean(),
+  grossInflow: amount, grossOutflow: amount,
+  spendingInflow: amount, spendingOutflow: amount,
+  transferInflow: amount, transferOutflow: amount,
+  cardSettlementInflow: amount, cardSettlementOutflow: amount,
+  loanPrincipalInflow: amount, loanPrincipalOutflow: amount,
+  loanProceedsInflow: amount, loanProceedsOutflow: amount,
+  loanInterestOutflow: amount,
+  otherNonSpendingInflow: amount, otherNonSpendingOutflow: amount,
+  otherNonSpendingLines: z.number(),
+  personalNet: amount, overheadNet: amount,
+  undecidedLines: z.number(), undecidedInflow: amount, undecidedOutflow: amount,
+  fx: z.object({
+    rate: z.number(), rateSource: z.literal('ECB/Frankfurter'), rateMonth: text,
+  }).nullable(),
+  converted: convertedTotals.nullable(),
+  missingFx: z.boolean(),
+})
+export const SpendingSummarySchema = z.object({
+  truncated: z.boolean(),
+  targetCurrency: text.nullable(),
+  rateMonth: text.nullable(),
+  rateSource: z.literal('ECB/Frankfurter').nullable(),
+  totals: SpendingTotalSchema.array(),
+  missingCurrencies: text.array(),
+})
 const row = z.object({ id, date: IsoDateSchema, description: text, amount, account: text, currency: text,
   personalLines: z.number(), assignment: text, projectId: id.nullable(), category: text.nullable(),
   legacy: z.boolean(), split: z.boolean(), linked: z.boolean(), locked: z.boolean(), version: RowVersionSchema })
@@ -162,7 +204,7 @@ const item = PatchReviewItemBodySchema.extend({
 export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   id, status, businessType: z.enum(['personal', 'freelance', 'property']), preparedVersion: id, canComplete: z.boolean(),
   gapCount: z.number(), openItems: z.number(), deferred: z.number(), categories: named.array(), receipts: ReceiptSchema.array(),
-  importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional() }),
+  importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional() }),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
     undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
   coverage: z.object({ accountId: id, accountName: text, currency: text, rowCountInPeriod: z.number(),
@@ -186,3 +228,6 @@ export type InvoiceFollowupPreview = z.infer<typeof InvoiceFollowupPreviewSchema
 export type InvoiceFollowupList = z.infer<typeof InvoiceFollowupListSchema>
 export type ReminderDraft = z.infer<typeof ReminderDraftSchema>
 export type OpenInvoice = z.infer<typeof OpenInvoiceSchema>
+export type SpendingPreviewInput = z.infer<typeof SpendingPreviewBodySchema>
+export type SpendingSummary = z.infer<typeof SpendingSummarySchema>
+export type SpendingTotal = z.infer<typeof SpendingTotalSchema>

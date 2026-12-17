@@ -478,6 +478,22 @@ The onboarding wizard uses `?onboarding=1` query params on existing pages rather
 
 ---
 
+### Stage C — review extensions (flags in `src/lib/domain/review-pilot.ts`)
+
+| Task | File |
+|---|---|
+| Flags | `src/lib/domain/review-pilot.ts` — `reviewPilotEnabled` (kill switch), `broadBatchEnabled` (C5), `freelancerEnabled` (C3), `spendingFxEnabled` (C4) |
+| Route helper | `src/app/api/reviews/review-route.ts` — `reviewAction(bodySchema, action, extra?)` |
+| Assignment batches (C5a) | `src/lib/domain/broad-batch.ts` → `POST /api/reviews/[id]/assignment-batch/{preview,commit}` · UI `src/components/review/assignment-batch-dialog.tsx` |
+| Category batches (C5b) | `src/lib/domain/category-batch.ts` → `/category-batch/{preview,commit}` (pilot-only gate) · UI `category-group-drawer.tsx` |
+| Tax-close bridge (C5c) | `src/lib/domain/tax-close-bridge.ts` (domain-only, unwired) |
+| Invoice follow-up (C3) | `src/lib/domain/invoice-followup.ts` → `POST /api/reviews/[id]/invoice-followup/{preview,draft}` · `GET .../invoices` · UI `invoice-followup-drawer.tsx` (draft-only, no send) |
+| Spending & FX (C4) | `src/lib/domain/spending-summary.ts` → `POST /api/reviews/[id]/spending/preview` · UI `spending-fx-panel.tsx` + `hooks/use-spending-fx.ts` (explicit FX only, missing rate → nulls) |
+| Review detail | `src/lib/domain/review-service.ts` `reviewDetail()` · schemas `src/lib/domain/review-schemas.ts` (`ReviewDetailSchema.features`) · workspace `src/components/review/review-workspace.tsx` |
+| Rollout record | `docs/stage-c.md` · flag audit `docs/feature-flags.md` |
+
+---
+
 ## Shared UI primitives
 
 | Component | File | Notes |

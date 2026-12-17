@@ -6,13 +6,17 @@ on:
     - cron: '0 6 * * *'
   workflow_dispatch: # Allow manual trigger
 
+permissions: {}
 jobs:
   sweep:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Trigger sweep endpoint
+        env:
+          CRON_SECRET: ${{ secrets.INTERNAL_CRON_SECRET }}
         run: |
-          curl -sf -X POST \
-            -H "x-cron-secret: ${{ secrets.INTERNAL_CRON_SECRET }}" \
-            "https://backoffice.cv/api/internal/sweep-overdue" \
-            || echo "Sweep endpoint returned non-200 (may be cold start)"
+          set -o pipefail
+          curl --fail-with-body --silent --show-error --retry 2 --max-time 50 \
+            -X POST -H "x-cron-secret: $CRON_SECRET" \
+            https://backoffice.cv/api/internal/sweep-overdue | jq -e '.data // .'
