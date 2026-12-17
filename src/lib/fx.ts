@@ -49,11 +49,15 @@ export function clearFxRateCache(): void {
  * @param from   Source currency code (e.g. 'USD')
  * @param to     Target currency code (e.g. 'EUR')
  * @param month  'YYYY-MM' string for the transaction month
+ * @param reader Prisma client/transaction used for `fxRate` reads. Defaults
+ *               to the app client; domain callers pass their own `db`/`Tx`
+ *               so the same logic (and tests) run against any database.
  */
 export async function getRate(
   from: DashboardCurrency | string,
   to: DashboardCurrency | string,
   month: string,
+  reader: Pick<typeof prisma, 'fxRate'> = prisma,
 ): Promise<number | null> {
   if (from === to) return 1
   if (Date.now() >= expiresAt) clearFxRateCache()
@@ -65,8 +69,8 @@ export async function getRate(
 
   // Normalise: we only store EUR-base rows.
   // To convert X → Y we need EUR/X and EUR/Y rates.
-  const eurToFrom = from === 'EUR' ? 1 : await lookupEurRate(from, month)
-  const eurToTo = to === 'EUR' ? 1 : await lookupEurRate(to, month)
+  const eurToFrom = from === 'EUR' ? 1 : await lookupEurRate(from, month, reader)
+  const eurToTo = to === 'EUR' ? 1 : await lookupEurRate(to, month, reader)
   if (eurToFrom == null || eurToTo == null || eurToFrom === 0) {
     missingRateCache.add(cacheKey)
     return null
@@ -84,16 +88,16 @@ export async function getRate(
  * Queries the DB; if the month is missing, carries forward the latest.
  * Returns null when the currency has no stored rate at all.
  */
-async function lookupEurRate(quote: string, month: string): Promise<number | null> {
+async function lookupEurRate(quote: string, month: string, reader: Pick<typeof prisma, 'fxRate'>): Promise<number | null> {
   // Try exact month first
-  const exact = await prisma.fxRate.findUnique({
+  const exact = await reader.fxRate.findUnique({
     where: { month_base_quote: { month, base: 'EUR', quote } },
     select: { rate: true },
   })
   if (exact) return Number(exact.rate)
 
   // Carry-forward: find the most recent row before this month
-  const latest = await prisma.fxRate.findFirst({
+  const latest = await reader.fxRate.findFirst({
     where: { base: 'EUR', quote, month: { lte: month } },
     orderBy: { month: 'desc' },
     select: { rate: true },
@@ -101,7 +105,7 @@ async function lookupEurRate(quote: string, month: string): Promise<number | nul
   if (latest) return Number(latest.rate)
 
   // Fallback: find any row (in case we're before all seeded data)
-  const any = await prisma.fxRate.findFirst({
+  const any = await reader.fxRate.findFirst({
     where: { base: 'EUR', quote },
     orderBy: { month: 'asc' },
     select: { rate: true },

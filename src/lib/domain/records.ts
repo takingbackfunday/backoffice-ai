@@ -11,6 +11,7 @@ export const rowSelect = {
   category: true, categoryId: true, categoryRef: category, workspaceId: true, workspace,
   splits: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: {
     id: true, userId: true, amount: true, categoryId: true, category, workspace, workspaceId: true, sortOrder: true,
+    debtId: true, // Stage C C4: debt-split principal lines carry the debtId. Additive.
   } },
   invoicePayment: { select: { id: true, voidedAt: true } },
   securityDepositEvent: { select: { id: true, reversedAt: true } }, bill: { select: { id: true } },

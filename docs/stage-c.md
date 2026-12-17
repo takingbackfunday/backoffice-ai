@@ -1,6 +1,6 @@
 # Stage C — verification and rollout record
 
-The [Stage C SDD](proposals/sdd-stage-c-extensions.md) defines seven independent workstreams (C1–C7), each behind its own feature flag. This record covers **C5a**, **C5b + C5c** (both deployed; rollout records below), and **C3** (implemented + verified locally; not yet deployed).
+The [Stage C SDD](proposals/sdd-stage-c-extensions.md) defines seven independent workstreams (C1–C7), each behind its own feature flag. This record covers **C5a**, **C5b + C5c** (both deployed; rollout records below), **C3** (implemented + verified locally; deployed 2026-12-16, Fly v376), and **C4** (domain-only, implemented + verified locally; not deployed).
 
 ## C5a — Owner-selectable broad assignment batching (`REVIEW_BROAD_BATCH_ENABLED`)
 
@@ -150,4 +150,28 @@ rules); reuse the existing `REVIEW_BROAD_BATCH_ENABLED` gate (no new flag).
 
 ### Not done / deferred
 
-- Not deployed. Signed-in production smoke (open drawer → follow-up → preview → draft → copy/download) and the first real owner-drafted reminder remain owner-only. Email dispatch is Stage D (`reminder-dispatch.ts`) and is deliberately not built here.
+- Deployed 2026-12-16 (owner "deploy"): `e039076` pushed to `main`; CI (`49818506779`) and Deploy to Fly.io (`49818506889`) both succeeded. Fly **v376** live (machine `781e457b557e38`, fra; `suspended` = idle autostop, wakes on request). Fly secret `REVIEW_FREELANCER_ENABLED=1` set before push and confirmed `Deployed`. `/api/health` ok on both hosts, `/sign-in` 200, `/api/reviews` 401 signed-out, `/review` signed-out Clerk `protect-rewrite` (expected v7 behavior, same as `/dashboard`). No migration / prod DDL.
+- Still owner-only: signed-in production smoke (open drawer → follow-up → preview → draft → copy/download) and the first real owner-drafted reminder. Email dispatch is Stage D (`reminder-dispatch.ts`) and is deliberately not built here.
+
+## C4 — Personal spending & FX explanations (`REVIEW_SPENDING_FX_ENABLED`)
+
+### What was added
+
+- **Flag** `REVIEW_SPENDING_FX_ENABLED` in `src/lib/domain/review-pilot.ts` (`spendingFxEnabled()`); default off. Domain-only/unwired in this increment — no route, MCP, or UI surface; callers must gate future surfaces with this flag.
+- **Domain `src/lib/domain/spending-summary.ts`** (read-only, no migration, no writes):
+  - `summarizeSpending(rows, businessType, sets?, truncated?)` / `summarizeSpendingCents()` — per-currency totals in the original currencies, mirroring `getPerCurrencySummary` (unlike currencies never merged). Per ledger line: gross inflow/outflow tie-out; spending (operating lines) with the loan-interest subset broken out as `loanInterestOutflow`; transfers (`TRANSFER`), card settlements (`CARD_PAYMENT`), loan principal (statement role `LOAN_PRINCIPAL`, debt-split `debtId`, or `DebtPaymentRule.principalCategoryId`), loan proceeds, and other `StatementRole` lines as other-non-spending; personal/undecided for business types (mirroring `currency-summary`). Statement-role/debt checks precede personal/undecided so movements keep their label even on the PERSONAL project. Active deposit rows count in gross only, never in spending. No inference from names, payees, descriptions, or amounts.
+  - `getSpendingSummary(db, userId, scope, { targetCurrency? })` — `ownedAccounts`-validated scope; principal/interest category sets loaded from the owner's `DebtPaymentRule` rows. Without `targetCurrency`: original-currency totals, `fx: null`, `converted: null`. With an explicit `targetCurrency`: per-currency `getRate(from, target, scopeStartMonth, db)` converted values plus `{ rate, rateSource: 'ECB/Frankfurter', rateMonth }`; missing rates → null converted + `missingFx: true` (never 1:1), same-currency entries → `fx: null` with converted = original. Pure `applyFxToTotal()` exported for unit tests.
+- **`src/lib/fx.ts`** — `getRate(from, to, month, reader = prisma)` threads an injectable `fxRate` reader so domain callers pass their own `db`/`Tx` (global-app-prisma calls in Postgres tests hit Neon and fail locally; production default unchanged). `convertAmounts` unchanged.
+- **`src/lib/domain/records.ts`** — additive `debtId: true` on the splits select so debt-split principal lines are visible to the summary.
+
+### Verification (local disposable Postgres `stagec_test`, 5 migrations + guards)
+
+- `spending-summary.test.ts` (unit, pure): per-currency + exclusion matrix (transfers/card/principal out of spending, interest in spending), debt-split principal/interest on one payment, rule-category principal, business personal/undecided handling, active-deposit exclusion, FX assembly (same-currency / explicit rate / missing → nulls). `fx.test.ts`: +1 reader-threading test.
+- `spending-summary.postgres.ts`: per-currency separation with rule-loaded interest/principal categories, role-tagged + debtId principal, read-only (no Transaction/Split writes), explicit USD conversion from a seeded `FxRate` (EUR→USD 1.2 → €100 = $120.00) with `ECB/Frankfurter` + `2026-12` metadata, GBP missing-rate nulls, owner `404`s, `400` for a malformed FX currency, `spendingFxEnabled()` gate.
+- `pnpm test` — 185 files / **1,782 tests passed** (1,776 existing + 5 spending unit + 1 fx reader). `pnpm test:splits-postgres` — 17 files / **85 tests passed** (82 existing + 3 new). `pnpm exec tsc --noEmit` clean apart from the two pre-existing clusters. `pnpm lint` 0 errors / 73 pre-existing warnings; `pnpm validate:sql` 26 OK; `pnpm run build:capabilities --check` 58 unchanged; `pnpm build` passed. No migration; no prod DDL.
+- **Prod FX freshness note (2026-12-17):** the scheduled "Refresh exchange rates" job had been 401'ing because `INTERNAL_CRON_SECRET` was missing from GitHub repo secrets (drain/sweep swallow the same failure silently). Rotated fresh on both sides (GitHub repo secret created 08:35 UTC; Fly digest `a7bb82b0…` deployed, machine healthy). Contract proof (successful refresh run) was rate-limited at rotation time; re-verify once GitHub API quota resets.
+
+### Not done / deferred
+
+- Not deployed. No route, schemas, `ReviewDetail` feature, or `ReviewTotals` UI in this increment — the spending panel + FX toggle are a follow-up surface behind `REVIEW_SPENDING_FX_ENABLED`. Single-month `rateMonth` (scope start month) by design for monthly review scopes; multi-month per-transaction conversion is a later refinement.
+- Multi-month FX weighting, `MovementMatch`-leg transfers without role tagging (currently left in spending, never inferred), and the `|| echo` silent-failure escape hatches in `drain-jobs.yml` / `sweep-overdue.yml` remain open.

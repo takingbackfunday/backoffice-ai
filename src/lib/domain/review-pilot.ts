@@ -28,3 +28,12 @@ export function broadBatchEnabled() {
 export function freelancerEnabled() {
   return process.env.REVIEW_FREELANCER_ENABLED === '1'
 }
+
+/**
+ * Stage C C4: personal spending & FX explanations (HA-C2). Opt-in per
+ * deployment; off unless REVIEW_SPENDING_FX_ENABLED=1. Domain-only/unwired
+ * in this increment — no route, MCP, or UI surface yet.
+ */
+export function spendingFxEnabled() {
+  return process.env.REVIEW_SPENDING_FX_ENABLED === '1'
+}

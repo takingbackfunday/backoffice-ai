@@ -63,4 +63,17 @@ describe('fx.ts missing-rate behavior (T16)', () => {
     clearFxRateCache()
     expect(await getRate('USD', 'EUR', '2025-01')).toBeCloseTo(1 / 2.2, 6)
   })
+
+  it('reads from an injected reader when provided (domain db threading)', async () => {
+    const reader = {
+      fxRate: {
+        findUnique: vi.fn(async () => ({ rate: 1.5 })),
+        findFirst: vi.fn(async () => null),
+      },
+    } as unknown as NonNullable<Parameters<typeof getRate>[3]>
+    expect(await getRate('EUR', 'USD', '2025-02', reader)).toBeCloseTo(1.5, 6)
+    expect(reader.fxRate.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ month_base_quote: expect.objectContaining({ quote: 'USD' }) }) }),
+    )
+  })
 })
