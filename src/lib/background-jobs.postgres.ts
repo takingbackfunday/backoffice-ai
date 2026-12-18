@@ -11,12 +11,21 @@ const handlers = vi.hoisted(() => ({
   matchReceiptTransactions: vi.fn(),
   runRulesAgentInBackground: vi.fn(),
   processInboundEmail: vi.fn(),
+  beforeFindingInsert: vi.fn<() => Promise<void>>(),
 }))
 
 vi.mock('@/lib/prisma', async () => {
-  const { PrismaPg } = await import('@prisma/adapter-pg')
-  const { PrismaClient } = await import('@/generated/prisma/client')
-  return { prisma: new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.SPLITS_TEST_DATABASE_URL! }) }) }
+  const { db } = await import('./domain/postgres-fixture')
+  return { prisma: db.$extends({
+    query: {
+      monitorFinding: {
+        async $allOperations({ operation, args, query }) {
+          if (operation === 'create' || operation === 'createMany') await handlers.beforeFindingInsert()
+          return query(args)
+        },
+      },
+    },
+  }) }
 })
 vi.mock('@/lib/agent/run-rules-agent', () => ({ runRulesAgentInBackground: handlers.runRulesAgentInBackground }))
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: handlers.matchInvoicePayments }))
@@ -24,7 +33,9 @@ vi.mock('@/lib/receipt-matching', () => ({ matchReceiptTransactions: handlers.ma
 vi.mock('@/lib/inbound-receipts/service', () => ({ processInboundEmail: handlers.processInboundEmail }))
 
 import { prisma as db } from '@/lib/prisma'
-import { BATCH_LIMIT, MAX_ATTEMPTS, drainPendingJobs } from '@/lib/background-jobs'
+import { BATCH_LIMIT, MAX_ATTEMPTS, drainPendingJobs, drainSingleJob } from '@/lib/background-jobs'
+import { owner } from './domain/postgres-fixture'
+import { createMonitor } from './domain/proactive-monitors'
 
 const userId = `bg-jobs-test-${randomUUID()}`
 
@@ -56,8 +67,40 @@ beforeEach(async () => {
   await db.backgroundJob.deleteMany({})
   handlers.matchInvoicePayments.mockResolvedValue(undefined)
 })
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  handlers.beforeFindingInsert.mockReset()
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+})
 afterAll(async () => db.$disconnect())
+
+it('finishes two distinct same-fact import jobs in one attempt with one finding', async () => {
+  vi.stubEnv('PROACTIVE_MONITORS_ENABLED', '1')
+  const { userId, checking, base } = await owner('personal')
+  const monitor = await createMonitor(db, userId, { type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' } })
+  // Seed the pending row directly: enqueueJob starts an immediate drain.
+  async function queueBatch() {
+    const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'Dec.csv', rowCount: 1 } })
+    await db.transaction.create({ data: { ...base, importBatchId: batch.id, duplicateHash: randomUUID() } })
+    return db.backgroundJob.create({
+      data: { userId, type: 'proactive-monitor', payload: { userId, importBatchId: batch.id } },
+    })
+  }
+  const jobs = [await queueBatch(), await queueBatch()]
+  // Both workers must reach the INSERT before either can write. Release on
+  // completion too, so a worker that skips the INSERT cannot strand its peer.
+  let release!: () => void
+  const barrier = new Promise<void>(resolve => { release = resolve })
+  handlers.beforeFindingInsert.mockImplementationOnce(() => barrier).mockImplementationOnce(async () => release())
+  await Promise.all(jobs.map(job => drainSingleJob(job.id).finally(release)))
+
+  expect(handlers.beforeFindingInsert).toHaveBeenCalledTimes(2)
+  expect(await db.monitorFinding.count({ where: { monitorId: monitor.id } })).toBe(1)
+  const results = await db.backgroundJob.findMany({
+    where: { id: { in: jobs.map(job => job.id) } }, select: { status: true, attempts: true, lastError: true },
+  })
+  expect(results).toEqual(jobs.map(() => ({ status: 'DONE', attempts: 1, lastError: null })))
+})
 
 describe('BackgroundJob atomic claim and recovery on disposable Postgres (T29)', () => {
   it('runs a job at most once under concurrent drains (immediate + cron overlap)', async () => {

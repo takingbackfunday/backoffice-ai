@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, expect, it } from 'vitest'
 import { db, owner, property } from './postgres-fixture'
-import { evaluateMonitorsForImport, createMonitor } from './proactive-monitors'
+import { createMonitor, dismissFinding, evaluateMonitorsForImport } from './proactive-monitors'
 
 afterAll(() => db.$disconnect())
 
@@ -35,6 +35,15 @@ it('T12: opt-in rent check evaluates on import and surfaces one finding into /re
   const again = await evaluateMonitorsForImport(db, f.userId, batch.id, new Date('2026-12-16T12:00:00Z'))
   expect(again).toMatchObject({ evaluated: 1, findings: 0 })
   expect(await db.monitorFinding.count({ where: { userId: f.userId } })).toBe(1)
+
+  // A retry still records the evaluation without rewriting a dismissed finding.
+  const dismissed = await dismissFinding(db, f.userId, findings[0].id)
+  const retryAt = new Date('2026-12-17T12:00:00Z')
+  const retry = await evaluateMonitorsForImport(db, f.userId, batch.id, retryAt)
+  expect(retry).toEqual({ evaluated: 1, findings: 0, skipped: 0 })
+  expect(await db.monitorFinding.findMany({ where: { userId: f.userId } })).toEqual([dismissed])
+  const monitor = await db.proactiveMonitor.findUniqueOrThrow({ where: { id: dismissed.monitorId } })
+  expect(monitor.lastEvaluatedAt).toEqual(retryAt)
 
   // No financial writes, no messages (HA-H8): payments/deposits/messages stay at zero.
   expect(await db.invoicePayment.count({ where: { invoiceId: p.invoice.id } })).toBe(0)

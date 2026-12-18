@@ -202,9 +202,9 @@ export type EvaluateResult = { evaluated: number; findings: number; skipped: num
  * HA-P2: deterministic, zero-LLM evaluation after an import. Calls Stage B's
  * getRentStatusAndCandidates() (RENT_CHECK) and getObservedCoverage() (all
  * types) for the monitor's selected accounts/period. The import does not
- * expand monitor scope. Upserts MonitorFinding by deterministic dedupKey so
- * repeat imports never duplicate alerts (T27). Respects PAUSED / DISMISSED /
- * snoozedUntil (T24). Never writes ledger rows or sends messages.
+ * expand monitor scope. Atomically inserts MonitorFinding by deterministic
+ * dedupKey so repeat imports never duplicate alerts (T27). Respects PAUSED /
+ * DISMISSED / snoozedUntil (T24). Never writes ledger rows or sends messages.
  */
 export async function evaluateMonitorsForImport(
   db: Tx, userId: string, importBatchId: string, now: Date = new Date(),
@@ -297,18 +297,14 @@ export async function evaluateMonitorsForImport(
 
     const factHash = fingerprint(factCore)
     const dedupKey = computeDedupKey(monitor.id, period, factHash)
-    // Upsert: repeat imports with identical facts keep one finding (T27).
-    // dismissedAt is never overwritten — a dismissed finding stays dismissed.
-    const existing = await db.monitorFinding.findUnique({
-      where: { monitorId_dedupKey: { monitorId: monitor.id, dedupKey } },
-    })
-    if (!existing) {
-      await db.monitorFinding.create({ data: {
-        monitorId: monitor.id, userId, dedupKey, summary,
-        evidence: evidence as unknown as Prisma.InputJsonValue,
-      } })
-      findings++
-    }
+    // Atomic insert on the existing unique key: concurrent/repeat imports keep
+    // one finding, and only an inserted row counts. Dismissal and the original
+    // summary/evidence are never overwritten.
+    const inserted = await db.monitorFinding.createMany({ data: [{
+      monitorId: monitor.id, userId, dedupKey, summary,
+      evidence: evidence as unknown as Prisma.InputJsonValue,
+    }], skipDuplicates: true })
+    findings += inserted.count
     await db.proactiveMonitor.update({
       where: { id: monitor.id, userId }, data: { lastEvaluatedAt: now, lastFindingHash: factHash },
     })
