@@ -81,8 +81,12 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
 
 8. `20261218000100_saved_rule_receipts` — additive MCP rule idempotency
    receipts. Rehearsed on fresh disposable `saved_rules_test` (zero Prisma
-   diff; SQL guards verified). **Not applied to production.** Apply before
-   enabling saved rules or rolling out the updated C2 retention script.
+   diff; SQL guards verified) and Neon temporary branch `br-fancy-heart-al9j8ywp`.
+   **Applied to production on 2026-12-18** via `complete_database_migration`;
+   verified eight finished migrations, ten receipt columns and three indexes
+   including the unique owner/request key. Checksum
+   `9ddb1e71e42ca82f978c91b95046b45847f402b0dd58c931b05bb4374ab72ad6`.
+   Enabled `MCP_SAVED_RULES_ENABLED=1` on Fly v388 after verification.
 
 ## Drift check & existing databases
 

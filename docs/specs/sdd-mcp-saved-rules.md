@@ -1,6 +1,6 @@
 # SDD: Control saved categorization rules through Backoffice MCP
 
-**Implemented locally, opt-in · 2026-12-18 · baseline `1973080` · Finance / `/rules`**
+**Deployed and enabled on Fly v388 · 2026-12-18 · baseline `1973080` · Finance / `/rules`**
 
 ## Decision
 
