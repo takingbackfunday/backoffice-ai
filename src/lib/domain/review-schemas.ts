@@ -203,7 +203,7 @@ const item = PatchReviewItemBodySchema.extend({
 }).strip()
 export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   id, status, businessType: z.enum(['personal', 'freelance', 'property']), preparedVersion: id, canComplete: z.boolean(),
-  gapCount: z.number(), openItems: z.number(), deferred: z.number(), categories: named.array(), receipts: ReceiptSchema.array(),
+  gapCount: z.number(), statementMismatchCount: z.number().int().optional(), openItems: z.number(), deferred: z.number(), categories: named.array(), receipts: ReceiptSchema.array(),
   importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional() }),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
     undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),

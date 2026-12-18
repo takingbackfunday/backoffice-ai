@@ -1,28 +1,19 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Save, Loader2 } from 'lucide-react'
-import { parsePreferences } from '@/types/preferences'
 
-export function QuoteDefaultsForm() {
-  const [validityDays, setValidityDays] = useState('30')
-  const [terms, setTerms] = useState('')
+interface QuoteDefaultsFormProps {
+  initialValidityDays?: number
+  initialTerms?: string
+}
+
+export function QuoteDefaultsForm({ initialValidityDays = 30, initialTerms = '' }: QuoteDefaultsFormProps) {
+  const [validityDays, setValidityDays] = useState(String(initialValidityDays))
+  const [terms, setTerms] = useState(initialTerms)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null)
-
-  useEffect(() => {
-    fetch('/api/preferences')
-      .then(r => r.json())
-      .then(j => {
-        if (j.data) {
-          const prefs = parsePreferences(j.data.data ?? j.data)
-          setValidityDays(String(prefs.quoteValidityDays ?? 30))
-          setTerms(prefs.quoteTerms ?? '')
-        }
-      })
-      .catch(() => {})
-  }, [])
 
   async function handleSave() {
     setSaving(true)
@@ -65,6 +56,7 @@ export function QuoteDefaultsForm() {
             type="number"
             value={validityDays}
             onChange={e => setValidityDays(e.target.value)}
+            disabled={saving}
             min="1"
             max="365"
             className="w-24 rounded border px-2 py-1 text-xs bg-background focus:outline-none focus:ring-1 focus:ring-primary/40"
@@ -78,6 +70,7 @@ export function QuoteDefaultsForm() {
           <textarea
             value={terms}
             onChange={e => setTerms(e.target.value)}
+            disabled={saving}
             placeholder="Payment terms, revision limits, cancellation policy…"
             rows={4}
             className="w-full rounded border px-2 py-1.5 text-xs bg-background focus:outline-none focus:ring-1 focus:ring-primary/40 resize-none"

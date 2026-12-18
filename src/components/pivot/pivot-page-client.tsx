@@ -27,8 +27,40 @@ export function PivotPageClient() {
   const [data, setData] = useState<PivotRow[]>([])
   const [loading, setLoading] = useState(true)
   const [config, setConfig] = useState<PivotConfig>(DEFAULT_CONFIG)
+  const [prefsHydrated, setPrefsHydrated] = useState(false)
+  const configRef = useRef<PivotConfig>(DEFAULT_CONFIG)
+  const userDirtyRef = useRef(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const didRestorePrefs = useRef(false)
+  const pendingConfigRef = useRef<PivotConfig | null>(null)
+  const postInFlightRef = useRef(false)
+
+  const updateConfig = useCallback((updater: (current: PivotConfig) => PivotConfig) => {
+    const next = updater(configRef.current)
+    configRef.current = next
+    userDirtyRef.current = true
+    setConfig(next)
+  }, [])
+
+  // Send at most one preferences POST at a time, collapsing queued edits to the latest config.
+  const drainPreferenceQueue = useCallback(async () => {
+    if (postInFlightRef.current) return
+    postInFlightRef.current = true
+    try {
+      while (pendingConfigRef.current) {
+        const snapshot = pendingConfigRef.current
+        pendingConfigRef.current = null
+        try {
+          await fetch('/api/preferences', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pivotConfig: snapshot }),
+          })
+        } catch {}
+      }
+    } finally {
+      postInFlightRef.current = false
+    }
+  }, [])
 
   // Hydrate the currency store on mount (idempotent)
   useEffect(() => {
@@ -70,37 +102,41 @@ export function PivotPageClient() {
     return () => { cancelled = true }
   }, [hydrated, currency])
 
-  // Restore preferences on mount
+  // Restore preferences on mount without overwriting edits made while loading.
   useEffect(() => {
-    fetch('/api/preferences')
-      .then(r => r.json())
-      .then(res => {
-        if (!didRestorePrefs.current) {
-          didRestorePrefs.current = true
-          if (res.data?.pivotConfig) {
-            setConfig({ ...DEFAULT_CONFIG, ...res.data.pivotConfig })
-          }
+    const controller = new AbortController()
+
+    async function restorePreferences() {
+      try {
+        const r = await fetch('/api/preferences', { signal: controller.signal })
+        const res = await r.json()
+        if (controller.signal.aborted) return
+        if (!userDirtyRef.current && res.data?.pivotConfig) {
+          const restored: PivotConfig = { ...DEFAULT_CONFIG, ...res.data.pivotConfig }
+          configRef.current = restored
+          setConfig(restored)
         }
-      })
-      .catch(() => {
-        // Mark as restored so config changes are still persisted
-        didRestorePrefs.current = true
-      })
+      } catch {
+        // Hydration still completes on errors so subsequent edits can be saved.
+      } finally {
+        if (!controller.signal.aborted) setPrefsHydrated(true)
+      }
+    }
+
+    void restorePreferences()
+    return () => controller.abort()
   }, [])
 
-  // Debounced config persistence — only after preferences have been restored
+  // Debounced config persistence — only for user edits made after hydration.
   useEffect(() => {
-    if (!didRestorePrefs.current) return
+    if (!prefsHydrated || !userDirtyRef.current) return
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => {
-      fetch('/api/preferences', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pivotConfig: config }),
-      }).catch(() => {})
+      pendingConfigRef.current = config
+      void drainPreferenceQueue()
     }, 500)
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current) }
-  }, [config])
+  }, [config, prefsHydrated, drainPreferenceQueue])
 
   // Unique values per field
   const uniqueValues = useMemo(() => {
@@ -127,25 +163,25 @@ export function PivotPageClient() {
   )
 
   // Config helpers
-  const setAggregation = useCallback((agg: AggregationType) => setConfig(c => ({ ...c, aggregation: agg })), [])
-  const setViewMode = useCallback((vm: ViewMode) => setConfig(c => ({ ...c, viewMode: vm })), [])
-  const setShowSubtotals = useCallback((v: boolean) => setConfig(c => ({ ...c, showSubtotals: v })), [])
-  const setShowGrandTotals = useCallback((v: boolean) => setConfig(c => ({ ...c, showGrandTotals: v })), [])
-  const setTruncateNumbers = useCallback((v: boolean) => setConfig(c => ({ ...c, truncateNumbers: v })), [])
-  const setSortRules = useCallback((rules: SortRule[]) => setConfig(c => ({ ...c, sortRules: rules })), [])
+  const setAggregation = useCallback((agg: AggregationType) => updateConfig(c => ({ ...c, aggregation: agg })), [updateConfig])
+  const setViewMode = useCallback((vm: ViewMode) => updateConfig(c => ({ ...c, viewMode: vm })), [updateConfig])
+  const setShowSubtotals = useCallback((v: boolean) => updateConfig(c => ({ ...c, showSubtotals: v })), [updateConfig])
+  const setShowGrandTotals = useCallback((v: boolean) => updateConfig(c => ({ ...c, showGrandTotals: v })), [updateConfig])
+  const setTruncateNumbers = useCallback((v: boolean) => updateConfig(c => ({ ...c, truncateNumbers: v })), [updateConfig])
+  const setSortRules = useCallback((rules: SortRule[]) => updateConfig(c => ({ ...c, sortRules: rules })), [updateConfig])
 
   const setFieldFilter = useCallback((key: string, values: string[]) =>
-    setConfig(c => ({ ...c, filterValues: { ...c.filterValues, [key]: values } })), [])
+    updateConfig(c => ({ ...c, filterValues: { ...c.filterValues, [key]: values } })), [updateConfig])
 
   const clearFieldFilter = useCallback((key: string) =>
-    setConfig(c => {
+    updateConfig(c => {
       const fv = { ...c.filterValues }
       delete fv[key]
       return { ...c, filterValues: fv }
-    }), [])
+    }), [updateConfig])
 
   const moveField = useCallback((key: string, from: string, to: string) => {
-    setConfig(c => {
+    updateConfig(c => {
       const n = { ...c }
       if (from === 'rows') n.rows = c.rows.filter(k => k !== key)
       else if (from === 'cols') n.cols = c.cols.filter(k => k !== key)
@@ -157,10 +193,10 @@ export function PivotPageClient() {
       else if (to === 'reportFilters') n.reportFilters = [...n.reportFilters, key]
       return n
     })
-  }, [])
+  }, [updateConfig])
 
   const removeField = useCallback((key: string, from: string) => {
-    setConfig(c => {
+    updateConfig(c => {
       const fv = { ...c.filterValues }
       delete fv[key]
       const n = { ...c, filterValues: fv }
@@ -169,16 +205,16 @@ export function PivotPageClient() {
       else if (from === 'reportFilters') n.reportFilters = c.reportFilters.filter(k => k !== key)
       return n
     })
-  }, [])
+  }, [updateConfig])
 
   const applyPreset = useCallback((preset: Partial<PivotConfig>) => {
-    setConfig(c => ({
+    updateConfig(c => ({
       ...c,
       ...preset,
       reportFilters: preset.reportFilters ?? [],
       filterValues: preset.filterValues ?? {},
     }))
-  }, [])
+  }, [updateConfig])
 
   const handleDrop = useCallback((key: string, from: string, to: string) => {
     if (from === 'available') {

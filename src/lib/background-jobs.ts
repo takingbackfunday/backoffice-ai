@@ -4,7 +4,7 @@ import { runRulesAgentInBackground } from '@/lib/agent/run-rules-agent'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
 import { processInboundEmail } from '@/lib/inbound-receipts/service'
-import { evaluateMonitorsForImport } from '@/lib/domain/proactive-monitors'
+import { evaluateMonitorsForImport, proactiveMonitorJobEnabled } from '@/lib/domain/proactive-monitors'
 
 export type JobType = 'rules-agent' | 'invoice-matching' | 'receipt-matching' | 'inbound-receipt' | 'proactive-monitor'
 
@@ -155,6 +155,13 @@ async function executeJob(job: {
         break
       }
       case 'proactive-monitor': {
+        if (!proactiveMonitorJobEnabled()) {
+          await prisma.backgroundJob.update({
+            where: { id: job.id },
+            data: { status: 'SKIPPED', completedAt: new Date(), lastError: null },
+          })
+          return true
+        }
         const userId = payload.userId as string
         const importBatchId = payload.importBatchId as string
         await evaluateMonitorsForImport(prisma, userId, importBatchId)

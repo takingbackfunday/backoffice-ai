@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { DashboardHeader } from './dashboard-header'
 import { KpiBar } from '@/components/widgets/KpiBar'
 import { DashboardChartsWidget } from '@/components/widgets/DashboardChartsWidget'
@@ -13,10 +13,14 @@ interface DashboardClientProps {
 }
 
 export function DashboardClient({ initialCurrency }: DashboardClientProps) {
-  const { currency, hydrate } = useCurrencyStore()
+  const { currency, hydrated, hydrate } = useCurrencyStore()
+  const [reconciled, setReconciled] = useState(false)
+  const effectiveCurrency = reconciled && hydrated ? currency : initialCurrency
 
   useEffect(() => {
-    hydrate(initialCurrency)
+    void hydrate(initialCurrency)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setReconciled(true)
   }, [hydrate, initialCurrency])
 
   return (
@@ -24,10 +28,10 @@ export function DashboardClient({ initialCurrency }: DashboardClientProps) {
       <DashboardHeader />
       <main className="flex-1 p-4 sm:p-5 space-y-4 max-w-[1200px] w-full" role="main">
         {/* KPI strip — last full month */}
-        <KpiBar currency={currency} />
+        <KpiBar currency={effectiveCurrency} />
 
         {/* Charts widget with shared filter bar */}
-        <DashboardChartsWidget currency={currency} />
+        <DashboardChartsWidget currency={effectiveCurrency} />
 
         <AgentQA />
       </main>

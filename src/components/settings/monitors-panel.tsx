@@ -44,7 +44,7 @@ function configSummary(m: Monitor): string {
     if (c.leaseId) parts.push(`Lease ${String(c.leaseId).slice(0, 8)}…`)
     if (c.periodMonth) parts.push(String(c.periodMonth))
     if (Array.isArray(c.accountIds)) parts.push(`${c.accountIds.length} account${c.accountIds.length === 1 ? '' : 's'}`)
-    return parts.join(' · ') || 'All accounts'
+    return parts.join(' · ') || 'Imported account'
   }
   return String(c.cadence ?? 'MONTHLY')
 }
@@ -52,7 +52,7 @@ function configSummary(m: Monitor): string {
 /**
  * Settings → AI & Automation · Proactive monitors (HA-P1–P6, HA-D4).
  * Deterministic checks only — no LLM calls, no financial writes, no messages.
- * Findings surface into /review; this panel manages monitors and findings.
+ * Findings surface in Settings and Activity; this panel manages monitors and findings.
  */
 export function MonitorsPanel() {
   const [monitors, setMonitors] = useState<Monitor[]>([])
@@ -182,7 +182,7 @@ export function MonitorsPanel() {
       <div className="px-4 py-2.5 border-b bg-muted/30 rounded-t-lg">
         <p className="text-sm font-semibold uppercase tracking-wide text-gray-800">Proactive monitors</p>
         <p className="text-sm text-muted-foreground mt-0.5">
-          Opt-in checks that run on the next upload. Findings appear in Review — nothing is written or sent automatically.
+          Opt-in checks that run on the next upload. Findings appear here in Settings and in Activity. No ledger entries are changed and no messages are sent.
         </p>
       </div>
       <div className="px-4 py-3 space-y-4">
@@ -282,7 +282,7 @@ export function MonitorsPanel() {
             <Loader2 className="w-4 h-4 animate-spin text-muted-foreground" aria-hidden />
           </div>
         ) : monitors.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No monitors yet. Create one above — findings will appear here and in Review.</p>
+          <p className="text-sm text-muted-foreground">No monitors yet. Create one above. Findings appear here in Settings and in Activity.</p>
         ) : (
           <ul className="space-y-2" aria-label="Monitors">
             {monitors.map(m => (
@@ -293,7 +293,7 @@ export function MonitorsPanel() {
                     <p className="text-sm text-muted-foreground truncate">{configSummary(m)}</p>
                     <p className="text-sm text-muted-foreground">
                       Status: {m.status}
-                      {m.snoozedUntil ? ` until ${m.snoozedUntil.slice(0, 10)}` : ''}
+                      {m.status === 'SNOOZED' && m.snoozedUntil ? ` until ${m.snoozedUntil.slice(0, 10)}` : ''}
                     </p>
                   </div>
                   <div className="relative shrink-0">
@@ -323,7 +323,7 @@ export function MonitorsPanel() {
                           </>
                         )}
                         {(m.status === 'PAUSED' || m.status === 'SNOOZED' || m.status === 'DISMISSED') && (
-                          <button type="button" role="menuitem" className="text-left text-sm px-3 py-2 min-h-[44px] rounded hover:bg-muted/50" onClick={() => void patch(m.id, { status: 'ACTIVE' })}>Resume</button>
+                          <button type="button" role="menuitem" className="text-left text-sm px-3 py-2 min-h-[44px] rounded hover:bg-muted/50" onClick={() => void patch(m.id, { status: 'ACTIVE', snoozedUntil: null })}>Resume</button>
                         )}
                         {m.status !== 'DISMISSED' && (
                           <button type="button" role="menuitem" className="text-left text-sm px-3 py-2 min-h-[44px] rounded hover:bg-muted/50" onClick={() => void patch(m.id, { status: 'DISMISSED' })}>Dismiss</button>

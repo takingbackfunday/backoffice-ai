@@ -39,6 +39,7 @@ export function ExpensesByCategoryWidget({
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    const controller = new AbortController()
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true)
     setError(null)
@@ -46,15 +47,23 @@ export function ExpensesByCategoryWidget({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ config, currency }),
+      signal: controller.signal,
     })
       .then((r) => r.json())
       .then((json) => {
         if (json.error) throw new Error(json.error)
+        if (controller.signal.aborted) return
         setData(json.data)
         setSeriesKeys(json.seriesKeys)
       })
-      .catch((e) => setError(e.message))
-      .finally(() => setLoading(false))
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return
+        setError(error instanceof Error ? error.message : 'Failed to load expenses')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
   }, [config, currency])
 
   return (

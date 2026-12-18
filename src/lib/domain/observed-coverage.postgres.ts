@@ -75,6 +75,31 @@ it('proves each tier against real rows, marks missing evidence unknown, and neve
   expect(await db.importStatementHeader.count({ where: { accountId: f.checking.id } })).toBe(1)
 })
 
+it('cannot mask an owned mismatch with a second close for the same month', async () => {
+  const { userId, checking, scope } = await owner('personal')
+  for (const status of ['MISMATCHED', 'RECONCILED'] as const) {
+    const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [checking.id] } })
+    await db.statementPeriod.create({ data: {
+      userId, closeId: close.id, accountId: checking.id, period: '2026-12',
+      currency: 'USD', openingBalance: '100.00', closingBalance: '100.00', status,
+    } })
+  }
+
+  // Keep the real owner/scope predicates but force both possible result orders.
+  const findPeriods = db.statementPeriod.findMany.bind(db.statementPeriod)
+  const periods = vi.spyOn(db.statementPeriod, 'findMany')
+  const tiers = []
+  try {
+    for (const order of ['asc', 'desc'] as const) {
+      periods.mockImplementationOnce(args => findPeriods({ ...args, orderBy: { status: order } }))
+      tiers.push((await coverageFor(userId, scope)).statementIntervalTier)
+    }
+  } finally {
+    periods.mockRestore()
+  }
+  expect(tiers).toEqual(['mismatched', 'mismatched'])
+})
+
 it('leaves a partial header as observed with unknown=false (evidence, not coverage)', async () => {
   const f = await owner('personal')
   const scope = { accountIds: [f.checking.id], periodStart: '2026-12-01', periodEnd: '2026-12-31' }

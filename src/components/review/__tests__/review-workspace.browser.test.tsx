@@ -75,4 +75,63 @@ describe('review workspace in Chrome', () => {
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })
+
+  it('surfaces statement mismatches together with trailing gaps and open-item finishing', { timeout: 30_000 }, async () => {
+    const mismatchedDetail = {
+      ...detail,
+      canComplete: false,
+      gapCount: 1,
+      openItems: 1,
+      coverage: [{
+        ...detail.coverage[0],
+        hasTrailingGap: true,
+        statementIntervalTier: 'mismatched',
+        statementInterval: {
+          tier: 'mismatched', periodStart: '2026-12-01', periodEnd: '2026-12-31', source: 'statement-period',
+        },
+      }],
+    }
+    const js = await build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
+      stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+        import { createRoot } from 'react-dom/client'
+        import { ReviewWorkspace } from '@/components/review/review-workspace'
+        createRoot(document.getElementById('root')).render(<ReviewWorkspace id="r1" />)
+      ` } })
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') {
+          return route.fulfill({ json: { data: mismatchedDetail } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      const coverage = page.locator('#coverage')
+      await coverage.getByRole('alert').filter({ hasText: 'Tax Close reports a mismatch' }).waitFor()
+      await coverage.getByRole('status').filter({ hasText: 'Possible gap at the end of the period' }).waitFor()
+      const taxCloseLink = page.getByRole('link', { name: 'Resolve statement mismatch in Tax Close' })
+      await taxCloseLink.waitFor()
+      expect(await taxCloseLink.getAttribute('href')).toBe('/tax-close')
+      await page.getByRole('button', { name: 'Finish review' }).first().click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByText(/Statement mismatches: 1/).waitFor()
+      await dialog.getByRole('alert').filter({ hasText: 'Tax Close reports a statement mismatch' }).waitFor()
+      const finishWithOpenItems = dialog.getByRole('button', { name: 'Finish with open items' })
+      await finishWithOpenItems.waitFor()
+      expect(await finishWithOpenItems.isEnabled()).toBe(true)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
 })

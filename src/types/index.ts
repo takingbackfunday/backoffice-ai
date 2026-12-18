@@ -1,4 +1,5 @@
 import type { Account, Workspace, Transaction, TransactionSplit, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile } from '@/generated/prisma/client'
+import type { StatementHeaderDraft } from '@/lib/csv-processor'
 
 // Re-export Prisma types for convenience
 export type { Account, Workspace, Transaction, TransactionSplit, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile }
@@ -71,6 +72,7 @@ export interface FilePreviewMeta {
   filename: string
   rowCount: number
   unreadable?: number
+  statementHeader?: StatementHeaderDraft
 }
 
 // Upload wizard state shape

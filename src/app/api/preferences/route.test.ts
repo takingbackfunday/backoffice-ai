@@ -7,11 +7,16 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
-    userPreference: { findUnique: mocks.findUnique, upsert: mocks.upsert },
-  },
-}))
+vi.mock('@/lib/prisma', () => {
+  const userPreference = { findUnique: mocks.findUnique, upsert: mocks.upsert }
+  return {
+    prisma: {
+      userPreference,
+      $transaction: (fn: (tx: { userPreference: typeof userPreference }) => Promise<unknown>) =>
+        fn({ userPreference }),
+    },
+  }
+})
 vi.mock('@/lib/log', () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } }))
 
 import { GET, POST } from './route'

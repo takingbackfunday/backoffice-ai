@@ -20,12 +20,16 @@ export function ReviewSummaryPanel({
 }) {
   const [correcting, setCorrecting] = useState<ReceiptData | null>(null)
   const changes = review.receipts.filter(receipt => receiptNeedsCorrection(receipt)).length
+  const mismatches = review.statementMismatchCount
+    ?? review.coverage.filter(a => a.statementIntervalTier === 'mismatched').length
   const firstOpen = [...review.queue.exceptions, ...review.queue.groups, ...(review.queue.undecided ?? [])]
     .find(item => item.disposition === 'OPEN')
 
   let nextInput: React.ReactNode
   if (review.queue.truncated) {
     nextInput = <button type="button" className={button} onClick={onEditScope}>Narrow dates or accounts</button>
+  } else if (mismatches > 0) {
+    nextInput = <Link className={button} href="/tax-close">Resolve statement mismatch in Tax Close</Link>
   } else if (review.gapCount > 0) {
     nextInput = <Link className={button} href={`/upload?reviewId=${encodeURIComponent(review.id)}`}>Add missing files</Link>
   } else if (firstOpen) {
@@ -49,8 +53,10 @@ export function ReviewSummaryPanel({
         <div className="space-y-1">
           <h3 className="font-medium">Next input</h3>
           {nextInput}
-          {review.status !== 'IN_PROGRESS' && review.gapCount > 0 && (
-            <p role="status" className="text-amber-800">This review has open items or date gaps. You can resume it at any time.</p>
+          {review.status !== 'IN_PROGRESS' && (review.gapCount > 0 || mismatches > 0 || review.openItems > 0) && (
+            <p role="status" className="text-amber-800">
+              This review has open items{review.gapCount > 0 ? ' or date gaps' : ''}{mismatches > 0 ? `, with ${mismatches} statement mismatch${mismatches === 1 ? '' : 'es'} to resolve in Tax Close` : ''}. You can resume it at any time.
+            </p>
           )}
         </div>
         {error && <p role="alert" className="text-destructive">{error}</p>}

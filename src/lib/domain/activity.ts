@@ -1,4 +1,5 @@
 import { reviewPath } from './review-links'
+import { reviewPilotEnabled } from './review-pilot'
 import type { Tx } from './scope'
 
 /**
@@ -46,7 +47,12 @@ export type FindingRow = {
 }
 
 /** Pure merge (no Prisma I/O) — newest first, id tie-break for stability. */
-export function mergeActivity(receipts: ReceiptRow[], findings: FindingRow[], limit = 50): ActivityEntry[] {
+export function mergeActivity(
+  receipts: ReceiptRow[],
+  findings: FindingRow[],
+  limit = 50,
+  reviewEnabled = reviewPilotEnabled(),
+): ActivityEntry[] {
   const entries: ActivityEntry[] = [
     ...receipts.map((r): ActivityEntry => ({
       kind: 'receipt',
@@ -55,7 +61,7 @@ export function mergeActivity(receipts: ReceiptRow[], findings: FindingRow[], li
       summary: r.summary,
       actionType: r.actionType,
       reviewId: r.reviewId,
-      href: r.reviewId ? reviewPath(r.reviewId) : null,
+      href: r.reviewId && reviewEnabled ? reviewPath(r.reviewId) : null,
     })),
     ...findings.map((f): ActivityEntry => ({
       kind: 'finding',
@@ -98,6 +104,7 @@ export async function listActivity(db: Tx, userId: string, opts: { limit?: numbe
     receipts.map((r) => ({ id: r.id, createdAt: r.createdAt, summary: r.summary, actionType: r.actionType, reviewId: r.reviewId })),
     findings.map((f) => ({ id: f.id, createdAt: f.createdAt, summary: f.summary, monitorType: f.monitor.type, dismissedAt: f.dismissedAt })),
     limit,
+    reviewPilotEnabled(),
   )
   return { entries, note: 'Review receipts and proactive findings, newest first. Dismissed findings stay visible until they age out.' }
 }

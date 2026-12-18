@@ -10,6 +10,7 @@ describe('Activity feed merge', () => {
       [{ id: 'r1', createdAt: new Date('2026-12-10T10:00:00Z'), summary: 'Assigned 2 entries', actionType: 'ASSIGNMENT_BATCH_APPLY', reviewId: 'review-1' }],
       [{ id: 'f1', createdAt: new Date('2026-12-12T10:00:00Z'), summary: 'Rent check: status UNPAID (rent)', monitorType: 'RENT_CHECK', dismissedAt: null }],
       50,
+      true,
     )
     expect(entries.map(e => e.id)).toEqual(['f1', 'r1'])
     expect(entries[1].kind).toBe('receipt')
@@ -42,5 +43,17 @@ describe('Activity feed merge', () => {
       50,
     )
     expect(entries.map(e => e.kind)).toEqual(['finding', 'receipt'])
+  })
+
+  it('suppresses receipt review links only when review is disabled', () => {
+    const receipts = [
+      { id: 'r1', createdAt: new Date('2026-12-10T10:00:00Z'), summary: 's', actionType: 'A', reviewId: 'review-1' },
+    ]
+
+    const disabled = mergeActivity(receipts, [], 50, false)
+    const enabled = mergeActivity(receipts, [], 50, true)
+
+    expect(disabled[0]).toMatchObject({ kind: 'receipt', reviewId: 'review-1', href: null })
+    expect(enabled[0]).toMatchObject({ kind: 'receipt', reviewId: 'review-1', href: '/review/review-1' })
   })
 })

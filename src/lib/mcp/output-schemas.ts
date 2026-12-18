@@ -946,6 +946,7 @@ export const toolOutputs: Record<string, z.ZodType> = {
     businessType: z.enum(['personal', 'freelance', 'property']),
     preparedVersion: text, canComplete: z.boolean(),
     openItems: z.number().int(), deferred: z.number().int(), gapCount: z.number().int(),
+    statementMismatchCount: z.number().int().optional(),
     coverage: z.array(reviewCoverageRow),
     totals: z.array(reviewTotalsRow),
     queue: z.looseObject({

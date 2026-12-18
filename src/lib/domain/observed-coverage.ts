@@ -1,3 +1,4 @@
+import type { StatementPeriodStatus } from '@/generated/prisma/client'
 import { day, ownedAccounts, range, type Scope, type Tx } from './scope'
 import { statementIntervalCoverageEnabled } from './review-pilot'
 import type { CoverageTier, StatementIntervalCoverage } from './coverage-tier'
@@ -57,7 +58,15 @@ export interface TierEvidence {
   /** Dated statement headers for the account (periodStart <= periodEnd). */
   headers: TierInterval[]
   /** Overlapping scope months: 'YYYY-MM' → StatementPeriod status. */
-  statementMonths: Record<string, 'UNVERIFIED' | 'RECONCILED' | 'OWNER_ATTESTED' | 'NEEDS_REVIEW' | 'MISMATCHED'>
+  statementMonths: Record<string, StatementPeriodStatus>
+}
+
+// Overlapping closes: any mismatch wins, then either affirmative status.
+// Equal weights have identical meaning for coverage.
+const statementMonthPrecedence: Record<StatementPeriodStatus, number> = {
+  UNVERIFIED: 0, NEEDS_REVIEW: 0,
+  OWNER_ATTESTED: 1, RECONCILED: 1,
+  MISMATCHED: 2,
 }
 
 /** All 'YYYY-MM' months touched by the scope (inclusive of both ends). */
@@ -88,6 +97,11 @@ const covers = (interval: TierInterval, scope: Scope) =>
 const overlaps = (interval: TierInterval, scope: Scope) =>
   interval.periodStart <= scope.periodEnd && interval.periodEnd >= scope.periodStart
 
+// Equal starts can have different ends. A change in query order must not
+// change the interval saved by a monitor.
+const byInterval = (a: TierInterval, b: TierInterval) =>
+  a.periodStart.localeCompare(b.periodStart) || b.periodEnd.localeCompare(a.periodEnd)
+
 function overlapDays(interval: TierInterval, scope: Scope): number {
   const start = Math.max(Date.parse(interval.periodStart), Date.parse(scope.periodStart))
   const end = Math.min(Date.parse(interval.periodEnd), Date.parse(scope.periodEnd))
@@ -109,7 +123,7 @@ export function resolveCoverageTier(
   if (periods.length > 0 && periods.every((status) => status === 'RECONCILED' || status === 'OWNER_ATTESTED')) {
     return { tier: 'reconciled', statementInterval: { tier: 'reconciled', periodStart: scope.periodStart, periodEnd: scope.periodEnd, source: 'statement-period' }, unknown: false }
   }
-  const declared = evidence.headers.filter((h) => covers(h, scope)).sort((a, b) => a.periodStart.localeCompare(b.periodStart))[0]
+  const declared = evidence.headers.filter((h) => covers(h, scope)).sort(byInterval)[0]
   if (declared) {
     return { tier: 'source-declared', statementInterval: { tier: 'source-declared', ...declared, source: 'header' }, unknown: false }
   }
@@ -117,7 +131,7 @@ export function resolveCoverageTier(
   // surfaced as evidence without upgrading the tier; a gap absorbed by a
   // covering interval will not reach here at all.
   const partial = evidence.headers.filter((h) => overlaps(h, scope))
-    .sort((a, b) => overlapDays(b, scope) - overlapDays(a, scope) || a.periodStart.localeCompare(b.periodStart))[0]
+    .sort((a, b) => overlapDays(b, scope) - overlapDays(a, scope) || byInterval(a, b))[0]
   if (partial) {
     return { tier: 'observed', statementInterval: { tier: 'observed', ...partial, source: 'header' }, unknown: false }
   }
@@ -127,16 +141,14 @@ export function resolveCoverageTier(
 async function loadTierEvidence(db: Tx, userId: string, scope: Scope) {
   const accountIds = scope.accountIds
   const months = scopeMonths(scope)
-  const [headers, periods] = await Promise.all([
-    db.importStatementHeader.findMany({
-      where: { accountId: { in: accountIds }, importBatch: { account: { userId } }, periodStart: { not: null }, periodEnd: { not: null } },
-      select: { accountId: true, periodStart: true, periodEnd: true },
-    }),
-    db.statementPeriod.findMany({
-      where: { userId, accountId: { in: accountIds }, period: { in: months }, close: { userId } },
-      select: { accountId: true, period: true, status: true },
-    }),
-  ])
+  const headers = await db.importStatementHeader.findMany({
+    where: { accountId: { in: accountIds }, importBatch: { account: { userId } }, periodStart: { not: null }, periodEnd: { not: null } },
+    select: { accountId: true, periodStart: true, periodEnd: true },
+  })
+  const periods = await db.statementPeriod.findMany({
+    where: { userId, accountId: { in: accountIds }, period: { in: months }, close: { userId } },
+    select: { accountId: true, period: true, status: true },
+  })
   const byAccount = new Map<string, TierEvidence>()
   const bucket = (accountId: string): TierEvidence => {
     let entry = byAccount.get(accountId)
@@ -150,7 +162,13 @@ async function loadTierEvidence(db: Tx, userId: string, scope: Scope) {
       if (periodStart <= periodEnd) bucket(h.accountId).headers.push({ periodStart, periodEnd })
     }
   }
-  for (const p of periods) bucket(p.accountId).statementMonths[p.period] = p.status
+  for (const p of periods) {
+    const { statementMonths } = bucket(p.accountId)
+    const current = statementMonths[p.period]
+    if (!current || statementMonthPrecedence[p.status] > statementMonthPrecedence[current]) {
+      statementMonths[p.period] = p.status
+    }
+  }
   return byAccount
 }
 
