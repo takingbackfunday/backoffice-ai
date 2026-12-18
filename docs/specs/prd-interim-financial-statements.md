@@ -1,6 +1,6 @@
 # PRD: Interim Financial Statements: YTD Income Statement and Balance Sheet (Lender Package)
 
-**Status:** Proposed · **Users:** Owner (rental/freelance), their lender or credit analyst, and their tax preparer · **Assistant:** AI agent via Backoffice MCP (proposes; never issues) · **Companion:** [SDD](./sdd-interim-financial-statements.md) · **Sibling:** [Tax-Year Close PRD](../proposals/prd-rental-tax-close.md)
+**Status:** Implemented (shipped behind `FINANCIAL_STATEMENTS_ENABLED`; no real lender package issued yet) · **Users:** Owner (rental/freelance), their lender or credit analyst, and their tax preparer · **Assistant:** AI agent via Backoffice MCP (proposes; never issues) · **Companion:** [SDD](./sdd-interim-financial-statements.md) · **Sibling:** [Tax-Year Close PRD](../proposals/prd-rental-tax-close.md)
 
 ## 1. Problem
 

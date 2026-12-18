@@ -4,11 +4,11 @@
 
 **Companion PRD:** [PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant](./prd-mcp-first-hitl-assistant.md) (Rev 6) · **Stage B baseline:** `dfc9e13` · [Assignment UX decisions](./assignment-experience.md)
 
-**Resuming development?** See the [local verification record](../stage-b.md) and [original Milestone 1 handover](../archive/handover-2026-12-15-stage-b-assignments.md). This SDD describes the target.
+**Resuming development?** See the [local verification record](../archive/stage-b.md) and [original Milestone 1 handover](../archive/handover-2026-12-15-stage-b-assignments.md). This SDD describes the target.
 
 > **Prerequisite:** This SDD assumes **Stage A** security, trust and operational hardening has shipped (fail-closed `/api/rent/generate`, tenant IDOR fix, central `role !== 'tenant'` enforcement, removal of silent invoice auto-matching and direct LLM write tools, `fx.ts` fix, `BackgroundJob` atomic claim + stale-`RUNNING` reaper, `Invoice`/`InvoicePayment` period locks, tracked DB migrations, and chat mobile/transcript fixes).
 
-Use the business type saved in [Stage A §6.1](./sdd-stage-a-hardening.md#61-one-business-type-per-user-ha-i1-t30). For the **Stage B `/review` pilot**, the owner selects a period and bank accounts. Each transaction or split line says which property, client or project it belongs to. Adding a client or property requires no bank setup.
+Use the business type saved in [Stage A §6.1](../archive/sdd-stage-a-hardening.md#61-one-business-type-per-user-ha-i1-t30). For the **Stage B `/review` pilot**, the owner selects a period and bank accounts. Each transaction or split line says which property, client or project it belongs to. Adding a client or property requires no bank setup.
 
 ---
 

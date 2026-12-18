@@ -1,6 +1,6 @@
 # Stage B — local verification record
 
-The [SDD checklist](proposals/sdd-mcp-first-hitl-assistant.md#92-sequential-build-checklist) controls the implementation order. Stage A is the deployed baseline. The review migration and all verification here are for a **disposable local database**. No production rollout or data migration is implied.
+The [SDD checklist](../proposals/sdd-mcp-first-hitl-assistant.md#92-sequential-build-checklist) controls the implementation order. Stage A is the deployed baseline. The review migration and all verification here are for a **disposable local database**. No production rollout or data migration is implied.
 
 Use an empty loopback PostgreSQL database with an explicit port, name ending in `_test` and no URL options. Set `DIRECT_URL`, `DATABASE_URL` and `SPLITS_TEST_DATABASE_URL` to that same test URL. Run `pnpm db:migrate:deploy`, `pnpm db:guards`, `pnpm prisma generate`. The PrismaPg integration adapter is test-only. `pnpm test:splits-postgres` also requires local Chrome.
 

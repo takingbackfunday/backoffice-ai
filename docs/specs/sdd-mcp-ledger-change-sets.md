@@ -1,6 +1,6 @@
 # SDD: Approved ledger change sets for Backoffice MCP
 
-**Status:** Implemented locally behind a default-off flag, not shipped. **Scope:** Milestone C2 only. This document does not authorize production access, schema application outside a disposable test database, rollout, or deployment.
+**Status:** Implemented behind `MCP_FINANCE_CHANGE_SETS_ENABLED` (live in prod). **Scope:** Milestone C2 only. This document does not authorize production access, schema application outside a disposable test database, rollout, or deployment.
 
 **Read first:** [Product parity inventory](../mcp-product-parity.md), [current finance MCP contract](../finance-mcp.md), and the existing [expansion SDD](sdd-backoffice-mcp-expansion.md). C2 follows the ledger-review slice (C1); it does not restart the accountant export or authorize Milestone D.
 

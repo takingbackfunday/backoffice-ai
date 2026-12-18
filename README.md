@@ -34,7 +34,7 @@ Single-owner bookkeeping, invoicing, and small-portfolio property management app
 
 ### Tax, Reporting & Remote MCP (`/mcp`)
 - Dashboard currency conversion (`USD` / `EUR` / `GBP`) using ECB monthly rates (Frankfurter.app) with carry-forward fallback
-- **Tax Hub (`/tax`)**, **Rental Tax Close (`/tax-close`)**, **1099-NEC Readiness (`/tax-1099`)**, and **Interim Financial Statements (`/financial-statements`)**: cash-basis workpapers, statement-period tracking, disjoint cash bridges, content-hashed snapshots, period locks, and PDF/XLSX/CSV exports (most write/approval capabilities are gated behind feature flags; final tax-close approval is off by default; Schedule C freelance close and Phase 3 property accounting features are unbuilt)
+- **Tax Hub (`/tax`)**, **Rental Tax Close (`/tax-close`)**, **1099-NEC Readiness (`/tax-1099`)**, and **Interim Financial Statements (`/financial-statements`)**: cash-basis workpapers, statement-period tracking, disjoint cash bridges, content-hashed snapshots, period locks, and PDF/XLSX/CSV exports (most write/approval capabilities are gated behind feature flags; final tax-close approval is off by default; Schedule C freelance close is unbuilt, statement of cash flows remains proposed)
 - **Remote Streamable HTTP MCP server (`/mcp`)**: Clerk OAuth (`finance:read` / `finance:write`) exposing typed read and prepare-and-approve bookkeeping tools for OpenCode and Claude Code. See [`docs/finance-mcp.md`](docs/finance-mcp.md) and [`docs/mcp-product-parity.md`](docs/mcp-product-parity.md) for the exact tool catalog and current gaps.
 
 ### In-App AI Agent

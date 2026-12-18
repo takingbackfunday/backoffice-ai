@@ -4,7 +4,7 @@
 
 **Primary user:** A person managing their own finances, rental properties or freelance work
 
-**Delivery order:** [Stage A hardening and business type](./sdd-stage-a-hardening.md) → [Stage B review](./sdd-mcp-first-hitl-assistant.md) · **Original source baseline:** `4837c8f` · **Stage B base:** `dfc9e13`
+**Delivery order:** [Stage A hardening and business type](../archive/sdd-stage-a-hardening.md) → [Stage B review](./sdd-mcp-first-hitl-assistant.md) · **Original source baseline:** `4837c8f` · **Stage B base:** `dfc9e13`
 
 Revision 6 records the [approved assignment design and examples](./assignment-experience.md). Treat the capability and evidence tables below as the pre-Stage A audit, not a live implementation checklist.
 

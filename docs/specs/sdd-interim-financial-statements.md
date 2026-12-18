@@ -1,6 +1,6 @@
 # SDD: Interim Financial Statements (YTD Income Statement + Balance Sheet)
 
-**Status:** Proposed for implementation · **Companion:** [PRD](./prd-interim-financial-statements.md) · **Repo:** `~/backoffice-ai` · **Flag:** `FINANCIAL_STATEMENTS_ENABLED=1` (default off)
+**Status:** Implemented (shipped behind `FINANCIAL_STATEMENTS_ENABLED`) · **Companion:** [PRD](./prd-interim-financial-statements.md) · **Repo:** `~/backoffice-ai` · **Flag:** `FINANCIAL_STATEMENTS_ENABLED=1` (default off)
 
 This document describes *how* the existing ledger, tax-close primitives and export tooling produce a lender package. It does not relitigate the PRD's goals or human-in-the-loop tiers (PRD §6). Those tiers bind everything below.
 
