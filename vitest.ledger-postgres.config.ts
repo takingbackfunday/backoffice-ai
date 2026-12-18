@@ -18,7 +18,7 @@ export default defineConfig({
   ...base,
   test: {
     ...base.test,
-    include: ['src/lib/finance/ledger-change-sets/service.postgres.ts'],
+    include: ['src/lib/finance/ledger-change-sets/service.postgres.ts', 'src/lib/mcp/saved-rules.postgres.ts'],
     hookTimeout: 30_000,
     testTimeout: 30_000,
   },

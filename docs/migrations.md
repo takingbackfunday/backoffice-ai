@@ -79,6 +79,11 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
    item 6 above; `_prisma_migrations` row recorded, checksum
    `8746a157a464f51e157bd57153cba017c28bc3a128490b05fc0fb6d97d03b809`).
 
+8. `20261218000100_saved_rule_receipts` — additive MCP rule idempotency
+   receipts. Rehearsed on fresh disposable `saved_rules_test` (zero Prisma
+   diff; SQL guards verified). **Not applied to production.** Apply before
+   enabling saved rules or rolling out the updated C2 retention script.
+
 ## Drift check & existing databases
 
 - Stage A rehearsal on local disposable Postgres:

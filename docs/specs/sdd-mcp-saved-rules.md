@@ -1,6 +1,6 @@
 # SDD: Control saved categorization rules through Backoffice MCP
 
-**Proposed · 2026-12-18 · baseline `1973080` · Finance / `/rules`**
+**Implemented locally, opt-in · 2026-12-18 · baseline `1973080` · Finance / `/rules`**
 
 ## Decision
 
@@ -36,7 +36,12 @@ would that change? Leave past transactions alone.”
 This concerns transaction categorization, not debt payment splits, pricing rules
 or arbitrary executable policies. No second rule store or agent-generated code.
 
-## MCP contract
+## MCP contract — four primitives
+
+The agent compares definitions, explains the winner, proposes improvements and
+orchestrates confirmation. The server owns facts, execution order, durable state
+and atomic review. Extend existing tools where possible. Add a tool only where
+access, persistence, integrity, efficiency or atomicity requires it.
 
 Register in `src/lib/mcp/finance-tools.ts` using the existing Finance wrapper,
 strict Zod schemas, tool annotations, error envelope and scope checks. All names
@@ -44,13 +49,10 @@ below are **new**. Derive the owner from auth; reject caller-supplied owner IDs.
 
 | Tool | Input | Result |
 |---|---|---|
-| `list_categorization_rules` | `active?`, literal `search?` on name, `page?`, `limit?` (25 default, 100 max) | Ordered summaries: ID, revision, name, active, priority, action summary, editability, total and pagination. Include paused rules by default. |
-| `get_categorization_rule` | `ruleId` | Full definition, canonical target labels, revision, validation issues and conflicts in both directions. |
-| `explain_categorization_rules` | `transactionId` | Current winner, other matching IDs in order, failed condition indexes for an optional `ruleId`, projected field differences and skip reasons. Never claim this proves what ran at import time. |
-| `preview_saved_rule_change` | `change`, optional `scope` | Normalized before/after, effective order, conflict warnings, optional simulation, `previewHash`, `expiresAt`. No persistence. |
-| `apply_saved_rule_change` | Same `change` and `scope`, `previewHash`, `expiresAt`, UUID `requestId` | Committed receipt with operation, rule ID, resulting revision or deleted state, `historicalRowsChanged: 0`. |
-| `preview_saved_rule_run` | `scope`, optional `ruleId` | Simulate active rules on history; return winners, proposed differences, exclusions and counts. A selected rule must win against the **whole** set. |
-| `propose_saved_rule_run` | Same run input, `runHash`, UUID `requestId` | Phase 3: create a reviewed category-only ledger change set; return its ID, review path and exceptions. |
+| `list_categorization_rules` | `ruleId?`, `active?`, `page?`, `limit?` (25 default, 100 max) | Ordered full definitions, revisions, editability and pagination. Include paused rules by default. |
+| `preview_rule_change` | `change`, optional `scope` | Normalized before/after, conflict warnings, optional simulation, `previewHash`, `expiresAt`. No persistence. |
+| `apply_rule_change` | Same `change` and `scope`, `previewHash`, `expiresAt`, UUID `requestId` | Committed receipt with operation, rule ID, resulting revision or deleted state, `historicalRowsChanged: 0`. |
+| `propose_saved_rule_run` | `scope`, `ruleId`, `expectedRevision`, UUID `requestId` | Create a reviewed category-only ledger change set for rows won by that rule; return its ID, review path and exceptions. Review via existing C2 tools. |
 
 Reads require `finance:read`. Mutations require `finance:write` and the normal
 Finance read access. Mirror existing discovery and enforcement behavior; check
@@ -104,16 +106,13 @@ type Definition = {
 
 ## Shared evaluation and app behavior
 
-Extract transaction-aware definition validation and writes under `src/lib/rules/`
-from the create, patch, delete and suggestion routes. Adapt `rule-write.ts` to
-accept the transaction client. Use the same ownership checks for all nested
-references, including read projections. Foreign and missing IDs both return
-`Record not found.` Never expose foreign labels through a malformed relation.
-
-Extract fact construction and a pure `planRulePatch` from
-`src/app/api/rules/apply/route.ts`. Reuse `matchesConditions`, `evaluateRules`,
-`detectRuleConflicts`, project eligibility, note replacement and tag union.
-Keep current app apply behavior covered by characterization tests. The upload
+`src/lib/mcp/saved-rule-domain.ts` validates MCP definitions and resolves targets
+against the transaction client. Foreign and missing target IDs both return
+`Record not found.` Pausing and deletion remain possible for unsupported rules.
+`saved-rule-service.ts` owns preview signing and commits. `saved-rule-simulation.ts`
+reuses `hydrateUserRules`, `matchesConditions`, `evaluateRules` and the app's
+first-match semantics. Compare action outputs, not eligibility for ledger writes.
+Use `detectRuleConflicts` for advisory warnings. The upload
 preview, import commit and category batch paths have different available facts
 and assignment precedence; historical simulation uses **ledger facts**, not a
 guarantee about future imports. Preserve explicit import choices and revalidation.
@@ -132,16 +131,14 @@ never imply existing fields will be undone. Without a scope return `simulation:
 null`, never zero counts. Static conflicts are advisory, not proof of overlap.
 
 For a run, compare winning actions with **stored values**, not the previous
-winner. Return evaluated, matched, selected wins, unchanged, eligible and skipped
-counts, mutually exclusive primary skip reasons, per-field counts and bounded
-examples. Include `runHash` over the complete ordered plan, not just examples.
-Show full-engine effects separately from what Phase 3 can actually propose.
+winner. The existing change-set review is the dry run for historical writes.
+Do not claim current winners prove what ran at import time.
 
 ## Confirmation, concurrency and recovery
 
 Follow the [payee merge precedent](../finance-mcp.md) for direct writes.
 Require `MCP_SAVED_RULES_ENABLED=1` for the new surface and additionally
-`MCP_DIRECT_APPROVAL_ENABLED=1` for `apply_saved_rule_change`. With direct
+`MCP_DIRECT_APPROVAL_ENABLED=1` for `apply_rule_change`. With direct
 approval off, return the preview and direct the owner to `/rules` for manual
 editing. No pending record or claim that a save occurred.
 
@@ -173,11 +170,12 @@ editing. No pending record or claim that a save occurred.
 ## Historical application and suggestions
 
 Extend [C2](../specs/sdd-mcp-ledger-change-sets.md) with a saved-rule plan
-source. Require the existing change-set flag. Store exact eligible IDs, before
-values, category targets, winning rule IDs and rule-set digest. Use C2 quotas,
+source. Require the existing change-set flag. Freeze exact eligible IDs, before
+values and category target at proposal. Use C2 quotas,
 expiry, review, resolution, period gates, close protections and atomicity.
-Recompute on proposal and approval; reject stale plans, including new winners.
-Never rerun the predicate to silently add rows at approval.
+Check the rule revision at proposal. Approval is of the frozen ledger edits,
+not the rule; C2 rejects stale ledger edits. Never rerun the predicate to
+silently add rows at approval, even if a rule has since changed.
 
 First release supports one category target per proposal and at most 200 eligible
 rows. Require narrowing for multiple targets or overflow. Skip locked, split,
@@ -186,16 +184,14 @@ non-category actions and report `unsupported_actions`, even when only its catego
 would change. No eligible rows means no proposal. Full multi-field backfill needs
 its own reviewed ledger contract. Never approximate priority via the ad hoc tool.
 
-Follow-up: expose `list_categorization_rule_suggestions` and add `acceptSuggestion`
-and `dismissSuggestion` variants to the same preview/confirm flow. Bind the
-suggestion revision; accept and mark handled atomically through the shared
-service. Starter packs, bulk reordering and AI suggestion generation are deferred.
+The calling agent can generate suggestions from transactions and definitions.
+Starter packs and bulk reordering are deferred.
 
 ## Delivery and release gates
 
 | Phase | Deliverable | Required evidence |
 |---|---|---|
-| 1 · Inspect | List, get, explain and both previews; shared planner | App/MCP fixture parity for ties, paused rules, lost actions, tag union, currency, legacy conditions, split parents and zero matches. Verify 2,000/2,001 boundary and no writes. |
+| 1 · Inspect | List and preview; shared planner | App/MCP fixture parity for ties, paused rules, lost actions, tag union, currency, legacy conditions, split parents and zero matches. Verify 2,000/2,001 boundary and no writes. |
 | 2 · Control (MVP) | Confirmed CRUD, priority and activation; receipts; app stale-editor protection | Disposable Postgres tests for cross-owner IDs, expired/tampered previews, competing app edits, payee merge drift, duplicate retries and rollback on receipt failure. Verify saved behavior on next import and no historical changes. |
 | 3 · Backfill | Bounded saved-rule proposals and existing C2 review | Exercise 200/201 boundary, shadowed matches, mixed actions, lock or rule changes after proposal, approval, rejection and replay. Confirm only approved rows change. |
 

@@ -519,6 +519,16 @@ const statementExport = z.object({
     totalLiabilities: money, netAssets: money, debtScheduleTotal: money, unreconciledDifference: money,
   }),
 })
+const ruleDefinition = z.object({
+  id: text, name: text, priority: z.number().int(), isActive: z.boolean(), conditions: z.unknown(),
+  categoryId: text.nullable(), categoryName: text, payeeId: text.nullable(), projectId: text.nullable(),
+  setNotes: text.nullable(), addTags: z.array(text),
+})
+const savedRule = ruleDefinition.extend({ revision: text, createdAt: timestamp, updatedAt: timestamp })
+const ruleChange = {
+  operation: z.enum(['create', 'update', 'delete']), ruleId: text, beforeRevision: text.nullable(),
+  historicalRowsChanged: z.literal(0),
+}
 const changeSetSummary = z.object({
   id: text, status: z.enum(['pending', 'applied', 'discarded', 'expired']),
   selectedCount: z.number().int(), changedCount: z.number().int(),
@@ -680,6 +690,10 @@ export const toolTitles: Record<string, string> = {
   get_vendor: 'Get vendor',
   summarize_transactions: 'Summarize transactions',
   preview_categorization_rule: 'Preview categorization rule',
+  list_categorization_rules: 'List saved categorization rules',
+  preview_rule_change: 'Preview a saved rule change',
+  apply_rule_change: 'Apply a confirmed saved rule change',
+  propose_saved_rule_run: 'Propose historical edits from a saved rule',
   preview_finance_export: 'Preview accountant export',
   get_finance_export: 'Get accountant export',
   propose_transaction_change_set: 'Propose transaction change set',
@@ -788,6 +802,22 @@ export const toolOutputs: Record<string, z.ZodType> = {
   get_period_lock: periodLockStatusOutput,
   propose_property_attribution: changeSetSummary,
   propose_categorization_rule_change_set: ruleChangeSetSummary,
+  list_categorization_rules: page(savedRule.extend({ editable: z.boolean() })),
+  preview_rule_change: z.object({
+    ...ruleChange, before: savedRule.nullable(), after: ruleDefinition.nullable(),
+    targets: z.looseObject({}), conflicts: z.array(z.looseObject({ kind: text, ruleId: text, otherRuleId: text })),
+    simulation: z.looseObject({ evaluatedCount: z.number().int(), winnerChanges: z.number().int(), actionChanges: z.number().int() }).nullable(),
+    scope: z.looseObject({}).nullable(), previewHash: text, expiresAt: timestamp, warning: text,
+  }),
+  apply_rule_change: z.object({
+    ...ruleChange, id: text, requestId: text, afterRevision: text.nullable(), resultingRevision: text.nullable(),
+    deleted: z.boolean(), approvalChannel: text, createdAt: timestamp, replayed: z.boolean(), rule: savedRule.nullable(),
+  }),
+  propose_saved_rule_run: ruleChangeSetSummary.extend({
+    ruleId: text, matchedCount: z.number().int().optional(), wonCount: z.number().int().optional(),
+    shadowedCount: z.number().int().optional(),
+    exceptions: ruleChangeSetSummary.shape.exceptions.unwrap().extend({ unsupportedActionsCount: z.number().int() }).optional(),
+  }),
   get_transaction_change_set_review: changeSetReview,
   resolve_transaction_change_set: changeSetSummary,
   discard_transaction_property_change: propertyChangeSummary,

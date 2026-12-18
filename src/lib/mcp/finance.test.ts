@@ -17,6 +17,7 @@ import { RULE_PREVIEW_ROW_LIMIT } from './finance-rule-preview'
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
   createAccount: vi.fn(), updateAccount: vi.fn(), findInstitution: vi.fn(),
+  listSavedRules: vi.fn(),
   findAccount: vi.fn(), findCategory: vi.fn(), updateCategory: vi.fn(), findPayee: vi.fn(), findGroup: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(),
   listTransactions: vi.fn(), groupTransactions: vi.fn(), listProjects: vi.fn(), findProject: vi.fn(), updateProject: vi.fn(), listImportBatches: vi.fn(),
   proposeChangeSet: vi.fn(), proposeRuleChangeSet: vi.fn(), getChangeSet: vi.fn(), reviewChangeSet: vi.fn(), resolveChangeSet: vi.fn(),
@@ -59,6 +60,7 @@ vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
 }) }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   $transaction: mocks.readTransaction,
+  categorizationRule: { findMany: mocks.listSavedRules },
   $queryRaw: async () => [{ acquired: 1 }],
   periodLock: { findUnique: async () => null },
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount, create: mocks.createAccount, update: mocks.updateAccount },
@@ -183,6 +185,7 @@ describe('finance MCP', () => {
     vi.resetAllMocks()
     vi.stubEnv('MCP_RESOURCE_URL', endpoint)
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', undefined)
+    vi.stubEnv('MCP_SAVED_RULES_ENABLED', undefined)
     vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', undefined)
     vi.stubEnv('MCP_DIRECT_APPROVAL_ENABLED', undefined)
     vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', undefined)
@@ -424,6 +427,7 @@ describe('finance MCP', () => {
   })
 
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
+    vi.stubEnv('MCP_SAVED_RULES_ENABLED', '1')
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
     vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', '1')
     vi.stubEnv('MCP_DIRECT_APPROVAL_ENABLED', '1')
@@ -684,6 +688,46 @@ describe('finance MCP', () => {
     mocks.proposeAllocationBatch.mockResolvedValue(result)
     expect((await rpcBodyForTool('propose_bulk_allocation', input)).result.structuredContent).toEqual(result)
     expect(mocks.proposeAllocationBatch).toHaveBeenCalledWith(userId, input)
+  })
+
+  it('separates saved rule reads, direct saves and C2 proposals, including cached calls', async () => {
+    const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
+    const change = { op: 'delete', ruleId: 'rule1', expectedRevision: 'a'.repeat(64) }
+    const requestId = '12345678-abcd-4333-8444-1234567890ab'
+    const apply = { name: 'apply_rule_change', arguments: { change, requestId, previewHash: 'b'.repeat(64), expiresAt: '2026-12-18T12:00:00.000Z' } }
+    expect(await names()).not.toContain('list_categorization_rules')
+    vi.stubEnv('MCP_SAVED_RULES_ENABLED', '1')
+    const readNames = await names()
+    expect(readNames).toEqual(expect.arrayContaining(['list_categorization_rules', 'preview_rule_change']))
+    expect(readNames).not.toContain(apply.name)
+    expect(readNames).not.toContain('propose_saved_rule_run')
+    grant(FINANCE_READ)
+    mocks.listSavedRules.mockResolvedValue([{
+      id: 'rule1', userId, name: 'Hosting', priority: 40, isActive: true,
+      conditions: { all: [{ field: 'description', operator: 'contains', value: 'ACME' }] },
+      categoryId: 'software', categoryName: 'Software', payeeId: null, workspaceId: null,
+      setNotes: null, addTags: [], createdAt: new Date(0), updatedAt: new Date(0),
+    }])
+    const listed = (await rpcBodyForTool('list_categorization_rules', {})).result.structuredContent
+    expect(listed.items[0]).toMatchObject({ id: 'rule1', revision: expect.stringMatching(/^[a-f0-9]{64}$/), editable: true })
+    expect(listed.items[0]).not.toHaveProperty('userId')
+    expect(mocks.listSavedRules).toHaveBeenCalledWith(expect.objectContaining({ where: { userId } }))
+    expect((await rpcBodyForTool('list_categorization_rules', { userId: 'foreign' })).result.isError).toBe(true)
+    vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
+    expect(await names()).toContain('propose_saved_rule_run')
+    expect(await names()).not.toContain(apply.name)
+    vi.stubEnv('MCP_DIRECT_APPROVAL_ENABLED', '1')
+    grant(FINANCE_READ)
+    expect(await names()).toContain(apply.name)
+    expect((await rpc('tools/call', apply)).status).toBe(403)
+    expect((await rpc('tools/call', { name: 'propose_saved_rule_run', arguments: {
+      requestId, ruleId: change.ruleId, expectedRevision: change.expectedRevision,
+      scope: { accountIds: ['a'], dateFrom: '2026-11-01', dateTo: '2026-11-30' },
+    } })).status).toBe(403)
+    grant(FINANCE_READ, FINANCE_WRITE)
+    vi.stubEnv('MCP_SAVED_RULES_ENABLED', undefined)
+    const hidden = await rpcBody(await rpc('tools/call', apply))
+    expect(hidden.error ?? hidden.result?.isError).toBeTruthy()
   })
 
   it('exposes Phase C attestation tools only behind both flags, and payee-merge apply only with direct approval', async () => {

@@ -245,7 +245,8 @@ it('rejects missing, foreign and inactive scope uniformly, including malformed e
 })
 
 async function invoice() {
-  return db.invoice.create({ data: { invoiceNumber: `test-${f.token}`, dueDate: date } })
+  const client = await db.clientProfile.create({ data: { workspaceId: f.target.id } })
+  return db.invoice.create({ data: { clientProfileId: client.id, invoiceNumber: `test-${f.token}`, dueDate: date } })
 }
 
 it('rejects a voided invoice payment, a dismissed suggestion, and a void bill, even on no-op selections', async () => {

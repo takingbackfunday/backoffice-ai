@@ -11,7 +11,7 @@ import { RuleSuggestionsPanel } from './rule-suggestions-panel'
 import { PaymentSuggestionsPanel, type PaymentSuggestion } from './payment-suggestions-panel'
 import { StarterRules } from './starter-rules'
 import { detectRuleConflicts, groupConflictsByRule } from '@/lib/rules/rule-conflicts'
-import { userRuleToLike } from './rule-types'
+import { updatedAtIso, userRuleToLike } from './rule-types'
 
 export function RulesManager({
   initialRules, initialWorkspaces, initialPayees, initialAccounts, initialCategoryGroups,
@@ -96,6 +96,36 @@ export function RulesManager({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialRules])
 
+  const refreshingRef = useRef(false)
+
+  // Re-fetch the rule list (and with it conflict state) when returning to the
+  // tab/page, so edits made elsewhere (e.g. via MCP) show up. An open editor
+  // keeps its snapshot — and its edits — untouched; RuleEditor warns when the
+  // refreshed copy has a newer revision than the one it opened.
+  async function refreshRules() {
+    if (refreshingRef.current) return
+    refreshingRef.current = true
+    try {
+      const res = await fetch('/api/rules')
+      const json = await res.json().catch(() => null)
+      if (res.ok && !json?.error) setRules(json.data ?? [])
+    } catch {
+      // Keep the current list on a transient failure.
+    } finally {
+      refreshingRef.current = false
+    }
+  }
+
+  useEffect(() => {
+    const refreshWhenVisible = () => { if (document.visibilityState === 'visible') void refreshRules() }
+    window.addEventListener('focus', refreshWhenVisible)
+    document.addEventListener('visibilitychange', refreshWhenVisible)
+    return () => {
+      window.removeEventListener('focus', refreshWhenVisible)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+    }
+  }, [])
+
   useEffect(() => {
     if (agentFinishedSummary) {
       if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current)
@@ -106,15 +136,45 @@ export function RulesManager({
 
   async function toggleActive(rule: UserRule) {
     setTogglingId(rule.id)
-    const res = await fetch(`/api/rules/${rule.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isActive: !rule.isActive }) })
-    if (res.ok) setRules((prev) => prev.map((r) => r.id === rule.id ? { ...r, isActive: !r.isActive } : r))
-    setTogglingId(null)
+    try {
+      const expectedUpdatedAt = updatedAtIso(rule.updatedAt)
+      const res = await fetch(`/api/rules/${rule.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isActive: !rule.isActive, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) }),
+      })
+      const json = await res.json().catch(() => null)
+      if (res.ok && !json?.error) {
+        const updated = (json?.data ?? null) as UserRule | null
+        setRules((prev) => prev.map((r) => r.id === rule.id ? (updated ?? { ...r, isActive: !r.isActive }) : r))
+      } else if (res.status === 409) {
+        showToast('This rule changed elsewhere — list refreshed. Review it before toggling.', 'error')
+        void refreshRules()
+      }
+    } catch {
+      // Keep the current state on a transient failure.
+    } finally {
+      setTogglingId(null)
+    }
   }
 
-  async function deleteRule(id: string) {
-    setDeletingId(id)
-    if ((await fetch(`/api/rules/${id}`, { method: 'DELETE' })).ok) setRules((prev) => prev.filter((r) => r.id !== id))
-    setDeletingId(null)
+  async function deleteRule(rule: UserRule) {
+    setDeletingId(rule.id)
+    try {
+      const expectedUpdatedAt = updatedAtIso(rule.updatedAt)
+      const qs = expectedUpdatedAt ? `?expectedUpdatedAt=${encodeURIComponent(expectedUpdatedAt)}` : ''
+      const res = await fetch(`/api/rules/${rule.id}${qs}`, { method: 'DELETE' })
+      if (res.ok) {
+        setRules((prev) => prev.filter((r) => r.id !== rule.id))
+      } else if (res.status === 409) {
+        showToast('This rule changed elsewhere — list refreshed. Review it before deleting.', 'error')
+        void refreshRules()
+      }
+    } catch {
+      // Keep the current state on a transient failure.
+    } finally {
+      setDeletingId(null)
+    }
   }
 
   async function applyAllRules() {
@@ -140,6 +200,14 @@ export function RulesManager({
   function handleEditorSave(rule: UserRule) {
     setRules((prev) => editingRule ? prev.map((r) => r.id === rule.id ? rule : r) : [rule, ...prev])
     setShowEditor(false); setEditingRule(undefined)
+  }
+
+  // The user chose "Reload latest version" in the editor after a stale
+  // conflict: adopt the reloaded rule as the editing snapshot (its updatedAt
+  // is part of the editor key below, so the editor remounts from it).
+  function handleRuleReloaded(latest: UserRule) {
+    setRules((prev) => prev.map((r) => r.id === latest.id ? latest : r))
+    setEditingRule(latest)
   }
 
   const openNewEditor = () => { setEditingRule(undefined); setShowEditor(true) }
@@ -183,16 +251,32 @@ export function RulesManager({
     setSelectedIds((s) => { const n = new Set(s); filteredRules.forEach((r) => allFilteredSelected ? n.delete(r.id) : n.add(r.id)); return n })
   }
 
-  const toggleSelect = (id: string) => setSelectedIds((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
+  const toggleSelect = (id: string) => setSelectedIds((selected) => {
+    const next = new Set(selected)
+    if (!next.delete(id)) next.add(id)
+    return next
+  })
 
   async function confirmBulkDelete() {
     const ids = Array.from(selectedIds)
+    const byId = new Map(rules.map((r) => [r.id, r]))
     setBulkDeleteConfirm(false); setBulkDeleting(true); setBulkDeleteProgress({ done: 0, total: ids.length })
     let done = 0
-    await Promise.allSettled(ids.map((id) =>
-      fetch(`/api/rules/${id}`, { method: 'DELETE' }).then((r) => { if (!r.ok) throw new Error('failed'); setRules((prev) => prev.filter((rule) => rule.id !== id)); done++; setBulkDeleteProgress({ done, total: ids.length }) })
-    ))
+    let stale = false
+    await Promise.allSettled(ids.map((id) => {
+      const expectedUpdatedAt = updatedAtIso(byId.get(id)?.updatedAt)
+      const qs = expectedUpdatedAt ? `?expectedUpdatedAt=${encodeURIComponent(expectedUpdatedAt)}` : ''
+      return fetch(`/api/rules/${id}${qs}`, { method: 'DELETE' }).then((r) => {
+        if (r.status === 409) stale = true
+        if (!r.ok) throw new Error('failed')
+        setRules((prev) => prev.filter((rule) => rule.id !== id)); done++; setBulkDeleteProgress({ done, total: ids.length })
+      })
+    }))
     setSelectedIds(new Set()); setBulkDeleting(false); setBulkDeleteProgress({ done: 0, total: 0 })
+    if (stale) {
+      showToast('Some rules changed elsewhere — list refreshed. Review them before deleting.', 'error')
+      void refreshRules()
+    }
   }
 
   return (
@@ -271,6 +355,7 @@ export function RulesManager({
 
       {showEditor && (!editingRule || !editingInList) && (
         <RuleEditor
+          key={editingRule ? `${editingRule.id}:${updatedAtIso(editingRule.updatedAt) ?? 'no-revision'}` : 'new-rule'}
           projects={projects}
           payees={payees}
           accounts={accounts}
@@ -281,6 +366,7 @@ export function RulesManager({
           onApplyComplete={handleApplyComplete}
           allRules={rules}
           onPayeeCreated={handlePayeeCreated}
+          onRuleReloaded={handleRuleReloaded}
         />
       )}
 
@@ -410,6 +496,7 @@ export function RulesManager({
             showEditor && editingRule?.id === rule.id ? (
               <div key={rule.id} ref={editorScrollRef} data-testid="inline-rule-editor">
                 <RuleEditor
+                  key={`${editingRule?.id}:${updatedAtIso(editingRule?.updatedAt) ?? 'no-revision'}`}
                   projects={projects}
                   payees={payees}
                   accounts={accounts}
@@ -420,6 +507,7 @@ export function RulesManager({
                   onApplyComplete={handleApplyComplete}
                   allRules={rules}
                   onPayeeCreated={handlePayeeCreated}
+                  onRuleReloaded={handleRuleReloaded}
                 />
               </div>
             ) : (
@@ -427,7 +515,7 @@ export function RulesManager({
                 key={rule.id}
                 rule={rule}
                 onEdit={() => openEditEditor(rule)}
-                onDelete={() => deleteRule(rule.id)}
+                onDelete={() => deleteRule(rule)}
                 onToggle={() => toggleActive(rule)}
                 deleting={deletingId === rule.id}
                 toggling={togglingId === rule.id}

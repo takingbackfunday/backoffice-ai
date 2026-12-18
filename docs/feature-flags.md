@@ -25,6 +25,7 @@ Decisions:
 | `INBOUND_RECEIPTS_ENABLED` | `src/lib/inbound-receipts/config.ts` | Keep | Email-in receipts built but intentionally off in production (Checkpoint D2). |
 | `LEDGER_SPLITS_ENABLED` | `src/lib/ledger/splits-config.ts`, `src/app/transactions/page.tsx` | Graduate | Shipped ledger splits (SDD §3.9) with Postgres parity coverage. |
 | `MCP_DIRECT_APPROVAL_ENABLED` | `src/lib/mcp/finance-access.ts` | Keep | Delegation ceiling: direct MCP write approvals must stay opt-in. |
+| `MCP_SAVED_RULES_ENABLED` | `src/lib/mcp/finance-tools.ts` | Pilot | Saved rule list and preview. Apply additionally requires direct approval; historical proposals require C2. Migrate receipts before enabling. |
 | `MCP_FINANCE_CHANGE_SETS_ENABLED` | `src/lib/finance/ledger-change-sets/config.ts` | Keep | MCP change-set channel rollout gate (C2). |
 | `MCP_FINANCE_EXPORT_READS_ENABLED` | `src/lib/mcp/finance-report.ts` | Keep | MCP finance export read gate. |
 | `MCP_FINANCE_PROPERTY_CHANGE_ENABLED` | `src/lib/finance/property-changes/config.ts` | Keep | MCP property-reassignment channel gate. |

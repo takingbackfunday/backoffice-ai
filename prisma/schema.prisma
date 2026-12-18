@@ -1840,6 +1840,23 @@ model PayeeMergeReceipt {
   @@index([userId])
 }
 
+// Minimal retry receipt; intentionally survives deletion of the rule.
+model SavedRuleChangeReceipt {
+  id              String   @id @default(uuid())
+  userId          String
+  requestId       String
+  requestDigest   String
+  operation       String
+  ruleId          String
+  beforeRevision  String?
+  afterRevision   String?
+  approvalChannel String
+  createdAt       DateTime @default(now())
+
+  @@unique([userId, requestId])
+  @@index([createdAt])
+}
+
 model StatementLine {
   id            String          @id @default(cuid())
   userId        String

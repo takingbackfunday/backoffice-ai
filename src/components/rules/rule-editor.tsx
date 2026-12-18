@@ -9,7 +9,7 @@ import { OutputRow } from './output-row'
 import { LivePreview } from './live-preview'
 import { RuleConflictBanner } from './rule-conflict-banner'
 import {
-  AMOUNT_FIELDS, OUTPUT_TYPE_LABELS, defaultCondition, userRuleToLike,
+  AMOUNT_FIELDS, OUTPUT_TYPE_LABELS, defaultCondition, updatedAtIso, userRuleToLike,
   type CategoryGroup, type ConditionDef, type ConditionOp, type OutputAction,
   type OutputActionType, type Payee, type UserRule,
 } from './rule-types'
@@ -51,7 +51,7 @@ export interface RuleEditorFormData {
 
 export function RuleEditor({
   projects, payees, accounts, categoryGroups, editingRule, onSave, onCancel, saveLabel, cancelLabel, showSaveAndApply, onApplyComplete,
-  cardHeader, onSaveOverride, allRules, onPayeeCreated,
+  cardHeader, onSaveOverride, allRules, onPayeeCreated, onRuleReloaded,
 }: {
   projects: Workspace[]
   payees: Payee[]
@@ -71,11 +71,13 @@ export function RuleEditor({
   allRules?: UserRule[]
   /** Called when the user explicitly creates a payee inside the editor. */
   onPayeeCreated?: (p: Payee) => void
+  /** Called after the user reloads the latest version of the edited rule (e.g. after a stale conflict). */
+  onRuleReloaded?: (rule: UserRule) => void
 }) {
   const assignment = useAssignmentLabel()
-  const initialConditions = (): ConditionDef[] => {
-    if (!editingRule) return [defaultCondition()]
-    const defs = editingRule.conditions.all ?? editingRule.conditions.any ?? []
+  const conditionsForRule = (rule: UserRule | undefined): ConditionDef[] => {
+    if (!rule) return [defaultCondition()]
+    const defs = rule.conditions.all ?? rule.conditions.any ?? []
     return defs.map((c) => ({
       field: c.field as ConditionDef['field'],
       operator: c.operator as ConditionDef['operator'],
@@ -83,26 +85,26 @@ export function RuleEditor({
     }))
   }
 
-  const initialOutputs = (): OutputAction[] => {
+  const outputsForRule = (rule: UserRule | undefined): OutputAction[] => {
     const base: OutputAction[] = [{
       type: 'category',
-      value: editingRule?.categoryId ?? editingRule?.categoryName ?? '',
+      value: rule?.categoryId ?? rule?.categoryName ?? '',
     }]
-    if (editingRule?.payee) {
+    if (rule?.payee) {
       // Payee outputs carry the payee *id*; `label` keeps an unmatched
       // (e.g. agent-suggested) name visible for the explicit-create flow.
-      const hasId = !!editingRule.payee.id && payees.some((p) => p.id === editingRule.payee!.id)
-      base.push({ type: 'payee', value: hasId ? editingRule.payee.id : '', label: hasId ? undefined : editingRule.payee.name })
+      const hasId = !!rule.payee.id && payees.some((p) => p.id === rule.payee!.id)
+      base.push({ type: 'payee', value: hasId ? rule.payee.id : '', label: hasId ? undefined : rule.payee.name })
     }
-    const workspaceId = editingRule?.workspaceId ?? editingRule?.projectId
+    const workspaceId = rule?.workspaceId ?? rule?.projectId
     if (workspaceId) base.push({ type: 'project', value: workspaceId })
-    if (editingRule?.setNotes) base.push({ type: 'notes', value: editingRule.setNotes })
+    if (rule?.setNotes) base.push({ type: 'notes', value: rule.setNotes })
     return base
   }
 
-  const [conditions, setConditions] = useState<ConditionDef[]>(initialConditions)
+  const [conditions, setConditions] = useState<ConditionDef[]>(() => conditionsForRule(editingRule))
   const [op, setOp] = useState<ConditionOp>(editingRule?.conditions.any ? 'or' : 'and')
-  const [outputs, setOutputs] = useState<OutputAction[]>(initialOutputs)
+  const [outputs, setOutputs] = useState<OutputAction[]>(() => outputsForRule(editingRule))
   const [priority, setPriority] = useState(editingRule?.priority ?? 50)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -117,6 +119,12 @@ export function RuleEditor({
   const confirmedApplyRef = useRef(false)
   /** Preserves the "apply after save" intent across the confirmation step. */
   const pendingApplyRef = useRef(false)
+  // Revision this editor opened at — submitted as expectedUpdatedAt on save so
+  // a stale edit can't overwrite a newer version saved elsewhere (e.g. MCP).
+  const [baseUpdatedAt, setBaseUpdatedAt] = useState(() => updatedAtIso(editingRule?.updatedAt))
+  const [staleConflict, setStaleConflict] = useState(false)
+  const [staleDeleted, setStaleDeleted] = useState(false)
+  const [reloadingRule, setReloadingRule] = useState(false)
 
   const usedTypes = new Set(outputs.map((o) => o.type))
   const availableToAdd = (['category', 'payee', 'project', 'notes'] as OutputActionType[])
@@ -184,6 +192,48 @@ export function RuleEditor({
       confirmedConflictRef.current = false
     }
   }, [liveConflicts])
+
+  // The manager refreshes `allRules` on focus/navigation; when the copy of
+  // this rule there has a newer revision than the one this editor opened,
+  // warn immediately (the open edits stay untouched until the user reloads).
+  const latestKnownRule = editingRule?.id && allRules ? allRules.find((r) => r.id === editingRule.id) : undefined
+  const latestKnownUpdatedAt = updatedAtIso(latestKnownRule?.updatedAt)
+  const changedElsewhere = !!editingRule?.id && !!baseUpdatedAt && !!latestKnownUpdatedAt && latestKnownUpdatedAt !== baseUpdatedAt
+  const showStaleWarning = staleConflict || changedElsewhere || staleDeleted
+
+  async function reloadLatestRule() {
+    if (!editingRule?.id || reloadingRule) return
+    setReloadingRule(true)
+    try {
+      let latest = allRules?.find((r) => r.id === editingRule.id)
+      if (!latest || updatedAtIso(latest.updatedAt) === baseUpdatedAt) {
+        const res = await fetch('/api/rules')
+        const json = await res.json().catch(() => null)
+        if (!res.ok || !Array.isArray(json?.data)) throw new Error('Rule reload failed')
+        latest = (json.data as UserRule[]).find((r) => r.id === editingRule.id)
+      }
+      if (!latest) {
+        setStaleDeleted(true)
+        setStaleConflict(false)
+        return
+      }
+      // Explicit reload: discard the preserved edits and continue from the
+      // latest stored version (and its revision for the next save).
+      setConditions(conditionsForRule(latest))
+      setOp(latest.conditions.any ? 'or' : 'and')
+      setOutputs(outputsForRule(latest))
+      setPriority(latest.priority ?? 50)
+      setBaseUpdatedAt(updatedAtIso(latest.updatedAt))
+      setStaleConflict(false)
+      setStaleDeleted(false)
+      setError(null)
+      onRuleReloaded?.(latest)
+    } catch {
+      setError('Failed to reload the latest rule. Your edits are still here — try again.')
+    } finally {
+      setReloadingRule(false)
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -263,10 +313,27 @@ export function RuleEditor({
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: ruleName, priority, conditions: conditionsGroup, categoryName, categoryId, payeeId, payeeName, workspaceId, setNotes }),
+        body: JSON.stringify({
+          name: ruleName, priority, conditions: conditionsGroup, categoryName, categoryId, payeeId, payeeName, workspaceId, setNotes,
+          // Edits submit the revision the editor opened at; creates (and
+          // revision-less rule shapes) omit it and save unconditionally.
+          ...(isEdit && baseUpdatedAt ? { expectedUpdatedAt: baseUpdatedAt } : {}),
+        }),
       })
-      const json = await res.json()
-      if (!res.ok || json.error) { setError(json.error ?? 'Failed to save rule'); return }
+      const json = await res.json().catch(() => null)
+      if (res.status === 409 && json?.meta?.code === 'STALE_RULE') {
+        // Preserve the open edits: don't call onSave/close — show the reload
+        // affordance so the user can continue from the newer version.
+        setStaleConflict(true)
+        setError(null)
+        return
+      }
+      if (isEdit && res.status === 404) {
+        setStaleDeleted(true)
+        setError(null)
+        return
+      }
+      if (!res.ok || json?.error) { setError(json?.error ?? 'Failed to save rule'); return }
       onSave(json.data)
       if (shouldApply) {
         fetch('/api/rules/apply', { method: 'POST' })
@@ -416,6 +483,36 @@ export function RuleEditor({
               className="rounded border border-black/20 px-3 py-1 text-[12px] hover:bg-muted">
               Cancel
             </button>
+          </div>
+        </div>
+      )}
+
+      {showStaleWarning && (
+        <div className="mx-3 mb-2 rounded-md border border-amber-400 bg-amber-50 px-3 py-2" role="alert" data-testid="rule-stale-warning">
+          <p className="text-[11px] font-semibold text-amber-800 mb-0.5">⚠ This rule changed elsewhere</p>
+          <p className="text-[11px] text-amber-900 mb-2">
+            {staleDeleted
+              ? 'This rule was deleted. Your edits are still visible but can no longer be saved to this rule.'
+              : 'Your edits are still here. Reloading will discard them and open the latest saved version.'}
+          </p>
+          <div className="flex items-center gap-2">
+            {staleDeleted ? (
+              <button type="button" onClick={onCancel}
+                className="rounded border border-black/20 px-3 py-1 text-[12px] hover:bg-muted">
+                Close editor
+              </button>
+            ) : (
+              <>
+                <button type="button" onClick={() => void reloadLatestRule()} disabled={reloadingRule}
+                  className="rounded bg-amber-700 px-3 py-1 text-[12px] font-medium text-white hover:bg-amber-800 disabled:opacity-50">
+                  {reloadingRule ? 'Reloading…' : 'Reload latest version'}
+                </button>
+                <button type="button" onClick={onCancel}
+                  className="rounded border border-black/20 px-3 py-1 text-[12px] hover:bg-muted">
+                  Discard edits &amp; close
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

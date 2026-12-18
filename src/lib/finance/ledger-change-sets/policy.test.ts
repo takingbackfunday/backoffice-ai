@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { afterValues, attributionProposalInput, normalizeAttributionRequest, normalizeRequest, normalizeRuleRequest, payloadFits, proposalInput, readPayload, RULE_VERSION, sealPayload, VERSION, type Payload, type Values } from './policy'
+import { afterValues, attributionProposalInput, normalizeAttributionRequest, normalizeRequest, normalizeRuleRequest, normalizeSavedRuleRunRequest, payloadFits, proposalInput, readPayload, RULE_VERSION, SAVED_RULE_VERSION, sealPayload, VERSION, type Payload, type Values } from './policy'
 
 const requestId = '12345678-ABCD-4333-8444-1234567890AB'
 const input = { requestId, transactionIds: [' b ', ' a '], changes: { projectId: ' project ' } }
@@ -91,6 +91,44 @@ describe('proposal and snapshot policy', () => {
       { ...record, payload: { ...payload, rows: [{ ...row, after: { ...row.after, legacyCategory: 'Fuel' } }, payload.rows[1]] } },
       { ...record, payload: { ...payload, targets: { category: { id: 'other', name: 'Other' } } } },
     ]) expect(() => readPayload(invalid)).toThrow('cannot be verified')
+  })
+
+  it('seals and reads v4 saved-rule payloads bound to the winning rule ID', () => {
+    const before: Values = { categoryId: null, legacyCategory: 'Fuel', workspaceId: null, categoryName: null, projectName: null }
+    const category = { id: 'cat', name: 'Travel' }
+    const row = { id: 'a', accountId: 'account', accountName: 'Bank', currency: 'USD', date: '2025-01-15T00:00:00.000Z',
+      amount: '-12.34', before, after: afterValues(before, { category }), fingerprint: 'f'.repeat(64) }
+    const payload: Extract<Payload, { version: 4 }> = { version: SAVED_RULE_VERSION, selectedCount: 2, targets: { category }, ruleId: 'rule-1', rows: [row, { ...row, id: 'b' }] }
+    const id = requestId.toLowerCase()
+    const record = { id, payload, payloadVersion: SAVED_RULE_VERSION, reviewVersion: sealPayload(id, payload), selectedCount: 2, changedCount: 2 }
+    expect(readPayload(record)).toEqual(payload)
+    const reordered = Object.fromEntries(Object.entries(payload).reverse())
+    expect(readPayload({ ...record, payload: reordered })).toEqual(payload)
+    for (const invalid of [
+      { ...record, payloadVersion: RULE_VERSION },
+      { ...record, payload: { ...payload, ruleId: 'rule-2' } },
+      { ...record, payload: { ...payload, rows: [payload.rows[1], row] } },
+      { ...record, payload: { ...payload, targets: { category: { id: 'other', name: 'Other' } } } },
+    ]) expect(() => readPayload(invalid)).toThrow('cannot be verified')
+  })
+
+  it('normalizes saved-rule run requests by scope, rule and revision, independent of account order', () => {
+    const base = {
+      requestId: requestId.toLowerCase(), ruleId: 'rule-1', expectedRevision: 'a'.repeat(64),
+      scope: { dateFrom: '2025-01-01', dateTo: '2025-12-31', accountIds: ['acct-b', 'acct-a'] },
+    }
+    const first = normalizeSavedRuleRunRequest(base)
+    expect(normalizeSavedRuleRunRequest({ ...base, scope: { ...base.scope, accountIds: ['acct-a', 'acct-b'] } }).requestHash)
+      .toBe(first.requestHash)
+    expect(normalizeSavedRuleRunRequest({ ...base, ruleId: 'rule-2' }).requestHash).not.toBe(first.requestHash)
+    expect(normalizeSavedRuleRunRequest({ ...base, expectedRevision: 'b'.repeat(64) }).requestHash).not.toBe(first.requestHash)
+    expect(normalizeSavedRuleRunRequest({ ...base, scope: { ...base.scope, projectId: null } }).requestHash).not.toBe(first.requestHash)
+    expect(normalizeSavedRuleRunRequest({ ...base, scope: { ...base.scope, dateTo: '2025-11-30' } }).requestHash).not.toBe(first.requestHash)
+    // The saved-rule domain is hash-separated from the ad hoc rule request.
+    expect(first.requestHash).not.toBe(normalizeRuleRequest({
+      requestId: base.requestId, dateFrom: base.scope.dateFrom, dateTo: base.scope.dateTo,
+      accountIds: base.scope.accountIds, conditions: { op: 'and', defs: [] }, targetCategoryId: 'cat',
+    }).requestHash)
   })
 
   it('normalizes rule requests order-independently for accounts but not conditions or omitted-vs-null project', () => {

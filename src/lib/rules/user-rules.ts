@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/prisma'
+import type { CategorizationRule } from '@/generated/prisma/client'
 import type { Rule } from './engine'
 import type { TransactionFact, CategorizationResult } from './categorization'
 import { matchesConditions, type ConditionDef } from './evaluate-condition'
@@ -16,6 +17,36 @@ export function buildCondition(
   return (fact: TransactionFact) => matchesConditions(group, fact)
 }
 
+// ── Pure hydration ────────────────────────────────────────────────────────────
+
+/**
+ * Hydrate stored rule rows into engine rules: active rules only, in the
+ * caller's (priority, id) order. Pause and delete are represented by
+ * `isActive: false` / absence in the row set, never by evaluator input.
+ */
+export function hydrateUserRules(
+  rows: CategorizationRule[],
+): Rule<TransactionFact, CategorizationResult>[] {
+  return rows
+    .filter((row) => row.isActive)
+    .map((row) => ({
+      id: row.id,
+      name: row.name,
+      priority: row.priority,
+      condition: buildCondition(row.conditions as ConditionGroup),
+      action: () => ({
+        categoryName: row.categoryName,
+        categoryId: row.categoryId ?? null,
+        payeeId: row.payeeId ?? null,
+        workspaceId: row.workspaceId ?? null,
+        notes: row.setNotes ?? null,
+        addTags: row.addTags ?? [],
+        confidence: 'high' as const,
+        ruleId: row.id,
+      }),
+    }))
+}
+
 // ── Public loader ─────────────────────────────────────────────────────────────
 
 export async function loadUserRules(
@@ -26,24 +57,5 @@ export async function loadUserRules(
     orderBy: [{ priority: 'asc' }, { id: 'asc' }],
   })
 
-  return rows.map((row) => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const meta = row as any
-    return {
-      id: row.id,
-      name: row.name,
-      priority: row.priority,
-      condition: buildCondition(row.conditions as ConditionGroup),
-      action: () => ({
-        categoryName: row.categoryName,
-        categoryId: row.categoryId ?? null,
-        payeeId: row.payeeId ?? null,
-        workspaceId: row.workspaceId ?? null,
-        notes: meta.setNotes ?? null,
-        addTags: meta.addTags ?? [],
-        confidence: 'high' as const,
-        ruleId: row.id,
-      }),
-    }
-  })
+  return hydrateUserRules(rows)
 }
