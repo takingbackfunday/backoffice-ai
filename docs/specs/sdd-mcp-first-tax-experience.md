@@ -1,6 +1,6 @@
 # SDD: MCP-First Tax Experience & Close Completion
 
-**Status:** Proposed · rev. 1, 2026-12-11 · **Companion:** [PRD](./prd-mcp-first-tax-experience.md) (`MX-`) · **Repo:** `~/backoffice-ai` · **Constraint:** Single-owner (`userId`-scoped), additive-only DDL, pure integer-cent cores, `Decimal` at core / `toDisplay()` at edge, TINs app-only, no live bank feeds
+**Status:** Implemented (Phases A–C shipped 2026-12-12; TY2025 real-data completion waived by owner decision) · rev. 1, 2026-12-11 · **Companion:** [PRD](./prd-mcp-first-tax-experience.md) (`MX-`) · **Repo:** `~/backoffice-ai` · **Constraint:** Single-owner (`userId`-scoped), additive-only DDL, pure integer-cent cores, `Decimal` at core / `toDisplay()` at edge, TINs app-only, no live bank feeds
 
 This document specifies the root causes in the current codebase, additive schema changes, pure computation modules, service functions, MCP tool contracts, security/period-lock invariants, and verification plan for `MX-R1.1` through `MX-R4.3`. It extends existing `tax-close`, `tax-1099`, `tax-warnings`, `finance-report`, and `ledger-change-sets` modules rather than creating parallel machinery.
 

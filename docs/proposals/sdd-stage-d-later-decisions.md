@@ -1,9 +1,11 @@
 # SDD: Stage D — Owner-Approved Dispatch, Digests, Voice Input & Delegated Preparation
 
+> **Status update (2026-12-17): SCRAPPED.** Stage D will not be built (see `docs/stage-c.md`); this document is retained for traceability only. Its dispatch/voice proposals are not part of the product roadmap.
+
 **Product:** Backoffice · **Status:** Proposed (implementation-ready for Stage D; requires separate product approval after Stage C) · **Date:** 2026-12-14
 
 **Companion PRD:** [PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant](./prd-mcp-first-hitl-assistant.md) (Rev 5)
-**Prerequisites:** [Stage A SDD](./sdd-stage-a-hardening.md), [Stage B SDD](./sdd-mcp-first-hitl-assistant.md), and [Stage C SDD](./sdd-stage-c-extensions.md) must be shipped and verified.
+**Prerequisites:** [Stage A SDD](../archive/sdd-stage-a-hardening.md), [Stage B SDD](./sdd-mcp-first-hitl-assistant.md), and [Stage C SDD](./sdd-stage-c-extensions.md) must be shipped and verified.
 
 > **Hard Delegation Ceiling (`HA-H8`):** Stage D **never** grants Level 5 autonomy. There is **no standing authority** to send emails, settle invoices, post categories, decide tax treatment, or move money. Every outbound message requires an attended, per-message owner approval after live balance revalidation.
 

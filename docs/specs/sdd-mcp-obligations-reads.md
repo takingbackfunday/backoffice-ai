@@ -1,6 +1,6 @@
 # SDD: Read-only obligations and evidence for Backoffice MCP
 
-**Status:** Implemented locally behind `MCP_OBLIGATIONS_READS_ENABLED=1` (default off), not shipped. This document does not authorize deployment, production data access, OAuth scope changes, or schema changes. Nothing here may be enabled in production without separate authorization.
+**Status:** Implemented behind `MCP_OBLIGATIONS_READS_ENABLED` (gated; not enabled in production without separate authorization). This document does not authorize deployment, production data access, OAuth scope changes, or schema changes. Nothing here may be enabled in production without separate authorization.
 
 **Scope:** Read-only invoice summaries, bills, work orders, and receipt metadata. No writes, no files, no OCR text, no aggregation across bank and obligation records.
 

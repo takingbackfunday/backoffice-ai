@@ -1,6 +1,6 @@
 # SDD: Read-only Studio (client delivery) tools for Backoffice MCP
 
-**Status:** Proposed for implementation. This document does not authorize deployment, production data access, OAuth scope changes, or schema changes. Nothing here may be enabled in production without separate authorization.
+**Status:** Implemented behind `MCP_STUDIO_READS_ENABLED` (gated). This document does not authorize deployment, production data access, OAuth scope changes, or schema changes. Nothing here may be enabled in production without separate authorization.
 
 **Scope:** Milestone A — read-only jobs, time entries and quotes. Milestone B sketches receipt attach/unlink but is not implemented in this slice.
 

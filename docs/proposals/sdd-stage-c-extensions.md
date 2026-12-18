@@ -3,7 +3,7 @@
 **Product:** Backoffice · **Status:** Proposed (implementation-ready; ship each workstream behind its own gate after Stage B pilot validation) · **Date:** 2026-12-14
 
 **Companion PRD:** [PRD: Human-in-the-Loop Financial Review & Shared-Foundation Assistant](./prd-mcp-first-hitl-assistant.md) (Rev 5)
-**Prerequisites:** [Stage A SDD](./sdd-stage-a-hardening.md) and [Stage B SDD](./sdd-mcp-first-hitl-assistant.md) must be shipped and validated with 3–5 pilot owners.
+**Prerequisites:** [Stage A SDD](../archive/sdd-stage-a-hardening.md) and [Stage B SDD](./sdd-mcp-first-hitl-assistant.md) must be shipped and validated with 3–5 pilot owners.
 
 > **Modularity rule:** Stage C consists of **7 independent workstreams** (C1–C7). Each reuses the Stage B `src/lib/domain/` services and `/review` patterns, and each is gated by its own feature flag so it can ship and roll back independently.
 
