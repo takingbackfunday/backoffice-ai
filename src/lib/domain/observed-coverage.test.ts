@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest'
-import { resolveCoverageTier, scopeMonths, tierNote, type TierEvidence } from './observed-coverage'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { StatementPeriodStatus } from '@/generated/prisma/client'
+import { getObservedCoverage, resolveCoverageTier, scopeMonths, tierNote, type TierEvidence } from './observed-coverage'
+import type { Tx } from './scope'
 import { draftToHeaderData, headerSourceFromProfile } from './statement-header'
 
 const scope = { accountIds: ['acc-1'], periodStart: '2026-12-01', periodEnd: '2026-12-31' }
@@ -73,6 +75,54 @@ describe('resolveCoverageTier', () => {
     expect(tierNote('source-declared', null)).not.toContain('reconciled in Tax Close for this interval')
     expect(tierNote('reconciled', null)).toContain('Reconciled in Tax Close')
     expect(tierNote('mismatched', { periodStart: '2026-12-01', periodEnd: '2026-12-31' })).toContain('mismatch')
+  })
+})
+
+describe('getObservedCoverage', () => {
+  beforeEach(() => vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1'))
+  afterEach(() => vi.unstubAllEnvs())
+
+  async function coverageFor(periods: { period: string; status: StatementPeriodStatus }[], atScope = scope) {
+    const db = {
+      account: { findMany: async () => [{ id: 'acc-1', name: 'Checking', currency: 'USD', lastImportAt: null }] },
+      transaction: { groupBy: async () => [] },
+      importStatementHeader: { findMany: async () => [] },
+      statementPeriod: { findMany: async () => periods.map(p => ({ accountId: 'acc-1', ...p })) },
+    } as unknown as Tx
+    const [coverage] = await getObservedCoverage(db, 'user-1', atScope, '2026-12-31')
+    return coverage
+  }
+
+  // Two closes can return the same account/month in either order.
+  it.each([
+    ['MISMATCHED', 'RECONCILED', 'mismatched'],
+    ['RECONCILED', 'MISMATCHED', 'mismatched'],
+    ['MISMATCHED', 'OWNER_ATTESTED', 'mismatched'],
+    ['OWNER_ATTESTED', 'MISMATCHED', 'mismatched'],
+    ['RECONCILED', 'UNVERIFIED', 'reconciled'],
+    ['UNVERIFIED', 'RECONCILED', 'reconciled'],
+    ['OWNER_ATTESTED', 'NEEDS_REVIEW', 'reconciled'],
+    ['NEEDS_REVIEW', 'OWNER_ATTESTED', 'reconciled'],
+  ] as const)('resolves overlapping closes (%s then %s) as %s', async (first, second, tier) => {
+    const coverage = await coverageFor([first, second].map(status => ({ period: '2026-12', status })))
+    expect(coverage).toMatchObject({
+      statementIntervalTier: tier, statementIntervalUnknown: false,
+      statementInterval: { tier, source: 'statement-period', periodStart: '2026-12-01', periodEnd: '2026-12-31' },
+    })
+  })
+
+  it('merges competing closes per month and still requires every scoped month', async () => {
+    const multi = { ...scope, periodStart: '2026-11-01' }
+    const periods: { period: string; status: StatementPeriodStatus }[] = [
+      { period: '2026-11', status: 'RECONCILED' },
+      { period: '2026-11', status: 'UNVERIFIED' },
+    ]
+    const unknown = { statementIntervalTier: 'observed', statementIntervalUnknown: true }
+    expect(await coverageFor(periods, multi)).toMatchObject(unknown)
+    periods.push({ period: '2026-12', status: 'NEEDS_REVIEW' })
+    expect(await coverageFor(periods, multi)).toMatchObject(unknown)
+    periods.push({ period: '2026-12', status: 'OWNER_ATTESTED' })
+    expect((await coverageFor(periods, multi)).statementIntervalTier).toBe('reconciled')
   })
 })
 

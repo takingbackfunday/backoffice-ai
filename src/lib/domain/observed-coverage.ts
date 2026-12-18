@@ -1,3 +1,4 @@
+import type { StatementPeriodStatus } from '@/generated/prisma/client'
 import { day, ownedAccounts, range, type Scope, type Tx } from './scope'
 import { statementIntervalCoverageEnabled } from './review-pilot'
 import type { CoverageTier, StatementIntervalCoverage } from './coverage-tier'
@@ -57,7 +58,15 @@ export interface TierEvidence {
   /** Dated statement headers for the account (periodStart <= periodEnd). */
   headers: TierInterval[]
   /** Overlapping scope months: 'YYYY-MM' → StatementPeriod status. */
-  statementMonths: Record<string, 'UNVERIFIED' | 'RECONCILED' | 'OWNER_ATTESTED' | 'NEEDS_REVIEW' | 'MISMATCHED'>
+  statementMonths: Record<string, StatementPeriodStatus>
+}
+
+// Overlapping closes: any mismatch wins, then either affirmative status.
+// Equal weights have identical meaning for coverage.
+const statementMonthPrecedence: Record<StatementPeriodStatus, number> = {
+  UNVERIFIED: 0, NEEDS_REVIEW: 0,
+  OWNER_ATTESTED: 1, RECONCILED: 1,
+  MISMATCHED: 2,
 }
 
 /** All 'YYYY-MM' months touched by the scope (inclusive of both ends). */
@@ -150,7 +159,13 @@ async function loadTierEvidence(db: Tx, userId: string, scope: Scope) {
       if (periodStart <= periodEnd) bucket(h.accountId).headers.push({ periodStart, periodEnd })
     }
   }
-  for (const p of periods) bucket(p.accountId).statementMonths[p.period] = p.status
+  for (const p of periods) {
+    const { statementMonths } = bucket(p.accountId)
+    const current = statementMonths[p.period]
+    if (!current || statementMonthPrecedence[p.status] > statementMonthPrecedence[current]) {
+      statementMonths[p.period] = p.status
+    }
+  }
   return byAccount
 }
 
