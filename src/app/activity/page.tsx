@@ -8,6 +8,7 @@ import { PageShell } from '@/components/layout/page-shell'
 import { ActivityFeed } from '@/components/activity/activity-feed'
 
 export const metadata = { title: 'Activity — Backoffice AI' }
+export const dynamic = 'force-dynamic'
 
 export default async function ActivityPage() {
   if (!globalIaV2Enabled()) notFound()
