@@ -80,7 +80,7 @@ describe('resolveCoverageTier', () => {
     expect(tierNote('observed', null)).toBeNull()
     expect(tierNote('source-declared', { periodStart: '2026-12-01', periodEnd: '2026-12-31' })).toContain('2026-12-01 – 2026-12-31')
     expect(tierNote('source-declared', null)).not.toContain('reconciled in Tax Close for this interval')
-    expect(tierNote('reconciled', null)).toContain('Reconciled in Tax Close')
+    expect(tierNote('reconciled', null)).toContain('bank reconciliation, owner attestation, or both')
     expect(tierNote('mismatched', { periodStart: '2026-12-01', periodEnd: '2026-12-31' })).toContain('mismatch')
   })
 })

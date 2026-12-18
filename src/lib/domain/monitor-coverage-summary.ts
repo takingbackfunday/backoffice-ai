@@ -1,3 +1,4 @@
+import { taxCloseCoverageLabel } from './coverage-tier'
 import type { AccountObservedCoverage } from './observed-coverage'
 
 /** Observed dates can describe bank records, never prove continuous coverage. */
@@ -14,7 +15,7 @@ export function monitorCoverageSummary(coverage: readonly AccountObservedCoverag
   add('Statement covers only part of the period', a =>
     a.statementIntervalTier === 'observed' && !a.statementIntervalUnknown && a.statementInterval?.source === 'header')
   add('Statement interval declared by the source', a => a.statementIntervalTier === 'source-declared')
-  add('Reconciled in Tax Close', a => a.statementIntervalTier === 'reconciled')
+  add(taxCloseCoverageLabel, a => a.statementIntervalTier === 'reconciled')
 
   add('Observed bank records only', a => !a.statementIntervalTier && !a.hasZeroRowsInPeriod && !a.hasTrailingGap)
   add('No bank records in this period', a => a.hasZeroRowsInPeriod)

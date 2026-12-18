@@ -38,7 +38,7 @@ it('leads with mismatches and attributes each level of statement evidence to the
     account('Bank E', { statementIntervalTier: 'mismatched' }),
   ])
   expect(summary).toMatch(/^Tax Close mismatch: Bank E\./)
-  expect(summary).toContain('Reconciled in Tax Close: Bank A.')
+  expect(summary).toContain('Covered in Tax Close by bank reconciliation, owner attestation, or both: Bank A.')
   expect(summary).toMatch(/declared by the source: Bank B\./)
   expect(summary).toMatch(/unknown[^.]*: Bank C\./)
   expect(summary).toMatch(/only part of the period: Bank D\./)
