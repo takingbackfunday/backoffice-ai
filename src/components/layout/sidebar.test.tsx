@@ -17,7 +17,10 @@ vi.mock('@/lib/domain/review-pilot', () => ({
   reviewPilotEnabled: mocks.reviewPilotEnabled,
   globalIaV2Enabled: mocks.globalIaV2Enabled,
 }))
-vi.mock('next/navigation', () => ({ usePathname: mocks.pathname }))
+vi.mock('next/navigation', async () => {
+  const actual = await vi.importActual<typeof import('next/navigation')>('next/navigation')
+  return { ...actual, usePathname: mocks.pathname }
+})
 vi.mock('next/link', () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
     <a href={href} {...rest}>{children}</a>
@@ -95,6 +98,14 @@ describe('Sidebar first-render navigation', () => {
     expect(html).toContain('Projects')
     expect(html).toContain('href="/projects"')
     expect(html).not.toContain('Properties')
+  })
+
+  it('rethrows Next.js dynamic server usage signals during static rendering', async () => {
+    const dynamicError = Object.assign(new Error('Dynamic server usage'), { digest: 'DYNAMIC_SERVER_USAGE' })
+    mocks.auth.mockRejectedValue(dynamicError)
+
+    await expect(Sidebar()).rejects.toBe(dynamicError)
+    expect(mocks.warn).not.toHaveBeenCalled()
   })
 
   it('hides Review but keeps My finances and Activity with mixed flags', async () => {

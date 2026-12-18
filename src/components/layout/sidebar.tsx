@@ -1,4 +1,5 @@
 import { auth } from '@clerk/nextjs/server'
+import { unstable_rethrow } from 'next/navigation'
 import { getUserBusinessType } from '@/lib/business-type'
 import { globalIaV2Enabled, reviewPilotEnabled } from '@/lib/domain/review-pilot'
 import { logger } from '@/lib/log'
@@ -12,6 +13,7 @@ export async function Sidebar() {
     const session = await auth()
     userId = session.userId
   } catch (error) {
+    unstable_rethrow(error)
     logger.warn('sidebar', 'auth resolution failed', {
       error: error instanceof Error ? error.message : String(error),
     })
@@ -26,6 +28,7 @@ export async function Sidebar() {
   try {
     businessType = await getUserBusinessType(userId)
   } catch (error) {
+    unstable_rethrow(error)
     logger.warn('sidebar', 'business type resolution failed', {
       error: error instanceof Error ? error.message : String(error),
     })
