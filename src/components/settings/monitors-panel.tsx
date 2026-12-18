@@ -323,7 +323,7 @@ export function MonitorsPanel() {
                           </>
                         )}
                         {(m.status === 'PAUSED' || m.status === 'SNOOZED' || m.status === 'DISMISSED') && (
-                          <button type="button" role="menuitem" className="text-left text-sm px-3 py-2 min-h-[44px] rounded hover:bg-muted/50" onClick={() => void patch(m.id, { status: 'ACTIVE' })}>Resume</button>
+                          <button type="button" role="menuitem" className="text-left text-sm px-3 py-2 min-h-[44px] rounded hover:bg-muted/50" onClick={() => void patch(m.id, { status: 'ACTIVE', snoozedUntil: null })}>Resume</button>
                         )}
                         {m.status !== 'DISMISSED' && (
                           <button type="button" role="menuitem" className="text-left text-sm px-3 py-2 min-h-[44px] rounded hover:bg-muted/50" onClick={() => void patch(m.id, { status: 'DISMISSED' })}>Dismiss</button>
