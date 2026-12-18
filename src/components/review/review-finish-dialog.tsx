@@ -12,6 +12,8 @@ export function FinishReviewDialog({ review, busy, error, onCancel, onConfirm }:
   onConfirm: () => void | Promise<void>
 }) {
   const withOpen = !review.canComplete
+  const mismatches = review.statementMismatchCount
+    ?? review.coverage.filter(a => a.statementIntervalTier === 'mismatched').length
   const undecidedOpen = (review.queue.undecided ?? []).filter(item => item.disposition === 'OPEN').length
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) onCancel() }}>
@@ -20,7 +22,13 @@ export function FinishReviewDialog({ review, busy, error, onCancel, onConfirm }:
         <DialogDescription>{review.periodLabel} · {review.periodStart} – {review.periodEnd}</DialogDescription>
         <p>
           Still open: {review.openItems} · Deferred: {review.deferred} · Date gaps: {review.gapCount} · Recorded changes: {review.receipts.filter(r => !r.reversesReceiptId && !r.reversedByReceipt).length}
+          {mismatches > 0 && <> · Statement mismatches: {mismatches}</>}
         </p>
+        {mismatches > 0 && (
+          <p role="alert" className="text-amber-900">
+            Tax Close reports {mismatches === 1 ? 'a statement mismatch' : `${mismatches} statement mismatches`}. Finishing now will save this review as finished with open items until the mismatch is resolved in Tax Close.
+          </p>
+        )}
         {undecidedOpen > 0 && (
           <p role="status">Undecided assignments still open: {undecidedOpen}. Assign them or defer/dismiss them to finish without open items.</p>
         )}

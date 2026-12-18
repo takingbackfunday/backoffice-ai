@@ -22,7 +22,7 @@ export function ReviewCoverageCard({ coverage, reviewId }: {
         {coverage.map(account => {
           const tier = account.statementIntervalTier
           const note = tier ? tierNote(tier, account.statementInterval ?? null) : null
-          const intervalCovers = tier != null && tier !== 'observed'
+          const intervalCovers = tier === 'source-declared' || tier === 'reconciled'
           return (
           <div key={account.accountId} className="min-w-0 rounded-lg border p-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">

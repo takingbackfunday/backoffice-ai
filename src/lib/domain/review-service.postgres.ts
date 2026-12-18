@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, expect, it } from 'vitest'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import { db, owner, rental } from './postgres-fixture'
 import { ReviewDetailSchema, ReviewListSchema, RentPreviewSchema } from './review-schemas'
 import { createReview, linkReviewImport, listReviews, patchReview, reviewDetail, setReviewItem } from './review-service'
@@ -8,6 +8,7 @@ import { previewCorrection, reverseReviewReceipt } from './corrections'
 import { commitRentDecision, previewRentDecision } from './rent-deposit-commit'
 
 afterAll(() => db.$disconnect())
+afterEach(() => vi.unstubAllEnvs())
 
 async function groupFixture() {
   const { base, userId, reviewId, checking } = await owner('freelance')
@@ -21,6 +22,28 @@ async function groupFixture() {
   const preview = await previewCategoryGroup(db, userId, reviewId, select)
   const input = { ...select, previewVersion: preview.previewVersion, expectedVersions: preview.expectedVersions, idempotencyKey: randomUUID() }
   return { preview, rows, userId, reviewId, category, client, checking, commit: () => commitCategoryGroup(db, userId, reviewId, input) }
+}
+
+async function statementReviewFixture() {
+  const f = await owner('personal')
+  const scope = { accountIds: [f.checking.id], periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: 'November 2026' }
+  await db.financialReview.update({ where: { id: f.reviewId }, data: {
+    periodStart: new Date(scope.periodStart), periodEnd: new Date(scope.periodEnd), periodLabel: scope.periodLabel,
+  } })
+  return { ...f, scope, period: '2026-11' }
+}
+
+async function categorizedPersonalRow(accountId: string, userId: string, date: string) {
+  const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
+  const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Groceries' } })
+  return db.transaction.create({ data: { accountId, date: new Date(date), rawData: {}, description: 'Groceries',
+    amount: '-20.00', categoryId: category.id, category: 'Groceries', workspaceId: null, duplicateHash: randomUUID() } })
+}
+
+async function createStatementPeriod(userId: string, accountId: string, period: string, status: 'RECONCILED' | 'MISMATCHED') {
+  const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [accountId] } })
+  return db.statementPeriod.create({ data: { userId, closeId: close.id, accountId, period,
+    currency: 'USD', openingBalance: '0.00', closingBalance: '0.00', status } })
 }
 
 it('recalculates exclusions, applies one currency and category once, then restores exactly those rows', async () => {
@@ -152,4 +175,65 @@ it('never prompts personal-mode rows for an assignment', async () => {
   expect(detail.queue.alreadyCategorized).toHaveLength(1)
   expect(detail).toMatchObject({ openItems: 0 })
   expect(detail.canComplete).toBe(detail.gapCount === 0)
+})
+
+it('forces open-item completion for a statement mismatch without absorbing a trailing gap', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, checking, reviewId, period } = await statementReviewFixture()
+  const row = await categorizedPersonalRow(checking.id, userId, '2026-11-30')
+  await createStatementPeriod(userId, checking.id, period, 'MISMATCHED')
+
+  const initial = await reviewDetail(db, userId, reviewId)
+  expect(initial).toMatchObject({ openItems: 0, gapCount: 0, statementMismatchCount: 1, canComplete: false })
+  expect(initial.coverage[0]).toMatchObject({ statementIntervalTier: 'mismatched', hasTrailingGap: false })
+  expect((await patchReview(db, userId, reviewId, {
+    status: 'COMPLETED', preparedVersion: initial.preparedVersion,
+  })).status).toBe('COMPLETED_WITH_OPEN_ITEMS')
+
+  await db.transaction.update({ where: { id: row.id }, data: { date: new Date('2026-11-10') } })
+  const trailing = await reviewDetail(db, userId, reviewId)
+  expect(trailing).toMatchObject({ openItems: 0, gapCount: 1, statementMismatchCount: 1, canComplete: false })
+  expect(trailing.coverage[0]).toMatchObject({ statementIntervalTier: 'mismatched', hasTrailingGap: true })
+})
+
+it('absorbs trailing gaps with source-declared and reconciled statement coverage', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, checking, reviewId, period } = await statementReviewFixture()
+  await categorizedPersonalRow(checking.id, userId, '2026-11-10')
+  const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'November.csv', rowCount: 1 } })
+  await db.importStatementHeader.create({ data: { importBatchId: batch.id, accountId: checking.id,
+    periodStart: new Date('2026-11-01'), periodEnd: new Date('2026-11-30'), currency: 'USD', source: 'csv' } })
+
+  const declared = await reviewDetail(db, userId, reviewId)
+  expect(declared).toMatchObject({ openItems: 0, gapCount: 0, statementMismatchCount: 0, canComplete: true })
+  expect(declared.coverage[0]).toMatchObject({ statementIntervalTier: 'source-declared', hasTrailingGap: true })
+
+  await createStatementPeriod(userId, checking.id, period, 'RECONCILED')
+  const reconciled = await reviewDetail(db, userId, reviewId)
+  expect(reconciled).toMatchObject({ openItems: 0, gapCount: 0, statementMismatchCount: 0, canComplete: true })
+  expect(reconciled.coverage[0]).toMatchObject({ statementIntervalTier: 'reconciled', hasTrailingGap: true })
+  expect((await patchReview(db, userId, reviewId, {
+    status: 'COMPLETED', preparedVersion: reconciled.preparedVersion,
+  })).status).toBe('COMPLETED')
+})
+
+it('invalidates a completed review when reconciled statement evidence becomes mismatched', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, checking, reviewId, period } = await statementReviewFixture()
+  await categorizedPersonalRow(checking.id, userId, '2026-11-30')
+  const statement = await createStatementPeriod(userId, checking.id, period, 'RECONCILED')
+
+  const initial = await reviewDetail(db, userId, reviewId)
+  expect(initial).toMatchObject({ openItems: 0, gapCount: 0, statementMismatchCount: 0, canComplete: true })
+  expect((await patchReview(db, userId, reviewId, {
+    status: 'COMPLETED', preparedVersion: initial.preparedVersion,
+  })).status).toBe('COMPLETED')
+
+  await db.statementPeriod.update({ where: { id: statement.id }, data: { status: 'MISMATCHED' } })
+  const changed = await reviewDetail(db, userId, reviewId)
+  expect(changed.preparedVersion).not.toBe(initial.preparedVersion)
+  expect(changed).toMatchObject({ status: 'IN_PROGRESS', statementMismatchCount: 1, canComplete: false })
+  await expect(patchReview(db, userId, reviewId, {
+    status: 'COMPLETED', preparedVersion: initial.preparedVersion,
+  })).rejects.toMatchObject({ status: 409, code: 'STALE_PREVIEW' })
 })

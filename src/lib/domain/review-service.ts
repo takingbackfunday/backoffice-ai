@@ -42,12 +42,26 @@ async function snapshot(db: Tx, userId: string, reviewId: string) {
   const { review, rows, scope, businessType, queue } = await prepareReview(db, userId, reviewId)
   const coverage = await getObservedCoverage(db, userId, scope)
   const unresolved = [...queue.groups, ...queue.exceptions, ...queue.undecided].filter(i => i.disposition === 'DEFERRED' || i.disposition === 'OPEN')
-  const gaps = coverage.filter(a => a.hasZeroRowsInPeriod || a.hasTrailingGap)
-  const canComplete = !queue.truncated && !unresolved.length && !gaps.length
-  const preparedVersion = fingerprint([scope, businessType, queue, gaps.map(g => g.accountId)])
+  const effectiveGap = (a: (typeof coverage)[number]) => a.hasZeroRowsInPeriod ||
+    (a.hasTrailingGap && a.statementIntervalTier !== 'source-declared' && a.statementIntervalTier !== 'reconciled')
+  const gaps = coverage.filter(effectiveGap)
+  const statementMismatches = coverage.filter(a => a.statementIntervalTier === 'mismatched')
+  const statementMismatchCount = statementMismatches.length
+  const canComplete = !queue.truncated && !unresolved.length && !gaps.length && !statementMismatches.length
+  const coverageFingerprint = coverage.map(a => ({
+    accountId: a.accountId,
+    hasZeroRowsInPeriod: a.hasZeroRowsInPeriod,
+    hasTrailingGap: a.hasTrailingGap,
+    effectiveGap: effectiveGap(a),
+    statementIntervalTier: a.statementIntervalTier,
+    statementInterval: a.statementInterval,
+    statementIntervalUnknown: a.statementIntervalUnknown,
+  }))
+  const preparedVersion = fingerprint([scope, businessType, queue, coverageFingerprint])
   const status = review.completedAt && review.preparedVersion !== preparedVersion ? 'IN_PROGRESS' : review.status
   return { review, rows, businessType, queue, coverage, scope, preparedVersion, status, canComplete,
-    openItems: unresolved.length, gapCount: gaps.length, deferred: unresolved.filter(i => i.disposition === 'DEFERRED').length }
+    openItems: unresolved.length, gapCount: gaps.length, statementMismatchCount,
+    deferred: unresolved.filter(i => i.disposition === 'DEFERRED').length }
 }
 
 export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
