@@ -36,6 +36,7 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 
 ## Unbuilt proposals (`docs/proposals/`)
 
+- [Saved categorization rules through MCP](proposals/sdd-mcp-saved-rules.md) — Inspect, simulate and manage the app's rules, with separate review for historical changes.
 - [Periodic financial review PRD](proposals/prd-mcp-first-hitl-assistant.md) — Choose Personal, Property or Freelance once. Review selected accounts, assign transactions to properties or clients, and mark personal entries on business statements.
   - [A · Hardening and business type](archive/sdd-stage-a-hardening.md) (shipped `v367`, archived) → [B · Review pilot](proposals/sdd-mcp-first-hitl-assistant.md)
   - [C · Extensions](proposals/sdd-stage-c-extensions.md) and [D · Later decisions](proposals/sdd-stage-d-later-decisions.md) (scrapped 2026-12-17)
