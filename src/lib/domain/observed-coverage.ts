@@ -141,16 +141,14 @@ export function resolveCoverageTier(
 async function loadTierEvidence(db: Tx, userId: string, scope: Scope) {
   const accountIds = scope.accountIds
   const months = scopeMonths(scope)
-  const [headers, periods] = await Promise.all([
-    db.importStatementHeader.findMany({
-      where: { accountId: { in: accountIds }, importBatch: { account: { userId } }, periodStart: { not: null }, periodEnd: { not: null } },
-      select: { accountId: true, periodStart: true, periodEnd: true },
-    }),
-    db.statementPeriod.findMany({
-      where: { userId, accountId: { in: accountIds }, period: { in: months }, close: { userId } },
-      select: { accountId: true, period: true, status: true },
-    }),
-  ])
+  const headers = await db.importStatementHeader.findMany({
+    where: { accountId: { in: accountIds }, importBatch: { account: { userId } }, periodStart: { not: null }, periodEnd: { not: null } },
+    select: { accountId: true, periodStart: true, periodEnd: true },
+  })
+  const periods = await db.statementPeriod.findMany({
+    where: { userId, accountId: { in: accountIds }, period: { in: months }, close: { userId } },
+    select: { accountId: true, period: true, status: true },
+  })
   const byAccount = new Map<string, TierEvidence>()
   const bucket = (accountId: string): TierEvidence => {
     let entry = byAccount.get(accountId)

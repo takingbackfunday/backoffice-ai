@@ -7,13 +7,19 @@
  * by userId; rent monitors require Property business type.
  */
 import { createHash } from 'node:crypto'
-import type { Prisma } from '@/generated/prisma/client'
+import type { Prisma, PrismaClient } from '@/generated/prisma/client'
 import { z } from 'zod'
 import { getUserBusinessType } from '@/lib/business-type'
 import { day, fingerprint, type Scope, type Tx } from './scope'
-import { getObservedCoverage } from './observed-coverage'
+import {
+  getObservedCoverage,
+  type AccountObservedCoverage,
+  type CoverageTier,
+  type StatementIntervalSource,
+} from './observed-coverage'
 import { monitorCoverageSummary } from './monitor-coverage-summary'
 import { getRentStatusAndCandidates } from './rent-status'
+import { serializable } from './receipts'
 import { DomainError, invalid, missing } from './errors'
 import { proactiveMonitorsEnabled } from './review-pilot'
 
@@ -90,7 +96,7 @@ export function isMonitorEligible(
   return true
 }
 
-/** Deterministic dedup key: sha256(monitorId + period + factHash), HA-P2. */
+/** Legacy finding key: sha256(monitorId + period + factHash), HA-P2. */
 export function computeDedupKey(monitorId: string, period: string, factHash: string): string {
   return createHash('sha256').update(monitorId + period + factHash).digest('hex')
 }
@@ -200,6 +206,129 @@ function findingSummary(monitor: MonitorRow, scope: Scope, detail: string) {
 
 export type EvaluateResult = { evaluated: number; findings: number; skipped: number }
 
+type StatementIdentity = {
+  accountId: string
+  statementIntervalTier: CoverageTier
+  statementInterval: {
+    tier: CoverageTier; periodStart: string; periodEnd: string; source: StatementIntervalSource
+  } | null
+  statementIntervalUnknown: boolean
+}
+type FindingState = { version: 1; stateHash: string; sequence: number }
+type FindingCandidate = { id: string; dedupKey: string; evidence: unknown; createdAt: Date }
+
+const coverageTiers: CoverageTier[] = ['observed', 'source-declared', 'reconciled', 'mismatched']
+const intervalSources: StatementIntervalSource[] = ['header', 'statement-period']
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const isTier = (value: unknown): value is CoverageTier => typeof value === 'string' && coverageTiers.includes(value as CoverageTier)
+const byCodepoint = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0)
+
+function sameAccounts(left: string[], right: string[]) {
+  return left.length === right.length && left.every((id, index) => id === right[index])
+}
+
+function canonicalAccounts(value: unknown) {
+  if (!Array.isArray(value) || !value.length || !value.every(id => typeof id === 'string' && id.length > 0)) return null
+  if (new Set(value).size !== value.length) return null
+  return [...value].sort(byCodepoint)
+}
+
+function savedAccounts(evidence: unknown) {
+  if (!isRecord(evidence) || !isRecord(evidence.scope)) return null
+  return canonicalAccounts(evidence.scope.accountIds)
+}
+
+function currentStatementIdentity(coverage: readonly AccountObservedCoverage[]): StatementIdentity[] | null {
+  if (!coverage.length || coverage.some(row => !isTier(row.statementIntervalTier))) return null
+  return coverage.map(row => ({
+    accountId: row.accountId,
+    statementIntervalTier: row.statementIntervalTier as CoverageTier,
+    statementInterval: row.statementInterval ? {
+      tier: row.statementInterval.tier,
+      periodStart: row.statementInterval.periodStart,
+      periodEnd: row.statementInterval.periodEnd,
+      source: row.statementInterval.source,
+    } : null,
+    statementIntervalUnknown: row.statementIntervalUnknown === true,
+  })).sort((left, right) => byCodepoint(left.accountId, right.accountId))
+}
+
+function validObservedCoverage(coverage: unknown[], accounts: string[]) {
+  if (coverage.length !== accounts.length) return null
+  const byAccount = new Map<string, Record<string, unknown>>()
+  for (const row of coverage) {
+    if (!isRecord(row) || typeof row.accountId !== 'string' || byAccount.has(row.accountId)) return null
+    if (typeof row.hasZeroRowsInPeriod !== 'boolean' || typeof row.hasTrailingGap !== 'boolean') return null
+    byAccount.set(row.accountId, row)
+  }
+  return sameAccounts([...byAccount.keys()].sort(byCodepoint), accounts) ? byAccount : null
+}
+
+function savedStatementIdentity(byAccount: Map<string, Record<string, unknown>>, accounts: string[]): StatementIdentity[] | null {
+  const result: StatementIdentity[] = []
+  for (const accountId of accounts) {
+    const row = byAccount.get(accountId)!
+    if (!isTier(row.statementIntervalTier) || typeof row.statementIntervalUnknown !== 'boolean') return null
+    const interval = row.statementInterval
+    let statementInterval: StatementIdentity['statementInterval'] = null
+    if (interval !== null) {
+      if (!isRecord(interval) || !isTier(interval.tier) || !intervalSources.includes(interval.source as StatementIntervalSource) ||
+        typeof interval.periodStart !== 'string' || typeof interval.periodEnd !== 'string') return null
+      statementInterval = {
+        tier: interval.tier, periodStart: interval.periodStart, periodEnd: interval.periodEnd,
+        source: interval.source as StatementIntervalSource,
+      }
+    }
+    result.push({
+      accountId, statementIntervalTier: row.statementIntervalTier,
+      statementInterval, statementIntervalUnknown: row.statementIntervalUnknown,
+    })
+  }
+  return result
+}
+
+function savedFindingState(evidence: unknown): FindingState | null {
+  if (!isRecord(evidence) || !isRecord(evidence.monitorState)) return null
+  const { version, stateHash, sequence } = evidence.monitorState
+  if (version !== 1 || typeof stateHash !== 'string' || !/^[0-9a-f]{64}$/.test(stateHash) ||
+    !Number.isInteger(sequence) || (sequence as number) < 1) return null
+  return { version: 1, stateHash, sequence: sequence as number }
+}
+
+/** Saved evidence can confirm a legacy row only when every material input matches. */
+function legacyFindingMatches(finding: FindingCandidate, expected: {
+  legacyDedupKey: string
+  accounts: string[]
+  period: string
+  kind: string
+  statement: StatementIdentity[] | null
+  evidence: Record<string, unknown>
+}) {
+  if (finding.dedupKey !== expected.legacyDedupKey) return false
+  const saved = finding.evidence
+  if (!isRecord(saved) || saved.period !== expected.period || saved.kind !== expected.kind) return false
+  const accounts = savedAccounts(saved)
+  if (!accounts || !sameAccounts(accounts, expected.accounts)) return false
+  if (expected.kind === 'skipped') {
+    return typeof saved.error === 'string' && saved.error === expected.evidence.error
+  }
+  if (!Array.isArray(saved.coverage)) return false
+  const byAccount = validObservedCoverage(saved.coverage, expected.accounts)
+  if (!byAccount) return false
+  if (expected.statement === null) {
+    return expected.accounts.every(id => byAccount.get(id)!.statementIntervalTier === undefined)
+  }
+  const statement = savedStatementIdentity(byAccount, expected.accounts)
+  return statement !== null && JSON.stringify(statement) === JSON.stringify(expected.statement)
+}
+
+function transitionDedupKey(
+  monitorId: string, period: string, accounts: string[], previousKey: string | null, stateHash: string,
+) {
+  return createHash('sha256').update(JSON.stringify([1, monitorId, period, accounts, previousKey, stateHash])).digest('hex')
+}
+
 /**
  * HA-P2: deterministic, zero-LLM evaluation after an import. Calls Stage B's
  * getRentStatusAndCandidates() (RENT_CHECK) and getObservedCoverage() (all
@@ -209,7 +338,7 @@ export type EvaluateResult = { evaluated: number; findings: number; skipped: num
  * DISMISSED / snoozedUntil (T24). Never writes ledger rows or sends messages.
  */
 export async function evaluateMonitorsForImport(
-  db: Tx, userId: string, importBatchId: string, now: Date = new Date(),
+  db: PrismaClient, userId: string, importBatchId: string, now: Date = new Date(),
 ): Promise<EvaluateResult> {
   const batch = await db.importBatch.findFirst({
     where: { id: importBatchId, account: { userId } },
@@ -236,76 +365,121 @@ export async function evaluateMonitorsForImport(
 
   for (const monitor of monitors) {
     if (!isMonitorEligible(monitor, now)) { skipped++; continue }
-    let parsed: ReturnType<typeof parseMonitorConfig>
-    try { parsed = parseMonitorConfig(monitor.type, monitor.config) } catch { skipped++; continue }
+    const outcome = await serializable(db, async tx => {
+      const liveMonitor = await tx.proactiveMonitor.findFirst({ where: { id: monitor.id, userId } })
+      if (!liveMonitor || !isMonitorEligible(liveMonitor, now)) return null
+      let parsed: ReturnType<typeof parseMonitorConfig>
+      try { parsed = parseMonitorConfig(liveMonitor.type, liveMonitor.config) } catch { return null }
 
-    const accountIds = ('accountIds' in parsed && parsed.accountIds?.length
-      ? parsed.accountIds
-      : [batch.accountId]).filter((id, i, a) => a.indexOf(id) === i)
-    let periodMonth = importPeriodMonth
-    let scope: Scope = { accountIds, periodStart, periodEnd }
-    if (monitor.type === 'RENT_CHECK' && 'periodMonth' in parsed && parsed.periodMonth) {
-      periodMonth = parsed.periodMonth
-      scope = { accountIds, ...monthRange(periodMonth) }
-    } else if (monitor.type === 'SAVED_QUESTION' && 'periodStart' in parsed && 'periodEnd' in parsed && parsed.periodStart && parsed.periodEnd) {
-      scope = { accountIds, periodStart: parsed.periodStart as string, periodEnd: parsed.periodEnd as string }
-    }
-    try { validateScope(scope); await assertAccountsOwned(db, userId, accountIds) } catch { skipped++; continue }
-
-    const period = `${scope.periodStart}..${scope.periodEnd}`
-    let summary: string
-    let evidence: Record<string, unknown>
-    let factCore: unknown
-    try {
-      const coverage = await getObservedCoverage(db, userId, scope)
-      const gaps = coverage.filter(c => c.hasZeroRowsInPeriod || c.hasTrailingGap).map(c => c.accountId)
-      const coverageSummary = monitorCoverageSummary(coverage)
-      if (monitor.type === 'RENT_CHECK') {
-        const cfg = parsed as { leaseId?: string }
-        const rent = await getRentStatusAndCandidates(db, userId, { periodMonth, leaseId: cfg.leaseId, scope })
-        factCore = { type: monitor.type, period, status: rent.status,
-          units: rent.units.map(u => `${u.leaseId}:${u.status}`), candidates: rent.candidates.length, gaps }
-        evidence = { kind: 'rent', period, scope, status: rent.status,
-          units: rent.units.map(u => ({ leaseId: u.leaseId, propertyName: u.propertyName, unitLabel: u.unitLabel, status: u.status })),
-          candidateCount: rent.candidates.length, coverage }
-        summary = findingSummary(monitor, scope,
-          `${coverageSummary} Rent status: ${rent.status}, ${rent.candidates.length} candidate credit${rent.candidates.length === 1 ? '' : 's'}.`)
-      } else if (monitor.type === 'SAVED_QUESTION') {
-        const cfg = parsed as { questionText: string }
-        factCore = { type: monitor.type, period, questionText: cfg.questionText,
-          rows: coverage.map(c => `${c.accountId}:${c.rowCountInPeriod}`), gaps }
-        evidence = { kind: 'coverage', period, scope, questionText: cfg.questionText, coverage }
-        summary = findingSummary(monitor, scope, coverageSummary)
-      } else {
-        factCore = { type: monitor.type, period, gaps }
-        evidence = { kind: 'cadence', period, scope, coverage }
-        summary = findingSummary(monitor, scope, coverageSummary)
+      const accountIds = ('accountIds' in parsed && parsed.accountIds?.length
+        ? parsed.accountIds
+        : [batch.accountId]).filter((id, i, a) => a.indexOf(id) === i)
+      let periodMonth = importPeriodMonth
+      let scope: Scope = { accountIds, periodStart, periodEnd }
+      if (liveMonitor.type === 'RENT_CHECK' && 'periodMonth' in parsed && parsed.periodMonth) {
+        periodMonth = parsed.periodMonth
+        scope = { accountIds, ...monthRange(periodMonth) }
+      } else if (liveMonitor.type === 'SAVED_QUESTION' && 'periodStart' in parsed && 'periodEnd' in parsed && parsed.periodStart && parsed.periodEnd) {
+        scope = { accountIds, periodStart: parsed.periodStart as string, periodEnd: parsed.periodEnd as string }
       }
-    } catch (err) {
-      if (err instanceof DomainError) {
-        // Business-type / scope guard failures are surfaced as findings so the
-        // owner can fix setup; they never abort evaluation of other monitors.
-        factCore = { type: monitor.type, period, error: err.message }
-        evidence = { kind: 'skipped', period, scope, error: err.message }
-        summary = findingSummary(monitor, scope, `Skipped. ${err.message}`)
-      } else {
-        throw err
-      }
-    }
+      try { validateScope(scope); await assertAccountsOwned(tx, userId, accountIds) } catch { return null }
 
-    const factHash = fingerprint(factCore)
-    const dedupKey = computeDedupKey(monitor.id, period, factHash)
-    // Atomic insert on the existing unique key: concurrent/repeat imports keep
-    // one finding, and only an inserted row counts. Dismissal and the original
-    // summary/evidence are never overwritten.
-    const inserted = await db.monitorFinding.createMany({ data: [{
-      monitorId: monitor.id, userId, dedupKey, summary,
-      evidence: evidence as unknown as Prisma.InputJsonValue,
-    }], skipDuplicates: true })
-    findings += inserted.count
-    await db.proactiveMonitor.update({
-      where: { id: monitor.id, userId }, data: { lastEvaluatedAt: now, lastFindingHash: factHash },
+      const period = `${scope.periodStart}..${scope.periodEnd}`
+      const accounts = [...accountIds].sort(byCodepoint)
+      let summary: string
+      let evidence: Record<string, unknown>
+      let factCore: unknown
+      let coverage: AccountObservedCoverage[] = []
+      try {
+        coverage = await getObservedCoverage(tx, userId, scope)
+        const gaps = coverage.filter(c => c.hasZeroRowsInPeriod || c.hasTrailingGap).map(c => c.accountId)
+        const coverageSummary = monitorCoverageSummary(coverage)
+        if (liveMonitor.type === 'RENT_CHECK') {
+          const cfg = parsed as { leaseId?: string }
+          const rent = await getRentStatusAndCandidates(tx, userId, { periodMonth, leaseId: cfg.leaseId, scope })
+          factCore = { type: liveMonitor.type, period, status: rent.status,
+            units: rent.units.map(u => `${u.leaseId}:${u.status}`), candidates: rent.candidates.length, gaps }
+          evidence = { kind: 'rent', period, scope, status: rent.status,
+            units: rent.units.map(u => ({ leaseId: u.leaseId, propertyName: u.propertyName, unitLabel: u.unitLabel, status: u.status })),
+            candidateCount: rent.candidates.length, coverage }
+          summary = findingSummary(liveMonitor, scope,
+            `${coverageSummary} Rent status: ${rent.status}, ${rent.candidates.length} candidate credit${rent.candidates.length === 1 ? '' : 's'}.`)
+        } else if (liveMonitor.type === 'SAVED_QUESTION') {
+          const cfg = parsed as { questionText: string }
+          factCore = { type: liveMonitor.type, period, questionText: cfg.questionText,
+            rows: coverage.map(c => `${c.accountId}:${c.rowCountInPeriod}`), gaps }
+          evidence = { kind: 'coverage', period, scope, questionText: cfg.questionText, coverage }
+          summary = findingSummary(liveMonitor, scope, coverageSummary)
+        } else {
+          factCore = { type: liveMonitor.type, period, gaps }
+          evidence = { kind: 'cadence', period, scope, coverage }
+          summary = findingSummary(liveMonitor, scope, coverageSummary)
+        }
+      } catch (err) {
+        if (err instanceof DomainError) {
+          // Business-type / scope guard failures are surfaced as findings so the
+          // owner can fix setup; they never abort evaluation of other monitors.
+          factCore = { type: liveMonitor.type, period, error: err.message }
+          evidence = { kind: 'skipped', period, scope, error: err.message }
+          summary = findingSummary(liveMonitor, scope, `Skipped. ${err.message}`)
+        } else {
+          throw err
+        }
+      }
+
+      const statement = evidence.kind === 'skipped' ? null : currentStatementIdentity(coverage)
+      const stateHash = fingerprint({ version: 1, factCore, accounts, statement })
+      const legacyFactHash = fingerprint(factCore)
+      const legacyDedupKey = computeDedupKey(liveMonitor.id, period, legacyFactHash)
+      const candidates = await tx.monitorFinding.findMany({
+        where: { monitorId: liveMonitor.id, userId, evidence: { path: ['period'], equals: period } },
+        select: { id: true, dedupKey: true, evidence: true, createdAt: true },
+      })
+      const lineage = candidates.filter(candidate => {
+        const saved = savedAccounts(candidate.evidence)
+        return saved !== null && sameAccounts(saved, accounts)
+      })
+      const keyed = lineage.flatMap(candidate => {
+        const state = savedFindingState(candidate.evidence)
+        return state ? [{ candidate, state }] : []
+      })
+      keyed.sort((left, right) => right.state.sequence - left.state.sequence ||
+        right.candidate.createdAt.getTime() - left.candidate.createdAt.getTime() ||
+        byCodepoint(right.candidate.id, left.candidate.id))
+      const latest = keyed[0]?.candidate ?? lineage.slice().sort((left, right) =>
+        right.createdAt.getTime() - left.createdAt.getTime() || byCodepoint(left.id, right.id))[0]
+      const matches = latest
+        ? (savedFindingState(latest.evidence)?.stateHash ?? null) === stateHash ||
+          (savedFindingState(latest.evidence) === null && legacyFindingMatches(latest, {
+            legacyDedupKey, accounts, period, kind: evidence.kind as string, statement, evidence,
+          }))
+        : false
+      let count = 0
+      if (!matches) {
+        const sequence = Math.max(0, ...keyed.map(item => item.state.sequence)) + 1
+        const newest = lineage.reduce((time, candidate) => Math.max(time, candidate.createdAt.getTime()), 0)
+        const createdAt = new Date(Math.max(now.getTime(), newest + 1))
+        // Atomic insert on the transition key: concurrent same-state runs keep
+        // one finding, and prior findings/dismissals are never rewritten.
+        const added = await tx.monitorFinding.createMany({ data: [{
+          monitorId: liveMonitor.id, userId,
+          dedupKey: transitionDedupKey(liveMonitor.id, period, accounts, latest?.dedupKey ?? null, stateHash),
+          summary,
+          evidence: {
+            ...evidence,
+            monitorState: { version: 1, stateHash, sequence },
+          } as unknown as Prisma.InputJsonValue,
+          createdAt,
+        }], skipDuplicates: true })
+        count = added.count
+      }
+      await tx.proactiveMonitor.update({
+        where: { id: liveMonitor.id, userId }, data: { lastEvaluatedAt: now, lastFindingHash: stateHash },
+      })
+      return count
     })
+    if (outcome === null) { skipped++; continue }
+    findings += outcome
     evaluated++
   }
   return { evaluated, findings, skipped }

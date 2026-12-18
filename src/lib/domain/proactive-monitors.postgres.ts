@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db, owner, property } from './postgres-fixture'
-import { createMonitor, dismissFinding, evaluateMonitorsForImport, getMonitor } from './proactive-monitors'
+import { createMonitor, dismissFinding, evaluateMonitorsForImport, getMonitor, updateMonitor } from './proactive-monitors'
 
 afterAll(() => db.$disconnect())
 
@@ -116,25 +116,116 @@ describe('Monitor findings with statement interval coverage enabled', () => {
     expect(finding.summary).toMatch(/unknown/i)
   })
 
-  it('surfaces a Tax Close mismatch in rent, saved-question and cadence findings even without a row gap', async () => {
-    const { userId, checking } = await owner('property')
-    await property(userId, 'Oak')
-    const batch = await batchWithRow(checking.id, date)
-    await createMonitor(db, userId, { type: 'RENT_CHECK', config: {} })
-    await createMonitor(db, userId, { type: 'SAVED_QUESTION', config: { questionText: 'Did rent arrive?' } })
-    await createMonitor(db, userId, { type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' } })
-    const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [checking.id] } })
-    await db.statementPeriod.create({ data: {
-      userId, closeId: close.id, accountId: checking.id, period: '2026-12',
-      currency: 'USD', openingBalance: '0.00', closingBalance: '1300.00', status: 'MISMATCHED',
-    } })
-    expect(await evaluateMonitorsForImport(db, userId, batch.id, now)).toEqual({ evaluated: 3, findings: 3, skipped: 0 })
-    const findings = await db.monitorFinding.findMany({ where: { userId } })
-    expect(findings).toHaveLength(3)
-    for (const finding of findings) {
-      expect(finding.evidence).toMatchObject({ coverage: [{ statementIntervalTier: 'mismatched', hasTrailingGap: false }] })
-      expect(finding.summary).toMatch(/mismatch/i)
-      expect(finding.summary).not.toMatch(/complete|no gaps/i)
+  it('keeps independent histories for interleaved accounts and periods, even with no observed gaps', async () => {
+    const { userId, checking, account } = await owner('personal')
+    const savings = await account('Savings')
+    const december = await batchWithRow(checking.id, date)
+    const november = await batchWithRow(checking.id, '2026-11-30')
+    const other = await batchWithRow(savings.id, date)
+    const monitor = await createMonitor(db, userId, { type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' } })
+    for (const batch of [december, november, other]) {
+      expect((await evaluateMonitorsForImport(db, userId, batch.id, now)).findings).toBe(1)
     }
+    const history = (await getMonitor(db, userId, monitor.id)).findings
+    for (const batch of [december, other, november]) {
+      expect((await evaluateMonitorsForImport(db, userId, batch.id, now)).findings).toBe(0)
+    }
+    expect((await getMonitor(db, userId, monitor.id)).findings).toEqual(history)
+  })
+
+  it('distinguishes unknown, partial, and changed interval bounds independently of account order', async () => {
+    const { userId, checking, account, scope } = await owner('personal')
+    const savings = await account('Savings')
+    const batch = await batchWithRow(checking.id, date)
+    const config = { questionText: 'Any missing statements?', accountIds: [checking.id, savings.id],
+      periodStart: scope.periodStart, periodEnd: scope.periodEnd }
+    const monitor = await createMonitor(db, userId, { type: 'SAVED_QUESTION', config })
+    const evaluate = () => evaluateMonitorsForImport(db, userId, batch.id, now)
+    expect((await evaluate()).findings).toBe(1)
+    const header = await db.importStatementHeader.create({ data: {
+      accountId: checking.id, importBatchId: batch.id, source: 'csv', currency: 'USD',
+      periodStart: new Date('2026-12-16'), periodEnd: new Date(date),
+    } })
+    expect((await evaluate()).findings).toBe(1)
+    await db.importStatementHeader.update({ where: { id: header.id }, data: { periodStart: new Date('2026-12-10') } })
+    expect((await evaluate()).findings).toBe(1)
+    await updateMonitor(db, userId, monitor.id, { config: { ...config, accountIds: [savings.id, checking.id] } })
+    expect((await evaluate()).findings).toBe(0)
+    await db.importStatementHeader.update({ where: { id: header.id }, data: { periodStart: new Date(scope.periodStart) } })
+    expect((await evaluate()).findings).toBe(1)
+    const { findings } = await getMonitor(db, userId, monitor.id)
+    expect(findings.map(f => f.summary)).toEqual([
+      expect.stringMatching(/declared by the source: Checking/),
+      expect.stringMatching(/only part of the period: Checking/),
+      expect.stringMatching(/only part of the period: Checking/),
+      expect.stringMatching(/unknown/i),
+    ])
+  })
+
+  it.each([
+    { type: 'RENT_CHECK', config: {} },
+    { type: 'SAVED_QUESTION', config: { questionText: 'Did rent arrive?' } },
+    { type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' } },
+  ] as const)('$type appends immutable findings for C2-only status changes', async input => {
+    const { userId, checking } = await owner(input.type === 'RENT_CHECK' ? 'property' : 'personal')
+    if (input.type === 'RENT_CHECK') await property(userId, 'Oak')
+    const batch = await batchWithRow(checking.id, date)
+    const monitor = await createMonitor(db, userId, input)
+    const evaluate = () => evaluateMonitorsForImport(db, userId, batch.id, now)
+    const read = () => getMonitor(db, userId, monitor.id)
+    type Monitor = Awaited<ReturnType<typeof read>>
+    const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [checking.id] } })
+    const statement = await db.statementPeriod.create({ data: {
+      userId, closeId: close.id, accountId: checking.id, period: '2026-12',
+      currency: 'USD', openingBalance: '0.00', closingBalance: '1200.00', status: 'RECONCILED',
+    } })
+    const facts = { accountId: checking.id, rowCountInPeriod: 1, hasZeroRowsInPeriod: false, hasTrailingGap: false }
+    const check = (finding: Monitor['findings'][number], status: 'RECONCILED' | 'MISMATCHED') => {
+      const tier = status === 'RECONCILED' ? 'reconciled' : 'mismatched'
+      expect(finding.evidence).toMatchObject({
+        period: `${date}..${date}`,
+        coverage: [{ ...facts, statementIntervalTier: tier,
+          statementInterval: { tier, source: 'statement-period' }, statementIntervalUnknown: false }],
+      })
+      expect(finding.summary).toMatch(status === 'RECONCILED' ? /reconciled/i : /mismatch/i)
+      if (status === 'MISMATCHED') expect(finding.summary).not.toMatch(/complete|no gaps/i)
+    }
+    const append = async (before: Monitor, status: 'RECONCILED' | 'MISMATCHED') => {
+      await db.statementPeriod.update({ where: { id: statement.id }, data: { status } })
+      expect(await evaluate()).toEqual({ evaluated: 1, findings: 1, skipped: 0 })
+      const after = await read()
+      const [finding, ...prior] = after.findings
+      expect(prior).toEqual(before.findings)
+      expect(after.lastFindingHash).not.toBe(before.lastFindingHash)
+      check(finding, status)
+      return { after, finding }
+    }
+
+    expect(await evaluate()).toEqual({ evaluated: 1, findings: 1, skipped: 0 })
+    const initial = await read()
+    expect(initial.findings).toHaveLength(1)
+    check(initial.findings[0], 'RECONCILED')
+    await db.statementPeriod.update({ where: { id: statement.id }, data: { status: 'OWNER_ATTESTED' } })
+    expect((await evaluate()).findings).toBe(0)
+
+    const firstMismatch = await append(initial, 'MISMATCHED')
+    const dismissed = await dismissFinding(db, userId, firstMismatch.finding.id)
+    const beforeRetry = await read()
+    expect(beforeRetry.findings).toContainEqual(dismissed)
+    expect(await evaluate()).toEqual({ evaluated: 1, findings: 0, skipped: 0 })
+    const retry = await read()
+    expect(retry.findings).toEqual(beforeRetry.findings)
+    expect(retry.findings).toContainEqual(dismissed)
+    expect(retry.lastFindingHash).toBe(beforeRetry.lastFindingHash)
+
+    const reconciled = await append(retry, 'RECONCILED')
+    const returned = await append(reconciled.after, 'MISMATCHED')
+    expect(returned.after.findings).toHaveLength(4)
+    expect(returned.after.findings).toContainEqual(dismissed)
+    expect(returned.finding.id).not.toBe(firstMismatch.finding.id)
+    expect(returned.finding.dedupKey).not.toBe(firstMismatch.finding.dedupKey)
+    expect(returned.finding.dismissedAt).toBeNull()
+    expect(returned.after.lastFindingHash).toBe(firstMismatch.after.lastFindingHash)
+    expect((await evaluate()).findings).toBe(0)
   })
 })
