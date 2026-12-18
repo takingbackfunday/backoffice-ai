@@ -60,6 +60,14 @@ async function enqueueRow(overrides: {
   })
 }
 
+async function queueProactiveMonitorJob({ userId, checking, base }: Awaited<ReturnType<typeof owner>>) {
+  const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'Dec.csv', rowCount: 1 } })
+  await db.transaction.create({ data: { ...base, importBatchId: batch.id, duplicateHash: randomUUID() } })
+  return db.backgroundJob.create({
+    data: { userId, type: 'proactive-monitor', payload: { userId, importBatchId: batch.id } },
+  })
+}
+
 beforeEach(async () => {
   vi.clearAllMocks()
   // Disposable database dedicated to this suite: clear all rows so leftover
@@ -76,17 +84,11 @@ afterAll(async () => db.$disconnect())
 
 it('finishes two distinct same-fact import jobs in one attempt with one finding', async () => {
   vi.stubEnv('PROACTIVE_MONITORS_ENABLED', '1')
-  const { userId, checking, base } = await owner('personal')
+  const fixture = await owner('personal')
+  const { userId } = fixture
   const monitor = await createMonitor(db, userId, { type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' } })
-  // Seed the pending row directly: enqueueJob starts an immediate drain.
-  async function queueBatch() {
-    const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'Dec.csv', rowCount: 1 } })
-    await db.transaction.create({ data: { ...base, importBatchId: batch.id, duplicateHash: randomUUID() } })
-    return db.backgroundJob.create({
-      data: { userId, type: 'proactive-monitor', payload: { userId, importBatchId: batch.id } },
-    })
-  }
-  const jobs = [await queueBatch(), await queueBatch()]
+  // Seed the pending rows directly: enqueueJob starts an immediate drain.
+  const jobs = [await queueProactiveMonitorJob(fixture), await queueProactiveMonitorJob(fixture)]
   // Both workers must reach the INSERT before either can write. Release on
   // completion too, so a worker that skips the INSERT cannot strand its peer.
   let release!: () => void
@@ -100,6 +102,43 @@ it('finishes two distinct same-fact import jobs in one attempt with one finding'
     where: { id: { in: jobs.map(job => job.id) } }, select: { status: true, attempts: true, lastError: true },
   })
   expect(results).toEqual(jobs.map(() => ({ status: 'DONE', attempts: 1, lastError: null })))
+})
+
+it.each(['immediate', 'cron'] as const)('skips a pending proactive-monitor job when the flag switches off (%s)', async mode => {
+  vi.stubEnv('PROACTIVE_MONITORS_ENABLED', '1')
+  const fixture = await owner('personal')
+  const monitor = await createMonitor(db, fixture.userId, { type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' } })
+  const job = await queueProactiveMonitorJob(fixture)
+
+  vi.stubEnv('PROACTIVE_MONITORS_ENABLED', '0')
+  const unrelated = mode === 'cron' ? await enqueueRow() : null
+  if (mode === 'immediate') await drainSingleJob(job.id)
+  else await drainPendingJobs()
+
+  const skipped = await db.backgroundJob.findUniqueOrThrow({ where: { id: job.id } })
+  expect(skipped).toMatchObject({
+    status: 'SKIPPED', attempts: 1, lastError: null, completedAt: expect.any(Date),
+  })
+  expect(await db.proactiveMonitor.findUniqueOrThrow({ where: { id: monitor.id } })).toMatchObject({
+    lastEvaluatedAt: null, lastFindingHash: null,
+  })
+  expect(await db.monitorFinding.count({ where: { monitorId: monitor.id } })).toBe(0)
+  expect(handlers.beforeFindingInsert).not.toHaveBeenCalled()
+
+  if (unrelated) {
+    expect(await db.backgroundJob.findUniqueOrThrow({ where: { id: unrelated.id } })).toMatchObject({
+      status: 'DONE', attempts: 1, lastError: null, completedAt: expect.any(Date),
+    })
+    expect(handlers.matchInvoicePayments).toHaveBeenCalledTimes(1)
+  }
+
+  vi.stubEnv('PROACTIVE_MONITORS_ENABLED', '1')
+  await expect(drainPendingJobs()).resolves.toEqual({ processed: 0, failed: 0 })
+  expect(await db.backgroundJob.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({
+    status: 'SKIPPED', attempts: 1, lastError: null, completedAt: skipped.completedAt,
+  })
+  expect(await db.monitorFinding.count({ where: { monitorId: monitor.id } })).toBe(0)
+  expect(handlers.beforeFindingInsert).not.toHaveBeenCalled()
 })
 
 describe('BackgroundJob atomic claim and recovery on disposable Postgres (T29)', () => {

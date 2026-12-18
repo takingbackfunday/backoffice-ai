@@ -35,6 +35,7 @@ const JOB_TYPE_LABELS: Record<string, string> = {
   'invoice-matching': 'Invoice matching',
   'receipt-matching': 'Receipt matching',
   'rules-agent': 'Categorization',
+  'proactive-monitor': 'Proactive monitor',
 }
 
 const NO_JOB_IDS: string[] = []
@@ -42,6 +43,7 @@ const NO_JOB_IDS: string[] = []
 function formatJobStatus(job: BackgroundJob): string {
   if (job.status === 'DONE') return 'Complete'
   if (job.status === 'FAILED') return 'Failed'
+  if (job.status === 'SKIPPED') return 'Skipped'
   if (job.status === 'RUNNING') return 'Running...'
   return 'Queued'
 }
@@ -130,7 +132,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
           const jobs: BackgroundJob[] = json.data ?? []
           setRecentJobs(jobs)
           setJobsLoaded(true)
-          if (jobs.length === jobIds.length && jobs.every((job) => job.status === 'DONE' || job.status === 'FAILED')) {
+          if (jobs.length === jobIds.length && jobs.every((job) => job.status === 'DONE' || job.status === 'FAILED' || job.status === 'SKIPPED')) {
             if (timer) clearInterval(timer)
             timer = null
           }
