@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db, owner, property } from './postgres-fixture'
-import { createMonitor, dismissFinding, evaluateMonitorsForImport } from './proactive-monitors'
+import { createMonitor, dismissFinding, evaluateMonitorsForImport, getMonitor } from './proactive-monitors'
 
 afterAll(() => db.$disconnect())
 
@@ -82,4 +82,59 @@ it('T24: paused, dismissed, and snoozed monitors are skipped without findings', 
   // Expired snooze re-enables the monitor.
   const after = await evaluateMonitorsForImport(db, f.userId, batch.id, new Date('2027-02-01T12:00:00Z'))
   expect(after).toMatchObject({ evaluated: 1, findings: 1, skipped: 2 })
+})
+
+describe('Monitor findings with statement interval coverage enabled', () => {
+  const date = '2026-12-31'
+  const now = new Date('2026-12-31T12:00:00Z')
+
+  beforeEach(() => {
+    vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+    // Keep the coverage horizon and rent status fixed without faking driver timers.
+    vi.useFakeTimers({ now, toFake: ['Date'] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  })
+
+  it('does not claim complete coverage from a final-day transaction without statement evidence', async () => {
+    const { userId, checking } = await owner('personal')
+    const batch = await batchWithRow(checking.id, date)
+    const monitor = await createMonitor(db, userId, { type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' } })
+    await evaluateMonitorsForImport(db, userId, batch.id, now)
+    const [finding] = (await getMonitor(db, userId, monitor.id)).findings
+    expect(finding.evidence).toMatchObject({
+      period: `${date}..${date}`,
+      coverage: [{
+        rowCountInPeriod: 1, hasZeroRowsInPeriod: false, hasTrailingGap: false,
+        statementIntervalTier: 'observed', statementInterval: null, statementIntervalUnknown: true,
+      }],
+    })
+    expect(finding.summary).not.toMatch(/complete|no gaps/i)
+    expect(finding.summary).toMatch(/unknown/i)
+  })
+
+  it('surfaces a Tax Close mismatch in rent, saved-question and cadence findings even without a row gap', async () => {
+    const { userId, checking } = await owner('property')
+    await property(userId, 'Oak')
+    const batch = await batchWithRow(checking.id, date)
+    await createMonitor(db, userId, { type: 'RENT_CHECK', config: {} })
+    await createMonitor(db, userId, { type: 'SAVED_QUESTION', config: { questionText: 'Did rent arrive?' } })
+    await createMonitor(db, userId, { type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' } })
+    const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [checking.id] } })
+    await db.statementPeriod.create({ data: {
+      userId, closeId: close.id, accountId: checking.id, period: '2026-12',
+      currency: 'USD', openingBalance: '0.00', closingBalance: '1300.00', status: 'MISMATCHED',
+    } })
+    expect(await evaluateMonitorsForImport(db, userId, batch.id, now)).toEqual({ evaluated: 3, findings: 3, skipped: 0 })
+    const findings = await db.monitorFinding.findMany({ where: { userId } })
+    expect(findings).toHaveLength(3)
+    for (const finding of findings) {
+      expect(finding.evidence).toMatchObject({ coverage: [{ statementIntervalTier: 'mismatched', hasTrailingGap: false }] })
+      expect(finding.summary).toMatch(/mismatch/i)
+      expect(finding.summary).not.toMatch(/complete|no gaps/i)
+    }
+  })
 })

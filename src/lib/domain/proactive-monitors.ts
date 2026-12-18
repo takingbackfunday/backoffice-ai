@@ -3,7 +3,7 @@
  *
  * Delegation ceiling (HA-H8): monitors NEVER execute financial writes or send
  * messages. Evaluation is deterministic (zero LLM calls) and only surfaces
- * findings into /review via MonitorFinding rows. Every monitor is owner-scoped
+ * findings via MonitorFinding rows. Every monitor is owner-scoped
  * by userId; rent monitors require Property business type.
  */
 import { createHash } from 'node:crypto'
@@ -12,6 +12,7 @@ import { z } from 'zod'
 import { getUserBusinessType } from '@/lib/business-type'
 import { day, fingerprint, type Scope, type Tx } from './scope'
 import { getObservedCoverage } from './observed-coverage'
+import { monitorCoverageSummary } from './monitor-coverage-summary'
 import { getRentStatusAndCandidates } from './rent-status'
 import { DomainError, invalid, missing } from './errors'
 import { proactiveMonitorsEnabled } from './review-pilot'
@@ -189,11 +190,12 @@ export async function dismissFinding(db: Tx, userId: string, findingId: string) 
   return { ...finding, dismissedAt }
 }
 
-function findingSummary(monitor: MonitorRow, scope: Scope, kind: string, detail: string) {
+function findingSummary(monitor: MonitorRow, scope: Scope, detail: string) {
   const label = monitor.type === 'RENT_CHECK' ? 'Rent check'
     : monitor.type === 'SAVED_QUESTION' ? 'Saved question'
       : 'Review reminder'
-  return `${label} for ${scope.periodStart}–${scope.periodEnd}: ${detail} (${kind})`
+  const dates = scope.periodStart === scope.periodEnd ? scope.periodStart : `${scope.periodStart}–${scope.periodEnd}`
+  return `${label} for ${dates}: ${detail}`
 }
 
 export type EvaluateResult = { evaluated: number; findings: number; skipped: number }
@@ -256,32 +258,28 @@ export async function evaluateMonitorsForImport(
     let factCore: unknown
     try {
       const coverage = await getObservedCoverage(db, userId, scope)
+      const gaps = coverage.filter(c => c.hasZeroRowsInPeriod || c.hasTrailingGap).map(c => c.accountId)
+      const coverageSummary = monitorCoverageSummary(coverage)
       if (monitor.type === 'RENT_CHECK') {
         const cfg = parsed as { leaseId?: string }
         const rent = await getRentStatusAndCandidates(db, userId, { periodMonth, leaseId: cfg.leaseId, scope })
-        const gaps = coverage.filter(c => c.hasZeroRowsInPeriod || c.hasTrailingGap).map(c => c.accountId)
         factCore = { type: monitor.type, period, status: rent.status,
           units: rent.units.map(u => `${u.leaseId}:${u.status}`), candidates: rent.candidates.length, gaps }
         evidence = { kind: 'rent', period, scope, status: rent.status,
           units: rent.units.map(u => ({ leaseId: u.leaseId, propertyName: u.propertyName, unitLabel: u.unitLabel, status: u.status })),
           candidateCount: rent.candidates.length, coverage }
-        summary = findingSummary(monitor, scope, 'rent',
-          `status ${rent.status}, ${rent.candidates.length} candidate credit${rent.candidates.length === 1 ? '' : 's'}`)
+        summary = findingSummary(monitor, scope,
+          `${coverageSummary} Rent status: ${rent.status}, ${rent.candidates.length} candidate credit${rent.candidates.length === 1 ? '' : 's'}.`)
       } else if (monitor.type === 'SAVED_QUESTION') {
         const cfg = parsed as { questionText: string }
-        const gaps = coverage.filter(c => c.hasZeroRowsInPeriod || c.hasTrailingGap)
         factCore = { type: monitor.type, period, questionText: cfg.questionText,
-          rows: coverage.map(c => `${c.accountId}:${c.rowCountInPeriod}`), gaps: gaps.map(g => g.accountId) }
+          rows: coverage.map(c => `${c.accountId}:${c.rowCountInPeriod}`), gaps }
         evidence = { kind: 'coverage', period, scope, questionText: cfg.questionText, coverage }
-        summary = findingSummary(monitor, scope, 'coverage',
-          gaps.length ? `${gaps.length} account${gaps.length === 1 ? '' : 's'} with gaps (${gaps.map(g => g.accountName).join(', ')})`
-            : 'observed coverage has no gaps')
+        summary = findingSummary(monitor, scope, coverageSummary)
       } else {
-        const gaps = coverage.filter(c => c.hasZeroRowsInPeriod || c.hasTrailingGap)
-        factCore = { type: monitor.type, period, gaps: gaps.map(g => g.accountId) }
+        factCore = { type: monitor.type, period, gaps }
         evidence = { kind: 'cadence', period, scope, coverage }
-        summary = findingSummary(monitor, scope, 'cadence',
-          gaps.length ? `review due — gaps in ${gaps.map(g => g.accountName).join(', ')}` : 'review due — coverage looks complete')
+        summary = findingSummary(monitor, scope, coverageSummary)
       }
     } catch (err) {
       if (err instanceof DomainError) {
@@ -289,7 +287,7 @@ export async function evaluateMonitorsForImport(
         // owner can fix setup; they never abort evaluation of other monitors.
         factCore = { type: monitor.type, period, error: err.message }
         evidence = { kind: 'skipped', period, scope, error: err.message }
-        summary = findingSummary(monitor, scope, 'skipped', err.message)
+        summary = findingSummary(monitor, scope, `Skipped. ${err.message}`)
       } else {
         throw err
       }
