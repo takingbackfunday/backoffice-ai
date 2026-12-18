@@ -17,7 +17,7 @@ export interface ConversationSession {
 // ── SSE Events ───────────────────────────────────────────────────
 
 export interface SseEvent {
-  type: 'status' | 'token' | 'answer' | 'done' | 'error' | 'session' | 'action' | 'link'
+  type: 'status' | 'token' | 'answer' | 'done' | 'error' | 'session' | 'action' | 'link' | 'review-card'
   message?: string
   text?: string
   answer?: string
@@ -32,6 +32,9 @@ export interface SseEvent {
   anchor?: string
   label?: string
   reason?: string
+  // review-card events (Stage C C6, HA-U7): validated payload, see
+  // src/lib/chat/review-card.ts. Invalid payloads are never rendered.
+  card?: unknown
 }
 
 // Suppress unused import warning — these types are re-exported for consumers

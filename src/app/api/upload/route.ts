@@ -1,5 +1,5 @@
 import { authedRoute } from '@/lib/api-handler'
-import { requireReviewPilot } from '@/lib/domain/review-pilot'
+import { requireReviewPilot, statementIntervalCoverageEnabled } from '@/lib/domain/review-pilot'
 import { reviewScope } from '@/lib/domain/scope'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
@@ -55,7 +55,7 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
     if (!account) return notFound('Account not found or does not belong to you')
 
     // Process each file and accumulate rows
-    const perFile = []
+    const perFile: { filename: string; rowCount: number; unreadable: number; statementHeader?: ReturnType<typeof processCSV>['statementHeader'] }[] = []
     const parsedFiles = []
     const allErrors: string[] = []
     const reconciliations: ({ filename: string } & NonNullable<ReturnType<typeof processCSV>['reconciliation']>)[] = []
@@ -64,7 +64,8 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
 
     for (const file of files) {
       const result = processCSV(file.csvText, mapping as CsvMapping, accountId)
-      perFile.push({ filename: file.filename, rowCount: result.totalParsed, unreadable: result.skippedCount })
+      perFile.push({ filename: file.filename, rowCount: result.totalParsed, unreadable: result.skippedCount,
+        ...(statementIntervalCoverageEnabled() && { statementHeader: result.statementHeader }) })
       parsedFiles.push(result.rows)
       allErrors.push(...result.errors.map(e => `File ${perFile.length}: ${e}`))
       if (result.reconciliation) reconciliations.push({ filename: file.filename, ...result.reconciliation })

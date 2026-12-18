@@ -1,6 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
-import { DEEPSEEK_MODEL, openrouterChat } from '@/lib/llm/openrouter'
+import { DEEPSEEK_MODEL } from '@/lib/llm/openrouter'
+import { getLlmProvider } from '@/lib/llm/provider-adapter'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
 import { resolveIsTenantRole } from '@/lib/role-guard'
 import { logger } from '@/lib/log'
@@ -95,7 +96,7 @@ Rules:
 - For column fields: if correct echo the same column with confidence 80-100; if wrong suggest a better one with lower confidence; if absent set col to null.
 - For amountSign: "normal" means expenses are negative (e.g. -45.00), "inverted" means expenses are positive (e.g. 45.00 for a debit). Look at the sample amounts — if typical purchases/debits appear as positive numbers, use "inverted".`
 
-    const raw = await openrouterChat([{ role: 'user', content: prompt }], DEEPSEEK_MODEL, 4096, 30_000)
+    const raw = await getLlmProvider().chat([{ role: 'user', content: prompt }], DEEPSEEK_MODEL, 4096, 30_000)
 
     // Strip markdown fences if present
     const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim()

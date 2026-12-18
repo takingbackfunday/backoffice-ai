@@ -1,4 +1,4 @@
-import { openrouterChat, openrouterImageChat, openrouterPdfChat } from '@/lib/llm/openrouter'
+import { getLlmProvider, type LlmProvider } from '@/lib/llm/provider-adapter'
 
 export interface ReceiptLineItem {
   name: string
@@ -87,9 +87,10 @@ function parseReceiptData(raw: string): ExtractedReceiptData {
  * Retained for retries of receipts processed before image-first extraction.
  */
 export async function extractReceiptData(
-  ocrMarkdown: string
+  ocrMarkdown: string,
+  provider: LlmProvider = getLlmProvider(),
 ): Promise<ExtractedReceiptData> {
-  const raw = await openrouterChat(
+  const raw = await provider.chat(
     [
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: ocrMarkdown },
@@ -106,9 +107,10 @@ export async function extractReceiptData(
  * so receipt processing no longer depends on the application's Mistral key.
  */
 export async function extractReceiptDataFromImage(
-  imageUrl: string
+  imageUrl: string,
+  provider: LlmProvider = getLlmProvider(),
 ): Promise<ExtractedReceiptData> {
-  const { content } = await openrouterImageChat(SYSTEM_PROMPT, imageUrl, {
+  const { content } = await provider.imageChat(SYSTEM_PROMPT, imageUrl, {
     model: RECEIPT_MODEL,
     maxTokens: 4096,
     responseFormat: { type: 'json_object' },
@@ -123,9 +125,10 @@ export async function extractReceiptDataFromImage(
  * prompt governs the JSON shape; `openrouterPdfChat` supplies the transport.
  */
 export async function extractReceiptDataFromPdf(
-  pdfDataUri: string
+  pdfDataUri: string,
+  provider: LlmProvider = getLlmProvider(),
 ): Promise<ExtractedReceiptData> {
-  const { content } = await openrouterPdfChat(SYSTEM_PROMPT, pdfDataUri, {
+  const { content } = await provider.pdfChat(SYSTEM_PROMPT, pdfDataUri, {
     model: RECEIPT_MODEL,
     maxTokens: 4096,
   })

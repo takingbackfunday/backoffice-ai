@@ -417,3 +417,64 @@ describe('processCSV — split debit/credit columns', () => {
     expect(result.reconciliation?.matched).toBe(true)
   })
 })
+
+describe('processCSV — statement-header drafts (Stage C C2)', () => {
+  const chaseMapping: CsvMapping = {
+    dateCol: 'Date',
+    amountCol: 'Amount',
+    descCol: 'Description',
+    amountSign: 'normal',
+  }
+
+  it('emits the declared interval, balances and totals from explicit as-of labels', () => {
+    const result = processCSV(fixture('chase-statement-preamble.csv'), chaseMapping, 'acct-1')
+    expect(result.statementHeader).toEqual({
+      periodStart: '2026-01-01',
+      periodEnd: '2026-01-31',
+      declaredOpeningBalance: 1000,
+      declaredClosingBalance: 2445,
+      declaredTotals: { credits: 2000, debits: -555 },
+      hasDeclaredValues: true,
+    })
+  })
+
+  it('emits an all-null draft (nothing declared, never persisted) without as-of labels', () => {
+    const result = processCSV(fixture('n26-semicolon-preamble.csv'), {
+      dateCol: 'Buchungstag',
+      amountCol: 'Betrag (EUR)',
+      descCol: 'Verwendungszweck',
+      amountSign: 'normal',
+    }, 'acct-1')
+    // Transaction dates (23.01 / 24.01.2026) must not become a period.
+    expect(result.statementHeader).toEqual({
+      periodStart: null,
+      periodEnd: null,
+      declaredOpeningBalance: null,
+      declaredClosingBalance: null,
+      declaredTotals: null,
+      hasDeclaredValues: false,
+    })
+  })
+
+  it('emits an all-null draft for a clean file with no preamble', () => {
+    const result = processCSV('Date,Description,Amount\n2026-01-01,A,1.00', chaseMapping, 'acct-1')
+    expect(result.statementHeader.hasDeclaredValues).toBe(false)
+    expect(result.statementHeader.periodStart).toBeNull()
+  })
+
+  it('still declares totals when only totals are present, without inventing a period', () => {
+    const csv = [
+      'Description,,Summary Amt.',
+      'Total credits,,"2,000.00"',
+      'Total debits,,"-555.00"',
+      '',
+      'Date,Description,Amount',
+      '1/2/2026,A,2000.00',
+      '1/3/2026,B,-555.00',
+    ].join('\n')
+    const result = processCSV(csv, chaseMapping, 'acct-1')
+    expect(result.statementHeader.periodStart).toBeNull()
+    expect(result.statementHeader.declaredTotals).toEqual({ credits: 2000, debits: -555 })
+    expect(result.statementHeader.hasDeclaredValues).toBe(true)
+  })
+})

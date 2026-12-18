@@ -126,6 +126,10 @@ import {
   getJob, getQuote, jobListSchema, listJobs, listQuotes, listTimeEntries, quoteListSchema, studioReadsEnabled,
   timeEntryListSchema,
 } from './studio-data'
+import {
+  getObservedCoverageSchema, getObservedCoverageTool, getReviewReceiptsSchema, getReviewReceiptsTool,
+  getReviewSchema, getReviewTool, listReviewsSchema, listReviewsTool, mcpReviewHandoffEnabled,
+} from './review-tools'
 
 const pageSchema = z.strictObject(pagination)
 const type = z.enum(['CREDIT_CARD', 'DEBIT_CARD', 'CHECKING', 'SAVINGS', 'BUSINESS_CHECKING', 'TRUST_ACCOUNT'])
@@ -661,6 +665,17 @@ export function registerFinanceTools(server: McpServer) {
       quoteListSchema, false, listQuotes)
     tool('get_quote', 'Get one owned quote with its sections and line items: description, quantity, unit and unit price. Internal cost, margin, risk and notes are never returned.',
       z.strictObject({ id }), false, getQuote)
+  }
+
+  if (mcpReviewHandoffEnabled()) {
+    tool('list_reviews', 'List your owned financial reviews (newest first) with scope, status and the suggested next scope. Read-only; review actions stay attended in Backoffice.',
+      listReviewsSchema, false, listReviewsTool)
+    tool('get_review', 'Get one owned financial review: scope, status, prepared version, coverage, per-currency totals, queue counts and receipts. Read-only; resolve category groups, rent credits and receipts in Backoffice.',
+      getReviewSchema, false, getReviewTool)
+    tool('get_observed_coverage', 'Read observed bank-record coverage for explicit owned accounts and an inclusive YYYY-MM-DD range (or for one owned review scope). Observed dates are not reconciliation. Read-only.',
+      getObservedCoverageSchema, false, getObservedCoverageTool)
+    tool('get_review_receipts', 'List audit receipts for one owned review, newest first. Read-only; receipts are evidence, not edit eligibility.',
+      getReviewReceiptsSchema, false, getReviewReceiptsTool)
   }
 
   if (taxIntakeEnabled()) {

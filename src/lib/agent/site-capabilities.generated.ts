@@ -44,6 +44,27 @@ const _data: any[] = [
     ]
   },
   {
+    "route": "/activity",
+    "title": "Activity",
+    "purpose": "See recorded review decisions and proactive monitor findings in one newest-first feed.",
+    "jobsToBeDone": [
+      "See what was decided in Review",
+      "See what proactive monitors surfaced",
+      "Jump back into a review from a receipt"
+    ],
+    "deepLinks": {},
+    "reads": [
+      "ReviewReceipt",
+      "MonitorFinding",
+      "ProactiveMonitor"
+    ],
+    "writes": [],
+    "relatedRoutes": [
+      "/review",
+      "/review/[id]"
+    ]
+  },
+  {
     "route": "/bank-accounts",
     "title": "Bank accounts",
     "purpose": "View and manage bank accounts and cards, fetch transactions from supported banks, and manage remembered bank-browser data.",
@@ -1194,13 +1215,14 @@ const _data: any[] = [
   {
     "route": "/settings",
     "title": "Settings",
-    "purpose": "Manage user preferences, business info, payment methods, invoice templates, and invoice defaults with a live preview.",
+    "purpose": "Manage user preferences, business info, payment methods, invoice templates, invoice defaults, and proactive monitors with a live preview.",
     "jobsToBeDone": [
       "Change business name, address, email, phone, VAT number, or website",
       "Add or edit payment methods (bank transfer, PayPal, Stripe, custom)",
       "Set default text for invoice notes and payment instructions",
       "Choose an invoice template (logo placement) and toggle the text business name",
-      "Configure margin rules used in quote generation"
+      "Configure margin rules used in quote generation",
+      "Create, pause, snooze, or dismiss proactive rent checks, saved questions, and review reminders"
     ],
     "deepLinks": {
       "business-name": "#business-name",
@@ -1209,15 +1231,20 @@ const _data: any[] = [
       "invoice-notes-default": "#invoice-notes-default",
       "payment-instructions": "#payment-instructions",
       "payment-methods": "#payment-methods",
-      "margin-rules": "#margin-rules"
+      "margin-rules": "#margin-rules",
+      "proactive-monitors": "#monitors"
     },
     "reads": [
       "UserPreference",
-      "MarginRule"
+      "MarginRule",
+      "ProactiveMonitor",
+      "MonitorFinding"
     ],
     "writes": [
       "UserPreference",
-      "MarginRule"
+      "MarginRule",
+      "ProactiveMonitor",
+      "MonitorFinding"
     ],
     "relatedRoutes": [
       "/projects/[slug]/invoices/new"
@@ -1623,57 +1650,57 @@ const _data: any[] = [
 export { _data as SITE_CAPABILITIES }
 export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "1099": [
-    46,
-    47
+    47,
+    48
   ],
   "account": [
     0,
     1,
-    2,
-    10,
-    53
+    3,
+    11,
+    54
   ],
   "manually": [
     0,
-    2
+    3
   ],
   "bank": [
     0,
     1,
-    2,
-    14,
-    39,
+    3,
+    15,
     40,
     41,
-    43,
-    46,
-    49,
-    53,
-    55
+    42,
+    44,
+    47,
+    50,
+    54,
+    56
   ],
   "financial": [
     0,
     1,
-    5,
     6,
-    12,
-    41,
-    46
+    7,
+    13,
+    42,
+    47
   ],
   "type": [
     0,
-    3,
-    18,
-    37,
-    38
+    4,
+    19,
+    38,
+    39
   ],
   "currency": [
     0,
     1,
-    4,
-    13,
-    15,
-    27
+    5,
+    14,
+    16,
+    28
   ],
   "country": [
     0
@@ -1683,11 +1710,11 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "balance": [
     0,
-    4,
     5,
     6,
     7,
-    14
+    8,
+    15
   ],
   "checking": [
     0
@@ -1697,2786 +1724,2851 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "business": [
     0,
-    3,
-    8,
-    43
+    4,
+    9,
+    44
   ],
   "credit": [
     0,
-    40
+    41
   ],
   "card": [
     0,
-    47
+    48
   ],
   "accounts": [
     0,
     1,
-    2,
-    4,
-    41,
-    50
+    3,
+    5,
+    42,
+    51
   ],
   "manage": [
     1,
-    2,
     3,
-    9,
-    17,
-    20,
+    4,
+    10,
+    18,
     21,
-    28,
-    34,
+    22,
+    29,
     35,
     36,
-    42,
+    37,
     43,
-    46,
-    57
+    44,
+    47,
+    58
   ],
   "view": [
     1,
-    2,
-    11,
+    3,
     12,
-    14,
-    17,
-    19,
-    21,
+    13,
+    15,
+    18,
+    20,
     22,
-    28,
-    30,
+    23,
+    29,
     31,
-    33,
+    32,
     34,
     35,
-    39,
-    42,
-    51,
+    36,
+    40,
+    43,
     52,
-    54,
-    56,
-    57
+    53,
+    55,
+    57,
+    58
   ],
   "balances": [
     1,
-    16,
-    45
+    17,
+    46
   ],
   "types": [
     1
   ],
   "transaction": [
     1,
-    3,
-    9,
+    4,
     10,
-    14,
-    39,
-    51,
-    53,
-    54
+    11,
+    15,
+    40,
+    52,
+    54,
+    55
   ],
   "counts": [
     1,
-    9
+    10
   ],
   "with": [
     1,
-    5,
-    7,
+    6,
     8,
     9,
-    15,
-    21,
-    23,
+    10,
+    16,
+    22,
     24,
-    26,
-    38,
-    40,
-    43,
-    53,
-    55,
-    57
+    25,
+    27,
+    39,
+    41,
+    44,
+    54,
+    56,
+    58
   ],
   "current": [
     1,
-    31,
-    34,
-    35
+    32,
+    35,
+    36
   ],
   "manual": [
     1
   ],
   "what": [
-    1
+    1,
+    2
   ],
   "each": [
     1,
-    3,
-    18,
-    32,
-    50
+    4,
+    19,
+    33,
+    51
   ],
   "uses": [
     1
   ],
-  "cards": [
+  "activity": [
+    2,
+    6
+  ],
+  "recorded": [
+    2
+  ],
+  "review": [
+    2,
+    6,
+    15,
+    27,
+    28,
+    29,
+    41,
+    42,
+    44,
+    45,
+    47,
+    48,
+    49,
+    50,
+    52,
+    53,
+    55,
+    56
+  ],
+  "decisions": [
+    2,
+    41
+  ],
+  "proactive": [
+    2,
+    44
+  ],
+  "monitor": [
+    2
+  ],
+  "findings": [
+    2
+  ],
+  "newest": [
+    2
+  ],
+  "first": [
     2,
     45
   ],
-  "fetch": [
-    2,
-    55
+  "feed": [
+    2
   ],
-  "transactions": [
+  "decided": [
+    2
+  ],
+  "monitors": [
     2,
-    3,
-    10,
-    12,
-    15,
-    42,
-    49,
-    51,
-    52,
-    53,
-    54,
-    55,
-    56
+    44
+  ],
+  "surfaced": [
+    2
+  ],
+  "jump": [
+    2
+  ],
+  "back": [
+    2
+  ],
+  "into": [
+    2,
+    8,
+    16,
+    54
   ],
   "from": [
     2,
-    14,
+    3,
     15,
-    19,
-    44,
+    16,
+    20,
+    45,
+    54,
+    56
+  ],
+  "receipt": [
+    2,
+    40,
+    41,
+    52,
     53,
     55
+  ],
+  "cards": [
+    3,
+    46
+  ],
+  "fetch": [
+    3,
+    56
+  ],
+  "transactions": [
+    3,
+    4,
+    11,
+    13,
+    16,
+    43,
+    50,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57
   ],
   "supported": [
-    2,
-    55
+    3,
+    56
   ],
   "banks": [
-    2
+    3
   ],
   "remembered": [
-    2
+    3
   ],
   "browser": [
-    2,
-    5,
-    55
+    3,
+    6,
+    56
   ],
   "data": [
-    2,
-    10,
-    39
+    3,
+    11,
+    40
   ],
   "latest": [
-    2,
-    24
+    3,
+    25
   ],
   "chase": [
-    2,
-    55
+    3,
+    56
   ],
   "forget": [
-    2
+    3
   ],
   "trusted": [
-    2
+    3
   ],
   "device": [
-    2,
-    41
+    3,
+    42
   ],
   "profile": [
-    2,
-    44,
-    46
+    3,
+    45,
+    47
   ],
   "learned": [
-    2
+    3
   ],
   "export": [
-    2,
-    8,
-    10,
-    49
+    3,
+    9,
+    11,
+    50
   ],
   "route": [
-    2
+    3
   ],
   "categories": [
-    3,
     4,
-    9,
-    42,
-    53
+    5,
+    10,
+    43,
+    54
   ],
   "category": [
-    3,
     4,
-    9,
+    5,
     10,
-    12,
-    40,
-    51,
-    53
+    11,
+    13,
+    41,
+    52,
+    54
   ],
   "groups": [
-    3
+    4
   ],
   "rename": [
-    3
+    4
   ],
   "reorder": [
-    3,
-    27,
-    42
+    4,
+    28,
+    43
   ],
   "group": [
-    3,
-    10,
-    40
-  ],
-  "delete": [
-    3,
-    8,
-    9,
-    33,
-    39,
-    42,
-    53
-  ],
-  "existing": [
-    3,
-    6,
-    13,
-    17
-  ],
-  "within": [
-    3
-  ],
-  "reset": [
-    3
-  ],
-  "defaults": [
-    3,
-    43
-  ],
-  "specific": [
-    3,
-    11,
-    15,
-    17,
-    24,
-    38
-  ],
-  "many": [
-    3
-  ],
-  "tagged": [
-    3
-  ],
-  "dashboard": [
-    4,
-    11
-  ],
-  "overview": [
     4,
     11,
-    25,
-    45
-  ],
-  "finances": [
-    4
-  ],
-  "kpis": [
-    4
-  ],
-  "cashflow": [
-    4
-  ],
-  "chart": [
-    4
-  ],
-  "worth": [
-    4
-  ],
-  "expenses": [
-    4,
-    10,
-    12,
-    37,
-    49
-  ],
-  "income": [
-    4,
-    5,
-    6,
-    9,
-    10,
-    12
-  ],
-  "glance": [
-    4
-  ],
-  "over": [
-    4
-  ],
-  "custom": [
-    4,
-    43
-  ],
-  "date": [
-    4,
-    6,
-    12,
-    13,
-    15,
-    39,
-    53,
-    55
-  ],
-  "range": [
-    4,
-    12,
-    55
-  ],
-  "track": [
-    4,
-    14,
-    20,
-    22,
-    30,
-    33,
-    46
-  ],
-  "across": [
-    4,
-    10,
-    11,
-    46,
-    57
-  ],
-  "expense": [
-    4,
-    12,
-    15
-  ],
-  "period": [
-    4,
-    8,
-    10,
-    27,
-    41,
-    46,
-    49
-  ],
-  "switch": [
-    4
-  ],
-  "display": [
-    4,
-    10
-  ],
-  "statement": [
-    5,
-    6,
-    46,
-    49,
-    55
-  ],
-  "detail": [
-    5,
-    14,
-    16,
-    17,
-    26,
-    28,
-    31,
-    32,
-    34,
-    38,
-    49,
-    56,
-    57
-  ],
-  "work": [
-    5,
-    17,
-    18,
-    21,
-    22,
-    25,
-    36,
-    38,
-    44,
-    45,
-    49,
-    56,
-    57
-  ],
-  "interim": [
-    5,
-    6
-  ],
-  "scope": [
-    5
-  ],
-  "dates": [
-    5,
-    13,
-    15,
-    19,
-    40,
     41
   ],
-  "anchors": [
-    5
+  "delete": [
+    4,
+    9,
+    10,
+    34,
+    40,
+    43,
+    54
   ],
-  "roll": [
-    5,
-    11
-  ],
-  "forward": [
-    5
-  ],
-  "ties": [
-    5
-  ],
-  "classification": [
-    5,
-    47
-  ],
-  "roles": [
-    5
-  ],
-  "debt": [
-    5,
-    52
-  ],
-  "schedule": [
-    5,
+  "existing": [
+    4,
     7,
-    8
-  ],
-  "fixed": [
-    5,
-    7,
+    14,
     18
   ],
-  "assets": [
-    5,
-    7
+  "within": [
+    4
   ],
-  "then": [
-    5,
-    51,
-    52,
-    54,
-    55
+  "reset": [
+    4
   ],
-  "review": [
-    5,
-    14,
-    26,
-    27,
-    28,
-    40,
-    41,
-    44,
-    46,
-    47,
-    48,
-    49,
-    51,
-    52,
-    54,
-    55
-  ],
-  "freeze": [
-    5,
-    49
-  ],
-  "issue": [
-    5,
-    13,
-    15,
-    21
-  ],
-  "lender": [
-    5,
-    6
-  ],
-  "package": [
-    5,
-    6
-  ],
-  "enter": [
-    5,
-    46
-  ],
-  "dated": [
-    5
-  ],
-  "evidence": [
-    5,
-    40
-  ],
-  "clear": [
-    5
-  ],
-  "breaks": [
-    5
-  ],
-  "classify": [
-    5
-  ],
-  "unclassified": [
-    5
-  ],
-  "activity": [
-    5
-  ],
-  "other": [
-    5,
-    37,
-    38
-  ],
-  "items": [
-    5,
-    7,
-    13,
-    14,
-    15,
-    26,
-    27,
-    28,
-    40,
+  "defaults": [
+    4,
     44
   ],
-  "payment": [
-    5,
-    13,
-    14,
-    15,
-    43,
-    45,
-    52,
-    57
-  ],
-  "rule": [
-    5,
-    53
-  ],
-  "propose": [
-    5
-  ],
-  "principal": [
-    5,
-    52
-  ],
-  "interest": [
-    5,
-    52
-  ],
-  "splits": [
-    5,
-    50
-  ],
-  "anchored": [
-    5
-  ],
-  "owner": [
-    5,
-    40,
-    49,
-    51
-  ],
-  "entered": [
-    5
-  ],
-  "sheet": [
-    5,
-    6
-  ],
-  "equity": [
-    5
-  ],
-  "compare": [
-    5,
-    10,
-    40,
-    51,
-    52,
-    54
-  ],
-  "prior": [
-    5
-  ],
-  "full": [
-    5,
-    21,
-    23
-  ],
-  "year": [
-    5,
-    6,
-    8,
-    46,
-    47,
-    49,
-    50
-  ],
-  "profit": [
-    5
-  ],
-  "loss": [
-    5,
-    11
-  ],
-  "record": [
-    5,
-    7,
-    14,
-    19
-  ],
-  "variance": [
-    5
-  ],
-  "notes": [
-    5,
-    13,
-    15,
-    43,
-    53
-  ],
-  "draft": [
-    5,
-    14,
-    15,
-    16,
-    18,
-    20,
-    27,
-    30,
-    45
-  ],
-  "snapshot": [
-    5
-  ],
-  "side": [
-    5
-  ],
-  "statements": [
-    5,
-    6,
-    46
-  ],
-  "setid": [
-    5
-  ],
-  "list": [
-    6,
-    16,
-    18,
-    19,
-    30,
-    32,
-    36,
-    38,
-    50
-  ],
-  "sets": [
-    6,
-    51
-  ],
-  "create": [
-    6,
-    7,
-    15,
-    16,
-    17,
-    18,
-    20,
-    21,
-    22,
-    26,
-    28,
-    29,
-    30,
-    34,
-    36,
-    37,
-    38,
-    42,
-    45,
-    53,
-    56
-  ],
-  "entity": [
-    6
-  ],
-  "find": [
-    6,
-    47,
-    50
-  ],
-  "issued": [
-    6,
-    46
-  ],
-  "revision": [
-    6
-  ],
-  "maintain": [
-    7
-  ],
-  "property": [
-    7,
-    8,
-    11,
-    15,
-    16,
-    19,
-    20,
-    22,
-    24,
-    25,
-    32,
-    35,
-    37,
-    38,
-    50,
-    54
-  ],
-  "asset": [
-    7
-  ],
-  "register": [
-    7
-  ],
-  "macrs": [
-    7
-  ],
-  "classes": [
-    7
-  ],
-  "placed": [
-    7
-  ],
-  "service": [
-    7,
-    44
-  ],
-  "basis": [
-    7
-  ],
-  "recommended": [
-    7
-  ],
-  "schedules": [
-    7
-  ],
-  "attended": [
-    7,
-    55
-  ],
-  "promotion": [
-    7
-  ],
-  "ledger": [
-    7,
-    49,
-    51,
-    53
-  ],
-  "lines": [
-    7,
-    49,
-    52,
-    53
-  ],
-  "monthly": [
-    7,
-    11
-  ],
-  "depreciation": [
-    7
-  ],
-  "posting": [
-    7
-  ],
-  "disposals": [
-    7
-  ],
-  "legacy": [
-    7
-  ],
-  "conversion": [
-    7
-  ],
-  "edit": [
-    7,
-    8,
-    13,
-    14,
-    20,
-    25,
-    27,
-    30,
-    31,
-    33,
-    34,
-    39,
-    42,
-    43,
-    53,
-    56
-  ],
-  "land": [
-    7
-  ],
-  "buildings": [
-    7
-  ],
-  "personal": [
-    7
-  ],
-  "preparer": [
-    7,
-    47
-  ],
-  "elections": [
-    7
-  ],
-  "preview": [
-    7,
-    40,
-    43,
-    49,
-    55
-  ],
-  "quarter": [
-    7
-  ],
-  "test": [
-    7
-  ],
-  "promote": [
-    7
-  ],
-  "capitalized": [
-    7
-  ],
-  "repair": [
-    7
-  ],
-  "into": [
-    7,
-    15,
-    53
-  ],
-  "post": [
-    7
-  ],
-  "annual": [
-    7
-  ],
-  "convert": [
-    7,
-    15,
-    28
-  ],
-  "once": [
-    7,
-    21
-  ],
-  "mileage": [
-    8
-  ],
-  "trips": [
-    8
-  ],
-  "substantiation": [
-    8
-  ],
-  "fields": [
-    8,
-    55
-  ],
-  "standard": [
-    8
-  ],
-  "rate": [
-    8
-  ],
-  "deductions": [
-    8
-  ],
-  "feeds": [
-    8
-  ],
-  "line": [
-    8,
-    13,
-    14,
-    15,
-    26,
-    27,
-    28
-  ],
-  "close": [
-    8,
-    46,
-    48,
-    49,
-    50
-  ],
-  "vehicle": [
-    8
-  ],
-  "labels": [
-    8
-  ],
-  "filter": [
-    8,
+  "specific": [
+    4,
     12,
-    16,
-    22,
-    45,
-    53
-  ],
-  "deduction": [
-    8
-  ],
-  "summary": [
-    8,
-    12,
-    17,
-    25
-  ],
-  "trip": [
-    8
-  ],
-  "payees": [
-    9,
-    42,
-    47
-  ],
-  "assign": [
-    9,
-    21,
-    22,
-    36,
-    42
-  ],
-  "default": [
-    9,
-    43
-  ],
-  "vendors": [
-    9,
-    47,
-    56,
-    57
-  ],
-  "merchants": [
-    9
-  ],
-  "sources": [
-    9
-  ],
-  "their": [
-    9,
-    18,
-    30,
-    36,
-    38,
-    44,
-    53,
-    57
-  ],
-  "change": [
-    9,
-    13,
-    17,
-    26,
-    36,
-    43,
-    46,
-    51,
-    54
-  ],
-  "payee": [
-    9,
-    10,
-    53
-  ],
-  "search": [
-    9,
-    53
-  ],
-  "name": [
-    9,
-    25,
-    31,
-    37,
-    43
-  ],
-  "unused": [
-    9
-  ],
-  "pivot": [
-    10
-  ],
-  "table": [
-    10
-  ],
-  "flexible": [
-    10
-  ],
-  "slicing": [
-    10
-  ],
-  "aggregating": [
-    10
-  ],
-  "dimension": [
-    10
-  ],
-  "project": [
-    10,
-    12,
-    15,
     16,
     18,
     25,
-    29,
-    30,
-    33,
-    36,
-    37,
-    38,
-    51,
-    53,
-    54
+    39
   ],
-  "time": [
-    10,
-    18,
-    33,
-    44
+  "many": [
+    4
   ],
-  "different": [
-    10
+  "tagged": [
+    4
   ],
-  "dimensions": [
-    10
-  ],
-  "toggle": [
-    10,
-    43
-  ],
-  "subtotals": [
-    10
-  ],
-  "grand": [
-    10
-  ],
-  "totals": [
-    10,
-    12,
-    16,
-    30,
-    33,
-    47
-  ],
-  "decimal": [
-    10
-  ],
-  "save": [
-    10,
-    13,
-    15,
-    27
-  ],
-  "load": [
-    10
-  ],
-  "named": [
-    10
-  ],
-  "presets": [
-    10
-  ],
-  "portfolio": [
-    11
-  ],
-  "showing": [
-    11
-  ],
-  "occupancy": [
-    11,
-    25,
-    35
-  ],
-  "rates": [
-    11,
-    27
-  ],
-  "rent": [
-    11,
-    19,
-    20,
-    25,
-    31,
-    34,
-    35,
-    40,
-    49
-  ],
-  "maintenance": [
-    11,
-    21,
-    22,
-    25,
-    31,
-    34
-  ],
-  "properties": [
-    11
-  ],
-  "total": [
-    11,
-    17,
-    26,
-    28,
-    33,
-    57
-  ],
-  "vacancy": [
-    11
-  ],
-  "check": [
-    11,
-    19,
-    22,
-    30,
-    31,
-    32,
-    34,
-    36,
-    40,
-    46,
-    51,
-    52,
-    54
-  ],
-  "which": [
-    11,
-    19,
-    21,
-    22,
-    24,
-    30,
-    32,
-    35,
-    36,
-    42,
-    45,
-    55
-  ],
-  "leases": [
-    11,
-    19,
-    25,
-    31,
-    32
-  ],
-  "expiring": [
-    11,
-    19,
-    32,
-    35
-  ],
-  "soon": [
-    11,
-    19,
-    35
-  ],
-  "open": [
-    11,
-    21,
-    22,
-    31,
-    34,
-    40
-  ],
-  "requests": [
-    11,
-    22,
-    31,
-    34
-  ],
-  "navigate": [
-    11,
-    14,
-    16,
-    18,
-    19,
-    22,
-    24,
-    25,
-    26,
-    30,
-    32,
-    35,
-    38,
-    57
-  ],
-  "financials": [
-    12,
-    25
-  ],
-  "single": [
-    12,
-    14,
-    17,
-    21,
-    23,
-    25,
-    31,
-    34,
-    54,
-    56
-  ],
-  "receipts": [
-    12,
-    39,
-    40,
-    46
-  ],
-  "categorisation": [
-    12,
-    42,
-    53,
-    55
-  ],
-  "attributed": [
+  "dashboard": [
+    5,
     12
   ],
-  "this": [
+  "overview": [
+    5,
     12,
-    15,
-    16,
-    17,
-    18,
-    20,
-    21,
-    23,
-    28,
-    31,
-    33,
-    34,
-    36,
-    56
-  ],
-  "categorise": [
-    12,
-    42,
-    53
-  ],
-  "linked": [
-    12,
-    17,
-    56
-  ],
-  "projects": [
-    12,
-    13,
-    14,
-    15,
-    16,
-    17,
-    18,
-    19,
-    20,
-    21,
-    22,
-    23,
-    24,
-    25,
     26,
-    27,
-    28,
-    29,
-    30,
-    31,
-    32,
-    33,
-    34,
-    35,
-    36,
-    37,
-    38,
-    53
-  ],
-  "slug": [
-    12,
-    13,
-    14,
-    15,
-    16,
-    17,
-    18,
-    19,
-    20,
-    21,
-    22,
-    23,
-    24,
-    25,
-    26,
-    27,
-    28,
-    29,
-    30,
-    31,
-    32,
-    33,
-    34,
-    35,
-    36
-  ],
-  "invoice": [
-    13,
-    14,
-    15,
-    16,
-    28,
-    31,
-    33,
-    43,
-    45,
-    54
-  ],
-  "modify": [
-    13,
-    26,
-    27
-  ],
-  "instructions": [
-    13,
-    15,
-    43
-  ],
-  "remove": [
-    13,
-    27
-  ],
-  "sales": [
-    13,
-    15
-  ],
-  "update": [
-    13,
-    21,
     46
   ],
-  "terms": [
-    13,
-    27
+  "finances": [
+    5
   ],
-  "changes": [
-    13,
-    14,
-    54
+  "kpis": [
+    5
   ],
-  "download": [
-    13,
-    14,
-    15,
-    16,
-    27,
-    28,
-    30,
-    46,
-    47
+  "cashflow": [
+    5
   ],
-  "updated": [
+  "chart": [
+    5
+  ],
+  "worth": [
+    5
+  ],
+  "expenses": [
+    5,
+    11,
+    13,
+    38,
+    50
+  ],
+  "income": [
+    5,
+    6,
+    7,
+    10,
+    11,
     13
   ],
-  "invoices": [
-    13,
-    14,
-    15,
-    16,
-    17,
-    18,
-    25,
-    31,
-    34,
-    45
+  "glance": [
+    5
   ],
-  "invoiceid": [
-    13,
-    14
+  "over": [
+    5
   ],
-  "history": [
-    14,
-    23,
-    31,
-    34,
-    57
-  ],
-  "status": [
-    14,
-    16,
-    17,
-    18,
-    19,
-    21,
-    25,
-    28,
-    30,
-    31,
-    32,
-    35,
-    36,
-    45,
-    51,
-    52,
-    54
-  ],
-  "send": [
-    14,
-    15,
-    23,
-    28,
-    30,
-    31,
-    32
-  ],
-  "your": [
-    14,
-    15,
-    30,
+  "custom": [
+    5,
     44
   ],
-  "email": [
-    14,
-    15,
-    25,
-    28,
-    30,
-    31,
-    43
-  ],
-  "primary": [
-    14
-  ],
-  "flow": [
-    14
-  ],
-  "overflow": [
-    14
-  ],
-  "menu": [
-    14
-  ],
-  "sent": [
+  "date": [
+    5,
+    7,
+    13,
     14,
     16,
-    28,
-    30,
-    45
-  ],
-  "paid": [
-    14,
-    16,
-    31,
-    34,
-    57
-  ],
-  "outstanding": [
-    14,
-    25,
-    31,
-    34,
-    36,
-    45
-  ],
-  "mark": [
-    14,
-    28,
-    34,
-    45
-  ],
-  "optional": [
-    14,
-    28
-  ],
-  "stepper": [
-    14
-  ],
-  "link": [
-    14,
-    15,
-    29,
-    39
-  ],
-  "void": [
-    14,
-    16
-  ],
-  "renegotiate": [
-    14
-  ],
-  "page": [
-    14,
-    16,
-    25,
-    26,
-    32,
-    38,
-    57
-  ],
-  "make": [
-    14
-  ],
-  "client": [
-    15,
-    16,
-    18,
-    25,
-    28,
-    29,
-    30,
-    33,
-    36,
-    37,
-    38,
-    45
-  ],
-  "apply": [
-    15,
-    27,
-    48,
-    51,
-    52,
-    54
-  ],
-  "tagging": [
-    15
-  ],
-  "overdue": [
-    16,
-    45
-  ],
-  "aging": [
-    16
-  ],
-  "inline": [
-    16
-  ],
-  "marks": [
-    16
-  ],
-  "pending": [
-    16
-  ],
-  "drafts": [
-    16
-  ],
-  "quotes": [
-    17,
-    18,
-    25,
-    26,
-    27,
-    28,
-    29,
-    30
-  ],
-  "orders": [
-    17,
-    18,
-    25,
-    36,
-    56,
-    57
-  ],
-  "cost": [
-    17,
-    27,
-    36
-  ],
-  "margin": [
-    17,
-    27,
-    43
-  ],
-  "subcontractor": [
-    17,
-    36,
-    38,
-    45,
-    57
-  ],
-  "revenue": [
-    17
-  ],
-  "order": [
-    17,
-    21,
-    22,
-    26,
-    36,
-    38,
-    45,
-    56
-  ],
-  "bill": [
-    17,
-    21,
-    36,
-    38,
-    45
-  ],
-  "against": [
-    17,
-    33,
-    36,
-    49
-  ],
-  "active": [
-    17,
-    18,
-    19,
-    20,
-    25,
-    29,
-    32
-  ],
-  "hold": [
-    17,
-    18
-  ],
-  "completed": [
-    17,
-    18,
-    21,
-    22,
-    36
-  ],
-  "billed": [
-    17,
-    36
-  ],
-  "percentage": [
-    17,
-    27
-  ],
-  "jobs": [
-    17,
-    18,
-    25,
-    33
-  ],
-  "jobid": [
-    17
-  ],
-  "billing": [
-    18
-  ],
-  "details": [
-    18,
-    19,
-    20,
-    22,
-    25,
-    29,
-    31,
-    34,
-    56
-  ],
-  "price": [
-    18
-  ],
-  "materials": [
-    18
-  ],
-  "retainer": [
-    18
-  ],
-  "start": [
-    19,
-    24,
-    29,
-    50
-  ],
-  "amounts": [
-    19,
-    45,
-    49,
-    53
-  ],
-  "tenant": [
-    19,
-    23,
-    24,
-    31,
-    32,
-    34,
-    35
-  ],
-  "expired": [
-    19
-  ],
-  "month": [
-    19,
-    34
-  ],
-  "amount": [
-    19,
-    34,
-    35,
-    36,
-    39
-  ],
-  "lease": [
-    19,
-    23,
-    25,
-    31,
-    32,
-    34,
-    35
-  ],
-  "term": [
-    19
-  ],
-  "unit": [
-    19,
-    20,
-    21,
-    22,
-    23,
-    25,
-    32,
-    34,
-    35
-  ],
-  "listings": [
-    20
-  ],
-  "rental": [
-    20,
-    34,
-    35,
-    37,
-    50
-  ],
-  "vacant": [
-    20,
-    34,
-    35
-  ],
-  "units": [
-    20,
-    25,
-    27,
-    34,
-    35
-  ],
-  "publish": [
-    20
-  ],
-  "applicant": [
-    20
-  ],
-  "enquiries": [
-    20
-  ],
-  "listing": [
-    20
-  ],
-  "description": [
-    20,
-    21,
-    37,
-    44,
-    53
-  ],
-  "photos": [
-    20
-  ],
-  "unpublish": [
-    20
-  ],
-  "request": [
-    21,
-    22
-  ],
-  "bills": [
-    21,
-    46,
-    56
-  ],
-  "priority": [
-    21,
-    22
-  ],
-  "vendor": [
-    21,
-    22,
-    36,
-    39,
-    46,
-    47,
-    56,
-    57
-  ],
-  "progress": [
-    21,
-    22,
-    46
-  ],
-  "associated": [
-    21
-  ],
-  "requestid": [
-    21
-  ],
-  "board": [
-    22,
-    35
-  ],
-  "have": [
-    22,
-    24,
-    30,
-    32,
-    36
-  ],
-  "assigned": [
-    22,
-    32,
-    56
-  ],
-  "conversation": [
-    23,
-    24
-  ],
-  "message": [
-    23,
-    24,
-    31,
-    32
-  ],
-  "thread": [
-    23,
-    24
-  ],
-  "receive": [
-    23
-  ],
-  "messages": [
-    23,
-    24
-  ],
-  "read": [
-    23
-  ],
-  "context": [
-    23
-  ],
-  "alongside": [
-    23
-  ],
-  "tenantid": [
-    23,
-    31
-  ],
-  "inbox": [
-    24
-  ],
-  "threads": [
-    24
-  ],
-  "individual": [
-    24
-  ],
-  "conversations": [
-    24
-  ],
-  "place": [
-    24
-  ],
-  "identify": [
-    24
-  ],
-  "tenants": [
-    24,
-    25,
-    31,
-    32
-  ],
-  "unread": [
-    24
-  ],
-  "shows": [
-    25
-  ],
-  "info": [
-    25,
-    31,
-    32,
-    34,
-    43,
-    56,
-    57
-  ],
-  "upcoming": [
-    25
-  ],
-  "renewals": [
-    25
-  ],
-  "contact": [
-    25,
-    31,
-    32,
-    56,
-    57
-  ],
-  "phone": [
-    25,
-    31,
-    43
-  ],
-  "company": [
-    25
-  ],
-  "quote": [
-    26,
-    27,
-    28,
-    29,
-    30,
-    43,
-    44
-  ],
-  "amendment": [
-    26,
-    28
-  ],
-  "accepted": [
-    26,
-    28,
-    30
-  ],
-  "adjusted": [
-    26
-  ],
-  "pricing": [
-    26,
-    27,
-    28
-  ],
-  "descriptions": [
-    26
-  ],
-  "quantities": [
-    26,
-    27
-  ],
-  "prices": [
-    26,
-    27
-  ],
-  "before": [
-    26,
-    44,
-    51,
+    40,
     54,
-    55
+    56
   ],
-  "submitting": [
-    26
+  "range": [
+    5,
+    13,
+    56
   ],
-  "quoteid": [
-    26,
-    27,
-    28
+  "track": [
+    5,
+    15,
+    21,
+    23,
+    31,
+    34,
+    47
   ],
-  "amend": [
-    26
+  "across": [
+    5,
+    11,
+    12,
+    47,
+    58
   ],
-  "editor": [
-    27
+  "expense": [
+    5,
+    13,
+    16
   ],
-  "sections": [
-    27,
-    28
-  ],
-  "costs": [
-    27,
-    36
-  ],
-  "tags": [
-    27
-  ],
-  "title": [
-    27,
-    29
-  ],
-  "validity": [
-    27
-  ],
-  "item": [
-    27,
-    44
-  ],
-  "rules": [
-    27,
+  "period": [
+    5,
+    9,
+    11,
+    28,
     42,
-    43,
-    55
+    47,
+    50
   ],
-  "auto": [
+  "switch": [
+    5
+  ],
+  "display": [
+    5,
+    11
+  ],
+  "statement": [
+    6,
+    7,
+    47,
+    50,
+    56
+  ],
+  "detail": [
+    6,
+    15,
+    17,
+    18,
     27,
+    29,
+    32,
+    33,
+    35,
+    39,
+    50,
+    57,
+    58
+  ],
+  "work": [
+    6,
+    18,
+    19,
+    22,
+    23,
+    26,
+    37,
+    39,
+    45,
+    46,
+    50,
+    57,
+    58
+  ],
+  "interim": [
+    6,
+    7
+  ],
+  "scope": [
+    6
+  ],
+  "dates": [
+    6,
+    14,
+    16,
+    20,
+    41,
     42
   ],
-  "blended": [
-    27
+  "anchors": [
+    6
   ],
-  "signatures": [
-    28
+  "roll": [
+    6,
+    12
   ],
-  "amendments": [
-    28
+  "forward": [
+    6
   ],
-  "rejected": [
-    28,
-    30
+  "ties": [
+    6
   ],
-  "signed": [
-    28,
-    30,
+  "classification": [
+    6,
     48
   ],
-  "previous": [
-    28
+  "roles": [
+    6
   ],
-  "next": [
-    28
+  "debt": [
+    6,
+    53
   ],
-  "versions": [
-    28
+  "schedule": [
+    6,
+    8,
+    9
   ],
-  "facing": [
-    29,
-    30
+  "fixed": [
+    6,
+    8,
+    19
   ],
-  "initial": [
-    29
+  "assets": [
+    6,
+    8
   ],
-  "superseded": [
-    30
-  ],
-  "been": [
-    30,
-    36
-  ],
-  "pdfs": [
-    30
-  ],
-  "past": [
-    31
-  ],
-  "submitted": [
-    31
-  ],
-  "information": [
-    31
-  ],
-  "assignment": [
-    32,
-    40
-  ],
-  "ended": [
-    32
-  ],
-  "tracking": [
-    33,
-    37
-  ],
-  "billable": [
-    33
-  ],
-  "hours": [
-    33
-  ],
-  "entries": [
-    33,
-    40
-  ],
-  "entry": [
-    33,
-    49
-  ],
-  "logged": [
-    33
-  ],
-  "ready": [
-    33
-  ],
-  "label": [
-    34
-  ],
-  "bedrooms": [
-    34
-  ],
-  "unitid": [
-    34
-  ],
-  "occupied": [
-    35
-  ],
-  "assignments": [
-    36
-  ],
-  "agreed": [
-    36
-  ],
-  "actual": [
-    36
-  ],
-  "workspace": [
-    37
-  ],
-  "choose": [
-    37,
-    41,
-    43
-  ],
-  "freelance": [
-    37,
-    38,
-    45
-  ],
-  "general": [
-    37
-  ],
-  "miscellaneous": [
-    37
-  ],
-  "workspaces": [
-    38
-  ],
-  "creation": [
-    38
-  ],
-  "shortcuts": [
-    38
-  ],
-  "intake": [
-    38,
-    45,
-    46
-  ],
-  "upload": [
-    39,
+  "then": [
+    6,
+    52,
+    53,
     55,
     56
   ],
-  "automatically": [
-    39
+  "freeze": [
+    6,
+    50
   ],
-  "extracts": [
-    39
+  "issue": [
+    6,
+    14,
+    16,
+    22
   ],
-  "receipt": [
-    39,
-    40,
-    51,
-    52,
-    54
+  "lender": [
+    6,
+    7
   ],
-  "image": [
-    39
+  "package": [
+    6,
+    7
   ],
-  "processing": [
-    39
+  "enter": [
+    6,
+    47
   ],
-  "extracted": [
-    39
+  "dated": [
+    6
   ],
-  "matching": [
-    39,
-    54
-  ],
-  "retry": [
-    39
-  ],
-  "failed": [
-    39
-  ],
-  "records": [
-    39
-  ],
-  "imported": [
-    40,
-    55
-  ],
-  "decisions": [
-    40
-  ],
-  "finish": [
-    40
-  ],
-  "defer": [
-    40
-  ],
-  "observed": [
-    40
-  ],
-  "gaps": [
-    40
-  ],
-  "confirm": [
-    40
-  ],
-  "refundable": [
-    40,
-    49
-  ],
-  "deposit": [
-    40
-  ],
-  "correct": [
-    40
-  ],
-  "select": [
+  "evidence": [
+    6,
     41
   ],
-  "resume": [
-    41
+  "clear": [
+    6
   ],
-  "saved": [
+  "breaks": [
+    6
+  ],
+  "classify": [
+    6
+  ],
+  "unclassified": [
+    6
+  ],
+  "other": [
+    6,
+    38,
+    39
+  ],
+  "items": [
+    6,
+    8,
+    14,
+    15,
+    16,
+    27,
+    28,
+    29,
     41,
-    48
+    45
   ],
-  "another": [
-    41
+  "payment": [
+    6,
+    14,
+    15,
+    16,
+    44,
+    46,
+    53,
+    58
   ],
-  "that": [
-    42,
+  "rule": [
+    6,
     54
   ],
-  "import": [
-    42,
-    55
+  "propose": [
+    6
   ],
-  "accept": [
-    42
-  ],
-  "suggested": [
-    42
-  ],
-  "agent": [
-    42
-  ],
-  "generate": [
-    42,
-    44
-  ],
-  "suggestions": [
-    42,
-    55
-  ],
-  "settings": [
-    43,
-    44
-  ],
-  "user": [
-    43
-  ],
-  "preferences": [
-    43
-  ],
-  "methods": [
-    43
-  ],
-  "templates": [
-    43,
-    44
-  ],
-  "live": [
-    43
-  ],
-  "address": [
-    43,
-    47
-  ],
-  "number": [
-    43
-  ],
-  "website": [
-    43
-  ],
-  "transfer": [
-    43
-  ],
-  "paypal": [
-    43
-  ],
-  "stripe": [
-    43
-  ],
-  "text": [
-    43
-  ],
-  "template": [
-    43
-  ],
-  "logo": [
-    43
-  ],
-  "placement": [
-    43
-  ],
-  "configure": [
-    43
-  ],
-  "used": [
-    43
-  ],
-  "generation": [
-    43
-  ],
-  "first": [
-    44
-  ],
-  "setup": [
-    44
-  ],
-  "where": [
-    44
-  ],
-  "users": [
-    44
-  ],
-  "describe": [
-    44
-  ],
-  "plain": [
-    44
-  ],
-  "english": [
-    44
-  ],
-  "generates": [
-    44
-  ],
-  "library": [
-    44
-  ],
-  "profession": [
-    44
-  ],
-  "services": [
-    44
-  ],
-  "sentences": [
-    44
-  ],
-  "reusable": [
-    44
-  ],
-  "generated": [
-    44
-  ],
-  "saving": [
-    44
-  ],
-  "skip": [
-    44
-  ],
-  "later": [
-    44
-  ],
-  "clients": [
-    45
-  ],
-  "quick": [
-    45
-  ],
-  "actions": [
-    45
-  ],
-  "money": [
-    45,
-    55
-  ],
-  "unsent": [
-    45
-  ],
-  "collected": [
-    45
-  ],
-  "studio": [
-    45
-  ],
-  "overall": [
-    46
-  ],
-  "readiness": [
-    46,
-    47
-  ],
-  "browse": [
-    46,
+  "principal": [
+    6,
     53
   ],
-  "documents": [
+  "interest": [
+    6,
+    53
+  ],
+  "splits": [
+    6,
+    51
+  ],
+  "anchored": [
+    6
+  ],
+  "owner": [
+    6,
+    41,
+    50,
+    52
+  ],
+  "entered": [
+    6
+  ],
+  "sheet": [
+    6,
+    7
+  ],
+  "equity": [
+    6
+  ],
+  "compare": [
+    6,
+    11,
+    41,
+    52,
+    53,
+    55
+  ],
+  "prior": [
+    6
+  ],
+  "full": [
+    6,
+    22,
+    24
+  ],
+  "year": [
+    6,
+    7,
+    9,
+    47,
+    48,
+    50,
+    51
+  ],
+  "profit": [
+    6
+  ],
+  "loss": [
+    6,
+    12
+  ],
+  "record": [
+    6,
+    8,
+    15,
+    20
+  ],
+  "variance": [
+    6
+  ],
+  "notes": [
+    6,
+    14,
+    16,
+    44,
+    54
+  ],
+  "draft": [
+    6,
+    15,
+    16,
+    17,
+    19,
+    21,
+    28,
+    31,
+    46
+  ],
+  "snapshot": [
+    6
+  ],
+  "side": [
+    6
+  ],
+  "statements": [
+    6,
+    7,
+    47
+  ],
+  "setid": [
+    6
+  ],
+  "list": [
+    7,
+    17,
+    19,
+    20,
+    31,
+    33,
+    37,
+    39,
+    51
+  ],
+  "sets": [
+    7,
+    52
+  ],
+  "create": [
+    7,
+    8,
+    16,
+    17,
+    18,
+    19,
+    21,
+    22,
+    23,
+    27,
+    29,
+    30,
+    31,
+    35,
+    37,
+    38,
+    39,
+    43,
+    44,
     46,
-    56,
+    54,
     57
   ],
-  "step": [
-    46
+  "entity": [
+    7
   ],
-  "only": [
-    46,
-    54
+  "find": [
+    7,
+    48,
+    51
   ],
-  "tins": [
-    46
-  ],
-  "locks": [
-    46
-  ],
-  "verification": [
-    46
-  ],
-  "imports": [
-    46
-  ],
-  "grouped": [
-    46
-  ],
-  "frozen": [
-    46,
-    50
-  ],
-  "workbooks": [
-    46
-  ],
-  "bookkeeping": [
-    46
-  ],
-  "lock": [
-    46
-  ],
-  "candidates": [
+  "issued": [
+    7,
     47
   ],
-  "statuses": [
-    47
+  "revision": [
+    7
   ],
-  "excluded": [
-    47
+  "maintain": [
+    8
   ],
-  "network": [
-    47
+  "property": [
+    8,
+    9,
+    12,
+    16,
+    17,
+    20,
+    21,
+    23,
+    25,
+    26,
+    33,
+    36,
+    38,
+    39,
+    51,
+    55
   ],
-  "payments": [
-    47,
-    52,
+  "asset": [
+    8
+  ],
+  "register": [
+    8
+  ],
+  "macrs": [
+    8
+  ],
+  "classes": [
+    8
+  ],
+  "placed": [
+    8
+  ],
+  "service": [
+    8,
+    45
+  ],
+  "basis": [
+    8
+  ],
+  "recommended": [
+    8
+  ],
+  "schedules": [
+    8
+  ],
+  "attended": [
+    8,
     56
   ],
-  "potentially": [
-    47
+  "promotion": [
+    8
   ],
-  "reportable": [
-    47
-  ],
-  "missing": [
-    47
-  ],
-  "mailing": [
-    47
-  ],
-  "unlinked": [
-    47
-  ],
-  "above": [
-    47
-  ],
-  "reporting": [
-    47
-  ],
-  "threshold": [
-    47
-  ],
-  "allocation": [
-    48
-  ],
-  "batch": [
-    48,
-    49
-  ],
-  "proposal": [
-    48,
-    51,
-    52
-  ],
-  "routine": [
-    48,
-    49
-  ],
-  "allocations": [
-    48,
-    49
-  ],
-  "resolve": [
-    48
-  ],
-  "treatments": [
-    48
-  ],
-  "filing": [
-    48
-  ],
-  "owners": [
-    48
-  ],
-  "offsets": [
-    48
-  ],
-  "exceptions": [
-    48
-  ],
-  "discard": [
-    48,
-    51,
+  "ledger": [
+    8,
+    50,
     52,
     54
   ],
-  "revert": [
-    48
-  ],
-  "closeid": [
-    48,
-    49
-  ],
-  "batches": [
-    48,
-    52
-  ],
-  "batchid": [
-    48
-  ],
-  "reconcile": [
-    49
-  ],
-  "periods": [
-    49
-  ],
-  "split": [
-    49,
-    52,
-    53
-  ],
-  "between": [
-    49
-  ],
-  "deposits": [
-    49
-  ],
-  "bridge": [
-    49
-  ],
-  "handoff": [
-    49,
-    50
-  ],
-  "among": [
-    49
-  ],
-  "candidate": [
-    49
-  ],
-  "unresolved": [
-    49
-  ],
-  "stage": [
-    49
-  ],
-  "when": [
-    49
-  ],
-  "velocity": [
-    49
-  ],
-  "enabled": [
-    49
-  ],
-  "workbook": [
-    49
-  ],
-  "closes": [
-    50
-  ],
-  "tracks": [
-    50
-  ],
-  "reconciliation": [
-    50
-  ],
-  "exact": [
-    51,
-    52,
+  "lines": [
+    8,
+    50,
+    53,
     54
   ],
-  "edits": [
+  "monthly": [
+    8,
+    12
+  ],
+  "depreciation": [
+    8
+  ],
+  "posting": [
+    8
+  ],
+  "disposals": [
+    8
+  ],
+  "legacy": [
+    8
+  ],
+  "conversion": [
+    8
+  ],
+  "edit": [
+    8,
+    9,
+    14,
+    15,
+    21,
+    26,
+    28,
+    31,
+    32,
+    34,
+    35,
+    40,
+    43,
+    44,
+    54,
+    57
+  ],
+  "land": [
+    8
+  ],
+  "buildings": [
+    8
+  ],
+  "personal": [
+    8
+  ],
+  "preparer": [
+    8,
+    48
+  ],
+  "elections": [
+    8
+  ],
+  "preview": [
+    8,
+    41,
+    44,
+    50,
+    56
+  ],
+  "quarter": [
+    8
+  ],
+  "test": [
+    8
+  ],
+  "promote": [
+    8
+  ],
+  "capitalized": [
+    8
+  ],
+  "repair": [
+    8
+  ],
+  "post": [
+    8
+  ],
+  "annual": [
+    8
+  ],
+  "convert": [
+    8,
+    16,
+    29
+  ],
+  "once": [
+    8,
+    22
+  ],
+  "mileage": [
+    9
+  ],
+  "trips": [
+    9
+  ],
+  "substantiation": [
+    9
+  ],
+  "fields": [
+    9,
+    56
+  ],
+  "standard": [
+    9
+  ],
+  "rate": [
+    9
+  ],
+  "deductions": [
+    9
+  ],
+  "feeds": [
+    9
+  ],
+  "line": [
+    9,
+    14,
+    15,
+    16,
+    27,
+    28,
+    29
+  ],
+  "close": [
+    9,
+    47,
+    49,
+    50,
     51
   ],
-  "scoped": [
-    51
+  "vehicle": [
+    9
   ],
-  "approve": [
-    51,
-    52,
+  "labels": [
+    9
+  ],
+  "filter": [
+    9,
+    13,
+    17,
+    23,
+    46,
     54
   ],
-  "backoffice": [
-    51,
+  "deduction": [
+    9
+  ],
+  "summary": [
+    9,
+    13,
+    18,
+    26
+  ],
+  "trip": [
+    9
+  ],
+  "payees": [
+    10,
+    43,
+    48
+  ],
+  "assign": [
+    10,
+    22,
+    23,
+    37,
+    43
+  ],
+  "default": [
+    10,
+    44
+  ],
+  "vendors": [
+    10,
+    48,
+    57,
+    58
+  ],
+  "merchants": [
+    10
+  ],
+  "sources": [
+    10
+  ],
+  "their": [
+    10,
+    19,
+    31,
+    37,
+    39,
+    45,
+    54,
+    58
+  ],
+  "change": [
+    10,
+    14,
+    18,
+    27,
+    37,
+    44,
+    47,
     52,
+    55
+  ],
+  "payee": [
+    10,
+    11,
     54
   ],
-  "after": [
-    51,
+  "search": [
+    10,
+    54
+  ],
+  "name": [
+    10,
+    26,
+    32,
+    38,
+    44
+  ],
+  "unused": [
+    10
+  ],
+  "pivot": [
+    11
+  ],
+  "table": [
+    11
+  ],
+  "flexible": [
+    11
+  ],
+  "slicing": [
+    11
+  ],
+  "aggregating": [
+    11
+  ],
+  "dimension": [
+    11
+  ],
+  "project": [
+    11,
+    13,
+    16,
+    17,
+    19,
+    26,
+    30,
+    31,
+    34,
+    37,
+    38,
+    39,
+    52,
     54,
     55
   ],
-  "values": [
+  "time": [
+    11,
+    19,
+    34,
+    45
+  ],
+  "different": [
+    11
+  ],
+  "dimensions": [
+    11
+  ],
+  "toggle": [
+    11,
+    44
+  ],
+  "subtotals": [
+    11
+  ],
+  "grand": [
+    11
+  ],
+  "totals": [
+    11,
+    13,
+    17,
+    31,
+    34,
+    48
+  ],
+  "decimal": [
+    11
+  ],
+  "save": [
+    11,
+    14,
+    16,
+    28
+  ],
+  "load": [
+    11
+  ],
+  "named": [
+    11
+  ],
+  "presets": [
+    11
+  ],
+  "portfolio": [
+    12
+  ],
+  "showing": [
+    12
+  ],
+  "occupancy": [
+    12,
+    26,
+    36
+  ],
+  "rates": [
+    12,
+    28
+  ],
+  "rent": [
+    12,
+    20,
+    21,
+    26,
+    32,
+    35,
+    36,
+    41,
+    44,
+    50
+  ],
+  "maintenance": [
+    12,
+    22,
+    23,
+    26,
+    32,
+    35
+  ],
+  "properties": [
+    12
+  ],
+  "total": [
+    12,
+    18,
+    27,
+    29,
+    34,
+    58
+  ],
+  "vacancy": [
+    12
+  ],
+  "check": [
+    12,
+    20,
+    23,
+    31,
+    32,
+    33,
+    35,
+    37,
+    41,
+    47,
+    52,
+    53,
+    55
+  ],
+  "which": [
+    12,
+    20,
+    22,
+    23,
+    25,
+    31,
+    33,
+    36,
+    37,
+    43,
+    46,
+    56
+  ],
+  "leases": [
+    12,
+    20,
+    26,
+    32,
+    33
+  ],
+  "expiring": [
+    12,
+    20,
+    33,
+    36
+  ],
+  "soon": [
+    12,
+    20,
+    36
+  ],
+  "open": [
+    12,
+    22,
+    23,
+    32,
+    35,
+    41
+  ],
+  "requests": [
+    12,
+    23,
+    32,
+    35
+  ],
+  "navigate": [
+    12,
+    15,
+    17,
+    19,
+    20,
+    23,
+    25,
+    26,
+    27,
+    31,
+    33,
+    36,
+    39,
+    58
+  ],
+  "financials": [
+    13,
+    26
+  ],
+  "single": [
+    13,
+    15,
+    18,
+    22,
+    24,
+    26,
+    32,
+    35,
+    55,
+    57
+  ],
+  "receipts": [
+    13,
+    40,
+    41,
+    47
+  ],
+  "categorisation": [
+    13,
+    43,
+    54,
+    56
+  ],
+  "attributed": [
+    13
+  ],
+  "this": [
+    13,
+    16,
+    17,
+    18,
+    19,
+    21,
+    22,
+    24,
+    29,
+    32,
+    34,
+    35,
+    37,
+    57
+  ],
+  "categorise": [
+    13,
+    43,
+    54
+  ],
+  "linked": [
+    13,
+    18,
+    57
+  ],
+  "projects": [
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    54
+  ],
+  "slug": [
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37
+  ],
+  "invoice": [
+    14,
+    15,
+    16,
+    17,
+    29,
+    32,
+    34,
+    44,
+    46,
+    55
+  ],
+  "modify": [
+    14,
+    27,
+    28
+  ],
+  "instructions": [
+    14,
+    16,
+    44
+  ],
+  "remove": [
+    14,
+    28
+  ],
+  "sales": [
+    14,
+    16
+  ],
+  "update": [
+    14,
+    22,
+    47
+  ],
+  "terms": [
+    14,
+    28
+  ],
+  "changes": [
+    14,
+    15,
+    55
+  ],
+  "download": [
+    14,
+    15,
+    16,
+    17,
+    28,
+    29,
+    31,
+    47,
+    48
+  ],
+  "updated": [
+    14
+  ],
+  "invoices": [
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    26,
+    32,
+    35,
+    46
+  ],
+  "invoiceid": [
+    14,
+    15
+  ],
+  "history": [
+    15,
+    24,
+    32,
+    35,
+    58
+  ],
+  "status": [
+    15,
+    17,
+    18,
+    19,
+    20,
+    22,
+    26,
+    29,
+    31,
+    32,
+    33,
+    36,
+    37,
+    46,
+    52,
+    53,
+    55
+  ],
+  "send": [
+    15,
+    16,
+    24,
+    29,
+    31,
+    32,
+    33
+  ],
+  "your": [
+    15,
+    16,
+    31,
+    45
+  ],
+  "email": [
+    15,
+    16,
+    26,
+    29,
+    31,
+    32,
+    44
+  ],
+  "primary": [
+    15
+  ],
+  "flow": [
+    15
+  ],
+  "overflow": [
+    15
+  ],
+  "menu": [
+    15
+  ],
+  "sent": [
+    15,
+    17,
+    29,
+    31,
+    46
+  ],
+  "paid": [
+    15,
+    17,
+    32,
+    35,
+    58
+  ],
+  "outstanding": [
+    15,
+    26,
+    32,
+    35,
+    37,
+    46
+  ],
+  "mark": [
+    15,
+    29,
+    35,
+    46
+  ],
+  "optional": [
+    15,
+    29
+  ],
+  "stepper": [
+    15
+  ],
+  "link": [
+    15,
+    16,
+    30,
+    40
+  ],
+  "void": [
+    15,
+    17
+  ],
+  "renegotiate": [
+    15
+  ],
+  "page": [
+    15,
+    17,
+    26,
+    27,
+    33,
+    39,
+    58
+  ],
+  "make": [
+    15
+  ],
+  "client": [
+    16,
+    17,
+    19,
+    26,
+    29,
+    30,
+    31,
+    34,
+    37,
+    38,
+    39,
+    46
+  ],
+  "apply": [
+    16,
+    28,
+    49,
+    52,
+    53,
+    55
+  ],
+  "tagging": [
+    16
+  ],
+  "overdue": [
+    17,
+    46
+  ],
+  "aging": [
+    17
+  ],
+  "inline": [
+    17
+  ],
+  "marks": [
+    17
+  ],
+  "pending": [
+    17
+  ],
+  "drafts": [
+    17
+  ],
+  "quotes": [
+    18,
+    19,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31
+  ],
+  "orders": [
+    18,
+    19,
+    26,
+    37,
+    57,
+    58
+  ],
+  "cost": [
+    18,
+    28,
+    37
+  ],
+  "margin": [
+    18,
+    28,
+    44
+  ],
+  "subcontractor": [
+    18,
+    37,
+    39,
+    46,
+    58
+  ],
+  "revenue": [
+    18
+  ],
+  "order": [
+    18,
+    22,
+    23,
+    27,
+    37,
+    39,
+    46,
+    57
+  ],
+  "bill": [
+    18,
+    22,
+    37,
+    39,
+    46
+  ],
+  "against": [
+    18,
+    34,
+    37,
+    50
+  ],
+  "active": [
+    18,
+    19,
+    20,
+    21,
+    26,
+    30,
+    33
+  ],
+  "hold": [
+    18,
+    19
+  ],
+  "completed": [
+    18,
+    19,
+    22,
+    23,
+    37
+  ],
+  "billed": [
+    18,
+    37
+  ],
+  "percentage": [
+    18,
+    28
+  ],
+  "jobs": [
+    18,
+    19,
+    26,
+    34
+  ],
+  "jobid": [
+    18
+  ],
+  "billing": [
+    19
+  ],
+  "details": [
+    19,
+    20,
+    21,
+    23,
+    26,
+    30,
+    32,
+    35,
+    57
+  ],
+  "price": [
+    19
+  ],
+  "materials": [
+    19
+  ],
+  "retainer": [
+    19
+  ],
+  "start": [
+    20,
+    25,
+    30,
     51
+  ],
+  "amounts": [
+    20,
+    46,
+    50,
+    54
+  ],
+  "tenant": [
+    20,
+    24,
+    25,
+    32,
+    33,
+    35,
+    36
+  ],
+  "expired": [
+    20
+  ],
+  "month": [
+    20,
+    35
+  ],
+  "amount": [
+    20,
+    35,
+    36,
+    37,
+    40
+  ],
+  "lease": [
+    20,
+    24,
+    26,
+    32,
+    33,
+    35,
+    36
+  ],
+  "term": [
+    20
+  ],
+  "unit": [
+    20,
+    21,
+    22,
+    23,
+    24,
+    26,
+    33,
+    35,
+    36
+  ],
+  "listings": [
+    21
+  ],
+  "rental": [
+    21,
+    35,
+    36,
+    38,
+    51
+  ],
+  "vacant": [
+    21,
+    35,
+    36
+  ],
+  "units": [
+    21,
+    26,
+    28,
+    35,
+    36
+  ],
+  "publish": [
+    21
+  ],
+  "applicant": [
+    21
+  ],
+  "enquiries": [
+    21
+  ],
+  "listing": [
+    21
+  ],
+  "description": [
+    21,
+    22,
+    38,
+    45,
+    54
+  ],
+  "photos": [
+    21
+  ],
+  "unpublish": [
+    21
+  ],
+  "request": [
+    22,
+    23
+  ],
+  "bills": [
+    22,
+    47,
+    57
+  ],
+  "priority": [
+    22,
+    23
+  ],
+  "vendor": [
+    22,
+    23,
+    37,
+    40,
+    47,
+    48,
+    57,
+    58
+  ],
+  "progress": [
+    22,
+    23,
+    47
+  ],
+  "associated": [
+    22
+  ],
+  "requestid": [
+    22
+  ],
+  "board": [
+    23,
+    36
+  ],
+  "have": [
+    23,
+    25,
+    31,
+    33,
+    37
+  ],
+  "assigned": [
+    23,
+    33,
+    57
+  ],
+  "conversation": [
+    24,
+    25
+  ],
+  "message": [
+    24,
+    25,
+    32,
+    33
+  ],
+  "thread": [
+    24,
+    25
+  ],
+  "receive": [
+    24
+  ],
+  "messages": [
+    24,
+    25
+  ],
+  "read": [
+    24
+  ],
+  "context": [
+    24
+  ],
+  "alongside": [
+    24
+  ],
+  "tenantid": [
+    24,
+    32
+  ],
+  "inbox": [
+    25
+  ],
+  "threads": [
+    25
+  ],
+  "individual": [
+    25
+  ],
+  "conversations": [
+    25
+  ],
+  "place": [
+    25
+  ],
+  "identify": [
+    25
+  ],
+  "tenants": [
+    25,
+    26,
+    32,
+    33
+  ],
+  "unread": [
+    25
+  ],
+  "shows": [
+    26
+  ],
+  "info": [
+    26,
+    32,
+    33,
+    35,
+    44,
+    57,
+    58
+  ],
+  "upcoming": [
+    26
+  ],
+  "renewals": [
+    26
+  ],
+  "contact": [
+    26,
+    32,
+    33,
+    57,
+    58
+  ],
+  "phone": [
+    26,
+    32,
+    44
+  ],
+  "company": [
+    26
+  ],
+  "quote": [
+    27,
+    28,
+    29,
+    30,
+    31,
+    44,
+    45
+  ],
+  "amendment": [
+    27,
+    29
+  ],
+  "accepted": [
+    27,
+    29,
+    31
+  ],
+  "adjusted": [
+    27
+  ],
+  "pricing": [
+    27,
+    28,
+    29
+  ],
+  "descriptions": [
+    27
+  ],
+  "quantities": [
+    27,
+    28
+  ],
+  "prices": [
+    27,
+    28
+  ],
+  "before": [
+    27,
+    45,
+    52,
+    55,
+    56
+  ],
+  "submitting": [
+    27
+  ],
+  "quoteid": [
+    27,
+    28,
+    29
+  ],
+  "amend": [
+    27
+  ],
+  "editor": [
+    28
+  ],
+  "sections": [
+    28,
+    29
+  ],
+  "costs": [
+    28,
+    37
+  ],
+  "tags": [
+    28
+  ],
+  "title": [
+    28,
+    30
+  ],
+  "validity": [
+    28
+  ],
+  "item": [
+    28,
+    45
+  ],
+  "rules": [
+    28,
+    43,
+    44,
+    56
+  ],
+  "auto": [
+    28,
+    43
+  ],
+  "blended": [
+    28
+  ],
+  "signatures": [
+    29
+  ],
+  "amendments": [
+    29
+  ],
+  "rejected": [
+    29,
+    31
+  ],
+  "signed": [
+    29,
+    31,
+    49
+  ],
+  "previous": [
+    29
+  ],
+  "next": [
+    29
+  ],
+  "versions": [
+    29
+  ],
+  "facing": [
+    30,
+    31
+  ],
+  "initial": [
+    30
+  ],
+  "superseded": [
+    31
+  ],
+  "been": [
+    31,
+    37
+  ],
+  "pdfs": [
+    31
+  ],
+  "past": [
+    32
+  ],
+  "submitted": [
+    32
+  ],
+  "information": [
+    32
+  ],
+  "assignment": [
+    33,
+    41
+  ],
+  "ended": [
+    33
+  ],
+  "tracking": [
+    34,
+    38
+  ],
+  "billable": [
+    34
+  ],
+  "hours": [
+    34
+  ],
+  "entries": [
+    34,
+    41
+  ],
+  "entry": [
+    34,
+    50
+  ],
+  "logged": [
+    34
+  ],
+  "ready": [
+    34
+  ],
+  "label": [
+    35
+  ],
+  "bedrooms": [
+    35
+  ],
+  "unitid": [
+    35
+  ],
+  "occupied": [
+    36
+  ],
+  "assignments": [
+    37
+  ],
+  "agreed": [
+    37
+  ],
+  "actual": [
+    37
+  ],
+  "workspace": [
+    38
+  ],
+  "choose": [
+    38,
+    42,
+    44
+  ],
+  "freelance": [
+    38,
+    39,
+    46
+  ],
+  "general": [
+    38
+  ],
+  "miscellaneous": [
+    38
+  ],
+  "workspaces": [
+    39
+  ],
+  "creation": [
+    39
+  ],
+  "shortcuts": [
+    39
+  ],
+  "intake": [
+    39,
+    46,
+    47
+  ],
+  "upload": [
+    40,
+    56,
+    57
+  ],
+  "automatically": [
+    40
+  ],
+  "extracts": [
+    40
+  ],
+  "image": [
+    40
+  ],
+  "processing": [
+    40
+  ],
+  "extracted": [
+    40
+  ],
+  "matching": [
+    40,
+    55
+  ],
+  "retry": [
+    40
+  ],
+  "failed": [
+    40
+  ],
+  "records": [
+    40
+  ],
+  "imported": [
+    41,
+    56
+  ],
+  "finish": [
+    41
+  ],
+  "defer": [
+    41
+  ],
+  "observed": [
+    41
+  ],
+  "gaps": [
+    41
+  ],
+  "confirm": [
+    41
+  ],
+  "refundable": [
+    41,
+    50
+  ],
+  "deposit": [
+    41
+  ],
+  "correct": [
+    41
+  ],
+  "select": [
+    42
+  ],
+  "resume": [
+    42
+  ],
+  "saved": [
+    42,
+    44,
+    49
+  ],
+  "another": [
+    42
+  ],
+  "that": [
+    43,
+    55
+  ],
+  "import": [
+    43,
+    56
+  ],
+  "accept": [
+    43
+  ],
+  "suggested": [
+    43
+  ],
+  "agent": [
+    43
+  ],
+  "generate": [
+    43,
+    45
+  ],
+  "suggestions": [
+    43,
+    56
+  ],
+  "settings": [
+    44,
+    45
+  ],
+  "user": [
+    44
+  ],
+  "preferences": [
+    44
+  ],
+  "methods": [
+    44
+  ],
+  "templates": [
+    44,
+    45
+  ],
+  "live": [
+    44
+  ],
+  "address": [
+    44,
+    48
+  ],
+  "number": [
+    44
+  ],
+  "website": [
+    44
+  ],
+  "transfer": [
+    44
+  ],
+  "paypal": [
+    44
+  ],
+  "stripe": [
+    44
+  ],
+  "text": [
+    44
+  ],
+  "template": [
+    44
+  ],
+  "logo": [
+    44
+  ],
+  "placement": [
+    44
+  ],
+  "configure": [
+    44
+  ],
+  "used": [
+    44
+  ],
+  "generation": [
+    44
+  ],
+  "pause": [
+    44
+  ],
+  "snooze": [
+    44
+  ],
+  "dismiss": [
+    44
+  ],
+  "checks": [
+    44
+  ],
+  "questions": [
+    44
+  ],
+  "reminders": [
+    44
+  ],
+  "setup": [
+    45
+  ],
+  "where": [
+    45
+  ],
+  "users": [
+    45
+  ],
+  "describe": [
+    45
+  ],
+  "plain": [
+    45
+  ],
+  "english": [
+    45
+  ],
+  "generates": [
+    45
+  ],
+  "library": [
+    45
+  ],
+  "profession": [
+    45
+  ],
+  "services": [
+    45
+  ],
+  "sentences": [
+    45
+  ],
+  "reusable": [
+    45
+  ],
+  "generated": [
+    45
+  ],
+  "saving": [
+    45
+  ],
+  "skip": [
+    45
+  ],
+  "later": [
+    45
+  ],
+  "clients": [
+    46
+  ],
+  "quick": [
+    46
+  ],
+  "actions": [
+    46
+  ],
+  "money": [
+    46,
+    56
+  ],
+  "unsent": [
+    46
+  ],
+  "collected": [
+    46
+  ],
+  "studio": [
+    46
+  ],
+  "overall": [
+    47
+  ],
+  "readiness": [
+    47,
+    48
+  ],
+  "browse": [
+    47,
+    54
+  ],
+  "documents": [
+    47,
+    57,
+    58
+  ],
+  "step": [
+    47
+  ],
+  "only": [
+    47,
+    55
+  ],
+  "tins": [
+    47
+  ],
+  "locks": [
+    47
+  ],
+  "verification": [
+    47
+  ],
+  "imports": [
+    47
+  ],
+  "grouped": [
+    47
+  ],
+  "frozen": [
+    47,
+    51
+  ],
+  "workbooks": [
+    47
+  ],
+  "bookkeeping": [
+    47
+  ],
+  "lock": [
+    47
+  ],
+  "candidates": [
+    48
+  ],
+  "statuses": [
+    48
+  ],
+  "excluded": [
+    48
+  ],
+  "network": [
+    48
+  ],
+  "payments": [
+    48,
+    53,
+    57
+  ],
+  "potentially": [
+    48
+  ],
+  "reportable": [
+    48
+  ],
+  "missing": [
+    48
+  ],
+  "mailing": [
+    48
+  ],
+  "unlinked": [
+    48
+  ],
+  "above": [
+    48
+  ],
+  "reporting": [
+    48
+  ],
+  "threshold": [
+    48
+  ],
+  "allocation": [
+    49
+  ],
+  "batch": [
+    49,
+    50
+  ],
+  "proposal": [
+    49,
+    52,
+    53
+  ],
+  "routine": [
+    49,
+    50
+  ],
+  "allocations": [
+    49,
+    50
+  ],
+  "resolve": [
+    49
+  ],
+  "treatments": [
+    49
+  ],
+  "filing": [
+    49
+  ],
+  "owners": [
+    49
+  ],
+  "offsets": [
+    49
+  ],
+  "exceptions": [
+    49
+  ],
+  "discard": [
+    49,
+    52,
+    53,
+    55
+  ],
+  "revert": [
+    49
+  ],
+  "closeid": [
+    49,
+    50
+  ],
+  "batches": [
+    49,
+    53
+  ],
+  "batchid": [
+    49
+  ],
+  "reconcile": [
+    50
+  ],
+  "periods": [
+    50
+  ],
+  "split": [
+    50,
+    53,
+    54
+  ],
+  "between": [
+    50
+  ],
+  "deposits": [
+    50
+  ],
+  "bridge": [
+    50
+  ],
+  "handoff": [
+    50,
+    51
+  ],
+  "among": [
+    50
+  ],
+  "candidate": [
+    50
+  ],
+  "unresolved": [
+    50
+  ],
+  "stage": [
+    50
+  ],
+  "when": [
+    50
+  ],
+  "velocity": [
+    50
+  ],
+  "enabled": [
+    50
+  ],
+  "workbook": [
+    50
+  ],
+  "closes": [
+    51
+  ],
+  "tracks": [
+    51
+  ],
+  "reconciliation": [
+    51
+  ],
+  "exact": [
+    52,
+    53,
+    55
+  ],
+  "edits": [
+    52
+  ],
+  "scoped": [
+    52
+  ],
+  "approve": [
+    52,
+    53,
+    55
+  ],
+  "backoffice": [
+    52,
+    53,
+    55
+  ],
+  "after": [
+    52,
+    55,
+    56
+  ],
+  "values": [
+    52
   ],
   "every": [
-    51,
-    52
+    52,
+    53
   ],
   "changed": [
-    51
+    52
   ],
   "entire": [
-    51,
-    52
+    52,
+    53
   ],
   "proposed": [
-    52
+    53
   ],
   "them": [
-    52
+    53
   ],
   "together": [
-    52
+    53
   ],
   "matched": [
-    52
+    53
   ],
   "bulk": [
-    53
+    54
   ],
   "duplicate": [
-    53
+    54
   ],
   "unwanted": [
-    53
+    54
   ],
   "edited": [
-    53
+    54
   ],
   "move": [
-    54
+    55
   ],
   "approving": [
-    54
+    55
   ],
   "never": [
-    54
+    55
   ],
   "runs": [
-    54
+    55
   ],
   "files": [
-    55
+    56
   ],
   "through": [
-    55
+    56
   ],
   "assistant": [
-    55
+    56
   ],
   "drop": [
-    55
+    56
   ],
   "file": [
-    55
+    56
   ],
   "signing": [
-    55
+    56
   ],
   "confirming": [
-    55
+    56
   ],
   "extract": [
-    55
+    56
   ],
   "excel": [
-    55
+    56
   ],
   "separate": [
-    55
+    56
   ],
   "columns": [
-    55
+    56
   ],
   "right": [
-    55
+    56
   ],
   "will": [
-    55
+    56
   ],
   "duplicates": [
-    55
+    56
   ],
   "trigger": [
-    55
+    56
   ],
   "automatic": [
-    55
+    56
   ],
   "uploaded": [
-    56
+    57
   ],
   "contracts": [
-    56
+    57
   ],
   "insurance": [
-    56
+    57
   ],
   "vendorid": [
-    56
+    57
   ],
   "subcontractors": [
-    57
+    58
   ]
 }

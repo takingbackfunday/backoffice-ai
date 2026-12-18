@@ -21,6 +21,7 @@ Decisions:
 | `DEPOSIT_LIFECYCLE_ENABLED` | `src/lib/deposits/service.ts` | Graduate | Shipped Phase 1 deposit lifecycle; service is covered by Postgres suites. |
 | `FINANCIAL_STATEMENTS_ENABLED` | `src/lib/financial-statements/config.ts`, `src/lib/mcp/finance-tools.ts` | Keep | Interim statements feature + allow-list gate for partial rollout. |
 | `FINANCIAL_STATEMENTS_ENABLED_USER_IDS` | `src/lib/financial-statements/config.ts` | Keep | Companion allow-list for the same rollout gate. |
+| `GLOBAL_IA_V2_ENABLED` | `src/lib/domain/review-pilot.ts`, `src/app/api/preferences/route.ts` (meta), `src/components/layout/sidebar.tsx`, `src/app/activity/page.tsx`, `src/app/api/activity/route.ts` | Keep | Stage C C6 global IA (HA-U8): top-level nav groups `Review \| My finances \| Activity`, where `Activity` is a read-only unified feed over `ReviewReceipt` + `MonitorFinding`. Default off; flag off renders Stage B nav unchanged and `/activity` + `/api/activity` 404. Goal picker (HA-C5) and rich chat cards (HA-U7) ship ungated as additive UI. |
 | `INBOUND_RECEIPTS_ENABLED` | `src/lib/inbound-receipts/config.ts` | Keep | Email-in receipts built but intentionally off in production (Checkpoint D2). |
 | `LEDGER_SPLITS_ENABLED` | `src/lib/ledger/splits-config.ts`, `src/app/transactions/page.tsx` | Graduate | Shipped ledger splits (SDD §3.9) with Postgres parity coverage. |
 | `MCP_DIRECT_APPROVAL_ENABLED` | `src/lib/mcp/finance-access.ts` | Keep | Delegation ceiling: direct MCP write approvals must stay opt-in. |

@@ -27,6 +27,12 @@ const IMPORT_ITEMS = [
   { href: '/bank-accounts', label: 'Bank Accounts', icon: '🏦' },
 ]
 
+// Stage C C6 Global IA (HA-U8, GLOBAL_IA_V2_ENABLED): Activity is a
+// top-level group alongside Review and My finances.
+const ACTIVITY_ITEMS = [
+  { href: '/activity', label: 'Activity', icon: '🕒' },
+]
+
 function NavLink({ href, label, icon, indent = false, collapsed, pathname, pending, setPending }: {
   href: string; label: string; icon: string; indent?: boolean; collapsed: boolean; pathname: string; pending: string | null; setPending: (href: string) => void
 }) {
@@ -107,6 +113,10 @@ export function Sidebar() {
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [businessType, setBusinessType] = useState<string | null>(null)
   const [reviewEnabled, setReviewEnabled] = useState(false)
+  const [globalIaV2, setGlobalIaV2] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState(true)
+  const [financesOpen, setFinancesOpen] = useState(true)
+  const [activityOpen, setActivityOpen] = useState(true)
 
   useEffect(() => {
     const stored = localStorage.getItem('sidebar-collapsed')
@@ -124,6 +134,7 @@ export function Sidebar() {
         if (!active) return
         const bt = (json.data as UserPreferenceData)?.businessType
         setReviewEnabled(json.meta?.reviewEnabled === true)
+        setGlobalIaV2(json.meta?.globalIaV2 === true)
         setBusinessType(bt === 'freelance' || bt === 'property' || bt === 'personal' ? bt : null)
       })
       .catch(() => {})
@@ -165,6 +176,12 @@ export function Sidebar() {
     if (IMPORT_ITEMS.some(i => i.href === pathname)) setImportOpen(true)
      
     if (projectsItems.some(i => pathname.startsWith(i.href))) setProjectsOpen(true)
+
+    // Stage C C6 Global IA: keep the Review / My finances / Activity
+    // groups open when their child route is active.
+    if (pathname === '/review' || pathname.startsWith('/review/')) setReviewOpen(true)
+    if (FINANCE_ITEMS.some(i => pathname.startsWith(i.href)) || MORE_ITEMS.some(i => i.href === pathname) || isTaxRoute || IMPORT_ITEMS.some(i => i.href === pathname) || projectsItems.some(i => pathname.startsWith(i.href))) setFinancesOpen(true)
+    if (pathname === '/activity') setActivityOpen(true)
   }, [pathname, projectsItems, isTaxRoute])
 
   useEffect(() => {
@@ -183,6 +200,9 @@ export function Sidebar() {
   const moreChildActive = MORE_ITEMS.some(i => i.href === pathname) || isTaxRoute
   const importChildActive = IMPORT_ITEMS.some(i => i.href === pathname)
   const projectsChildActive = projectsItems.some(i => pathname.startsWith(i.href)) || pathname === '/settings'
+  const reviewChildActive = pathname === '/review' || pathname.startsWith('/review/')
+  const activityChildActive = pathname === '/activity'
+  const financesChildActive = financeChildActive || moreChildActive || importChildActive || projectsChildActive
 
   return (
     <nav
@@ -208,67 +228,128 @@ export function Sidebar() {
 
       <ul className="flex flex-col gap-0.5">
 
-        {/* View Finances accordion */}
-        <AccordionToggle
-          label="View Finances"
-          icon="💰"
-          isOpen={financeOpen}
-          onToggle={() => setFinanceOpen(v => !v)}
-          isChildActive={financeChildActive || moreChildActive}
-          collapsed={collapsed}
-        />
-        {(financeOpen || collapsed) && (
+        {globalIaV2 ? (
           <>
-            {reviewEnabled && <NavLink label="Review" href="/review" icon="✓" indent collapsed={collapsed}
-              pathname={pathname} pending={pending} setPending={setPending} />}
-            {FINANCE_ITEMS.map(item => (
-              <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
-            ))}
-            {/* More Options nested accordion */}
+            {/* Stage C C6 Global IA (HA-U8): Review | My finances | Activity */}
+            {reviewEnabled && (
+              <>
+                <AccordionToggle
+                  label="Review"
+                  icon="✓"
+                  isOpen={reviewOpen}
+                  onToggle={() => setReviewOpen(v => !v)}
+                  isChildActive={reviewChildActive}
+                  collapsed={collapsed}
+                />
+                {(reviewOpen || collapsed) && (
+                  <NavLink label="Review" href="/review" icon="✓" indent collapsed={collapsed}
+                    pathname={pathname} pending={pending} setPending={setPending} />
+                )}
+                {!collapsed && <li className="my-0.5 border-t border-black/[0.06]" />}
+              </>
+            )}
             <AccordionToggle
-              label="More Options"
-              icon="⋯"
-              isOpen={moreOpen}
-              onToggle={() => setMoreOpen(v => !v)}
-              isChildActive={moreChildActive}
-              indent={!collapsed}
+              label="My finances"
+              icon="💰"
+              isOpen={financesOpen}
+              onToggle={() => setFinancesOpen(v => !v)}
+              isChildActive={financesChildActive}
               collapsed={collapsed}
             />
-            {(moreOpen || collapsed) && MORE_ITEMS.map(item => (
+            {(financesOpen || collapsed) && (
+              <>
+                {FINANCE_ITEMS.map(item => (
+                  <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
+                ))}
+                {MORE_ITEMS.map(item => (
+                  <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
+                ))}
+                {IMPORT_ITEMS.map(item => (
+                  <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
+                ))}
+                {projectsItems.map(item => (
+                  <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
+                ))}
+              </>
+            )}
+            {!collapsed && <li className="my-0.5 border-t border-black/[0.06]" />}
+            <AccordionToggle
+              label="Activity"
+              icon="🕒"
+              isOpen={activityOpen}
+              onToggle={() => setActivityOpen(v => !v)}
+              isChildActive={activityChildActive}
+              collapsed={collapsed}
+            />
+            {(activityOpen || collapsed) && ACTIVITY_ITEMS.map(item => (
+              <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
+            ))}
+          </>
+        ) : (
+          <>
+            {/* View Finances accordion */}
+            <AccordionToggle
+              label="View Finances"
+              icon="💰"
+              isOpen={financeOpen}
+              onToggle={() => setFinanceOpen(v => !v)}
+              isChildActive={financeChildActive || moreChildActive}
+              collapsed={collapsed}
+            />
+            {(financeOpen || collapsed) && (
+              <>
+                {reviewEnabled && <NavLink label="Review" href="/review" icon="✓" indent collapsed={collapsed}
+                  pathname={pathname} pending={pending} setPending={setPending} />}
+                {FINANCE_ITEMS.map(item => (
+                  <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
+                ))}
+                {/* More Options nested accordion */}
+                <AccordionToggle
+                  label="More Options"
+                  icon="⋯"
+                  isOpen={moreOpen}
+                  onToggle={() => setMoreOpen(v => !v)}
+                  isChildActive={moreChildActive}
+                  indent={!collapsed}
+                  collapsed={collapsed}
+                />
+                {(moreOpen || collapsed) && MORE_ITEMS.map(item => (
+                  <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
+                ))}
+              </>
+            )}
+
+            {!collapsed && <li className="my-0.5 border-t border-black/[0.06]" />}
+
+            {/* Import Transactions accordion */}
+            <AccordionToggle
+              label="Import Transactions"
+              icon="🔗"
+              isOpen={importOpen}
+              onToggle={() => setImportOpen(v => !v)}
+              isChildActive={importChildActive}
+              collapsed={collapsed}
+            />
+            {(importOpen || collapsed) && IMPORT_ITEMS.map(item => (
+              <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
+            ))}
+
+            {!collapsed && <li className="my-0.5 border-t border-black/[0.06]" />}
+
+            {/* Projects/Clients/Properties accordion */}
+            <AccordionToggle
+              label={sectionLabel}
+              icon="📁"
+              isOpen={projectsOpen}
+              onToggle={() => setProjectsOpen(v => !v)}
+              isChildActive={projectsChildActive}
+              collapsed={collapsed}
+            />
+            {(projectsOpen || collapsed) && projectsItems.map(item => (
               <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
             ))}
           </>
         )}
-
-        {!collapsed && <li className="my-0.5 border-t border-black/[0.06]" />}
-
-        {/* Import Transactions accordion */}
-        <AccordionToggle
-          label="Import Transactions"
-          icon="🔗"
-          isOpen={importOpen}
-          onToggle={() => setImportOpen(v => !v)}
-          isChildActive={importChildActive}
-          collapsed={collapsed}
-        />
-        {(importOpen || collapsed) && IMPORT_ITEMS.map(item => (
-          <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
-        ))}
-
-        {!collapsed && <li className="my-0.5 border-t border-black/[0.06]" />}
-
-        {/* Projects/Clients/Properties accordion */}
-        <AccordionToggle
-          label={sectionLabel}
-          icon="📁"
-          isOpen={projectsOpen}
-          onToggle={() => setProjectsOpen(v => !v)}
-          isChildActive={projectsChildActive}
-          collapsed={collapsed}
-        />
-        {(projectsOpen || collapsed) && projectsItems.map(item => (
-          <NavLink key={item.href} {...item} indent={!collapsed} collapsed={collapsed} pathname={pathname} pending={pending} setPending={setPending} />
-        ))}
 
         {/* Collapse toggle */}
         <li className="border-t border-black/[0.06] mt-0.5">

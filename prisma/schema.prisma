@@ -207,7 +207,35 @@ model ImportBatch {
   rowCount     Int
   skippedCount Int           @default(0)
   transactions Transaction[]
+  // Stage C C2 (HA-F8 full): statement-header evidence for this upload. Absent
+  // (null) means unknown interval coverage — never inferred from transaction
+  // dates. Additive; prod DDL pending owner approval (docs/migrations.md #6).
+  statementHeader ImportStatementHeader?
   createdAt    DateTime      @default(now())
+}
+
+// Statement-header evidence parsed from an uploaded statement preamble during
+// preview/import (src/lib/domain/statement-header.ts). Only statement-declared
+// values are stored: beginning/ending as-of dates and balances plus declared
+// totals (findStatementTotals). periodStart/periodEnd are null when the
+// preamble declares no as-of dates — a totals-only header cannot support the
+// source-declared tier. Additive, one row per ImportBatch.
+model ImportStatementHeader {
+  id                     String      @id @default(cuid())
+  importBatchId          String      @unique
+  importBatch            ImportBatch @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+  accountId              String
+  periodStart            DateTime?   @db.Date
+  periodEnd              DateTime?   @db.Date
+  currency               String?
+  declaredOpeningBalance Decimal?    @db.Decimal(14, 2)
+  declaredClosingBalance Decimal?    @db.Decimal(14, 2)
+  declaredTotals         Json?       // { credits: number, debits: number }
+  source                 String?     // 'csv' | 'xlsx' | 'pdf'
+  createdAt              DateTime    @default(now())
+  updatedAt              DateTime    @updatedAt
+
+  @@index([accountId, periodStart])
 }
 
 enum LedgerChangeSetState {
@@ -2534,4 +2562,52 @@ model ReviewReceipt {
   @@unique([userId, idempotencyKey])
   @@index([userId, createdAt])
   @@index([reviewId, createdAt])
+}
+
+// Stage C C1 · Proactive Monitoring & Cadence (HA-P1–P6, HA-D4). Gated by
+// PROACTIVE_MONITORS_ENABLED. Findings only surface into /review — monitors
+// never execute financial writes or send messages (HA-H8 delegation ceiling).
+enum MonitorType {
+  RENT_CHECK
+  SAVED_QUESTION
+  REVIEW_CADENCE
+}
+
+enum MonitorStatus {
+  ACTIVE
+  PAUSED
+  SNOOZED
+  DISMISSED
+}
+
+model ProactiveMonitor {
+  id              String        @id @default(cuid())
+  userId          String
+  type            MonitorType
+  status          MonitorStatus @default(ACTIVE)
+  config          Json
+  snoozedUntil    DateTime?
+  lastEvaluatedAt DateTime?
+  lastFindingHash String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  findings        MonitorFinding[]
+
+  @@index([userId, status])
+}
+
+model MonitorFinding {
+  id          String           @id @default(cuid())
+  monitorId   String
+  monitor     ProactiveMonitor @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  userId      String
+  dedupKey    String
+  summary     String
+  evidence    Json
+  dismissedAt DateTime?
+  createdAt   DateTime         @default(now())
+
+  @@unique([monitorId, dedupKey])
+  @@index([userId, createdAt])
 }

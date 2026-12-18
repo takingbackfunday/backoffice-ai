@@ -5,6 +5,8 @@ import { useRouter, usePathname } from 'next/navigation'
 import { useChatStore } from '@/stores/chat-store'
 import { usePageContextStore } from '@/stores/page-context-store'
 import { findCapability } from '@/lib/agent/site-capabilities-loader'
+import { parseReviewCard, type ReviewCardPayload } from '@/lib/chat/review-card'
+import { ReviewCardRenderer } from '@/components/chat/review-card-renderer'
 import type { LinkPayload } from '@/lib/agent/omni-tools'
 
 type Status = 'idle' | 'running' | 'done' | 'error'
@@ -21,6 +23,9 @@ interface Message {
   role: 'user' | 'assistant'
   content: string
   links?: LinkPayload[]
+  cards?: ReviewCardPayload[]
+  /** History cards render full; live cards degrade until the stream completes (T23). */
+  cardsComplete?: boolean
 }
 
 /** In-flight exchange shown until it becomes part of the stored `turns`. */
@@ -28,6 +33,7 @@ interface LiveExchange {
   user: string
   assistant?: string
   links?: LinkPayload[]
+  cards?: ReviewCardPayload[]
 }
 
 export function AgentQA() {
@@ -38,8 +44,10 @@ export function AgentQA() {
   const [error, setError] = useState('')
   const [live, setLive] = useState<LiveExchange | null>(null)
   const [linksByContent, setLinksByContent] = useState<Record<string, LinkPayload[]>>({})
+  const [cardsByContent, setCardsByContent] = useState<Record<string, ReviewCardPayload[]>>({})
   const esRef = useRef<AbortController | null>(null)
   const pendingLinksRef = useRef<LinkPayload[]>([])
+  const pendingCardsRef = useRef<ReviewCardPayload[]>([])
   const missedActionsRef = useRef(false)
   const messagesEndRef = useRef<HTMLDivElement>(null)
 
@@ -48,12 +56,12 @@ export function AgentQA() {
   const { sessionId, turns, addTurn, clearHistory, pendingMessage, clearPendingMessage } = useChatStore()
   const { context } = usePageContextStore()
 
-  // Visible history is hydrated directly from the same `turns` sent to the
-  // server, so closing/reopening the overlay never drops or diverges messages.
+  // Visible history hydrates from the same `turns` sent to the server.
   const historyMessages: Message[] = turns.map((turn) => ({
     role: turn.role,
     content: turn.content,
     ...(turn.role === 'assistant' && linksByContent[turn.content] ? { links: linksByContent[turn.content] } : {}),
+    ...(turn.role === 'assistant' && cardsByContent[turn.content] ? { cards: cardsByContent[turn.content], cardsComplete: true } : {}),
   }))
   const messages: Message[] = [
     ...historyMessages,
@@ -61,7 +69,7 @@ export function AgentQA() {
       ? [
           { role: 'user' as const, content: live.user },
           ...(live.assistant !== undefined
-            ? [{ role: 'assistant' as const, content: live.assistant, links: live.links }]
+            ? [{ role: 'assistant' as const, content: live.assistant, links: live.links, cards: live.cards, cardsComplete: false }]
             : []),
         ]
       : []),
@@ -113,6 +121,7 @@ export function AgentQA() {
     setStatusMsg('')
     setIsStreaming(false)
     pendingLinksRef.current = []
+    pendingCardsRef.current = []
     missedActionsRef.current = false
 
     // Optimistically show the user turn in the live exchange.
@@ -182,6 +191,18 @@ export function AgentQA() {
               }
             }
 
+            // Stage C C6 (HA-U7, T23): validated review cards. Untrusted
+            // payloads are dropped; live cards degrade until done.
+            if (event.type === 'review-card') {
+              const card = parseReviewCard(event.card)
+              if (card) {
+                pendingCardsRef.current.push(card)
+                setLive((prev) => prev
+                  ? { ...prev, cards: [...pendingCardsRef.current] }
+                  : prev)
+              }
+            }
+
             if (event.type === 'token' && event.text) {
               streamedAnswer += event.text
               if (!streamingStarted) {
@@ -190,7 +211,7 @@ export function AgentQA() {
                 setStatusMsg('')
               }
               setLive((prev) => prev
-                ? { ...prev, assistant: streamedAnswer, links: [...pendingLinksRef.current] }
+                ? { ...prev, assistant: streamedAnswer, links: [...pendingLinksRef.current], cards: [...pendingCardsRef.current] }
                 : prev)
               messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
             }
@@ -201,6 +222,9 @@ export function AgentQA() {
               if (finalAnswer) {
                 if (pendingLinksRef.current.length > 0) {
                   setLinksByContent((prev) => ({ ...prev, [finalAnswer]: [...pendingLinksRef.current] }))
+                }
+                if (pendingCardsRef.current.length > 0) {
+                  setCardsByContent((prev) => ({ ...prev, [finalAnswer]: [...pendingCardsRef.current] }))
                 }
                 addTurn('user', q_)
                 addTurn('assistant', finalAnswer)
@@ -234,6 +258,7 @@ export function AgentQA() {
     clearHistory()
     setLive(null)
     setLinksByContent({})
+    setCardsByContent({})
     setError('')
     setStatus('idle')
   }
@@ -246,12 +271,13 @@ export function AgentQA() {
       <div className="mb-4 flex items-center justify-between">
         <div>
           <h3 className="text-sm font-medium text-foreground">Ask AI</h3>
-          <p className="text-[12px] text-muted-foreground mt-0.5">Ask about your finances or properties</p>
+          <p className="text-sm text-muted-foreground mt-0.5">Ask about your finances or properties</p>
         </div>
         {showHistory && (
           <button
             onClick={handleClear}
-            className="text-[11px] text-muted-foreground hover:text-foreground"
+            className="min-h-[44px] text-sm text-muted-foreground hover:text-foreground px-2"
+            aria-label="Clear chat history"
           >
             Clear
           </button>
@@ -286,11 +312,16 @@ export function AgentQA() {
                   <div key={li} className="mt-2 pt-2 border-t border-[#a8d8a8]/30">
                     <button
                       onClick={() => router.push(link.route + (link.anchor ?? ''))}
-                      className="text-[11px] font-semibold underline block text-left hover:opacity-80"
+                      className="text-sm font-semibold underline block text-left hover:opacity-80 min-h-[44px]"
                     >
                       {link.label ?? link.route}
                     </button>
-                    <p className="text-[10px] opacity-70 mt-0.5">{link.reason}</p>
+                    <p className="text-sm opacity-70 mt-0.5">{link.reason}</p>
+                  </div>
+                ))}
+                {m.cards?.map((card, ci) => (
+                  <div key={ci} className="mt-2 pt-2 border-t border-[#a8d8a8]/30">
+                    <ReviewCardRenderer card={card} complete={m.cardsComplete ?? false} />
                   </div>
                 ))}
               </div>
@@ -298,8 +329,8 @@ export function AgentQA() {
           ))}
           {status === 'running' && !isStreaming && (
             <div className="flex justify-start">
-              <div className="flex items-center gap-2 text-xs text-muted-foreground bg-muted/30 rounded-xl rounded-bl-sm px-3 py-2">
-                <span className="inline-block w-3 h-3 rounded-full border-2 border-[#534AB7] border-t-transparent animate-spin shrink-0" />
+              <div aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground bg-muted/30 rounded-xl rounded-bl-sm px-3 py-2">
+                <span aria-hidden="true" className="inline-block w-3 h-3 rounded-full border-2 border-[#534AB7] border-t-transparent animate-spin shrink-0" />
                 {statusMsg || 'Working…'}
               </div>
             </div>
@@ -312,25 +343,28 @@ export function AgentQA() {
       <div className="flex gap-2">
         <input
           type="text"
+          aria-label="Ask AI about your finances"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && status !== 'running') ask() }}
           placeholder="e.g. What did I spend the most on last month?"
           disabled={status === 'running'}
-          className="flex-1 text-xs border border-black/15 rounded-lg px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[#534AB7]/30 disabled:opacity-50 disabled:bg-muted/30"
+          className="min-h-[44px] flex-1 text-sm border border-black/15 rounded-lg px-3 py-2 focus:outline-none focus:ring-1 focus:ring-[#534AB7]/30 disabled:opacity-50 disabled:bg-muted/30"
         />
         {status !== 'running' ? (
           <button
             onClick={() => ask()}
             disabled={!question.trim()}
-            className="text-xs px-4 py-2 rounded-lg bg-[#3C3489] text-[#EEEDFE] hover:bg-[#2d2770] disabled:opacity-40 transition-colors whitespace-nowrap"
+            className="min-h-[44px] text-sm px-4 py-2 rounded-lg bg-[#3C3489] text-[#EEEDFE] hover:bg-[#2d2770] disabled:opacity-40 transition-colors whitespace-nowrap"
+            aria-label="Ask AI"
           >
             Ask
           </button>
         ) : (
           <button
             onClick={cancel}
-            className="text-xs px-4 py-2 rounded-lg border border-black/15 text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+            className="min-h-[44px] text-sm px-4 py-2 rounded-lg border border-black/15 text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+            aria-label="Cancel request"
           >
             Cancel
           </button>
@@ -344,7 +378,7 @@ export function AgentQA() {
             <button
               key={q}
               onClick={() => ask(q)}
-              className="text-[11px] text-[#534AB7] border border-[#534AB7]/20 bg-[#EEEDFE]/50 rounded-full px-2.5 py-1 hover:bg-[#EEEDFE] transition-colors"
+              className="min-h-[44px] text-sm text-[#534AB7] border border-[#534AB7]/20 bg-[#EEEDFE]/50 rounded-full px-2.5 py-1 hover:bg-[#EEEDFE] transition-colors"
             >
               {q}
             </button>
@@ -354,9 +388,9 @@ export function AgentQA() {
 
       {/* Error */}
       {status === 'error' && (
-        <div className="mt-3 text-xs text-red-600">
+        <div role="alert" className="mt-3 text-sm text-red-600">
           {error}
-          <button onClick={() => setStatus('idle')} className="ml-2 underline">Try again</button>
+          <button onClick={() => setStatus('idle')} className="ml-2 min-h-[44px] underline">Try again</button>
         </div>
       )}
     </div>

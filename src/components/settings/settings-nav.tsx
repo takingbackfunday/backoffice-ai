@@ -15,6 +15,7 @@ const SECTIONS = [
   { id: 'quote-templates', label: 'Quote templates' },
   { id: 'margin-rules', label: 'Margin rules' },
   { id: 'ai-features', label: 'AI features' },
+  { id: 'monitors', label: 'Proactive monitors' },
 ]
 
 export function SettingsNav() {

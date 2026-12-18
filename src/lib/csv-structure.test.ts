@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { analyzeCsv, sniffDelimiter, repairRow, findStatementTotals, type RepairContext } from '@/lib/csv-structure'
+import { analyzeCsv, sniffDelimiter, repairRow, findStatementTotals, findStatementPeriod, type RepairContext } from '@/lib/csv-structure'
 import { resolveSplitAmount } from '@/lib/amount'
 
 const fixture = (name: string) => readFileSync(join(__dirname, '__fixtures__', name), 'utf8')
@@ -178,5 +178,32 @@ describe('findStatementTotals', () => {
     const totals = findStatementTotals(s.preamble)
     expect(totals.credits).toBeUndefined()
     expect(totals.debits).toBeUndefined()
+  })
+})
+
+describe('findStatementPeriod', () => {
+  it('reads explicit beginning/ending as-of dates and balances from a Chase-style preamble', () => {
+    const s = analyzeCsv(fixture('chase-statement-preamble.csv'))
+    const period = findStatementPeriod(s.preamble)
+    expect(period.periodStart).toBe('2026-01-01')
+    expect(period.periodEnd).toBe('2026-01-31')
+    expect(period.openingBalance).toBe(1000)
+    expect(period.closingBalance).toBe(2445)
+  })
+
+  it('never infers a period from transaction dates when the preamble has no as-of labels', () => {
+    const s = analyzeCsv(fixture('n26-semicolon-preamble.csv'))
+    expect(s.rows.map((r) => r[0])).toEqual(['23.01.2026', '24.01.2026'])
+    expect(findStatementPeriod(s.preamble)).toEqual({})
+  })
+
+  it('requires both as-of dates and in-order values', () => {
+    const onlyStart: string[][] = [['Beginning balance as of 01/01/2026', '', '1,000.00']]
+    expect(findStatementPeriod(onlyStart)).toEqual({})
+    const reversed: string[][] = [
+      ['Beginning balance as of 01/31/2026', '', '1,000.00'],
+      ['Ending balance as of 01/01/2026', '', '2,445.00'],
+    ]
+    expect(findStatementPeriod(reversed)).toEqual({})
   })
 })

@@ -600,6 +600,47 @@ const payeeMergeReceiptOutput = z.object({
   createdAt: timestamp, replayed: z.boolean(),
 })
 
+// ── Stage C C7 review handoff (read-only parity) ───────────────────────────
+const reviewAccount = z.object({ id: text, name: text, currency: text })
+const reviewStatus = z.enum(['IN_PROGRESS', 'COMPLETED', 'COMPLETED_WITH_OPEN_ITEMS'])
+const financialReview = z.object({
+  id: text, periodStart: day, periodEnd: day, periodLabel: text,
+  accountIds: z.array(text), status: reviewStatus,
+  completedAt: timestamp.nullable(), updatedAt: timestamp,
+})
+const suggestedScope = z.object({
+  periodStart: day, periodEnd: day, periodLabel: text, accountIds: z.array(text),
+})
+const reviewCoverageRow = z.object({
+  accountId: text, accountName: text, currency: text,
+  rowCountInPeriod: z.number().int(),
+  earliestTxDateInPeriod: day.nullable(), latestTxDateInPeriod: day.nullable(),
+  latestTxDateOverall: day.nullable(), lastImportAt: timestamp.nullable(),
+  hasZeroRowsInPeriod: z.boolean(), hasTrailingGap: z.boolean(),
+  reconciliationNote: text,
+  statementIntervalTier: z.enum(['observed', 'source-declared', 'reconciled', 'mismatched']).optional(),
+  statementInterval: z.object({
+    tier: z.enum(['observed', 'source-declared', 'reconciled', 'mismatched']),
+    periodStart: text, periodEnd: text,
+    source: z.enum(['header', 'statement-period']),
+  }).nullable().optional(),
+  statementIntervalUnknown: z.boolean().optional(),
+})
+const reviewReceiptRow = z.object({
+  id: text, actionType: text, summary: text, createdAt: timestamp,
+  targetIds: z.array(text), beforeState: z.unknown(), afterState: z.unknown(),
+  reversesReceiptId: text.nullable(),
+  reversedByReceipt: z.object({ id: text }).nullable().optional(),
+  idempotencyKey: text,
+})
+const reviewTotalsRow = z.object({
+  currency: text, transactionCount: z.number().int(), truncated: z.boolean(),
+  inflow: money, outflow: money, net: money,
+  assignedInflow: money, assignedOutflow: money,
+  personalNet: money, overheadNet: money, undecidedLines: z.number().int(),
+  undecidedInflow: money, undecidedOutflow: money,
+})
+
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
   list_accounts: 'List accounts',
@@ -701,6 +742,10 @@ export const toolTitles: Record<string, string> = {
   get_tax_close_workflow: 'Get tax close workflow',
   get_tax_intake: 'Get tax intake',
   save_tax_intake: 'Save tax intake',
+  list_reviews: 'List reviews',
+  get_review: 'Get review',
+  get_observed_coverage: 'Get observed coverage',
+  get_review_receipts: 'Get review receipts',
   list_financial_statement_sets: 'List financial statement sets',
   preview_financial_statements: 'Preview financial statements',
   list_balance_anchors: 'List balance anchors',
@@ -889,6 +934,41 @@ export const toolOutputs: Record<string, z.ZodType> = {
     intentId: text, expiresAt: timestamp, before: propertySide, after: propertySide,
     transactionId: text, accountLabel: text, date: day, amount: money, currency: text,
     sideEffects: text, closeImpact: z.array(closeImpactEntry), reviewPath: text, appUrl: text.optional(),
+  }),
+  list_reviews: z.object({
+    accounts: z.array(reviewAccount),
+    reviews: z.array(financialReview),
+    suggested: suggestedScope,
+  }),
+  get_review: z.looseObject({
+    id: text, status: reviewStatus,
+    periodStart: day, periodEnd: day, periodLabel: text, accountIds: z.array(text),
+    businessType: z.enum(['personal', 'freelance', 'property']),
+    preparedVersion: text, canComplete: z.boolean(),
+    openItems: z.number().int(), deferred: z.number().int(), gapCount: z.number().int(),
+    coverage: z.array(reviewCoverageRow),
+    totals: z.array(reviewTotalsRow),
+    queue: z.looseObject({
+      groups: z.array(z.unknown()), exceptions: z.array(z.unknown()),
+      personal: z.array(z.unknown()), alreadyCategorized: z.array(z.unknown()),
+      undecided: z.array(z.unknown()), total: z.number().int(),
+      truncated: z.boolean(), warning: text.nullable(),
+    }),
+    categories: z.array(z.object({ id: text, name: text })),
+    receipts: z.array(reviewReceiptRow),
+    importBatchIds: z.array(text),
+    features: z.looseObject({
+      broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional(),
+    }),
+    reviewPath: text,
+  }),
+  get_observed_coverage: z.object({
+    periodStart: day, periodEnd: day, accountIds: z.array(text),
+    items: z.array(reviewCoverageRow), coverage: z.array(reviewCoverageRow),
+  }),
+  get_review_receipts: z.object({
+    items: z.array(reviewReceiptRow), receipts: z.array(reviewReceiptRow),
+    nextPage: z.number().int().nullable(), reviewId: text,
   }),
   list_financial_statement_sets: page(statementSetSummary),
   preview_financial_statements: statementsPreview,

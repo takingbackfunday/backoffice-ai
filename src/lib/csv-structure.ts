@@ -364,3 +364,73 @@ export function findStatementTotals(preamble: string[][]): StatementTotals {
   }
   return totals
 }
+
+// ─── Statement-interval evidence (Stage C C2, HA-F8 full) ─────────────────
+
+/** Statement-declared interval from explicit preamble labels. */
+export interface StatementPeriod {
+  /** `YYYY-MM-DD` from "Beginning balance as of …", if declared and parseable. */
+  periodStart?: string
+  /** `YYYY-MM-DD` from "Ending balance as of …", if declared and parseable. */
+  periodEnd?: string
+  openingBalance?: number
+  closingBalance?: number
+}
+
+const toIsoDate = (d: Date): string => d.toISOString().slice(0, 10)
+
+/**
+ * Find the declared as-of date inside a label cell. The date is embedded in
+ * prose ("Beginning balance as of 01/01/2026"), which `parseDateStructured`
+ * deliberately refuses — so this extracts date-shaped tokens (ISO, numeric,
+ * and month-name forms) and accepts only tokens that validate structurally.
+ * Never the native Date parser: prose without a validatable date yields
+ * undefined (unknown interval), never an invented date.
+ */
+function firstStructuredDate(row: string[]): string | undefined {
+  const numeric = /\d{4}-\d{2}-\d{2}|\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}\b|\d+\s+(?:jan|feb|mär|apr|mai|may|jun|jul|aug|sep|okt|oct|nov|dez|dec)[a-zäöü]*\s+\d{4}\b|\b(?:jan|feb|mär|apr|mai|may|jun|jul|aug|sep|okt|oct|nov|dez|dec)[a-zäöü]*\s+\d{1,2},?\s+\d{4}\b/gi
+  for (const cell of row) {
+    if (!cell) continue
+    for (const token of cell.match(numeric) ?? []) {
+      const parsed = parseDateStructured(token)
+      if (parsed) return toIsoDate(parsed)
+    }
+  }
+  return undefined
+}
+
+/**
+ * Extract the statement interval declared by the statement itself, from
+ * "Beginning balance as of <date>" / "Ending balance as of <date>" labels in
+ * the preamble (Chase / BofA export style). Only explicit as-of labels are
+ * accepted; a period is returned only when both dates are present and in
+ * order; balances are the amount on the same row.
+ *
+ * Never inferred from transaction dates: a preamble without as-of labels (or
+ * one with only one side) yields `{}` — interval coverage stays unknown.
+ */
+export function findStatementPeriod(preamble: string[][]): StatementPeriod {
+  const period: StatementPeriod = {}
+  for (const row of preamble) {
+    const label = normalizeHeaderCell(row.join(' '))
+    const amount = row.map((c) => parseAmount(c, false)).find((v) => v !== null) ?? undefined
+    if (/beginning balance as of/.test(label)) {
+      const date = firstStructuredDate(row)
+      if (date && period.periodStart == null) {
+        period.periodStart = date
+        if (amount != null) period.openingBalance = amount
+      }
+      continue
+    }
+    if (/ending balance as of/.test(label)) {
+      const date = firstStructuredDate(row)
+      if (date && period.periodEnd == null) {
+        period.periodEnd = date
+        if (amount != null) period.closingBalance = amount
+      }
+    }
+  }
+  if (!period.periodStart || !period.periodEnd) return {}
+  if (period.periodEnd < period.periodStart) return {}
+  return period
+}

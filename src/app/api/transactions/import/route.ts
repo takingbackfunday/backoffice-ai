@@ -1,5 +1,5 @@
 import { authedRoute } from '@/lib/api-handler'
-import { requireReviewPilot } from '@/lib/domain/review-pilot'
+import { proactiveMonitorsEnabled, requireReviewPilot } from '@/lib/domain/review-pilot'
 import { reviewScope } from '@/lib/domain/scope'
 import { invalid } from '@/lib/domain/errors'
 import { z } from 'zod'
@@ -15,6 +15,7 @@ import { headerSignature } from '@/lib/import-signature'
 import { logger } from '@/lib/log'
 import { verifyRowHashes, scrubForeignRefs, ImportHashMismatchError } from '@/lib/import-rows'
 import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/period-locks/guard'
+import { StatementHeaderInputSchema, headerSourceFromProfile, persistStatementHeader } from '@/lib/domain/statement-header'
 
 const nullableString = z.union([z.string(), z.null()]).transform((v) => v ?? '')
 const optionalNullableString = z.union([z.string(), z.null()]).transform((v) => (v && v.trim()) ? v.trim() : null).optional()
@@ -43,6 +44,10 @@ const ImportFileSchema = z.object({
   filename: z.string().min(1),
   defaultProjectId: z.string().min(1).nullish(),
   rows: z.array(ImportRowSchema),
+  // Stage C C2: statement-header draft from the /api/upload preview
+  // (processCSV). Persisted against the ImportBatch only when the coverage
+  // flag is on; without a complete period nothing is stored (unknown).
+  statementHeader: StatementHeaderInputSchema.nullable().optional(),
 })
 
 const ProfileSchema = z.object({
@@ -199,6 +204,16 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
             data: { rowCount: count, skippedCount: unlocked.length - count },
           })
 
+          // Stage C C2: persist statement-header evidence atomically with the
+          // batch. No-op when the flag is off or nothing was declared.
+          await persistStatementHeader(tx, {
+            importBatchId: importBatch.id,
+            accountId,
+            currency: current.currency,
+            source: headerSourceFromProfile(profile?.source),
+            draft: file.statementHeader ?? null,
+          })
+
           const importedTxs = await tx.transaction.findMany({
             where: { importBatchId: importBatch.id },
             select: { id: true, duplicateHash: true, date: true, description: true, amount: true },
@@ -255,12 +270,17 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
     }
 
     // Enqueue jobs created by this import so the completion dialog can poll only these.
+    // C1: one proactive-monitor job per new batch (HA-P5 — evaluated on next
+    // upload). Flag-gated; enqueue failures never fail the import.
     const jobIds: string[] = []
     if (allImportedIds.length > 0) {
       const results = await Promise.allSettled([
         enqueueJob('invoice-matching', userId, { userId, importedIds: allImportedIds }),
         enqueueJob('receipt-matching', userId, { userId, importedIds: allImportedIds }),
         enqueueJob('rules-agent', userId, { userId }),
+        ...(proactiveMonitorsEnabled() && batchIds.length
+          ? batchIds.map(importBatchId => enqueueJob('proactive-monitor', userId, { userId, importBatchId }))
+          : []),
       ])
       for (const result of results) {
         if (result.status === 'fulfilled') jobIds.push(result.value)

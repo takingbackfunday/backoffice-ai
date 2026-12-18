@@ -4,14 +4,16 @@ import { runRulesAgentInBackground } from '@/lib/agent/run-rules-agent'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
 import { processInboundEmail } from '@/lib/inbound-receipts/service'
+import { evaluateMonitorsForImport } from '@/lib/domain/proactive-monitors'
 
-export type JobType = 'rules-agent' | 'invoice-matching' | 'receipt-matching' | 'inbound-receipt'
+export type JobType = 'rules-agent' | 'invoice-matching' | 'receipt-matching' | 'inbound-receipt' | 'proactive-monitor'
 
 export type JobPayload = {
   'rules-agent': { userId: string }
   'invoice-matching': { userId: string; importedIds: string[] }
   'receipt-matching': { userId: string; importedIds: string[] }
   'inbound-receipt': { userId: string; inboundEmailId: string }
+  'proactive-monitor': { userId: string; importBatchId: string }
 }
 
 export const MAX_ATTEMPTS = 3
@@ -150,6 +152,12 @@ async function executeJob(job: {
       case 'inbound-receipt': {
         const inboundEmailId = payload.inboundEmailId as string
         await processInboundEmail(inboundEmailId)
+        break
+      }
+      case 'proactive-monitor': {
+        const userId = payload.userId as string
+        const importBatchId = payload.importBatchId as string
+        await evaluateMonitorsForImport(prisma, userId, importBatchId)
         break
       }
       default:

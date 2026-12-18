@@ -65,6 +65,8 @@ export interface UserPreferenceData {
   // Internal / system
   lastRulesAgentRun?: number
   onboardingStep?: string
+  /** Stage C C6 goal-led onboarding (HA-C5): starting-point hint only. */
+  onboardingGoal?: string
 
   // Pivot table
   pivotConfig?: Partial<PivotConfig>

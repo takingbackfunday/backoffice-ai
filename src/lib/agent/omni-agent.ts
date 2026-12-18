@@ -9,6 +9,7 @@ import type { ChatMessage } from '@/lib/llm/openrouter'
 import type { ConversationTurn } from './types'
 import type { SerializablePageContext, EditorAction } from './page-context'
 import type { LinkPayload } from './omni-tools'
+import type { ReviewCardPayload } from '@/lib/chat/review-card'
 
 const AGENT_MODEL = DEEPSEEK_MODEL
 const MAX_ROUNDS = 8
@@ -22,6 +23,8 @@ export interface OmniContext {
   onToken: (text: string) => void
   onAction: (target: 'invoice' | 'quote', action: EditorAction) => void
   onLink: (link: LinkPayload) => void
+  /** Stage C C6 (HA-U7): validated review-card payloads from tool results. */
+  onReviewCard?: (card: ReviewCardPayload) => void
 }
 
 export interface OmniResult {
@@ -80,7 +83,7 @@ ${nonDeductibleCategoryNames.length ? nonDeductibleCategoryNames.map(n => `  - $
 // ── Main entry point ─────────────────────────────────────────────────────────
 
 export async function runOmniAgent(ctx: OmniContext): Promise<OmniResult> {
-  const { userId, question, conversationHistory, pageContext, onStatus, onToken, onAction, onLink } = ctx
+  const { userId, question, conversationHistory, pageContext, onStatus, onToken, onAction, onLink, onReviewCard } = ctx
 
   // Budget gate — check before spending tokens
   const budget = await checkDailyBudget(userId)
@@ -106,7 +109,7 @@ export async function runOmniAgent(ctx: OmniContext): Promise<OmniResult> {
   const { answer, toolsUsed, usage } = await runToolLoop({
     messages,
     tools,
-    dispatchTool: (name, args) => dispatchOmniTool({ userId, name, args, pageContext, onAction, onLink }),
+    dispatchTool: (name, args) => dispatchOmniTool({ userId, name, args, pageContext, onAction, onLink, onReviewCard }),
     model: AGENT_MODEL,
     maxRounds: MAX_ROUNDS,
     onStatus,

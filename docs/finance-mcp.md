@@ -25,6 +25,7 @@ All tools are always published, including writes. A read-only token calling a wr
 | Bills and work orders (opt-in; off by default) | List owned bills and work orders with status, amounts, dates, vendor and owned bank-transaction link | None |
 | Receipts (opt-in; off by default) | List owned receipt metadata and OCR presence only | None |
 | Jobs, time and quotes (opt-in; off by default) | List owned jobs, time entries and quotes; read one job or quote with its sections and line items | None |
+| Financial review handoff (opt-in; off by default) | List owned reviews, read one review with coverage and totals, read observed bank-record coverage for an explicit account/date scope or a review scope, and list audit receipts for a review | None; review writes stay attended in Backoffice |
 | Accountant export | Preview an explicit account and date scope with totals, coverage and a download path | None; the workbook is downloaded from the authenticated app route |
 | Tax intake (opt-in; off by default) | Read bookkeeping clues, saved answers and the next interview questions for a tax year | Replace or erase the year's intake after explicit user consent |
 | Rental tax close (opt-in; off by default) | List closes, check period statuses, list in-scope transactions/snapshots, preview allocations/bridge/movements, export frozen snapshot | Create a close; replace allocation splits; persist movement matches; freeze handoff |
@@ -227,6 +228,22 @@ get_finance_export({
   dateTo: "2025-12-31",
   accountIds: ["account_id_1", "account_id_2"]
 })
+```
+
+## Financial review handoff (opt-in; read-only)
+
+These tools are **off by default** and require `MCP_REVIEW_HANDOFF_ENABLED=1`. They are read-only (`finance:read`), owner-scoped, and call the same review domain the app uses (`listReviews`, `reviewDetail`, `getObservedCoverage`); a missing or foreign review or account returns `Record not found.`. Review writes stay attended in Backoffice — the MCP never creates, patches, dispatches, or completes a review.
+
+- `list_reviews({})` returns `{ accounts, reviews, suggested }`: owned accounts, owned reviews newest first (`id`, `periodStart`/`periodEnd` as `YYYY-MM-DD`, `periodLabel`, `accountIds`, `status`, `completedAt`, `updatedAt`), and the suggested next scope.
+- `get_review({ reviewId })` (alias `id`) returns the review scope, `status`, `businessType`, `preparedVersion`, `canComplete`, open/deferred counts, `gapCount`, `coverage` (observed bank-record coverage, including statement-interval tiers when `STATEMENT_INTERVAL_COVERAGE_ENABLED=1`), per-currency `totals`, the `queue` (groups, exceptions, personal, already-categorized and undecided items), `categories`, audit `receipts`, `importBatchIds`, `features` and a relative `reviewPath` for the attended handoff. It never returns raw bank rows.
+- `get_observed_coverage({ accountIds, periodStart, periodEnd })` or `get_observed_coverage({ reviewId })` returns `{ periodStart, periodEnd, accountIds, items, coverage }` per account: row counts, earliest/latest observed dates, latest overall date, `lastImportAt`, zero-row and trailing-gap flags, and the observed-coverage note. Observed dates come only from imported bank records; a zero-row or trailing gap is not proof of nonpayment and never reads as reconciliation.
+- `get_review_receipts({ reviewId, page?, limit? })` returns paged audit receipts (`items`, `receipts`, `nextPage`, `reviewId`), newest first, with action type, summary, target IDs, before/after state, reversal links and idempotency keys. Receipts are evidence of recorded decisions, not edit eligibility.
+
+```text
+list_reviews({})
+get_review({ reviewId: "review_id" })
+get_observed_coverage({ reviewId: "review_id" })
+get_review_receipts({ reviewId: "review_id" })
 ```
 
 ## Rental tax close (opt-in)

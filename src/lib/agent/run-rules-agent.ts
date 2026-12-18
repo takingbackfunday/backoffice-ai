@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma'
 import { lockedThrough } from '@/lib/period-locks/guard'
-import { DEEPSEEK_MODEL, openrouterWithTools, type ChatMessage } from '@/lib/llm/openrouter'
+import { DEEPSEEK_MODEL, type ChatMessage } from '@/lib/llm/openrouter'
+import { getLlmProvider, type LlmProvider } from '@/lib/llm/provider-adapter'
 import {
   RULES_TOOLS,
   dispatchRulesTool,
@@ -97,6 +98,9 @@ export interface RunRulesAgentOptions {
   signal?: AbortSignal
   runId?: string
   sourceEditIds?: Set<string>
+  /** C7 provider seam (defaults to `getLlmProvider()`: OpenRouter, or the
+   * deterministic mock under BACKOFFICE_LLM_PROVIDER=mock for CI). */
+  provider?: LlmProvider
 }
 
 export async function runRulesAgent(
@@ -243,7 +247,7 @@ Instructions:
     console.log(`[rules-agent:${runId}] round:start`, JSON.stringify({ round: round + 1, model, messages: messages.length, emitCount, lastRole: messages.at(-1)?.role }))
     send({ type: 'status', message: round === 0 ? 'Planning rule suggestions…' : `Writing suggestions (round ${round + 1})…` })
 
-    const response = await openrouterWithTools(messages, RULES_TOOLS, model)
+    const response = await getLlmProvider(options.provider).withTools(messages, RULES_TOOLS, model)
     if (response.usage) {
       totalInput += response.usage.inputTokens
       totalOutput += response.usage.outputTokens

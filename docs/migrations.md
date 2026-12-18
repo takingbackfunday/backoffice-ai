@@ -52,6 +52,23 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
    recorded (checksum `2c6d50a6…c318ec1f`). `REVIEW_BROAD_BATCH_ENABLED=1` was set
    after the deploy to Fly v369; guard scripts were not reapplied (25 triggers
    verified intact).
+6. `20261217000100_statement_interval_coverage` — additive Stage C C2 (HA-F8
+   full) evidence table: `ImportStatementHeader` only (one row per
+   `ImportBatch` via a unique index on `importBatchId`, FK `ON DELETE
+   CASCADE`). Rehearsed on disposable `stagec_test` only. **NOT applied to
+   production and NOT finalized**. Owner decision 2026-12-17 (DROP): the
+   `owner-confirmed` tier was dropped from v1; the `OwnerCoverageConfirmation`
+   model + its `CREATE TABLE`/indexes were removed from `prisma/schema.prisma`
+   and this migration (it exists only in git history / local stash, never
+   in prod). Four tiers ship in v1 (`observed`, `source-declared`,
+   `reconciled`, `mismatched`); the `reconciled` tier covers genuine `TaxClose`
+   `OWNER_ATTESTED` attestation. A future owner-confirmed tier can be re-added
+   as a new migration. See `docs/stage-c.md` C2 owner decision. The migration
+   intentionally excludes the C1 blocks (`MonitorType`, `MonitorStatus`,
+   `ProactiveMonitor`, `MonitorFinding`) that also sit in `prisma/schema.prisma`
+   from another workstream; those need their own tracked migration before
+   schema and database agree again (cleared by C1 migration
+   `20261217000200_proactive_monitors`).
 
 ## Drift check & existing databases
 

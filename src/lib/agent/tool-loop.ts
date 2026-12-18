@@ -1,4 +1,5 @@
-import { openrouterWithTools, openrouterStream, type ChatMessage, type ToolDefinition, type Usage } from '@/lib/llm/openrouter'
+import type { ChatMessage, ToolDefinition, Usage } from '@/lib/llm/openrouter'
+import { getLlmProvider, type LlmProvider } from '@/lib/llm/provider-adapter'
 
 export async function runToolLoop(opts: {
   messages: ChatMessage[]
@@ -8,13 +9,17 @@ export async function runToolLoop(opts: {
   maxRounds: number
   onStatus: (message: string) => void
   onToken?: (text: string) => void
+  /** C7 provider seam: defaults to `getLlmProvider()` (OpenRouter, or the
+   * deterministic mock under BACKOFFICE_LLM_PROVIDER=mock for CI). */
+  provider?: LlmProvider
 }): Promise<{ answer: string; toolsUsed: string[]; usage: Usage }> {
+  const provider = getLlmProvider(opts.provider)
   const toolsUsed: string[] = []
   let totalInput = 0
   let totalOutput = 0
 
   for (let round = 0; round < opts.maxRounds; round++) {
-    const response = await openrouterWithTools(opts.messages, opts.tools, opts.model)
+    const response = await provider.withTools(opts.messages, opts.tools, opts.model)
 
     if (response.usage) {
       totalInput += response.usage.inputTokens
@@ -35,7 +40,7 @@ export async function runToolLoop(opts: {
       if (opts.onToken) {
         // Re-stream: pop the assistant message we just added and stream the final answer fresh
         opts.messages.pop()
-        const answer = await openrouterStream(opts.messages, opts.model, opts.onToken)
+        const answer = await provider.stream(opts.messages, opts.model, opts.onToken)
         return { answer: answer.trim(), toolsUsed, usage: { inputTokens: totalInput, outputTokens: totalOutput } }
       }
       return { answer: (response.content ?? '').trim(), toolsUsed, usage: { inputTokens: totalInput, outputTokens: totalOutput } }
@@ -74,10 +79,10 @@ export async function runToolLoop(opts: {
     content: 'Please give your final answer now based on the data you have gathered.',
   })
   if (opts.onToken) {
-    const answer = await openrouterStream(opts.messages, opts.model, opts.onToken)
+    const answer = await provider.stream(opts.messages, opts.model, opts.onToken)
     return { answer: answer.trim(), toolsUsed, usage: { inputTokens: totalInput, outputTokens: totalOutput } }
   }
-  const final = await openrouterWithTools(opts.messages, [], opts.model)
+  const final = await provider.withTools(opts.messages, [], opts.model)
   if (final.usage) {
     totalInput += final.usage.inputTokens
     totalOutput += final.usage.outputTokens

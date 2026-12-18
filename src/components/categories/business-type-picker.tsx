@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { OverheadExplainerModal } from '@/components/onboarding/overhead-explainer-modal'
+import { GoalPicker } from '@/components/onboarding/goal-picker'
 
 type BusinessType = 'freelance' | 'property' | 'personal'
 
@@ -57,6 +58,8 @@ export function BusinessTypePicker({ counts }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [showOverheadModal, setShowOverheadModal] = useState(false)
   const [redirectTarget, setRedirectTarget] = useState('/bank-accounts')
+  const [showGoalPicker, setShowGoalPicker] = useState(false)
+  const [pendingOverheadWorkspace, setPendingOverheadWorkspace] = useState(false)
 
   const options = OPTIONS.map((o) => ({
     ...o,
@@ -84,16 +87,31 @@ export function BusinessTypePicker({ counts }: Props) {
       const target = json.data.redirectTo ?? '/bank-accounts?onboarding=1'
       setRedirectTarget(target)
 
-      if (json.data.overheadWorkspace) {
-        setShowOverheadModal(true)
-      } else {
-        router.push(target)
-      }
+      // Stage C C6 (HA-C5): goal step sits between business-type setup and
+      // the existing redirect. The goal only deep-links; the saved type,
+      // categories, rules, assignments and onboardingStep are preserved.
+      setPendingOverheadWorkspace(!!json.data.overheadWorkspace)
+      setShowGoalPicker(true)
     } catch {
       setError('Something went wrong. Please try again.')
     } finally {
       setSaving(false)
     }
+  }
+
+  if (showGoalPicker && selected) {
+    return (
+      <GoalPicker
+        businessType={selected}
+        redirectTo={redirectTarget}
+        onDone={(href) => {
+          setShowGoalPicker(false)
+          setRedirectTarget(href)
+          if (pendingOverheadWorkspace) setShowOverheadModal(true)
+          else router.push(href)
+        }}
+      />
+    )
   }
 
   return (

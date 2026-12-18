@@ -1,4 +1,5 @@
-import { openrouterChat, openrouterPdfChat, type Usage } from '@/lib/llm/openrouter'
+import { getLlmProvider, type LlmProvider } from '@/lib/llm/provider-adapter'
+import type { Usage } from '@/lib/llm/openrouter'
 import { parseAmount } from '@/lib/csv-processor'
 
 export interface StatementRow {
@@ -104,8 +105,11 @@ export function parseStatementRows(raw: string): StatementRow[] {
 /**
  * Takes OCR markdown from a bank statement PDF and extracts transaction rows via LLM.
  */
-export async function extractStatementRows(ocrMarkdown: string): Promise<StatementRow[]> {
-  const raw = await openrouterChat(
+export async function extractStatementRows(
+  ocrMarkdown: string,
+  provider: LlmProvider = getLlmProvider(),
+): Promise<StatementRow[]> {
+  const raw = await provider.chat(
     [
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: ocrMarkdown },
@@ -134,8 +138,11 @@ export interface PdfStatementExtraction {
  * runs on OpenRouter's Mistral credentials, so it does not depend on the
  * application's own `MISTRAL_API_KEY` quota.
  */
-export async function extractStatementRowsFromPdf(pdfDataUri: string): Promise<PdfStatementExtraction> {
-  const { content, usage } = await openrouterPdfChat(PDF_SYSTEM_PROMPT, pdfDataUri, {
+export async function extractStatementRowsFromPdf(
+  pdfDataUri: string,
+  provider: LlmProvider = getLlmProvider(),
+): Promise<PdfStatementExtraction> {
+  const { content, usage } = await provider.pdfChat(PDF_SYSTEM_PROMPT, pdfDataUri, {
     model: STATEMENT_MODEL,
     maxTokens: 16384,
     engine: 'mistral-ocr',

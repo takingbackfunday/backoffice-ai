@@ -37,8 +37,19 @@ const mocks = vi.hoisted(() => ({
   listMileageTrips: vi.fn(), createMileageTripRow: vi.fn(),
   findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(), countTransactions: vi.fn(),
   findDebt: vi.fn(), listEscrowEntries: vi.fn(), findUserPreference: vi.fn(),
+  financialReviewFindMany: vi.fn(), financialReviewFindFirst: vi.fn(), reviewReceiptFindMany: vi.fn(),
+  mockListReviews: vi.fn(), mockReviewDetail: vi.fn(), mockGetObservedCoverage: vi.fn(),
 }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
+vi.mock('@/lib/domain/review-service', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/domain/review-service')>()),
+  listReviews: mocks.mockListReviews,
+  reviewDetail: mocks.mockReviewDetail,
+}))
+vi.mock('@/lib/domain/observed-coverage', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/domain/observed-coverage')>()),
+  getObservedCoverage: mocks.mockGetObservedCoverage,
+}))
 vi.mock('@/lib/financial-statements/role-batch-server', () => ({ roleBatches: { preview: mocks.previewRoleBatch, apply: mocks.applyRoleBatch } }))
 vi.mock('@/lib/finance/ledger-change-sets/server', () => ({ changeSets: { propose: mocks.proposeChangeSet, proposeAttribution: mocks.proposeAttribution, proposeRuleCategorization: mocks.proposeRuleChangeSet, status: mocks.getChangeSet, review: mocks.reviewChangeSet, resolve: mocks.resolveChangeSet } }))
 vi.mock('@/lib/finance/property-changes/server', () => ({ propertyChanges: { preview: mocks.previewPropertyChange, review: mocks.reviewPropertyChange, applyWithApproval: mocks.applyPropertyChange, resolveBrowser: mocks.resolvePropertyChange } }))
@@ -90,6 +101,8 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   securityDepositEvent: { findMany: async () => [] },
   movementMatch: { findMany: mocks.movementMatchFindMany, findFirst: mocks.findMatchedMovement },
   closeSnapshot: { findMany: mocks.closeSnapshotFindMany },
+  financialReview: { findMany: mocks.financialReviewFindMany, findFirst: mocks.financialReviewFindFirst },
+  reviewReceipt: { findMany: mocks.reviewReceiptFindMany },
 } }))
 
 const endpoint = 'https://backoffice.cv/mcp'
@@ -181,6 +194,7 @@ describe('finance MCP', () => {
     vi.stubEnv('PERIOD_LOCKS_ENABLED', undefined)
     vi.stubEnv('LEDGER_SPLITS_ENABLED', undefined)
     vi.stubEnv('TAX_1099_ENABLED', undefined)
+    vi.stubEnv('MCP_REVIEW_HANDOFF_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ, FINANCE_WRITE)
@@ -417,6 +431,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_STUDIO_READS_ENABLED', '1')
     vi.stubEnv('MCP_TAX_INTAKE_ENABLED', '1')
     vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+    vi.stubEnv('MCP_REVIEW_HANDOFF_ENABLED', '1')
     grant(FINANCE_READ)
     const pages = readdirSync(new URL('../../app/', import.meta.url), { encoding: 'utf8', recursive: true })
       .map(path => path.split(sep))
@@ -1162,6 +1177,107 @@ describe('finance MCP', () => {
     })
     expect(JSON.parse(createdTrip.result.content[0].text)).toMatchObject({ id: 'trip-new', provenance: 'OWNER_STATED', recordedAs: 'RECONSTRUCTED' })
     expect(mocks.createMileageTripRow.mock.calls[0][0].data).toMatchObject({ provenance: 'OWNER_STATED', recordedAs: 'RECONSTRUCTED' })
+  })
+
+  it('exposes read-only review handoff tools only behind MCP_REVIEW_HANDOFF_ENABLED, over the shared review domain', async () => {
+    grant(FINANCE_READ)
+    const names = async () => ((await rpcBody(await rpc('tools/list'))).result.tools as { name: string }[]).map(tool => tool.name)
+    expect(await names()).not.toContain('list_reviews')
+
+    vi.stubEnv('MCP_REVIEW_HANDOFF_ENABLED', '1')
+    const tools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string; title?: string; outputSchema?: unknown; annotations: object }[]
+    for (const name of ['list_reviews', 'get_review', 'get_observed_coverage', 'get_review_receipts']) {
+      expect(tools.map(tool => tool.name)).toContain(name)
+    }
+    expect(tools.find(tool => tool.name === 'list_reviews')).toMatchObject({ title: 'List reviews', annotations: { readOnlyHint: true, destructiveHint: false } })
+    for (const name of ['list_reviews', 'get_review', 'get_observed_coverage', 'get_review_receipts']) {
+      expect(tools.find(tool => tool.name === name)?.outputSchema, name).toBeDefined()
+      expect(tools.find(tool => tool.name === name)?.title, name).toBeTruthy()
+    }
+    expect(tools.map(tool => tool.name).filter(name =>
+      ['get_observed_coverage', 'get_review', 'get_review_receipts', 'list_reviews'].includes(name)).sort())
+      .toEqual(['get_observed_coverage', 'get_review', 'get_review_receipts', 'list_reviews'])
+
+    // list_reviews: domain result, Dates serialized, owner-scoped.
+    mocks.mockListReviews.mockResolvedValue({
+      accounts: [{ id: 'acc-1', name: 'Checking', currency: 'USD' }],
+      reviews: [{
+        id: 'rev-1', periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: '2026-11',
+        accountIds: ['acc-1'], status: 'IN_PROGRESS',
+        completedAt: null, updatedAt: new Date('2026-11-30T10:00:00.000Z'),
+      }],
+      suggested: { periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: '2026-12', accountIds: ['acc-1'] },
+    })
+    const listed = await rpcBodyForTool('list_reviews', {})
+    expect(listed.result.isError).not.toBe(true)
+    expect(listed.result.structuredContent).toMatchObject({
+      accounts: [{ id: 'acc-1', name: 'Checking', currency: 'USD' }],
+      reviews: [{ id: 'rev-1', periodStart: '2026-11-01', status: 'IN_PROGRESS', updatedAt: '2026-11-30T10:00:00.000Z' }],
+      suggested: { periodStart: '2026-12-01', periodLabel: '2026-12' },
+    })
+    expect(mocks.mockListReviews).toHaveBeenCalledWith(expect.anything(), userId)
+
+    // get_review: shared detail (domain omits the raw Prisma row + bank rows).
+    mocks.mockReviewDetail.mockResolvedValue({
+      id: 'rev-1', periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: '2026-11',
+      accountIds: ['acc-1'], status: 'IN_PROGRESS', businessType: 'personal', preparedVersion: 'v1',
+      canComplete: false, openItems: 1, deferred: 0, gapCount: 0,
+      coverage: [], totals: [], categories: [],
+      queue: { groups: [], exceptions: [], personal: [], alreadyCategorized: [], undecided: [], total: 0, truncated: false, warning: null },
+      receipts: [], importBatchIds: [], features: { broadBatch: false },
+    })
+    const detail = await rpcBodyForTool('get_review', { reviewId: 'rev-1' })
+    expect(detail.result.isError).not.toBe(true)
+    expect(detail.result.structuredContent).toMatchObject({ id: 'rev-1', reviewPath: '/review/rev-1' })
+    expect(detail.result.structuredContent).not.toHaveProperty('rows')
+    expect(detail.result.structuredContent).not.toHaveProperty('review')
+    expect(mocks.mockReviewDetail).toHaveBeenCalledWith(expect.anything(), userId, 'rev-1')
+    // `id` alias resolves identically.
+    const aliased = await rpcBodyForTool('get_review', { id: 'rev-1' })
+    expect(aliased.result.isError).not.toBe(true)
+
+    // get_observed_coverage: explicit scope, C2 tier fields round-trip.
+    mocks.mockGetObservedCoverage.mockResolvedValue([{
+      accountId: 'acc-1', accountName: 'Checking', currency: 'USD', rowCountInPeriod: 3,
+      earliestTxDateInPeriod: '2026-11-01', latestTxDateInPeriod: '2026-11-30', latestTxDateOverall: '2026-11-30',
+      lastImportAt: null, hasZeroRowsInPeriod: false, hasTrailingGap: false,
+      reconciliationNote: 'Observed from bank records. Statement reconciliation is separate in Tax Close.',
+      statementIntervalTier: 'source-declared',
+      statementInterval: { tier: 'source-declared', periodStart: '2026-11-01', periodEnd: '2026-11-30', source: 'header' },
+      statementIntervalUnknown: false,
+    }])
+    const coverage = await rpcBodyForTool('get_observed_coverage', { accountIds: ['acc-1'], periodStart: '2026-11-01', periodEnd: '2026-11-30' })
+    expect(coverage.result.isError).not.toBe(true)
+    expect(coverage.result.structuredContent).toMatchObject({
+      periodStart: '2026-11-01', accountIds: ['acc-1'],
+      items: [{ statementIntervalTier: 'source-declared', statementInterval: { source: 'header' } }],
+    })
+    expect(coverage.result.structuredContent.coverage).toEqual(coverage.result.structuredContent.items)
+    expect(mocks.mockGetObservedCoverage).toHaveBeenCalledWith(expect.anything(), userId, { accountIds: ['acc-1'], periodStart: '2026-11-01', periodEnd: '2026-11-30' })
+    expect(mocks.createTransaction).not.toHaveBeenCalled()
+
+    // get_review_receipts: owned review only; foreign id never queries receipts.
+    mocks.financialReviewFindFirst.mockResolvedValue({ id: 'rev-1' })
+    mocks.reviewReceiptFindMany.mockResolvedValue([{
+      id: 'receipt-1', actionType: 'CATEGORY_BATCH_APPLY', summary: 'Applied', targetIds: ['tx-1'],
+      beforeState: {}, afterState: {}, reversesReceiptId: null, reversedByReceipt: null,
+      idempotencyKey: '12345678-abcd-4333-8444-1234567890ab', createdAt: new Date('2026-11-30T11:00:00.000Z'),
+    }])
+    const receipts = await rpcBodyForTool('get_review_receipts', { reviewId: 'rev-1' })
+    expect(receipts.result.isError).not.toBe(true)
+    expect(receipts.result.structuredContent).toMatchObject({
+      reviewId: 'rev-1', nextPage: null,
+      items: [{ id: 'receipt-1', createdAt: '2026-11-30T11:00:00.000Z' }],
+    })
+    expect(mocks.financialReviewFindFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'rev-1', userId } }))
+    expect(mocks.reviewReceiptFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId, reviewId: 'rev-1' } }))
+    expect(receipts.result.structuredContent.receipts).toEqual(receipts.result.structuredContent.items)
+
+    mocks.financialReviewFindFirst.mockResolvedValue(null)
+    mocks.reviewReceiptFindMany.mockClear()
+    const foreign = await rpcBodyForTool('get_review_receipts', { reviewId: 'rev-foreign' })
+    expect(foreign.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+    expect(mocks.reviewReceiptFindMany).not.toHaveBeenCalled()
   })
 
   it('exposes get_escrow_rollforward only with LEDGER_SPLITS_ENABLED + DEBT_ESCROW_ENABLED and rolls entries forward', async () => {

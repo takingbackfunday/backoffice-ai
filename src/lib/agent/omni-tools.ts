@@ -5,6 +5,7 @@ import { STUDIO_TOOLS, dispatchStudioTool } from './studio-tools'
 import { runRulesAgent } from './run-rules-agent'
 import { searchCapabilities, findCapability } from './site-capabilities-loader'
 import { tavilySearch, formatSearchResultsForLlm, TavilyError } from '@/lib/llm/tavily'
+import { reviewCardFromToolResult, type ReviewCardPayload } from '@/lib/chat/review-card'
 import type { SerializablePageContext, EditorAction } from './page-context'
 
 export interface LinkPayload {
@@ -208,8 +209,10 @@ export async function dispatchOmniTool(opts: {
   pageContext?: SerializablePageContext
   onAction: (target: 'invoice' | 'quote', action: EditorAction) => void
   onLink: (link: LinkPayload) => void
+  /** Stage C C6 (HA-U7): emitted when a tool result carries a review card. */
+  onReviewCard?: (card: ReviewCardPayload) => void
 }): Promise<string> {
-  const { userId, name, args, onAction, onLink } = opts
+  const { userId, name, args, onAction, onLink, onReviewCard } = opts
 
   if (name === 'lookup_site_capability') {
     const query = (args as { query: string }).query ?? ''
@@ -267,7 +270,21 @@ export async function dispatchOmniTool(opts: {
     return `Applied ${actions.length} edit(s) to the quote. The user will see them updated in their editor.`
   }
 
-  if (PROPERTY_TOOL_NAMES.has(name)) return dispatchPropertyTool(userId, name, args)
-  if (STUDIO_TOOL_NAMES.has(name)) return dispatchStudioTool(userId, name, args)
-  return dispatchFinanceTool(userId, name, args)
+  const result = PROPERTY_TOOL_NAMES.has(name)
+    ? await dispatchPropertyTool(userId, name, args)
+    : STUDIO_TOOL_NAMES.has(name)
+      ? await dispatchStudioTool(userId, name, args)
+      : await dispatchFinanceTool(userId, name, args)
+  // Stage C C6 (HA-U7, T23): surface a validated rich card when the tool
+  // result carries a review link. Never throws; the LLM still gets the
+  // raw string so behaviour is unchanged when the card is ignored.
+  if (onReviewCard) {
+    try {
+      const card = reviewCardFromToolResult(result)
+      if (card) onReviewCard(card)
+    } catch {
+      // Card emission is best-effort; never fail the tool call.
+    }
+  }
+  return result
 }

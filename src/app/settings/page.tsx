@@ -5,6 +5,7 @@ import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { PaymentSettingsForm, Section } from '@/components/settings/payment-settings-form'
 import { AiFeaturesForm } from '@/components/settings/ai-features-form'
+import { MonitorsPanel } from '@/components/settings/monitors-panel'
 import { MarginRulesEditor } from '@/components/settings/margin-rules-editor'
 import { ServiceItemsEditor } from '@/components/settings/service-items-editor'
 import { QuoteTemplatesEditor } from '@/components/settings/quote-templates-editor'
@@ -93,6 +94,7 @@ export default async function SettingsPage() {
               initialAiRuleSuggestions={!!data.aiRuleSuggestions}
               initialAiSettings={data.aiSettings}
             />
+            <MonitorsPanel />
           </div>
         </main>
       </div>

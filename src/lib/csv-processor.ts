@@ -1,6 +1,6 @@
 import { buildDuplicateHash } from './dedup'
 import { detectDateFormat, parseDateWithFormat, parseDateFallback, parseDateStructured, isKnownDateFormat } from './date-format'
-import { analyzeCsv, repairRow, findStatementTotals, type RepairContext } from './csv-structure'
+import { analyzeCsv, repairRow, findStatementTotals, findStatementPeriod, type RepairContext } from './csv-structure'
 import { parseAmount, resolveSplitAmount } from './amount'
 
 export { parseAmount } from './amount'
@@ -60,12 +60,31 @@ export interface Reconciliation {
   matched: boolean
 }
 
+/**
+ * Statement-header evidence declared by the statement itself (Stage C C2).
+ * `periodStart`/`periodEnd` come only from explicit "Beginning/Ending balance
+ * as of" labels (see `findStatementPeriod`); balances are the amounts on those
+ * rows; `declaredTotals` mirrors `findStatementTotals` ({credits, debits}).
+ * An all-null draft declares nothing and is never persisted — absent headers
+ * mean unknown interval coverage, never inferred from transaction dates.
+ */
+export interface StatementHeaderDraft {
+  periodStart: string | null
+  periodEnd: string | null
+  declaredOpeningBalance: number | null
+  declaredClosingBalance: number | null
+  declaredTotals: { credits: number; debits: number } | null
+  /** true when the draft carries any declared value. */
+  hasDeclaredValues: boolean
+}
+
 export interface ProcessResult {
   rows: NormalizedRow[]
   errors: string[]
   skippedCount: number
   totalParsed: number
   reconciliation?: Reconciliation
+  statementHeader: StatementHeaderDraft
 }
 
 /** Cap on per-row error messages returned to the client (an overflow note is appended). */
@@ -85,6 +104,26 @@ function resolveDateFormat(colValues: (string | undefined)[], mapping: CsvMappin
     if (samples.length >= 200) break
   }
   return detectDateFormat(samples).format
+}
+
+/** Build the statement-header draft from a CSV preamble (never from rows). */
+function headerDraftFromPreamble(preamble: string[][]): StatementHeaderDraft {
+  const period = findStatementPeriod(preamble)
+  const totals = findStatementTotals(preamble)
+  const declaredTotals = totals.credits != null || totals.debits != null
+    ? { credits: totals.credits ?? 0, debits: totals.debits ?? 0 }
+    : null
+  const draft: StatementHeaderDraft = {
+    periodStart: period.periodStart ?? null,
+    periodEnd: period.periodEnd ?? null,
+    declaredOpeningBalance: period.openingBalance ?? null,
+    declaredClosingBalance: period.closingBalance ?? null,
+    declaredTotals,
+    hasDeclaredValues: false,
+  }
+  draft.hasDeclaredValues =
+    draft.periodStart != null || draft.declaredTotals != null || draft.declaredOpeningBalance != null
+  return draft
 }
 
 /**
@@ -143,6 +182,7 @@ export function processCSV(
       errors: [`Column(s) not found in CSV: ${missingCols.map((c) => `"${c}"`).join(', ')}. Available columns: ${availableColumns.join(', ')}`],
       skippedCount: structure.rows.length,
       totalParsed: structure.rows.length,
+      statementHeader: headerDraftFromPreamble(structure.preamble),
     }
   }
 
@@ -314,5 +354,5 @@ export function processCSV(
     }
   }
 
-  return { rows, errors, skippedCount, totalParsed, ...(reconciliation ? { reconciliation } : {}) }
+  return { rows, errors, skippedCount, totalParsed, ...(reconciliation ? { reconciliation } : {}), statementHeader: headerDraftFromPreamble(structure.preamble) }
 }

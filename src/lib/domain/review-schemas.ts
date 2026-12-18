@@ -209,7 +209,14 @@ export const ReviewDetailSchema = CreateReviewBodySchema.extend({
     undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
   coverage: z.object({ accountId: id, accountName: text, currency: text, rowCountInPeriod: z.number(),
     earliestTxDateInPeriod: text.nullable(), latestTxDateInPeriod: text.nullable(), latestTxDateOverall: text.nullable(),
-    lastImportAt: text.nullable(), hasZeroRowsInPeriod: z.boolean(), hasTrailingGap: z.boolean(), reconciliationNote: text }).array(),
+    lastImportAt: text.nullable(), hasZeroRowsInPeriod: z.boolean(), hasTrailingGap: z.boolean(), reconciliationNote: text,
+    // Stage C C2 (HA-F8 full): 4-tier statement-interval coverage. Optional so
+    // Stage B fixtures and flag-off payloads parse unchanged.
+    // Owner-confirmed dropped from v1 per owner decision 2026-12-17.
+    statementIntervalTier: z.enum(['observed', 'source-declared', 'reconciled', 'mismatched']).optional(),
+    statementInterval: z.object({ tier: z.enum(['observed', 'source-declared', 'reconciled', 'mismatched']),
+      periodStart: text, periodEnd: text, source: z.enum(['header', 'statement-period']) }).nullable().optional(),
+    statementIntervalUnknown: z.boolean().optional() }).array(),
   totals: z.object({ currency: text, transactionCount: z.number(), truncated: z.boolean(), inflow: amount, outflow: amount,
     net: amount, assignedInflow: amount, assignedOutflow: amount, personalNet: amount, overheadNet: amount, undecidedLines: z.number(),
     undecidedInflow: amount, undecidedOutflow: amount }).array(),

@@ -54,6 +54,7 @@ export async function POST(request: Request) {
           onToken: (text) => send({ type: 'token', text }),
           onAction: (target, action) => send({ type: 'action', target, action }),
           onLink: (link) => send({ type: 'link', route: link.route, anchor: link.anchor, label: link.label, reason: link.reason }),
+          onReviewCard: (card) => send({ type: 'review-card', card }),
         })
 
         logger.info('omni-route', 'done', {
