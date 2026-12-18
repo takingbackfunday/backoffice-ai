@@ -34,6 +34,8 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 - **MCP-First Tax Experience** (`prd-mcp-first-tax-experience.md`, `sdd-mcp-first-tax-experience.md`): Phases A–C **implemented**; real TY2025 completion waived by owner decision
 - **MCP subsystem SDDs** (`sdd-backoffice-mcp-expansion.md`, `sdd-mcp-ledger-change-sets.md`, `sdd-mcp-obligations-reads.md`, `sdd-mcp-studio-reads.md`, `sdd-mcp-transaction-property-reassignment.md`): **implemented** behind their respective feature flags (see `finance-mcp.md`)
 
+- [Saved categorization rules through MCP](specs/sdd-mcp-saved-rules.md) — Implemented behind `MCP_SAVED_RULES_ENABLED`, with separate review for historical changes.
+
 ## Unbuilt proposals (`docs/proposals/`)
 
 - [Periodic financial review PRD](proposals/prd-mcp-first-hitl-assistant.md) — Choose Personal, Property or Freelance once. Review selected accounts, assign transactions to properties or clients, and mark personal entries on business statements.

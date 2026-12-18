@@ -34,7 +34,7 @@ function fakeDb() {
   }
   const db = {
     ledgerChangeSet: tx.ledgerChangeSet,
-    $transaction: vi.fn(async (cb: (tx: typeof tx) => unknown) => cb(tx)),
+    $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)),
   }
   return { db: db as never, tx }
 }

@@ -166,6 +166,8 @@ jobs:
 
       - name: Build
         env:
+          # Match the Fly builder's heap for the Next.js type-check worker.
+          NODE_OPTIONS: --max-old-space-size=4096
           DATABASE_URL: postgresql://x:x@localhost/x
           DIRECT_URL: postgresql://x:x@localhost/x
         run: pnpm build

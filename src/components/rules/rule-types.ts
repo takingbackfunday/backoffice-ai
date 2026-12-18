@@ -104,6 +104,18 @@ export function defaultCondition(): ConditionDef {
   return { field: 'description', operator: 'contains', value: '' }
 }
 
+/**
+ * Normalize a rule's `updatedAt` (a Date on server-rendered props, an ISO
+ * string after a fetch) to the ISO string sent back as the expected revision
+ * for optimistic-concurrency (CAS) writes. Returns undefined when absent or
+ * unparseable, in which case callers skip the revision check.
+ */
+export function updatedAtIso(value: string | Date | undefined | null): string | undefined {
+  if (!value) return undefined
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
+}
+
 /** Map a UI rule to the shape the pure conflict detector understands. */
 export function userRuleToLike(r: UserRule): UserRuleLike {
   return {

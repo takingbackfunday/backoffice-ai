@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { z } from 'zod/v4'
 import type { LedgerChangeSet, Prisma, PrismaClient } from '@/generated/prisma/client'
 import { editableTransactionWhere } from '@/lib/mcp/finance-scope'
 import { AttributionPreviewError, loadAttributionBatchEvidence } from '@/lib/attribution/service'
@@ -7,13 +8,17 @@ import { isScheduleUnit, needsAttribution, scheduleUnitWhere } from '@/lib/works
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import {
   afterValues, attributionProposalInput, ATTRIBUTION_VERSION, fingerprint, LedgerChangeSetError, LIFETIME_MS, MAX_ROWS,
-  normalizeAttributionRequest, normalizeRequest, normalizeRuleRequest, notFound, payloadEntries, payloadFits,
-  proposalInput, QUOTA, QUOTA_WINDOW_MS, readPayload, RULE_VERSION, sameValues, sealPayload, stale, VERSION,
-  type AttributionGroup, type AttributionProposalInput, type Payload, type ProposalInput, type SnapshotRow, type Targets, type Values,
+  normalizeAttributionRequest, normalizeRequest, normalizeRuleRequest, normalizeSavedRuleRunRequest, notFound, payloadEntries, payloadFits,
+  proposalInput, QUOTA, QUOTA_WINDOW_MS, readPayload, RULE_VERSION, sameValues, SAVED_RULE_VERSION, sealPayload, stale, VERSION,
+  type AttributionGroup, type AttributionProposalInput, type Payload, type ProposalInput, type SavedRuleRunRequestInput, type SnapshotRow, type Targets, type Values,
 } from './policy'
 import { purgeDeadline } from './retention-policy'
 import { withAppUrl } from '@/lib/mcp/app-url'
+import { assertEvaluable, ruleRevision, runInput } from '@/lib/mcp/saved-rule-domain'
 import { matchesConditions, type ConditionDef } from '@/lib/rules/evaluate-condition'
+import { evaluateRules } from '@/lib/rules/engine'
+import type { CategorizationResult, TransactionFact } from '@/lib/rules/categorization'
+import { hydrateUserRules } from '@/lib/rules/user-rules'
 import { money, toDisplay } from '@/lib/money'
 import { lockedThrough } from '@/lib/period-locks/guard'
 import type { RuleChangeSetInput } from '@/lib/mcp/finance-rule-preview'
@@ -30,7 +35,7 @@ type ReviewTransaction = Prisma.TransactionGetPayload<{ select: typeof reviewSel
 type Action = 'apply' | 'discard'
 
 const ruleSelect = {
-  ...reviewSelect, tags: true,
+  ...reviewSelect, tags: true, notes: true,
   payee: { select: { name: true, userId: true } },
   invoicePayment: { select: { id: true } },
   invoicePaymentSuggestions: { select: { id: true }, take: 1 },
@@ -44,6 +49,69 @@ const RULE_CANDIDATE_LIMIT = 2_000
 function ledgerCategoryState(userId: string, row: RuleTransaction): 'current' | 'legacy' | 'uncategorized' {
   if (row.categoryId !== null) return row.categoryRef?.userId === userId ? 'current' : 'uncategorized'
   return row.category?.trim() ? 'legacy' : 'uncategorized'
+}
+
+type RuleScope = SavedRuleRunRequestInput['scope']
+
+const ruleBadRequest = (message: string) => new LedgerChangeSetError(400, message)
+
+/** Scope-shape and ownership checks shared by the ad hoc and saved-rule proposals. */
+async function validateRuleScope(tx: Prisma.TransactionClient, userId: string, scope: RuleScope, amountCondition: boolean) {
+  const days = (Date.parse(scope.dateTo) - Date.parse(scope.dateFrom)) / 86_400_000 + 1
+  if (!Number.isFinite(days) || days < 1 || days > 366) throw ruleBadRequest('Date range must be at most 366 calendar days inclusive.')
+  if (new Set(scope.accountIds).size !== scope.accountIds.length) throw ruleBadRequest('accountIds must contain distinct IDs.')
+  if (amountCondition && !scope.currency) {
+    throw ruleBadRequest('Specify currency when matching an amount condition.')
+  }
+  if (scope.amountMin !== undefined && scope.amountMax !== undefined && money(scope.amountMin).gt(scope.amountMax)) {
+    throw ruleBadRequest('amountMin must be less than or equal to amountMax.')
+  }
+  const accounts = await tx.account.findMany({ where: { userId, id: { in: scope.accountIds } }, select: { id: true } })
+  if (accounts.length !== scope.accountIds.length) throw notFound()
+  if (typeof scope.projectId === 'string' && !await tx.workspace.findFirst({
+    where: { id: scope.projectId, userId }, select: { id: true },
+  })) throw notFound()
+}
+
+async function loadRuleCandidates(tx: Prisma.TransactionClient, userId: string, scope: RuleScope) {
+  const through = await lockedThrough(tx, userId)
+  const rows = await tx.transaction.findMany({
+    where: {
+      account: scope.currency ? { userId, currency: scope.currency } : { userId },
+      accountId: { in: scope.accountIds },
+      date: { gte: new Date(`${scope.dateFrom}T00:00:00Z`), lt: new Date(Date.parse(scope.dateTo) + 86_400_000) },
+      ...(scope.projectId !== undefined && { workspaceId: scope.projectId }),
+      ...(scope.projectId ? { workspace: { userId } } : {}),
+      ...(scope.amountMin !== undefined || scope.amountMax !== undefined
+        ? { amount: { gte: scope.amountMin, lte: scope.amountMax } } : {}),
+    },
+    select: ruleSelect, orderBy: [{ date: 'desc' }, { id: 'asc' }], take: RULE_CANDIDATE_LIMIT + 1,
+  })
+  if (rows.length > RULE_CANDIDATE_LIMIT) {
+    throw ruleBadRequest(`Rule scope exceeds ${RULE_CANDIDATE_LIMIT} candidate transactions. Choose fewer accounts or a shorter period.`)
+  }
+  return { rows, through }
+}
+
+/** Ledger facts for saved-rule evaluation: the same fact the app apply path builds. */
+function ledgerFact(userId: string, row: RuleTransaction): TransactionFact {
+  return {
+    description: row.description,
+    payeeName: row.payee?.userId === userId ? row.payee.name : null,
+    amount: toDisplay(row.amount),
+    currency: row.account.currency,
+    date: row.date,
+    // No separate column exists; the app paths treat rawDescription as description.
+    rawDescription: row.description,
+    accountName: row.account.name,
+    notes: row.notes,
+    tags: row.tags,
+  }
+}
+
+function hasNonCategoryAction(result: CategorizationResult) {
+  return result.payeeId !== null || result.workspaceId !== null
+    || (result.notes !== null && result.notes !== '') || result.addTags.length > 0
 }
 
 function summary(proposal: LedgerChangeSet, now: Date) {
@@ -124,7 +192,7 @@ async function verifiedRows(db: Prisma.TransactionClient, userId: string, payloa
     const targets = payload.version === VERSION ? await resolveTargets(db, userId, {
       categoryId: payload.targets.category === null ? null : payload.targets.category?.id,
       projectId: payload.targets.project === null ? null : payload.targets.project?.id,
-    }) : payload.version === RULE_VERSION ? await resolveTargets(db, userId, {
+    }) : payload.version === RULE_VERSION || payload.version === SAVED_RULE_VERSION ? await resolveTargets(db, userId, {
       categoryId: payload.targets.category.id,
     }) : null
     if (payload.version === ATTRIBUTION_VERSION) {
@@ -224,41 +292,13 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
       exceptions: { splitCount: number; lockedCount: number; alreadyInTargetCount: number; ineligibleCount: number }
     } | undefined
     const stored = await storeProposal(userId, normalized, async tx => {
-      const badRequest = (message: string) => new LedgerChangeSetError(400, message)
-      const days = (Date.parse(scope.dateTo) - Date.parse(scope.dateFrom)) / 86_400_000 + 1
-      if (!Number.isFinite(days) || days < 1 || days > 366) throw badRequest('Date range must be at most 366 calendar days inclusive.')
-      if (new Set(scope.accountIds).size !== scope.accountIds.length) throw badRequest('accountIds must contain distinct IDs.')
-      if (!scope.currency && conditions.defs.some(def => def.field === 'amount')) {
-        throw badRequest('Specify currency when matching an amount condition.')
-      }
-      if (scope.amountMin !== undefined && scope.amountMax !== undefined && money(scope.amountMin).gt(scope.amountMax)) {
-        throw badRequest('amountMin must be less than or equal to amountMax.')
-      }
-      const accounts = await tx.account.findMany({ where: { userId, id: { in: scope.accountIds } }, select: { id: true } })
-      if (accounts.length !== scope.accountIds.length) throw notFound()
-      if (typeof scope.projectId === 'string' && !await tx.workspace.findFirst({
-        where: { id: scope.projectId, userId }, select: { id: true },
-      })) throw notFound()
+      const badRequest = ruleBadRequest
+      await validateRuleScope(tx, userId, scope, conditions.defs.some(def => def.field === 'amount'))
       const targets = await resolveTargets(tx, userId, { categoryId: targetCategoryId })
       const category = targets.category
       if (!category || typeof category !== 'object') throw notFound()
 
-      const through = await lockedThrough(tx, userId)
-      const rows = await tx.transaction.findMany({
-        where: {
-          account: scope.currency ? { userId, currency: scope.currency } : { userId },
-          accountId: { in: scope.accountIds },
-          date: { gte: new Date(`${scope.dateFrom}T00:00:00Z`), lt: new Date(Date.parse(scope.dateTo) + 86_400_000) },
-          ...(scope.projectId !== undefined && { workspaceId: scope.projectId }),
-          ...(scope.projectId ? { workspace: { userId } } : {}),
-          ...(scope.amountMin !== undefined || scope.amountMax !== undefined
-            ? { amount: { gte: scope.amountMin, lte: scope.amountMax } } : {}),
-        },
-        select: ruleSelect, orderBy: [{ date: 'desc' }, { id: 'asc' }], take: RULE_CANDIDATE_LIMIT + 1,
-      })
-      if (rows.length > RULE_CANDIDATE_LIMIT) {
-        throw badRequest(`Rule scope exceeds ${RULE_CANDIDATE_LIMIT} candidate transactions. Choose fewer accounts or a shorter period.`)
-      }
+      const { rows, through } = await loadRuleCandidates(tx, userId, scope)
       const defs: ConditionDef[] = conditions.defs.map(def => ({
         ...def, value: def.field === 'amount' ? toDisplay(def.value) : def.value,
       }))
@@ -298,6 +338,128 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
     })
     // On an idempotent replay the build does not run, so extras stay absent.
     return { ...stored, ...(extras ? extras : {}) }
+  }
+
+  /**
+   * Historical run of one saved rule (Phase 3): freeze a normal C2 category-only
+   * proposal for the rows the selected active rule currently wins against the
+   * owner's whole ordered active rule set. The rule revision is checked at
+   * proposal; approval later resolves only the frozen ledger edits, so a rule
+   * edit after proposal neither adds nor drops rows.
+   */
+  async function proposeSavedRuleRun(userId: string, input: z.infer<typeof runInput>) {
+    const parsed = runInput.safeParse(input)
+    if (!parsed.success) {
+      throw ruleBadRequest('Provide a valid request ID, rule ID, expected revision, and scope.')
+    }
+    const { scope, ruleId, expectedRevision } = parsed.data
+    const normalized = normalizeSavedRuleRunRequest(parsed.data)
+    let extras: {
+      truncated: boolean; remainingCount: number; eligibleCount: number
+      matchedCount: number; wonCount: number; shadowedCount: number
+      exceptions: {
+        splitCount: number; lockedCount: number; alreadyInTargetCount: number
+        ineligibleCount: number; unsupportedActionsCount: number
+      }
+    } | undefined
+    const stored = await storeProposal(userId, normalized, async tx => {
+      const badRequest = ruleBadRequest
+      await validateRuleScope(tx, userId, scope, false)
+
+      // Foreign and missing rules are indistinguishable; the revision is the
+      // caller's proof they previewed this exact stored definition.
+      const selected = await tx.categorizationRule.findFirst({ where: { id: ruleId, userId } })
+      if (!selected) throw notFound()
+      if (ruleRevision(selected) !== expectedRevision) {
+        throw new LedgerChangeSetError(409, 'The rule changed since it was previewed. Reload the rule and review a new proposal.')
+      }
+      if (!selected.isActive) {
+        throw badRequest('The selected rule is not active. Activate it before proposing a historical run.')
+      }
+      const targetCategoryId = selected.categoryId
+      if (!targetCategoryId) {
+        throw badRequest('The selected rule does not set a category ID, so it has no owned category target for a historical run.')
+      }
+
+      const activeRows = await tx.categorizationRule.findMany({
+        where: { userId, isActive: true }, orderBy: [{ priority: 'asc' }, { id: 'asc' }],
+      })
+      try {
+        assertEvaluable(activeRows)
+      } catch (error) {
+        if (error instanceof LedgerChangeSetError) throw error
+        throw badRequest(error instanceof Error && error.message
+          ? error.message : 'An active rule cannot be evaluated safely for this run.')
+      }
+      const targets = await resolveTargets(tx, userId, { categoryId: targetCategoryId })
+      const category = targets.category
+      if (!category || typeof category !== 'object') throw notFound()
+
+      const hydrated = hydrateUserRules(activeRows)
+      const selectedRule = hydrated.find(rule => rule.id === ruleId)
+      if (!selectedRule) throw stale()
+
+      const { rows, through } = await loadRuleCandidates(tx, userId, scope)
+      const exceptions = {
+        splitCount: 0, lockedCount: 0, alreadyInTargetCount: 0, ineligibleCount: 0, unsupportedActionsCount: 0,
+      }
+      let matchedCount = 0
+      let wonCount = 0
+      let shadowedCount = 0
+      const eligible: RuleTransaction[] = []
+      for (const row of rows) {
+        if (scope.categoryState && scope.categoryState !== ledgerCategoryState(userId, row)) continue
+        const fact = ledgerFact(userId, row)
+        const selectedMatches = selectedRule.condition(fact)
+        if (selectedMatches) matchedCount++
+        const winner = evaluateRules(fact, hydrated, 'first')[0] ?? null
+        if (!winner || winner.ruleId !== ruleId) {
+          if (selectedMatches) shadowedCount++
+          continue
+        }
+        wonCount++
+        // The whole winning action must be category-only; applying just its
+        // category would silently drop its payee/project/notes/tags effects.
+        if (hasNonCategoryAction(winner)) { exceptions.unsupportedActionsCount++; continue }
+        if (winner.categoryId !== targetCategoryId) { exceptions.ineligibleCount++; continue }
+        if (row.splits.length > 0) { exceptions.splitCount++; continue }
+        if (through && row.date.toISOString().slice(0, 10) <= through) { exceptions.lockedCount++; continue }
+        if (row.invoicePayment || row.bill || row.invoicePaymentSuggestions.length > 0
+          || (row.categoryId !== null && row.categoryRef?.userId !== userId)
+          || (row.workspaceId !== null && row.workspace?.userId !== userId)) { exceptions.ineligibleCount++; continue }
+        if (row.categoryId === targetCategoryId && row.categoryRef?.userId === userId) {
+          exceptions.alreadyInTargetCount++
+          continue
+        }
+        eligible.push(row)
+      }
+      if (!eligible.length) {
+        if (exceptions.unsupportedActionsCount > 0 && wonCount === exceptions.unsupportedActionsCount) {
+          throw badRequest(`The winning rule also sets a payee, project, notes, or tags, which a category-only proposal cannot apply (unsupported_actions; ${exceptions.unsupportedActionsCount} row(s) excluded). No proposal was created.`)
+        }
+        throw badRequest('No transactions won by this rule would change.')
+      }
+      if (eligible.length > MAX_ROWS) {
+        throw badRequest(`This rule would change ${eligible.length} transactions. Narrow the scope to at most ${MAX_ROWS}.`)
+      }
+      const snapshotRows = eligible.map(row => snapshot(row, { category }))
+        .filter(row => !sameValues(row.before, row.after))
+        .sort((a, b) => a.id < b.id ? -1 : 1)
+      if (!snapshotRows.length) throw badRequest('No transactions won by this rule would change.')
+      extras = {
+        truncated: eligible.length > MAX_ROWS,
+        remainingCount: Math.max(0, eligible.length - MAX_ROWS),
+        eligibleCount: eligible.length,
+        matchedCount,
+        wonCount,
+        shadowedCount,
+        exceptions,
+      }
+      return { version: SAVED_RULE_VERSION, selectedCount: snapshotRows.length, targets: { category }, ruleId, rows: snapshotRows }
+    })
+    // On an idempotent replay the build does not run, so extras stay absent;
+    // the replayed proposal keeps its frozen rows even if the rule has changed.
+    return { ...stored, ruleId, ...(extras ? extras : {}) }
   }
 
   async function storeProposal(userId: string, { requestId, requestHash }: { requestId: string; requestHash: string },
@@ -459,5 +621,5 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
     })
   }
 
-  return { propose, proposeAttribution, proposeRuleCategorization, status, review, resolve, retireDue, eraseOwner }
+  return { propose, proposeAttribution, proposeRuleCategorization, proposeSavedRuleRun, status, review, resolve, retireDue, eraseOwner }
 }

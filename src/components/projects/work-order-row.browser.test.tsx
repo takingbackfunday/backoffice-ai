@@ -22,7 +22,7 @@ function props(overrides: Record<string, unknown> = {}) {
     expanded: true,
     onToggle: noop, onUpdateStatus: noop, onDelete: noop,
     vendorsList: [vendor], creatingVendor: false, newVendorName: '', onNewVendorNameChange: noop,
-    newVendorSpecialty: '', onCreateVendor: noop, onCancelCreateVendor: noop, onSelectNewVendor: noop,
+    newVendorSpecialty: '', onNewVendorSpecialtyChange: noop, onCreateVendor: noop, onCancelCreateVendor: noop, onSelectNewVendor: noop,
     onVendorChange: noop, savingVendor: false,
     woBilled: 0, showBillForm: false,
     billForm: { billNumber: '', amount: '', issueDate: '', dueDate: '', notes: '' },

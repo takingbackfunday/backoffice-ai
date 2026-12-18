@@ -29,6 +29,8 @@ import { canUseFinance, FINANCE_WRITE, mcpDirectApprovalEnabled } from './financ
 import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, exportReadsEnabled, financeExportResult, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, ruleChangeSetInput, rulePreviewSchema } from './finance-rule-preview'
+import * as savedRules from './saved-rule-domain'
+import { applyRuleChange, previewRuleChange } from './saved-rule-service'
 import {
   getTransactionSplitsSchema, getTransactionSplitsTool, setTransactionSplitsSchema, setTransactionSplitsTool,
 } from './ledger-splits-data'
@@ -484,6 +486,21 @@ export function registerFinanceTools(server: McpServer) {
       listVendorsSchema, false, listVendorsTool)
     tool('get_vendor', 'Read one owned vendor’s 1099 tax profile, including mailing address and TIN presence. Never returns TIN digits. Missing or foreign IDs return a not-found error. Read-only.',
       getVendorSchema, false, getVendorTool)
+  }
+
+  if (process.env.MCP_SAVED_RULES_ENABLED === '1') {
+    tool('list_categorization_rules', 'Read saved transaction rules including paused rules, full definitions and revisions. Active rules run in ascending priority then ID order; only the first matching rule supplies actions. Filter by ruleId for one definition.',
+      savedRules.listInput, false, savedRules.listRules)
+    tool('preview_rule_change', 'Preview creating, editing, toggling, reprioritizing or deleting one saved rule. Reuse the draftId for a create. Optional scope samples ledger effects; it does NOT restrict where the saved rule runs. Show the owner the exact diff, priority, reach and warnings before asking for confirmation. Writes nothing.',
+      savedRules.previewInput, false, previewRuleChange)
+    if (mcpDirectApprovalEnabled()) {
+      tool('apply_rule_change', 'Only after the owner confirms the exact preview in this conversation: persist one rule change for future evaluations. Repeat the same change and scope with previewHash, expiresAt and a fresh requestId. Reuse requestId for identical retries. Never edits historical transactions.',
+        savedRules.applyInput, true, applyRuleChange)
+    }
+    if (changeSetOrigin()) {
+      tool('propose_saved_rule_run', 'Propose historical changes for one active category-only rule, only where it wins against all active rules. Freezes up to 200 eligible edits for separate owner review via the change-set review path. Neither saves a rule nor edits transactions.',
+        savedRules.runInput, true, (userId, input) => changeSets.proposeSavedRuleRun(userId, input))
+    }
   }
 
   if (changeSetOrigin()) {

@@ -23,11 +23,17 @@ async function main() {
   try {
     db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
     const result = retireAllocations ? await allocationBatchService(db).retireDue()
-      : retire ? await ledgerChangeSets(db).retireDue() : {
+      : retire ? {
+          ...(await ledgerChangeSets(db).retireDue()),
+          savedRuleReceipts: (await db.savedRuleChangeReceipt.deleteMany({
+            where: { createdAt: { lt: new Date(Date.now() - 90 * 86_400_000) } },
+          })).count,
+        } : {
           ...(await ledgerChangeSets(db).eraseOwner(userId)),
           // Phase C: payee-merge receipts are userId-keyed with no FK, so the
           // same verified erasure sweeps them (counts only, like the rest).
           ...(await eraseOwnerPayeeMergeReceipts(userId, db)),
+          savedRuleReceipts: (await db.savedRuleChangeReceipt.deleteMany({ where: { userId } })).count,
         }
     console.log(JSON.stringify(result))
   } catch {

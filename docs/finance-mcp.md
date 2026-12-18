@@ -19,7 +19,7 @@ All tools are always published, including writes. A read-only token calling a wr
 | Ledger change sets (opt-in; off by default) | Check the status of one owned proposal | Propose bulk category/project edits; only the signed-in owner can apply them in Backoffice |
 | Single-transaction property change (opt-in; off by default) | — | Preview one project set/clear; apply only by its preview ID after owner approval in the MCP conversation (elicitation) or in Backoffice |
 | Categories and groups | List categories and category groups | Create and edit both, including a category's 1099-trackable tag |
-| Categorization rules | Preview one proposed condition against a bounded set of ledger rows | None; no saved-rule management or rule apply |
+| Categorization rules | Test a predicate; opt-in saved definitions and change simulation | Confirmed saved rule edits and separate reviewed historical category proposals (opt-in) |
 | Payees | List payees | Create and edit payees, their default categories and 1099 payment-method disposition |
 | Invoices (opt-in; off by default) | List owned invoice summaries with line-item total, non-voided payments, outstanding balance and an overdue flag | None |
 | Bills and work orders (opt-in; off by default) | List owned bills and work orders with status, amounts, dates, vendor and owned bank-transaction link | None |
@@ -50,6 +50,49 @@ Edit protections are unchanged. A transaction with **any** invoice payment (incl
 Profiles are owner-scoped in the Backoffice database and persist across sessions until changed or erased; they are not model memory. Erasing a year removes its live profile, not older years, existing conversations, or backups. Release prerequisites: apply the [additive DDL](sql/tax-intake-profile.sql) on an authorized database before enabling `MCP_TAX_INTAKE_ENABLED=1`; verify the test-account workflow and include `TaxIntakeProfile` in account-erasure operations. The intake flag is independent of `MCP_TAX_CLOSE_ENABLED`. No ledger rows, close approvals, or exports are changed by intake.
 
 **Operator erasure:** For a verified account-erasure request, confirm the Clerk owner ID and database, revoke access, and let in-flight requests drain. In one transaction, run `DELETE FROM public."TaxIntakeProfile" WHERE "userId" = $1` and check `SELECT count(*) FROM public."TaxIntakeProfile" WHERE "userId" = $1` is zero, binding the same verified owner ID in both statements. Record completion without copying answers. Deleting a Clerk identity alone does not remove these rows. Follow the account-erasure policy for backup expiry and replay on restore.
+
+## Saved categorization rules (opt-in)
+
+Set `MCP_SAVED_RULES_ENABLED=1` after the [receipt migration](migrations.md).
+The four primitives share the app's rule store. The client can compare,
+recommend and explain rules using the returned definitions. Present findings
+as current behavior, not proof of what ran at import time.
+
+1. `list_categorization_rules({ ruleId?, active?, page?, limit? })` returns
+   definitions and revisions in evaluation order. Only the first active match
+   supplies actions; priority 1 precedes 99, with ID breaking ties.
+2. `preview_rule_change({ change, scope? })` is read-only. For example:
+
+   ```json
+   {
+     "change": {
+       "op": "create",
+       "draftId": "275a02e6-af97-4537-9023-804b360b3a68",
+       "definition": {
+         "name": "Hosting", "priority": 40, "isActive": true,
+         "conditions": {"op": "and", "defs": [{"field": "description", "operator": "contains", "value": "ACME Hosting"}]},
+         "categoryId": "owned-software-category"
+       }
+     }
+   }
+   ```
+
+   For an edit, use `{op:"update",ruleId,expectedRevision,patch:{isActive:false}}`;
+   for deletion use `op:"delete"` without a patch. An optional scope uses the
+   ledger preview filters below. **Scope limits the simulation only**. A saved
+   rule can affect any account. Import facts differ from stored transactions;
+   in particular import suggestions use category, payee and project, and the
+   import matcher starts with empty tags.
+3. `apply_rule_change` additionally requires `MCP_DIRECT_APPROVAL_ENABLED=1`.
+   After the owner confirms the exact preview, resend the same input with
+   `previewHash`, `expiresAt` and a fresh UUID `requestId`. Reuse it only for
+   identical retries. Re-preview and confirm again after expiry or drift.
+   Otherwise use `/rules`. C2 `retire-due` removes receipts after 90 days;
+   `erase-owner` includes them even when the flag is off.
+4. `propose_saved_rule_run({ruleId,expectedRevision,scope,requestId})` requires
+   the C2 change-set configuration. Only an active category-only rule that wins
+   against all active rules can propose edits. Review the frozen transaction
+   changes independently; saving or pausing a rule never rewrites history.
 
 ## Ledger review
 
@@ -319,7 +362,7 @@ list_receipts({ status: ["NEEDS_REVIEW", "READY"], hasOcr: true })
 
 Invoice filters are `status`, `issueFrom`/`issueTo`, `dueFrom`/`dueTo`, `currency`, and `projectId`. Bills add `workOrderId`, `vendorId`, `paid`, and `overdueOnly`. Work orders use `status`, `projectId`, `vendorId`, and schedule/completion ranges. Receipts use `status`, `createdFrom`/`createdTo`, `hasOcr`, `transactionLinked`, and `invoiceLinked`. All use the standard `page`/`limit`; date ranges are inclusive UTC days and at most 366 days. A missing or foreign filter ID returns `Record not found.` rather than an empty list. See the [read-only obligations SDD](specs/sdd-mcp-obligations-reads.md) for the full contract, PII allowlist, and tests.
 
-This release does **not** cover every Finance screen. Receipt file access, upload/attach and OCR-review workflows, saved-rule management and apply, general-purpose import/export or scheduled exports, live bank connections, the interactive dashboard and drag-and-drop pivot builder (the accountant export ships fixed pivot tabs, not a live pivot UI), deletes, project creation, and invoice creation or bill creation beyond `create_direct_bill` (work-order bills, bill edits and deletes stay in the app) are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
+This release does **not** cover every Finance screen. Receipt file access, upload/attach and OCR-review workflows, general-purpose import/export or scheduled exports, live bank connections, the interactive dashboard and drag-and-drop pivot builder (the accountant export ships fixed pivot tabs, not a live pivot UI), project creation, and invoice creation or bill creation beyond `create_direct_bill` (work-order bills, bill edits and deletes stay in the app) are not exposed. Property and Freelance tools are out of scope. Manual MCP entries and C2 approvals do not trigger automatic invoice or receipt matching. The connector cannot initiate banking transfers or expose bank credentials. See the [parity inventory](mcp-product-parity.md) for planned workflows.
 
 ## Client delivery reads (opt-in, read-only)
 

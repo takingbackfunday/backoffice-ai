@@ -1,0 +1,204 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  auth: vi.fn(),
+  findFirst: vi.fn(),
+  update: vi.fn(),
+  updateMany: vi.fn(),
+  deleteOne: vi.fn(),
+  deleteMany: vi.fn(),
+  workspaceFindFirst: vi.fn(),
+  resolveRulePayee: vi.fn(),
+  conflictsForSavedRule: vi.fn(),
+}))
+
+vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
+vi.mock('@/lib/prisma', () => ({
+  prisma: {
+    categorizationRule: {
+      findFirst: mocks.findFirst,
+      update: mocks.update,
+      updateMany: mocks.updateMany,
+      delete: mocks.deleteOne,
+      deleteMany: mocks.deleteMany,
+    },
+    workspace: { findFirst: mocks.workspaceFindFirst },
+  },
+}))
+vi.mock('@/lib/rules/rule-write', () => ({
+  resolveRulePayee: mocks.resolveRulePayee,
+  conflictsForSavedRule: mocks.conflictsForSavedRule,
+}))
+vi.mock('@/lib/business-type', () => ({
+  assignmentSelect: {},
+  assertAssignmentAllowed: () => {},
+  getUserBusinessType: async () => 'freelance',
+  BusinessTypeError: class BusinessTypeError extends Error {},
+}))
+
+import { PATCH, DELETE } from './route'
+
+const T1 = '2026-12-18T10:00:00.000Z'
+const T2 = '2026-12-18T11:00:00.000Z'
+
+type StoredRule = ReturnType<typeof freshRule>
+let stored: StoredRule | null
+
+function freshRule() {
+  return {
+    id: 'rule-1',
+    userId: 'owner-1',
+    name: 'ACME → Software',
+    priority: 50,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'ACME' }] },
+    categoryName: 'Software',
+    categoryId: 'cat-1',
+    payeeId: null,
+    workspaceId: null,
+    setNotes: null,
+    addTags: [] as string[],
+    isActive: true,
+    createdAt: new Date(T1),
+    updatedAt: new Date(T1),
+    workspace: null,
+    categoryRef: { id: 'cat-1', name: 'Software', group: { id: 'g1', name: 'Expenses' } },
+    payee: null,
+  }
+}
+
+const patch = (body: unknown) => PATCH(new Request('http://localhost/api/rules/rule-1', {
+  method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+}), { params: Promise.resolve({ id: 'rule-1' }) })
+
+const del = (query = '') => DELETE(new Request(`http://localhost/api/rules/rule-1${query}`, {
+  method: 'DELETE',
+}), { params: Promise.resolve({ id: 'rule-1' }) })
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  stored = freshRule()
+  mocks.auth.mockResolvedValue({ userId: 'owner-1' })
+  mocks.findFirst.mockImplementation(async () => stored)
+  mocks.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+    stored = { ...stored!, ...data, updatedAt: new Date(T2) } as StoredRule
+    return stored
+  })
+  mocks.updateMany.mockImplementation(async ({ where, data }: { where: { updatedAt: Date }; data: Record<string, unknown> }) => {
+    if (!stored || where.updatedAt.getTime() !== stored.updatedAt.getTime()) return { count: 0 }
+    stored = { ...stored, ...data, updatedAt: new Date(T2) } as StoredRule
+    return { count: 1 }
+  })
+  mocks.deleteOne.mockImplementation(async () => { stored = null; return freshRule() })
+  mocks.deleteMany.mockImplementation(async ({ where }: { where: { updatedAt: Date } }) => {
+    if (!stored || where.updatedAt.getTime() !== stored.updatedAt.getTime()) return { count: 0 }
+    stored = null
+    return { count: 1 }
+  })
+  mocks.resolveRulePayee.mockResolvedValue({ payeeId: null })
+  mocks.conflictsForSavedRule.mockResolvedValue([])
+})
+
+describe('PATCH /api/rules/[id] updatedAt CAS', () => {
+  it('keeps the unconditional update for callers that send no revision', async () => {
+    const res = await patch({ isActive: false })
+    expect(res.status).toBe(200)
+    expect(mocks.update).toHaveBeenCalledTimes(1)
+    expect(mocks.updateMany).not.toHaveBeenCalled()
+    const json = await res.json()
+    expect(json.data.isActive).toBe(false)
+    expect(json.data.updatedAt).toBe(T2)
+  })
+
+  it('applies the update through an updatedAt compare-and-swap when the revision matches', async () => {
+    const res = await patch({ isActive: false, expectedUpdatedAt: T1 })
+    expect(res.status).toBe(200)
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.updateMany).toHaveBeenCalledTimes(1)
+    const call = mocks.updateMany.mock.calls[0][0]
+    expect(call.where).toEqual({ id: 'rule-1', userId: 'owner-1', updatedAt: new Date(T1) })
+    expect(call.data).toEqual({ isActive: false })
+    const json = await res.json()
+    expect(json.data.isActive).toBe(false)
+    expect(json.data.updatedAt).toBe(T2)
+  })
+
+  it('rejects a stale revision with 409 STALE_RULE and writes nothing', async () => {
+    const res = await patch({ isActive: false, expectedUpdatedAt: T2 })
+    expect(res.status).toBe(409)
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.updateMany).not.toHaveBeenCalled()
+    expect(stored!.isActive).toBe(true)
+    const json = await res.json()
+    expect(json.error).toMatch(/changed elsewhere/)
+    expect(json.meta).toEqual({ code: 'STALE_RULE', currentUpdatedAt: T1 })
+    expect(json.data.id).toBe('rule-1')
+    expect(json.data.updatedAt).toBe(T1)
+  })
+
+  it('returns 409 when a concurrent edit lands between the check and the CAS write', async () => {
+    mocks.updateMany.mockImplementationOnce(async () => {
+      stored = { ...stored!, isActive: false, updatedAt: new Date(T2) } as StoredRule
+      return { count: 0 }
+    })
+    const res = await patch({ name: 'Renamed locally', expectedUpdatedAt: T1 })
+    expect(res.status).toBe(409)
+    const json = await res.json()
+    expect(json.meta.code).toBe('STALE_RULE')
+    expect(json.meta.currentUpdatedAt).toBe(T2)
+    // The concurrent edit survives; the stale rename was never applied.
+    expect(stored!.name).toBe('ACME → Software')
+    expect(stored!.isActive).toBe(false)
+  })
+
+  it('rejects an unparseable revision before writing', async () => {
+    const res = await patch({ isActive: false, expectedUpdatedAt: 'not-a-date' })
+    expect(res.status).toBe(400)
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.updateMany).not.toHaveBeenCalled()
+    expect(stored!.isActive).toBe(true)
+  })
+
+  it('does not leak the expectedUpdatedAt field into the stored rule', async () => {
+    await patch({ isActive: false, expectedUpdatedAt: T1 })
+    expect(stored).not.toHaveProperty('expectedUpdatedAt')
+  })
+})
+
+describe('DELETE /api/rules/[id] updatedAt CAS', () => {
+  it('keeps the unconditional delete for callers that send no revision', async () => {
+    const res = await del()
+    expect(res.status).toBe(200)
+    expect(mocks.deleteOne).toHaveBeenCalledTimes(1)
+    expect(mocks.deleteMany).not.toHaveBeenCalled()
+    expect(stored).toBeNull()
+  })
+
+  it('deletes through an updatedAt compare-and-swap when the revision matches', async () => {
+    const res = await del(`?expectedUpdatedAt=${encodeURIComponent(T1)}`)
+    expect(res.status).toBe(200)
+    expect(mocks.deleteOne).not.toHaveBeenCalled()
+    expect(mocks.deleteMany).toHaveBeenCalledWith({
+      where: { id: 'rule-1', userId: 'owner-1', updatedAt: new Date(T1) },
+    })
+    expect(stored).toBeNull()
+  })
+
+  it('rejects a stale revision with 409 STALE_RULE and keeps the rule', async () => {
+    const res = await del(`?expectedUpdatedAt=${encodeURIComponent(T2)}`)
+    expect(res.status).toBe(409)
+    expect(mocks.deleteOne).not.toHaveBeenCalled()
+    expect(mocks.deleteMany).not.toHaveBeenCalled()
+    expect(stored).not.toBeNull()
+    const json = await res.json()
+    expect(json.meta).toEqual({ code: 'STALE_RULE', currentUpdatedAt: T1 })
+    expect(json.data.id).toBe('rule-1')
+  })
+
+  it('rejects an unparseable revision before deleting', async () => {
+    const res = await del('?expectedUpdatedAt=nope')
+    expect(res.status).toBe(400)
+    expect(mocks.deleteOne).not.toHaveBeenCalled()
+    expect(mocks.deleteMany).not.toHaveBeenCalled()
+    expect(stored).not.toBeNull()
+  })
+})
