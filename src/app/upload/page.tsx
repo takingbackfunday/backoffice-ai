@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { assignmentContext } from '@/lib/business-type'
 import { bankImportEnabledForUser } from '@/lib/bank-import/flags'
 import { UploadPageClient } from '@/components/upload/upload-page-client'
+import { Sidebar } from '@/components/layout/sidebar'
 
 export const metadata = { title: 'Import transactions — Backoffice AI' }
 
@@ -31,6 +32,7 @@ export default async function UploadPage({
 
   return (
     <UploadPageClient
+      sidebar={<Sidebar />}
       reviewEnabled={enabled}
       reviewId={reviewId}
       reviewLabel={review?.periodLabel}

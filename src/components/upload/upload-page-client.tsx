@@ -1,11 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { reviewError, reviewRequest } from '@/lib/domain/review-client'
 import { ReviewRefSchema } from '@/lib/domain/review-schemas'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { CsvDropzone } from '@/components/upload/csv-dropzone'
 import { ColumnMapper } from '@/components/upload/column-mapper'
@@ -67,7 +66,8 @@ function toDisplayStep(step: string): DisplayStep {
 }
 
 export function UploadPageClient({ initialAccounts, onboarding, bankImportId, bankImportEnabled, initialAccountId, assignments,
-  reviewId, reviewLabel, reviewEnabled }: {
+  reviewId, reviewLabel, reviewEnabled, sidebar }: {
+  sidebar: ReactNode
   reviewId?: string
   reviewLabel?: string
   reviewEnabled?: boolean
@@ -226,7 +226,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
 
   return (
     <div className="flex min-h-screen">
-      <Sidebar />
+      {sidebar}
       <div className="flex flex-1 flex-col">
         <Header title="Import transactions" />
         <main className="flex-1 p-6 flex flex-col" role="main">

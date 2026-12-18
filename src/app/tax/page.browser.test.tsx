@@ -16,6 +16,12 @@ const mocks = vi.hoisted(() => ({ auth: vi.fn(), load: vi.fn(), pathname: vi.fn(
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@clerk/nextjs', () => ({ UserButton: () => null }))
 vi.mock('@/components/layout/currency-picker', () => ({ CurrencyPicker: () => null }))
+// The legacy static renderer cannot resolve the nested async server wrapper.
+// Supply the same initial props the old client sidebar rendered with.
+vi.mock('@/components/layout/sidebar', async () => {
+  const { SidebarClient } = await import('@/components/layout/sidebar-client')
+  return { Sidebar: () => <SidebarClient businessType={null} reviewEnabled={false} globalIaV2={false} /> }
+})
 vi.mock('@/lib/tax-hub/load', () => ({ loadTaxHubData: mocks.load }))
 vi.mock('next/navigation', () => ({
   usePathname: mocks.pathname,

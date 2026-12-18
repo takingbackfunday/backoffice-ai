@@ -502,6 +502,7 @@ The onboarding wizard uses `?onboarding=1` query params on existing pages rather
 | Outside-click hook | `src/hooks/use-outside-click.ts` | Use with `ignoreSelector: '[data-portal-dropdown]'` |
 | Pending AI changes hook (HITL) | `src/hooks/use-pending-ai-changes.ts` | For AI write confirm/undo pattern |
 | Page breadcrumb | `src/components/layout/page-breadcrumb.tsx` | Server component; accepts `{ label, href? }[]` props; renders `ChevronRight` separators. No hooks. |
+| Sidebar | `src/components/layout/sidebar.tsx` → `sidebar-client.tsx` | Server wrapper resolves auth, typed business type and feature flags before render; client component receives the final IA as props, with no post-hydration preferences fetch. |
 | Project page shell | `src/components/layout/project-page-shell.tsx` | Wraps `Sidebar + Header(breadcrumb) + ProjectDetailHeader + ProjectSubNav + children`. All project pages should use this instead of inline layout boilerplate.; Accepts optional `contentWidth` ('md'|'lg') to constrain the content column — prefer over ad-hoc max-w wrappers. |
 | Page shell (non-project) | `src/components/layout/page-shell.tsx` | Simpler shell for non-project nested pages (e.g. vendor detail). Wraps `Sidebar + Header(breadcrumb) + children`.; Accepts optional `contentWidth` ('md'|'lg') to constrain the content column — prefer over ad-hoc max-w wrappers. |
 | Header | `src/components/layout/header.tsx` | Accepts `title?: string` or `children?: ReactNode`. Pass `<PageBreadcrumb>` as children for nested pages; use `title` for top-level pages. |
