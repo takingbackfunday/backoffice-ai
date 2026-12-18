@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { selectedForImport } from '@/lib/import-preview'
 import { useUploadStore } from '@/stores/upload-store'
 import type { CsvMapping } from '@/lib/csv-processor'
-import type { PreviewRow, UploadFile } from '@/types'
+import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 
 export function useImportSubmit({
   reviewId,
@@ -24,7 +24,7 @@ export function useImportSubmit({
   source: UploadFile['source']
   unreadableCount: number
   defaults: Record<number, string>
-  perFile: { unreadable?: number }[]
+  perFile: FilePreviewMeta[]
 }) {
   const setLastImport = useUploadStore((s) => s.setLastImport)
   const setStep = useUploadStore((s) => s.setStep)
@@ -43,6 +43,10 @@ export function useImportSubmit({
         .map((f, index) => ({
           filename: f.filename,
           defaultProjectId: defaults[index] || null,
+          ...(perFile[index]?.statementHeader?.hasDeclaredValues && {
+            statementHeader: perFile[index].statementHeader,
+            source: f.source,
+          }),
           rows: byFile[index].map((r) => ({
             date: r.date,
             amount: r.amount,

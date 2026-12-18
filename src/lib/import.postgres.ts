@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { build } from 'esbuild'
-import { chromium } from 'playwright-core'
+import { chromium, type Page } from 'playwright-core'
+import type { UploadFile } from '@/types'
 import { buildDuplicateHash } from './dedup'
 import { prisma as db } from './prisma'
 import { POST as preview } from '@/app/api/upload/route'
@@ -22,6 +23,48 @@ const file = (...memos: string[]) => ({ filename: 'export.csv', csvText: 'Date,D
 const request = (files: unknown[]) => new Request('http://localhost/', { method: 'POST', body: JSON.stringify({ accountId, files, mapping }) })
 const read = async (...memos: string[]) => (await (await preview(request([file(...memos)]))).json()).data
 const write = (rows: unknown[]) => commit(request([{ filename: 'export.csv', rows }]))
+
+async function withMapper(
+  files: (ReturnType<typeof file> & { source?: UploadFile['source'] })[],
+  run: (page: Page, previewPayload: unknown) => Promise<void>,
+) {
+  const js = await build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+      import {createRoot} from 'react-dom/client'
+      import {ColumnMapper} from '@/components/upload/column-mapper'
+      import {useUploadStore} from '@/stores/upload-store'
+      const store = useUploadStore.getState()
+      store.setAccountId(${JSON.stringify(accountId)})
+      store.addFiles(${JSON.stringify(files)}.map(f => ({source:'csv', ...f, headers:['Date','Description','Amount']})))
+      createRoot(document.body).render(<ColumnMapper accounts={[{id:${JSON.stringify(accountId)},name:'Checking',currency:'USD',institution:{name:'Bank'}}]} onStartOver={()=>{}} />)
+    ` } })
+  const browser = await chromium.launch({ channel: 'chrome' })
+  try {
+    const page = await browser.newPage()
+    page.setDefaultTimeout(5000)
+    const errors: Error[] = []
+    page.on('pageerror', e => errors.push(e))
+    await page.route('**/*', async route => {
+      const path = new URL(route.request().url()).pathname
+      if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body></body>' })
+      if (!['/api/upload', '/api/transactions/import'].includes(path)) return route.fulfill({ json: { data: [] } })
+      const response = await (path === '/api/upload' ? preview : commit)(new Request('http://localhost/', {
+        method: 'POST', body: route.request().postData(),
+      }))
+      await route.fulfill({ status: response.status, json: await response.json() })
+    })
+    await page.goto('http://localhost/')
+    const previewed = page.waitForResponse('**/api/upload')
+    await page.addScriptTag({ content: js.outputFiles[0].text })
+    const response = await previewed
+    expect(response.ok()).toBe(true)
+    expect(errors).toEqual([])
+    await run(page, await response.json())
+    expect(errors).toEqual([])
+  } finally { await browser.close() }
+}
+
 beforeEach(async () => {
   userId = randomUUID()
   await db.userPreference.create({ data: { userId, businessType: 'property' } })
@@ -33,6 +76,7 @@ beforeEach(async () => {
   await db.categorizationRule.create({ data: { userId, name: 'Cleaning', categoryName: 'Fee', workspaceId: pine,
     conditions: { all: [{ field: 'description', operator: 'contains', value: 'Cleaning' }] } } })
 })
+afterEach(() => vi.unstubAllEnvs())
 afterAll(() => db.$disconnect())
 
 it('skips a rule assignment that is unavailable for personal mode and warns instead of rejecting the import', async () => {
@@ -81,38 +125,11 @@ it('rejects new ambiguity and stale suggestions; skips locked rows independently
 })
 
 it('replays identical filenames, owner overrides, clear, rule, file defaults and sparse overlap choices through the real mapper', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '0')
   await write(await read(description))
   const files = [file(description, description, description, 'Cleaning 2', 'Cleaning 3', 'Other'),
     file(description, description, 'Cleaning 4', 'Another')]
-  const js = await build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser',
-    define: { 'process.env.NODE_ENV': '"production"' },
-    stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
-      import {createRoot} from 'react-dom/client'
-      import {ColumnMapper} from '@/components/upload/column-mapper'
-      import {useUploadStore} from '@/stores/upload-store'
-      const store = useUploadStore.getState()
-      store.setAccountId(${JSON.stringify(accountId)})
-      store.addFiles(${JSON.stringify(files)}.map(f => ({...f, headers:['Date','Description','Amount'], source:'csv'})))
-      createRoot(document.body).render(<ColumnMapper accounts={[{id:${JSON.stringify(accountId)},name:'Checking',currency:'USD',institution:{name:'Bank'}}]} onStartOver={()=>{}} />)
-    ` } })
-  const browser = await chromium.launch({ channel: 'chrome' })
-  try {
-    const page = await browser.newPage()
-    page.setDefaultTimeout(5000)
-    const errors: Error[] = []
-    page.on('pageerror', e => errors.push(e))
-    await page.route('**/*', async route => {
-      const path = new URL(route.request().url()).pathname
-      if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body></body>' })
-      if (!['/api/upload', '/api/transactions/import'].includes(path)) return route.fulfill({ json: { data: [] } })
-      const response = await (path === '/api/upload' ? preview : commit)(new Request('http://localhost/', {
-        method: 'POST', body: route.request().postData(),
-      }))
-      await route.fulfill({ status: response.status, json: await response.json() })
-    })
-    await page.goto('http://localhost/')
-    await page.addScriptTag({ content: js.outputFiles[0].text })
-    expect(errors).toEqual([])
+  await withMapper(files, async page => {
     await page.getByLabel(/File default/).first().selectOption(oak)
     await page.getByLabel(/File default/).last().selectOption(pine)
     await page.getByLabel('Include possible repeat, row 3').check()
@@ -121,7 +138,9 @@ it('replays identical filenames, owner overrides, clear, rule, file defaults and
     await page.getByLabel(/, row 5$/).selectOption(oak)
     const ready = page.waitForResponse('**/api/transactions/import')
     await page.getByRole('button', { name: 'Import 6 new transactions' }).click()
-    expect((await (await ready).json()).data).toMatchObject({ imported: 6, duplicates: 3, excluded: 1 })
+    const response = await ready
+    for (const payload of response.request().postDataJSON().files) expect(payload).not.toHaveProperty('statementHeader')
+    expect((await response.json()).data).toMatchObject({ imported: 6, duplicates: 3, excluded: 1 })
     const rows = await db.transaction.findMany({ where: { accountId } })
     expect(rows).toHaveLength(7)
     expect(rows.find(r => r.description === 'Cleaning 2')?.workspaceId).toBeNull()
@@ -134,5 +153,55 @@ it('replays identical filenames, owner overrides, clear, rule, file defaults and
     expect(again.map((r: { isDuplicate: boolean }) => r.isDuplicate)).toEqual([true, true, false])
     expect(again[2].overlapWarning).toBe(true)
     expect((await (await write(again.map((r: object) => ({ ...r, skip: true })))).json()).data.imported).toBe(0)
-  } finally { await browser.close() }
+  })
+})
+
+it('preserves each declared statement and its source across repeated filenames and mixed formats', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const statement = (memo: string, start: string) => [
+    'Description,,Summary Amt.',
+    `Beginning balance as of ${start},,"1,000.00"`,
+    'Ending balance as of 2026-12-31,,"940.00"',
+    '',
+    file(memo).csvText,
+  ].join('\n')
+
+  // All three transactions are on Dec 10; neither date boundary can come from the rows.
+  await withMapper([
+    { filename: 'export.csv', csvText: statement('Dated statement', '2026-12-01') },
+    file('No header'),
+    { filename: 'sheet.xlsx', source: 'excel', csvText: statement('Workbook', '2026-12-05') },
+  ], async (page, previewPayload) => {
+    expect(previewPayload).toMatchObject({ meta: { perFile: [
+      { filename: 'export.csv', statementHeader: {
+        periodStart: '2026-12-01', periodEnd: '2026-12-31',
+        declaredOpeningBalance: 1000, declaredClosingBalance: 940, hasDeclaredValues: true,
+      } },
+      { filename: 'export.csv', statementHeader: {
+        periodStart: null, periodEnd: null, hasDeclaredValues: false,
+      } },
+      { filename: 'sheet.xlsx', statementHeader: { periodStart: '2026-12-05', periodEnd: '2026-12-31' } },
+    ] } })
+    const ready = page.waitForResponse('**/api/transactions/import')
+    await page.getByRole('button', { name: 'Import 3 new transactions' }).click()
+    expect((await (await ready).json()).data).toMatchObject({ imported: 3 })
+  })
+
+  const rows = await db.transaction.findMany({
+    where: { accountId }, orderBy: { description: 'asc' },
+    select: { description: true, importBatch: { select: { statementHeader: true } } },
+  })
+  expect(rows).toMatchObject([
+    { description: 'Dated statement', importBatch: { statementHeader: {
+      accountId, currency: 'USD', source: 'csv',
+      periodStart: new Date('2026-12-01'), periodEnd: new Date('2026-12-31'),
+    } } },
+    { description: 'No header', importBatch: { statementHeader: null } },
+    { description: 'Workbook', importBatch: { statementHeader: {
+      accountId, currency: 'USD', source: 'xlsx',
+      periodStart: new Date('2026-12-05'), periodEnd: new Date('2026-12-31'),
+    } } },
+  ])
+  expect(rows[0].importBatch?.statementHeader?.declaredOpeningBalance?.toFixed(2)).toBe('1000.00')
+  expect(rows[0].importBatch?.statementHeader?.declaredClosingBalance?.toFixed(2)).toBe('940.00')
 })

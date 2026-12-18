@@ -40,6 +40,8 @@ const ImportRowSchema = z.object({
   rawData: z.record(nullableString),
 })
 
+const ImportSourceSchema = z.enum(['csv', 'pdf', 'excel'])
+
 const ImportFileSchema = z.object({
   filename: z.string().min(1),
   defaultProjectId: z.string().min(1).nullish(),
@@ -48,12 +50,14 @@ const ImportFileSchema = z.object({
   // (processCSV). Persisted against the ImportBatch only when the coverage
   // flag is on; without a complete period nothing is stored (unknown).
   statementHeader: StatementHeaderInputSchema.nullable().optional(),
+  // Matching columns can come from different formats in one upload.
+  source: ImportSourceSchema.optional(),
 })
 
 const ProfileSchema = z.object({
   headers: z.array(z.string()),
   mapping: z.record(z.string()),
-  source: z.enum(['csv', 'pdf', 'excel']).default('csv'),
+  source: ImportSourceSchema.default('csv'),
 })
 
 const ImportBodySchema = z.object({
@@ -210,7 +214,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
             importBatchId: importBatch.id,
             accountId,
             currency: current.currency,
-            source: headerSourceFromProfile(profile?.source),
+            source: headerSourceFromProfile(file.source ?? profile?.source),
             draft: file.statementHeader ?? null,
           })
 
