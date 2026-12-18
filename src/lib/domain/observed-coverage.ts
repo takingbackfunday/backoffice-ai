@@ -97,6 +97,11 @@ const covers = (interval: TierInterval, scope: Scope) =>
 const overlaps = (interval: TierInterval, scope: Scope) =>
   interval.periodStart <= scope.periodEnd && interval.periodEnd >= scope.periodStart
 
+// Equal starts can have different ends. A change in query order must not
+// change the interval saved by a monitor.
+const byInterval = (a: TierInterval, b: TierInterval) =>
+  a.periodStart.localeCompare(b.periodStart) || b.periodEnd.localeCompare(a.periodEnd)
+
 function overlapDays(interval: TierInterval, scope: Scope): number {
   const start = Math.max(Date.parse(interval.periodStart), Date.parse(scope.periodStart))
   const end = Math.min(Date.parse(interval.periodEnd), Date.parse(scope.periodEnd))
@@ -118,7 +123,7 @@ export function resolveCoverageTier(
   if (periods.length > 0 && periods.every((status) => status === 'RECONCILED' || status === 'OWNER_ATTESTED')) {
     return { tier: 'reconciled', statementInterval: { tier: 'reconciled', periodStart: scope.periodStart, periodEnd: scope.periodEnd, source: 'statement-period' }, unknown: false }
   }
-  const declared = evidence.headers.filter((h) => covers(h, scope)).sort((a, b) => a.periodStart.localeCompare(b.periodStart))[0]
+  const declared = evidence.headers.filter((h) => covers(h, scope)).sort(byInterval)[0]
   if (declared) {
     return { tier: 'source-declared', statementInterval: { tier: 'source-declared', ...declared, source: 'header' }, unknown: false }
   }
@@ -126,7 +131,7 @@ export function resolveCoverageTier(
   // surfaced as evidence without upgrading the tier; a gap absorbed by a
   // covering interval will not reach here at all.
   const partial = evidence.headers.filter((h) => overlaps(h, scope))
-    .sort((a, b) => overlapDays(b, scope) - overlapDays(a, scope) || a.periodStart.localeCompare(b.periodStart))[0]
+    .sort((a, b) => overlapDays(b, scope) - overlapDays(a, scope) || byInterval(a, b))[0]
   if (partial) {
     return { tier: 'observed', statementInterval: { tier: 'observed', ...partial, source: 'header' }, unknown: false }
   }

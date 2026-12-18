@@ -38,6 +38,13 @@ describe('resolveCoverageTier', () => {
     expect(resolveCoverageTier(scope, before)).toEqual({ tier: 'observed', statementInterval: null, unknown: true })
   })
 
+  it.each(['2026-12-01', '2026-12-15'])('selects the same interval for tied headers starting %s in either order', periodStart => {
+    const shorter = { periodStart, periodEnd: '2026-12-31' }
+    const longer = { periodStart, periodEnd: '2027-01-05' }
+    const resolve = (headers: TierEvidence['headers']) => resolveCoverageTier(scope, { headers, statementMonths: {} })
+    expect(resolve([shorter, longer])).toEqual(resolve([longer, shorter]))
+  })
+
   it('upgrades to reconciled only when every scope month is reconciled or attested', () => {
     const reconciled = { ...empty, statementMonths: { '2026-12': 'RECONCILED' as const } }
     expect(resolveCoverageTier(scope, reconciled).tier).toBe('reconciled')
