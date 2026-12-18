@@ -66,14 +66,23 @@ export function KpiBar({ currency }: KpiBarProps) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    const controller = new AbortController()
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true)
-     
     setData(null)
-    fetch(`/api/widgets/kpi?currency=${currency}`)
+    fetch(`/api/widgets/kpi?currency=${currency}`, { signal: controller.signal })
       .then((r) => r.json())
-      .then((json) => { if (!json.error) setData(json.data) })
-      .finally(() => setLoading(false))
+      .then((json) => {
+        if (!controller.signal.aborted && !json.error) setData(json.data)
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return
+        setData(null)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
   }, [currency])
 
   if (loading) {

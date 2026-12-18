@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { CategoryFilterDropdown, type CategoryGroup } from './CategoryFilterDropdown'
 import { RelativeDateRangePicker, resolveExpr, toDateString } from './RelativeDateRangePicker'
 import type { RelativeDateRange } from './RelativeDateRangePicker'
@@ -37,9 +37,10 @@ export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) 
   const [drillDown, setDrillDown] = useState(false)
   const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>([])
   const [locked, setLocked] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [savingLock, setSavingLock] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [hydrated, setHydrated] = useState(false)
+  const [prefsLoaded, setPrefsLoaded] = useState(false)
+  const userDirtyRef = useRef(false)
 
   const resolvedRange: ResolvedDateRange | null = useMemo(() => {
     if (period === 'custom') {
@@ -63,72 +64,109 @@ export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) 
 
   // Load categories + persisted preferences on mount
   useEffect(() => {
+    const controller = new AbortController()
     Promise.all([
-      fetch('/api/widgets/categories').then((r) => r.json()),
-      fetch('/api/preferences').then((r) => r.json()),
-    ]).then(([catJson, prefJson]) => {
-      if (!catJson.error) setCategoryGroups(catJson.data ?? [])
+      fetch('/api/widgets/categories', { signal: controller.signal }).then((r) => r.json()),
+      fetch('/api/preferences', { signal: controller.signal }).then((r) => r.json()),
+    ])
+      .then(([catJson, prefJson]) => {
+        if (controller.signal.aborted) return
+        if (!catJson.error) setCategoryGroups(catJson.data ?? [])
 
-      const saved = (prefJson.data?.[PREF_KEY] ?? prefJson.data?.chartFilters) as DashboardFilters | undefined
-      if (saved) {
-        setLocked(true)
-        const savedPeriod = saved.period ?? DEFAULT_PERIOD
-        setPeriod(savedPeriod)
-        if (saved.relativeDateRange) setRelativeDateRange(saved.relativeDateRange)
-        const cats = new Set<string>(saved.selectedCategories ?? [])
-        setSelectedCategories(cats)
-        setDrillDown(saved.drillDown ?? false)
+        if (!userDirtyRef.current) {
+          const saved = (prefJson.data?.[PREF_KEY] ?? prefJson.data?.chartFilters) as DashboardFilters | undefined
+          if (saved) {
+            setLocked(true)
+            const savedPeriod = saved.period ?? DEFAULT_PERIOD
+            setPeriod(savedPeriod)
+            if (saved.relativeDateRange) setRelativeDateRange(saved.relativeDateRange)
+            const cats = new Set<string>(saved.selectedCategories ?? [])
+            setSelectedCategories(cats)
+            setDrillDown(saved.drillDown ?? false)
 
-        if (savedPeriod === 'custom' && saved.relativeDateRange) {
-          const start = toDateString(resolveExpr(saved.relativeDateRange.start))
-          const end = toDateString(resolveExpr(saved.relativeDateRange.end))
-          setAppliedCustom({ start, end })
+            if (savedPeriod === 'custom' && saved.relativeDateRange) {
+              const start = toDateString(resolveExpr(saved.relativeDateRange.start))
+              const end = toDateString(resolveExpr(saved.relativeDateRange.end))
+              setAppliedCustom({ start, end })
+            }
+          }
         }
-      }
-      setHydrated(true)
-    })
+      })
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.name === 'AbortError') return
+        // Non-critical: keep the default filters.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPrefsLoaded(true)
+      })
+    return () => controller.abort()
   }, [])
 
   function handlePeriod(next: DashboardPeriod) {
+    userDirtyRef.current = true
     setPeriod(next)
     if (next !== 'custom') setAppliedCustom(null)
   }
 
+  function handleRelativeDateRange(next: RelativeDateRange) {
+    userDirtyRef.current = true
+    setRelativeDateRange(next)
+  }
+
+  function handleCategoriesChange(next: Set<string>) {
+    userDirtyRef.current = true
+    setSelectedCategories(next)
+  }
+
+  function handleDrillDown() {
+    userDirtyRef.current = true
+    setDrillDown((value) => !value)
+  }
+
   function handleApplyCustom(start: string, end: string) {
+    userDirtyRef.current = true
     setAppliedCustom({ start, end })
   }
 
   function handleCancelCustom() {
+    userDirtyRef.current = true
     setPeriod(DEFAULT_PERIOD)
     setAppliedCustom(null)
   }
 
   async function toggleLock() {
-    setSaving(true)
-    if (locked) {
-      await fetch('/api/preferences', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ [PREF_KEY]: null }),
-      })
-      setLocked(false)
-    } else {
-      const payload: DashboardFilters = {
-        period,
-        relativeDateRange: period === 'custom' ? relativeDateRange : undefined,
-        selectedCategories: [...selectedCategories],
-        drillDown,
+    if (savingLock) return
+    userDirtyRef.current = true
+    setSavingLock(true)
+    try {
+      if (locked) {
+        const res = await fetch('/api/preferences', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ [PREF_KEY]: null }),
+        })
+        if (!res.ok) return
+        setLocked(false)
+      } else {
+        const payload: DashboardFilters = {
+          period,
+          relativeDateRange: period === 'custom' ? relativeDateRange : undefined,
+          selectedCategories: [...selectedCategories],
+          drillDown,
+        }
+        const body: Record<string, unknown> = { [PREF_KEY]: payload }
+        for (const key of LEGACY_PREF_KEYS) body[key] = null
+        const res = await fetch('/api/preferences', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        if (!res.ok) return
+        setLocked(true)
       }
-      const body: Record<string, unknown> = { [PREF_KEY]: payload }
-      for (const key of LEGACY_PREF_KEYS) body[key] = null
-      await fetch('/api/preferences', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      setLocked(true)
+    } catch { /* non-critical */ } finally {
+      setSavingLock(false)
     }
-    setSaving(false)
   }
 
   return (
@@ -142,7 +180,8 @@ export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) 
               <button
                 key={value}
                 onClick={() => handlePeriod(value)}
-                className={`px-2 py-0.5 text-[11px] rounded-md font-medium transition-colors ${
+                disabled={savingLock}
+                className={`px-2 py-0.5 text-[11px] rounded-md font-medium transition-colors disabled:opacity-50 ${
                   period === value
                     ? 'bg-[#3C3489] text-[#EEEDFE]'
                     : 'text-muted-foreground hover:text-foreground'
@@ -170,8 +209,9 @@ export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) 
           <div className="flex items-center gap-2 pt-2 pb-1 mt-2 border-t border-black/5 flex-wrap w-full">
             {/* Drill-down toggle */}
             <button
-              onClick={() => setDrillDown((v) => !v)}
-              className={`flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg border transition-colors ${
+              onClick={handleDrillDown}
+              disabled={savingLock}
+              className={`flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg border transition-colors disabled:opacity-50 ${
                 drillDown
                   ? 'border-[#534AB7]/40 bg-[#EEEDFE] text-[#3C3489]'
                   : 'border-black/10 text-muted-foreground hover:text-foreground'
@@ -184,16 +224,18 @@ export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) 
             </button>
 
             {categoryGroups.length > 0 && (
-              <CategoryFilterDropdown
-                groups={categoryGroups}
-                selected={selectedCategories}
-                onChange={setSelectedCategories}
-              />
+              <fieldset disabled={savingLock} className="min-w-0 disabled:opacity-50">
+                <CategoryFilterDropdown
+                  groups={categoryGroups}
+                  selected={selectedCategories}
+                  onChange={handleCategoriesChange}
+                />
+              </fieldset>
             )}
 
             <button
               onClick={toggleLock}
-              disabled={saving}
+              disabled={savingLock}
               title={locked ? 'Filters locked — click to unlock' : 'Lock current filters'}
               className={`flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg border transition-colors disabled:opacity-50 ${
                 locked
@@ -218,14 +260,16 @@ export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) 
 
       {/* Custom relative date range picker */}
       {period === 'custom' && (
-        <RelativeDateRangePicker
-          value={relativeDateRange}
-          onChange={setRelativeDateRange}
-          onApply={handleApplyCustom}
-          onCancel={handleCancelCustom}
-          appliedStart={appliedCustom?.start}
-          appliedEnd={appliedCustom?.end}
-        />
+        <fieldset disabled={savingLock} className="min-w-0 disabled:opacity-50">
+          <RelativeDateRangePicker
+            value={relativeDateRange}
+            onChange={handleRelativeDateRange}
+            onApply={handleApplyCustom}
+            onCancel={handleCancelCustom}
+            appliedStart={appliedCustom?.start}
+            appliedEnd={appliedCustom?.end}
+          />
+        </fieldset>
       )}
 
       {/* Charts grid */}
@@ -256,7 +300,7 @@ export function DashboardChartsWidget({ currency }: DashboardChartsWidgetProps) 
             />
           </>
         )}
-        {!resolvedRange && !hydrated && (
+        {!resolvedRange && !prefsLoaded && (
           <div className="col-span-full flex items-center justify-center h-[210px]">
             <div className="text-xs text-muted-foreground flex items-center gap-2">
               <span className="inline-block w-3 h-3 rounded-full border-2 border-[#534AB7] border-t-transparent animate-spin" />
