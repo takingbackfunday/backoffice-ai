@@ -55,20 +55,29 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
 6. `20261217000100_statement_interval_coverage` — additive Stage C C2 (HA-F8
    full) evidence table: `ImportStatementHeader` only (one row per
    `ImportBatch` via a unique index on `importBatchId`, FK `ON DELETE
-   CASCADE`). Rehearsed on disposable `stagec_test` only. **NOT applied to
-   production and NOT finalized**. Owner decision 2026-12-17 (DROP): the
-   `owner-confirmed` tier was dropped from v1; the `OwnerCoverageConfirmation`
-   model + its `CREATE TABLE`/indexes were removed from `prisma/schema.prisma`
-   and this migration (it exists only in git history / local stash, never
-   in prod). Four tiers ship in v1 (`observed`, `source-declared`,
+   CASCADE`). Rehearsed on disposable `stagec_test`, then **applied to
+   production on 2026-12-18** (all 7 migrations finished at
+   `2026-12-18 08:25:04.541689 UTC`; `_prisma_migrations` row recorded,
+   checksum `3e31dd6d90ac2c30495eebf6edcbe7a816ae78ebbec520f553e71b930202f05d`).
+   Owner decision 2026-12-17 (DROP): the `owner-confirmed` tier was dropped
+   from v1; the `OwnerCoverageConfirmation` model + its `CREATE TABLE`/indexes
+   were removed from `prisma/schema.prisma` and this migration before it was
+   applied to production (that table exists only in git history / local stash,
+   never in prod). Four tiers ship in v1 (`observed`, `source-declared`,
    `reconciled`, `mismatched`); the `reconciled` tier covers genuine `TaxClose`
    `OWNER_ATTESTED` attestation. A future owner-confirmed tier can be re-added
    as a new migration. See `docs/stage-c.md` C2 owner decision. The migration
    intentionally excludes the C1 blocks (`MonitorType`, `MonitorStatus`,
    `ProactiveMonitor`, `MonitorFinding`) that also sit in `prisma/schema.prisma`
-   from another workstream; those need their own tracked migration before
-   schema and database agree again (cleared by C1 migration
-   `20261217000200_proactive_monitors`).
+   from another workstream; those are covered by C1 migration
+   `20261217000200_proactive_monitors` (item 7 below).
+7. `20261217000200_proactive_monitors` — additive Stage C C1 (HA-P1–P6,
+   HA-D4) proactive monitoring & cadence: `MonitorType` / `MonitorStatus`
+   enums plus `ProactiveMonitor` / `MonitorFinding` tables. No data backfill,
+   role changes or account migration. Rehearsed on disposable `stagec_test`,
+   then **applied to production on 2026-12-18** (same finished timestamp as
+   item 6 above; `_prisma_migrations` row recorded, checksum
+   `8746a157a464f51e157bd57153cba017c28bc3a128490b05fc0fb6d97d03b809`).
 
 ## Drift check & existing databases
 
