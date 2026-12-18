@@ -67,7 +67,7 @@ export default async function SettingsPage() {
           <div className="max-w-xl space-y-8 mt-8">
             <BusinessSetup {...assignments} />
             <Section title="Quote defaults" description="Default validity period and terms applied to every new quote." id="quote-defaults">
-              <QuoteDefaultsForm />
+              <QuoteDefaultsForm initialValidityDays={quoteValidityDays} initialTerms={quoteTerms} />
             </Section>
 
             <Section title="Work profile" description="Your work description used by AI to generate quotes and estimates." id="work-profile">

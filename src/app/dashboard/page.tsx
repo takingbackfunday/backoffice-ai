@@ -6,6 +6,7 @@ import { DashboardClient } from '@/components/dashboard/dashboard-client'
 import { parsePreferences } from '@/types/preferences'
 import { isDashboardCurrency, DEFAULT_CURRENCY } from '@/lib/currency'
 import type { DashboardCurrency } from '@/lib/currency'
+import { setDefaultPreferenceIfMissing } from '@/lib/preferences-store'
 
 async function getDefaultCurrency(userId: string): Promise<DashboardCurrency> {
   const earliest = await prisma.account.findFirst({
@@ -28,13 +29,10 @@ export default async function DashboardPage() {
 
   let currency = data.dashboardCurrency
   if (!currency) {
-    currency = await getDefaultCurrency(userId)
-    // Persist the detected default so subsequent loads skip the account query
-    await prisma.userPreference.upsert({
-      where: { userId },
-      update: { data: { ...data, dashboardCurrency: currency } as never },
-      create: { userId, data: { dashboardCurrency: currency } as never },
-    })
+    const detected = await getDefaultCurrency(userId)
+    // Persist only if another request has not already chosen a currency.
+    const winning = await setDefaultPreferenceIfMissing(userId, 'dashboardCurrency', detected)
+    currency = typeof winning === 'string' && isDashboardCurrency(winning) ? winning : detected
   }
   return (
     <div className="flex min-h-screen">

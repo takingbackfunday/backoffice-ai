@@ -5,6 +5,7 @@ import { parsePreferences } from '@/types/preferences'
 import { logger } from '@/lib/log'
 import { reviewPilotEnabled, globalIaV2Enabled } from '@/lib/domain/review-pilot'
 import { isValidOnboardingGoal } from '@/lib/onboarding/goals'
+import { patchUserPreferences } from '@/lib/preferences-store'
 
 export async function GET() {
   try {
@@ -62,27 +63,8 @@ export async function POST(request: Request) {
       }
     }
 
-    // Merge patch into existing preferences (shallow merge of top-level keys),
-    // stripping the retired legacy JSON businessType copy.
-    const existing = await prisma.userPreference.findUnique({ where: { userId } })
-    const current = { ...parsePreferences(existing?.data) }
-    delete (current as Record<string, unknown>).businessType
-    const merged = { ...current, ...patch }
-    // null means "user cleared this field" — remove it entirely so fallbacks work
-    for (const k of Object.keys(merged)) {
-      if ((merged as Record<string, unknown>)[k] === null) {
-        delete (merged as Record<string, unknown>)[k]
-      }
-    }
-
-    await prisma.userPreference.upsert({
-      where: { userId },
-      create: { userId, data: merged },
-      update: { data: merged },
-    })
-
-    const row = await prisma.userPreference.findUnique({ where: { userId } })
-    return ok({ ...merged, businessType: row?.businessType ?? null })
+    const saved = await patchUserPreferences(userId, patch)
+    return ok({ ...saved.data, businessType: saved.businessType })
   } catch (err) {
     logger.error('preferences', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to save preferences')
