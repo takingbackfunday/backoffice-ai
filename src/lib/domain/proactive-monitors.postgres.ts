@@ -274,7 +274,7 @@ describe('Monitor findings with statement interval coverage enabled', () => {
         coverage: [{ ...facts, statementIntervalTier: tier,
           statementInterval: { tier, source: 'statement-period' }, statementIntervalUnknown: false }],
       })
-      expect(finding.summary).toMatch(status === 'RECONCILED' ? /reconciled/i : /mismatch/i)
+      expect(finding.summary).toMatch(status === 'RECONCILED' ? /bank reconciliation, owner attestation, or both/i : /mismatch/i)
       if (status === 'MISMATCHED') expect(finding.summary).not.toMatch(/complete|no gaps/i)
     }
     const append = async (before: Monitor, status: 'RECONCILED' | 'MISMATCHED') => {

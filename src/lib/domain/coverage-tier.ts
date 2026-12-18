@@ -12,6 +12,8 @@
 /** Coverage tiers, strongest first (see `resolveCoverageTier` precedence). */
 export type CoverageTier = 'observed' | 'source-declared' | 'reconciled' | 'mismatched'
 
+export const taxCloseCoverageLabel = 'Covered in Tax Close by bank reconciliation, owner attestation, or both'
+
 export type StatementIntervalSource = 'header' | 'statement-period'
 
 export interface StatementIntervalCoverage {
@@ -29,7 +31,7 @@ export function tierNote(
   const span = interval ? ` (${interval.periodStart} – ${interval.periodEnd})` : ''
   switch (tier) {
     case 'source-declared': return `Statement interval declared by the source${span}; observed records sit inside it. Not yet reconciled in Tax Close.`
-    case 'reconciled': return `Reconciled in Tax Close for this interval.`
+    case 'reconciled': return `${taxCloseCoverageLabel}.`
     case 'mismatched': return `Tax Close reports a mismatch for this interval${span} — resolve it before finishing.`
     case 'observed': return null
   }

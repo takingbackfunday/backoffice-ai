@@ -685,11 +685,12 @@ export function registerFinanceTools(server: McpServer) {
   }
 
   if (mcpReviewHandoffEnabled()) {
+    const coverageGuidance = 'The "reconciled" coverage tier includes owner attestations. Check get_close_status for the relevant close before claiming bank reconciliation.'
     tool('list_reviews', 'List your owned financial reviews (newest first) with scope, status and the suggested next scope. Read-only; review actions stay attended in Backoffice.',
       listReviewsSchema, false, listReviewsTool)
-    tool('get_review', 'Get one owned financial review: scope, status, prepared version, coverage, per-currency totals, queue counts and receipts. Read-only; resolve category groups, rent credits and receipts in Backoffice.',
+    tool('get_review', `Get one owned financial review: scope, status, prepared version, coverage, per-currency totals, queue counts and receipts. ${coverageGuidance} Read-only; resolve category groups, rent credits and receipts in Backoffice.`,
       getReviewSchema, false, getReviewTool)
-    tool('get_observed_coverage', 'Read observed bank-record coverage for explicit owned accounts and an inclusive YYYY-MM-DD range (or for one owned review scope). Observed dates are not reconciliation. Read-only.',
+    tool('get_observed_coverage', `Read observed bank-record coverage for explicit owned accounts and an inclusive YYYY-MM-DD range (or for one owned review scope). Observed dates are not reconciliation. ${coverageGuidance} Read-only.`,
       getObservedCoverageSchema, false, getObservedCoverageTool)
     tool('get_review_receipts', 'List audit receipts for one owned review, newest first. Read-only; receipts are evidence, not edit eligibility.',
       getReviewReceiptsSchema, false, getReviewReceiptsTool)
