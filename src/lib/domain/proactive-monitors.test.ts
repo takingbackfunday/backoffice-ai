@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import {
+  PatchMonitorBodySchema,
   computeDedupKey,
   isMonitorEligible,
   parseMonitorConfig,
@@ -39,4 +40,42 @@ it('T12/T18: parses strict configs and rejects unknown keys', () => {
   expect(() => parseMonitorConfig('SAVED_QUESTION', { questionText: '   ' })).toThrow()
   expect(() => parseMonitorConfig('REVIEW_CADENCE', { cadence: 'WEEKLY' })).toThrow()
   expect(() => parseMonitorConfig('RENT_CHECK', { periodMonth: '2026-13' })).toThrow()
+})
+
+it('rejects duplicate accountIds with a bad-request error', () => {
+  const attempts = [
+    () => parseMonitorConfig('RENT_CHECK', { accountIds: ['a-1', 'a-1'] }),
+    () => parseMonitorConfig('SAVED_QUESTION', { questionText: 'Any gaps?', accountIds: ['a-1', 'a-1'] }),
+    () => parseMonitorConfig('REVIEW_CADENCE', { cadence: 'MONTHLY', accountIds: ['a-1', 'a-1'] }),
+  ]
+  for (const attempt of attempts) {
+    expect(attempt).toThrowError(expect.objectContaining({ status: 400, code: 'INVALID_REQUEST' }))
+  }
+})
+
+it('requires complete, ordered SAVED_QUESTION period ranges and allows equal dates', () => {
+  const questionText = 'Any gaps?'
+  const invalidRanges = [
+    { periodStart: '2026-12-01' },
+    { periodEnd: '2026-12-31' },
+    { periodStart: '2026-12-31', periodEnd: '2026-12-01' },
+  ]
+  for (const range of invalidRanges) {
+    expect(() => parseMonitorConfig('SAVED_QUESTION', { questionText, ...range }))
+      .toThrowError(expect.objectContaining({ status: 400, code: 'INVALID_REQUEST' }))
+  }
+  expect(parseMonitorConfig('SAVED_QUESTION', {
+    questionText, periodStart: '2026-12-01', periodEnd: '2026-12-01',
+  })).toEqual({ questionText, periodStart: '2026-12-01', periodEnd: '2026-12-01' })
+})
+
+it('rejects an empty monitor PATCH with a useful validation message', () => {
+  const parsed = PatchMonitorBodySchema.safeParse({})
+  expect(parsed.success).toBe(false)
+  if (!parsed.success) {
+    expect(parsed.error.issues).toContainEqual(expect.objectContaining({
+      message: 'Provide at least one field to update.',
+    }))
+  }
+  expect(PatchMonitorBodySchema.safeParse({ status: 'ACTIVE' }).success).toBe(true)
 })

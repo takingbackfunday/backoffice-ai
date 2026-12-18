@@ -55,7 +55,20 @@ export function parseMonitorConfig(type: MonitorType, config: unknown) {
       : ReviewCadenceConfigSchema
   const parsed = schema.safeParse(config ?? {})
   if (!parsed.success) throw invalid(`Invalid config for ${type}: ${parsed.error.issues[0]?.message ?? 'check fields'}`)
-  return parsed.data
+  const data = parsed.data
+  if ('accountIds' in data && data.accountIds && new Set(data.accountIds).size !== data.accountIds.length) {
+    throw invalid('Duplicate accounts in monitor config.')
+  }
+  if (type === 'SAVED_QUESTION') {
+    const saved = data as z.infer<typeof SavedQuestionConfigSchema>
+    if ((saved.periodStart === undefined) !== (saved.periodEnd === undefined)) {
+      throw invalid('SAVED_QUESTION config requires both periodStart and periodEnd or neither.')
+    }
+    if (saved.periodStart && saved.periodEnd && saved.periodStart > saved.periodEnd) {
+      throw invalid('periodStart must be on or before periodEnd.')
+    }
+  }
+  return data
 }
 
 export const CreateMonitorBodySchema = z.object({
@@ -66,7 +79,10 @@ export const PatchMonitorBodySchema = z.object({
   status: MonitorStatusSchema.optional(),
   snoozedUntil: z.string().datetime({ offset: true }).nullable().optional(),
   config: z.record(z.unknown()).optional(),
-}).strict()
+}).strict().refine(
+  b => b.status !== undefined || b.snoozedUntil !== undefined || b.config !== undefined,
+  'Provide at least one field to update.',
+)
 
 export type MonitorRow = {
   id: string
@@ -124,6 +140,19 @@ async function assertAccountsOwned(db: Tx, userId: string, accountIds: string[])
   if (owned.length !== accountIds.length) throw missing()
 }
 
+async function validateMonitorConfig(db: Tx, userId: string, type: MonitorType, rawConfig: unknown) {
+  const config = parseMonitorConfig(type, rawConfig)
+  if (type === 'RENT_CHECK' && (await getUserBusinessType(userId, db)) !== 'property') {
+    throw new DomainError('Rent checks require Property.', 409, 'BUSINESS_TYPE')
+  }
+  if ('accountIds' in config && config.accountIds) await assertAccountsOwned(db, userId, config.accountIds)
+  if ('leaseId' in config && config.leaseId) {
+    const lease = await db.lease.findFirst({ where: { id: config.leaseId, tenant: { userId } } })
+    if (!lease) throw missing()
+  }
+  return config
+}
+
 export async function listMonitors(db: Tx, userId: string, status?: MonitorStatus) {
   const monitors = await db.proactiveMonitor.findMany({
     where: { userId, ...(status && { status }) },
@@ -143,15 +172,7 @@ export async function getMonitor(db: Tx, userId: string, id: string) {
 }
 
 export async function createMonitor(db: Tx, userId: string, input: { type: MonitorType; config: unknown }) {
-  const config = parseMonitorConfig(input.type, input.config)
-  if (input.type === 'RENT_CHECK' && (await getUserBusinessType(userId, db)) !== 'property') {
-    throw new DomainError('Rent checks require Property.', 409, 'BUSINESS_TYPE')
-  }
-  if ('accountIds' in config && config.accountIds) await assertAccountsOwned(db, userId, config.accountIds)
-  if ('leaseId' in config && config.leaseId) {
-    const lease = await db.lease.findFirst({ where: { id: config.leaseId, tenant: { userId } } })
-    if (!lease) throw missing()
-  }
+  const config = await validateMonitorConfig(db, userId, input.type, input.config)
   return db.proactiveMonitor.create({
     data: { userId, type: input.type, config: config as unknown as Prisma.InputJsonValue, status: 'ACTIVE' },
   })
@@ -160,22 +181,34 @@ export async function createMonitor(db: Tx, userId: string, input: { type: Monit
 export async function updateMonitor(
   db: Tx, userId: string, id: string,
   input: { status?: MonitorStatus; snoozedUntil?: string | null; config?: unknown },
+  now: Date = new Date(),
 ) {
   const current = await db.proactiveMonitor.findFirst({ where: { id, userId } })
   if (!current) throw missing()
+  const nextStatus = input.status ?? current.status
   const data: { status?: MonitorStatus; snoozedUntil?: Date | null; config?: Prisma.InputJsonValue } = {}
-  if (input.status) data.status = input.status
+  if (input.status !== undefined) data.status = input.status
+  let parsedSnooze: Date | null | undefined
   if (input.snoozedUntil !== undefined) {
-    data.snoozedUntil = input.snoozedUntil ? new Date(input.snoozedUntil) : null
-    if (data.snoozedUntil && Number.isNaN(data.snoozedUntil.getTime())) throw invalid('Invalid snooze date.')
+    parsedSnooze = input.snoozedUntil === null ? null : new Date(input.snoozedUntil)
+    if (parsedSnooze && Number.isNaN(parsedSnooze.getTime())) throw invalid('Invalid snooze date.')
+  }
+  if (input.status !== undefined || input.snoozedUntil !== undefined) {
+    if (nextStatus === 'SNOOZED') {
+      const snoozedUntil = input.snoozedUntil !== undefined ? parsedSnooze : current.snoozedUntil
+      if (!snoozedUntil) throw invalid('Snooze needs a snoozedUntil date.')
+      if (snoozedUntil.getTime() <= now.getTime()) throw invalid('Snooze date must be in the future.')
+      data.snoozedUntil = snoozedUntil
+    } else {
+      if (parsedSnooze !== undefined && parsedSnooze !== null) {
+        throw invalid('Snooze date is only valid while SNOOZED.')
+      }
+      if (input.status !== undefined || input.snoozedUntil === null) data.snoozedUntil = null
+    }
   }
   if (input.config !== undefined) {
-    const config = parseMonitorConfig(current.type, input.config)
-    if ('accountIds' in config && config.accountIds) await assertAccountsOwned(db, userId, config.accountIds)
+    const config = await validateMonitorConfig(db, userId, current.type, input.config)
     data.config = config as unknown as Prisma.InputJsonValue
-  }
-  if (input.status === 'SNOOZED' && !input.snoozedUntil && !current.snoozedUntil) {
-    throw invalid('Snooze needs a snoozedUntil date.')
   }
   return db.proactiveMonitor.update({ where: { id, userId }, data })
 }
@@ -186,8 +219,10 @@ export async function deleteMonitor(db: Tx, userId: string, id: string) {
   return { id }
 }
 
-export async function dismissFinding(db: Tx, userId: string, findingId: string) {
-  const finding = await db.monitorFinding.findFirst({ where: { id: findingId, userId } })
+export async function dismissFinding(db: Tx, userId: string, findingId: string, monitorId?: string) {
+  const finding = await db.monitorFinding.findFirst({
+    where: { id: findingId, userId, ...(monitorId !== undefined ? { monitorId } : {}) },
+  })
   if (!finding) throw missing()
   const dismissedAt = finding.dismissedAt ?? new Date()
   if (!finding.dismissedAt) {

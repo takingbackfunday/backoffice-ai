@@ -12,7 +12,7 @@ import {
 } from '@/lib/domain/proactive-monitors'
 
 const ParamsSchema = z.object({ id: z.string().min(1) })
-const FindingPatchSchema = z.object({ findingId: z.string().min(1), dismiss: z.literal(true) })
+const FindingPatchSchema = z.object({ findingId: z.string().min(1), dismiss: z.literal(true) }).strict()
 
 function serializeMonitor(m: Awaited<ReturnType<typeof getMonitor>>) {
   return {
@@ -37,7 +37,7 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof PatchMonitorBody
   enabled: proactiveMonitorsEnabled,
   handler: async ({ userId, params, body }) => {
     if ('findingId' in body && 'dismiss' in body) {
-      const finding = await dismissFinding(prisma, userId, body.findingId)
+      const finding = await dismissFinding(prisma, userId, body.findingId, params.id)
       return ok({ id: finding.id, dismissedAt: finding.dismissedAt?.toISOString() ?? null })
     }
     await updateMonitor(prisma, userId, params.id, body as { status?: never; snoozedUntil?: string | null; config?: unknown })

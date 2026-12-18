@@ -84,6 +84,93 @@ it('T24: paused, dismissed, and snoozed monitors are skipped without findings', 
   expect(after).toMatchObject({ evaluated: 1, findings: 1, skipped: 2 })
 })
 
+describe('Monitor PATCH validation', () => {
+  const now = new Date('2026-12-16T12:00:00Z')
+  const future = '2026-12-23T12:00:00Z'
+
+  it('rejects a foreign leaseId without changing the saved config', async () => {
+    const f = await owner('property')
+    const own = await property(f.userId, 'Oak')
+    const other = await owner('property')
+    const foreign = await property(other.userId, 'Pine')
+    const monitor = await createMonitor(db, f.userId, {
+      type: 'RENT_CHECK', config: { leaseId: own.lease.id, periodMonth: '2026-12' },
+    })
+
+    await expect(updateMonitor(db, f.userId, monitor.id, {
+      config: { leaseId: foreign.lease.id, periodMonth: '2026-12' },
+    }, now)).rejects.toMatchObject({ status: 404 })
+    const saved = await db.proactiveMonitor.findUniqueOrThrow({ where: { id: monitor.id } })
+    expect(saved.config).toEqual(monitor.config)
+  })
+
+  it('rejects RENT_CHECK config PATCHes for non-Property users', async () => {
+    const f = await owner('property')
+    const monitor = await createMonitor(db, f.userId, { type: 'RENT_CHECK', config: {} })
+    await db.userPreference.update({ where: { userId: f.userId }, data: { businessType: 'personal' } })
+
+    await expect(updateMonitor(db, f.userId, monitor.id, {
+      config: { periodMonth: '2026-12' },
+    }, now)).rejects.toMatchObject({ status: 409, code: 'BUSINESS_TYPE' })
+  })
+
+  it('rejects past, equal, null, and missing snooze dates', async () => {
+    const f = await owner('personal')
+    const monitor = await createMonitor(db, f.userId, {
+      type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' },
+    })
+
+    for (const snoozedUntil of ['2026-12-15T12:00:00Z', '2026-12-16T12:00:00Z', null]) {
+      await expect(updateMonitor(db, f.userId, monitor.id, {
+        status: 'SNOOZED', snoozedUntil,
+      }, now)).rejects.toMatchObject({ status: 400 })
+    }
+    await expect(updateMonitor(db, f.userId, monitor.id, { status: 'SNOOZED' }, now))
+      .rejects.toMatchObject({ status: 400 })
+    expect(await db.proactiveMonitor.findUniqueOrThrow({ where: { id: monitor.id } }))
+      .toMatchObject({ status: 'ACTIVE', snoozedUntil: null })
+  })
+
+  it('rejects a non-null snooze date while ACTIVE', async () => {
+    const f = await owner('personal')
+    const monitor = await createMonitor(db, f.userId, {
+      type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' },
+    })
+
+    await expect(updateMonitor(db, f.userId, monitor.id, {
+      status: 'ACTIVE', snoozedUntil: future,
+    }, now)).rejects.toMatchObject({ status: 400, message: 'Snooze date is only valid while SNOOZED.' })
+  })
+
+  it('clears an existing snooze when ACTIVE is patched without snoozedUntil', async () => {
+    const f = await owner('personal')
+    const monitor = await createMonitor(db, f.userId, {
+      type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' },
+    })
+    await updateMonitor(db, f.userId, monitor.id, { status: 'SNOOZED', snoozedUntil: future }, now)
+
+    const resumed = await updateMonitor(db, f.userId, monitor.id, { status: 'ACTIVE' }, now)
+    expect(resumed).toMatchObject({ status: 'ACTIVE', snoozedUntil: null })
+  })
+
+  it('does not dismiss a finding through another monitor', async () => {
+    const f = await owner('personal')
+    const monitor = await createMonitor(db, f.userId, {
+      type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY' },
+    })
+    const other = await createMonitor(db, f.userId, {
+      type: 'REVIEW_CADENCE', config: { cadence: 'QUARTERLY' },
+    })
+    const finding = await db.monitorFinding.create({ data: {
+      monitorId: monitor.id, userId: f.userId, dedupKey: randomUUID(), summary: 'Finding', evidence: {},
+    } })
+
+    await expect(dismissFinding(db, f.userId, finding.id, other.id)).rejects.toMatchObject({ status: 404 })
+    expect((await db.monitorFinding.findUniqueOrThrow({ where: { id: finding.id } })).dismissedAt).toBeNull()
+    expect((await dismissFinding(db, f.userId, finding.id, monitor.id)).dismissedAt).toBeInstanceOf(Date)
+  })
+})
+
 describe('Monitor findings with statement interval coverage enabled', () => {
   const date = '2026-12-31'
   const now = new Date('2026-12-31T12:00:00Z')
