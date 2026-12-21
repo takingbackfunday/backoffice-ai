@@ -1,8 +1,9 @@
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, created } from '@/lib/api-response'
+import { ok, created, badRequest } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
-import { requireWorkspace } from '@/lib/authz'
+import { requireWorkspace, requireVendor } from '@/lib/authz'
+import { NotFoundError } from '@/lib/not-found-error'
 
 const ParamsSchema = z.object({ id: z.string() })
 
@@ -39,6 +40,26 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateWorkOrderSc
   bodySchema: CreateWorkOrderSchema,
   handler: async ({ userId, params, body }) => {
     await requireWorkspace(userId, params.id)
+    if (body.jobId && body.maintenanceRequestId) {
+      return badRequest('Provide either jobId or maintenanceRequestId, not both.')
+    }
+    if (body.vendorId) {
+      await requireVendor(userId, body.vendorId)
+    }
+    if (body.jobId) {
+      const job = await prisma.job.findFirst({
+        where: { id: body.jobId, clientProfile: { workspace: { id: params.id, userId } } },
+        select: { id: true },
+      })
+      if (!job) throw new NotFoundError('Job not found')
+    }
+    if (body.maintenanceRequestId) {
+      const req = await prisma.maintenanceRequest.findFirst({
+        where: { id: body.maintenanceRequestId, unit: { propertyProfile: { workspace: { id: params.id, userId } } } },
+        select: { id: true },
+      })
+      if (!req) throw new NotFoundError('Maintenance request not found')
+    }
     const workOrder = await prisma.workOrder.create({
       data: {
         userId,

@@ -88,7 +88,7 @@ export function PromotePanel({ workspaces, capitalCategories, busy, setBusy, onD
           </select>
         </div>
         <div>
-          <label className={labelClass} htmlFor="promote-workspace">Property (blank = unanimous line property)</label>
+          <label className={labelClass} htmlFor="promote-workspace">Assigned to (blank = unanimous line assignment)</label>
           <select id="promote-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
             <option value="">Infer from lines</option>
             {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
@@ -153,7 +153,7 @@ export function ConvertPanel({ workspaces, busy, setBusy, onDone, onError }: {
       </p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <label className={labelClass} htmlFor="convert-workspace">Property</label>
+          <label className={labelClass} htmlFor="convert-workspace">Assigned to</label>
           <select id="convert-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)} required>
             {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
           </select>

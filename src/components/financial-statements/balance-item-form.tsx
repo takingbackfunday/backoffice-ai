@@ -72,7 +72,7 @@ export function BalanceItemForm({ workspaces, onSaved, onClose }: {
             </select>
           </label>
           <label className="text-xs space-y-1">
-            <span className="font-medium">{propertyKind ? 'Property' : 'Property (optional)'}</span>
+            <span className="font-medium">{propertyKind ? 'Assigned to' : 'Assigned to (optional)'}</span>
             <select value={workspaceId} onChange={event => setWorkspaceId(event.target.value)} className="w-full rounded-md border px-3 py-1.5 text-sm">
               <option value="">{propertyKind ? 'Select…' : 'None'}</option>
               {sortedWorkspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}

@@ -172,7 +172,7 @@ export function FixedAssetsClient({ initialAssets, workspaces, capitalCategories
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-black/10 text-left text-xs text-muted-foreground">
-                <th className="px-3 py-2">Asset</th><th className="px-3 py-2">Property</th><th className="px-3 py-2">Class</th>
+                <th className="px-3 py-2">Asset</th><th className="px-3 py-2">Assigned to</th><th className="px-3 py-2">Class</th>
                 <th className="px-3 py-2">Placed</th><th className="px-3 py-2 text-right">Cost</th><th className="px-3 py-2 text-right">Entries</th>
               </tr>
             </thead>

@@ -35,6 +35,7 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 - **MCP subsystem SDDs** (`sdd-backoffice-mcp-expansion.md`, `sdd-mcp-ledger-change-sets.md`, `sdd-mcp-obligations-reads.md`, `sdd-mcp-studio-reads.md`, `sdd-mcp-transaction-property-reassignment.md`): **implemented** behind their respective feature flags (see `finance-mcp.md`)
 
 - [Saved categorization rules through MCP](specs/sdd-mcp-saved-rules.md) — Implemented behind `MCP_SAVED_RULES_ENABLED`, with separate review for historical changes.
+- [Project canonicalization SDD](specs/sdd-project-canonicalization.md) — **Proposed** (2026-12-21): converge `Workspace` / `workspaceId` (current Prisma names) onto canonical `Project` / `projectId`; Phase 1 covers bugs, dead code, UI copy and docs with no DB change.
 
 ## Unbuilt proposals (`docs/proposals/`)
 

@@ -351,7 +351,7 @@ export function ReceiptsPageClient({
         </Button>
         {activeWorkspace && (
           <div className="flex items-center gap-1.5 text-xs bg-muted rounded-full px-3 py-1">
-            <span className="text-muted-foreground">Client:</span>
+            <span className="text-muted-foreground">Assigned to:</span>
             <span className="font-medium">{activeWorkspace.name}</span>
             <button
               className="ml-1 text-muted-foreground hover:text-foreground leading-none"
@@ -386,7 +386,7 @@ export function ReceiptsPageClient({
                 <th className="px-3 py-2 text-left whitespace-nowrap">Date</th>
                 <th className="px-3 py-2 text-right whitespace-nowrap">Total</th>
                 <th className="px-3 py-2 text-left">Status</th>
-                <th className="px-3 py-2 text-left">Client</th>
+                <th className="px-3 py-2 text-left">Assigned to</th>
                 <th className="px-3 py-2 text-left">Transaction</th>
                 <th className="px-3 py-2 text-right">Actions</th>
               </tr>
@@ -490,7 +490,7 @@ export function ReceiptsPageClient({
                                   className="text-xs text-muted-foreground hover:text-destructive shrink-0 disabled:opacity-50"
                                   disabled={assigningId === receipt.id}
                                   onClick={() => handleAssignWorkspace(receipt.id, null)}
-                                  title="Unassign client"
+                                  title="Unassign"
                                 >✕</button>
                               )}
                             </div>

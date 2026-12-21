@@ -74,9 +74,9 @@ export function TaxCloseClient({
             />
           </label>
           <label className="space-y-1 text-xs">
-            <span className="font-medium">Property (optional)</span>
+            <span className="font-medium">Assigned to (optional)</span>
             <select className="w-full border rounded px-2 py-1.5 text-sm" value={workspaceId} onChange={e => setWorkspaceId(e.target.value)}>
-              <option value="">No property scope</option>
+              <option value="">No assignment scope</option>
               {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
             </select>
           </label>
