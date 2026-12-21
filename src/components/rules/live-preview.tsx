@@ -4,6 +4,7 @@ import { useAssignmentLabel } from '@/components/assignment-label'
 import { useRef, useState, useEffect, useCallback } from 'react'
 import type { Project } from '@/generated/prisma/client'
 import { assignmentName } from '@/lib/assignments'
+import { projectNameOf } from '@/lib/project-display'
 import type { CategoryGroup, ConditionDef, ConditionOp, OutputAction, Payee } from './rule-types'
 
 interface PreviewTx {
@@ -165,7 +166,7 @@ export function LivePreview({ conditions, op, outputs, categoryGroups, projects,
                     <td className="px-1.5 py-1 text-[#888] whitespace-nowrap max-w-[100px]"><span className="block truncate">{tx.accountName ?? '—'}</span></td>
                     <DeltaCell current={tx.category} next={newCategory} />
                     <DeltaCell current={tx.payeeName} next={newPayee} />
-                    <DeltaCell current={tx.projectName ?? tx.workspaceName ?? null} next={newProjectName} />
+                    <DeltaCell current={projectNameOf(tx)} next={newProjectName} />
                   </tr>
                 ))}
               </tbody>

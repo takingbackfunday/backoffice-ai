@@ -15,3 +15,24 @@ export function projectIdOf(value: ProjectIdLike | null | undefined): string | n
   if (value.projectId !== undefined) return value.projectId ?? null
   return value.workspaceId ?? null
 }
+
+export type ProjectNameLike = { projectName?: string | null; workspaceName?: string | null }
+
+/** Read a live project name with the same canonical-null semantics as projectIdOf. */
+export function projectNameOf(value: ProjectNameLike | null | undefined): string | null {
+  if (!value) return null
+  if (value.projectName !== undefined) return value.projectName ?? null
+  return value.workspaceName ?? null
+}
+
+export type ProjectAssignmentLike = ProjectIdLike & ProjectNameLike
+
+/**
+ * Normalize a live dual-spelling assignment and rebuild both mirrors from the
+ * selected canonical values. Never use this to rewrite stored/historical JSON.
+ */
+export function projectAssignmentFields(value: ProjectAssignmentLike | null | undefined) {
+  const projectId = projectIdOf(value)
+  const projectName = projectNameOf(value)
+  return { projectId, workspaceId: projectId, projectName, workspaceName: projectName }
+}

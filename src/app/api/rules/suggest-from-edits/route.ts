@@ -4,6 +4,7 @@ import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { withWorkspaceId } from '@/lib/project-fields'
+import { projectAssignmentFields } from '@/lib/project-display'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
 import { resolveIsTenantRole } from '@/lib/role-guard'
 import { resolveAiSettings } from '@/lib/ai-settings'
@@ -81,6 +82,7 @@ export async function POST(request: Request) {
       payeeName: string | null
       payeeId: string | null
       projectId: string | null
+      workspaceId: string | null
       projectName: string | null
       workspaceName: string | null
       confidence: 'high' | 'medium'
@@ -101,11 +103,9 @@ export async function POST(request: Request) {
             categoryId: event.rule.categoryId,
             payeeName: event.rule.payeeName,
             payeeId: event.rule.payeeId,
-            // Canonical projectId/projectName preferred; legacy workspace*
-            // values from older tool emissions remain accepted as fallback.
-            projectId: event.rule.projectId ?? event.rule.workspaceId ?? null,
-            projectName: event.rule.projectName ?? event.rule.workspaceName ?? null,
-            workspaceName: event.rule.workspaceName ?? event.rule.projectName ?? null,
+            // Canonical values win even when explicitly null; legacy-only
+            // emissions remain supported. Keep the persisted mirrors aligned.
+            ...projectAssignmentFields(event.rule),
             confidence: event.rule.confidence,
             impact: event.rule.impact,
             reasoning: event.rule.reasoning,
@@ -241,10 +241,10 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
             categoryId: s.categoryId ?? null,
             payeeName: s.payeeName ?? null,
             payeeId: s.payeeId ?? null,
-            projectId: s.projectId ?? null,
-            // RuleSuggestion.workspaceName is a stored column — preserve it;
-            // projectName is only the canonical live alias beside it.
-            workspaceName: s.projectName ?? s.workspaceName ?? null,
+            projectId: s.projectId,
+            // RuleSuggestion.workspaceName is a stored column — preserve the
+            // normalized canonical name; projectName is its live alias.
+            workspaceName: s.projectName,
             confidence: s.confidence,
             impact: s.impact,
             reasoning: s.reasoning,

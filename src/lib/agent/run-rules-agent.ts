@@ -10,6 +10,7 @@ import {
   type RulesContext,
 } from '@/lib/agent/rules-tools'
 import { dispatchTool } from '@/lib/agent/finance-tools'
+import { projectAssignmentFields } from '@/lib/project-display'
 import { recordAgentUsage } from './usage'
 
 // ── System prompt (single source of truth) ────────────────────────────────────
@@ -430,12 +431,9 @@ export async function runRulesAgentInBackground(userId: string, sourceEditIds?: 
         categoryId: event.rule.categoryId,
         payeeName: event.rule.payeeName,
         payeeId: event.rule.payeeId,
-        // Canonical projectId/projectName preferred; legacy workspace*
-        // mirrors on the SSE event remain accepted as fallback.
-        projectId: event.rule.projectId ?? event.rule.workspaceId,
-        workspaceId: event.rule.workspaceId ?? event.rule.projectId,
-        projectName: event.rule.projectName ?? event.rule.workspaceName,
-        workspaceName: event.rule.workspaceName ?? event.rule.projectName,
+        // Canonical values win even when explicitly null; legacy-only events
+        // remain supported. Rebuild mirrors instead of mixing the two shapes.
+        ...projectAssignmentFields(event.rule),
         confidence: event.rule.confidence,
         impact: event.rule.impact,
         reasoning: event.rule.reasoning,
@@ -455,10 +453,10 @@ export async function runRulesAgentInBackground(userId: string, sourceEditIds?: 
         categoryId: s.categoryId,
         payeeName: s.payeeName,
         payeeId: s.payeeId,
-        projectId: s.projectId ?? s.workspaceId,
-        // RuleSuggestion.workspaceName is a stored column — preserve it from
-        // the canonical projectName; stored JSON (conditions/sourceEdits) is untouched.
-        workspaceName: s.projectName ?? s.workspaceName,
+        projectId: s.projectId,
+        // RuleSuggestion.workspaceName is a stored column — preserve the
+        // normalized canonical name; stored JSON (conditions/sourceEdits) is untouched.
+        workspaceName: s.projectName,
         confidence: s.confidence,
         impact: s.impact,
         reasoning: s.reasoning,
