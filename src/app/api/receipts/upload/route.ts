@@ -1,6 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
-import { withProjectAlias } from '@/lib/project-fields'
+import { withOwnedProjectSummary, withProjectAlias } from '@/lib/project-fields'
 import { createHash } from 'crypto'
 import { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
@@ -165,11 +165,11 @@ export async function POST(request: Request) {
           thumbnailUrl,
         },
         include: {
-          project: { select: { id: true, name: true } },
+          project: { select: { id: true, name: true, userId: true } },
         },
       })
 
-      return ok({ ...updated, workspace: updated.project ?? null, workspaceId: updated.projectId })
+      return ok(withOwnedProjectSummary(userId, updated))
     } catch (pipelineErr) {
       const failure = classifyReceiptPipelineError(stage, pipelineErr)
       logger.error('receipt-upload', 'pipeline error', { receiptId: receipt.id, ...failure, cause: pipelineErr instanceof Error ? pipelineErr.message : String(pipelineErr) })

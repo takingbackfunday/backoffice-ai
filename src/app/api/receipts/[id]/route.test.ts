@@ -30,7 +30,7 @@ function updatedReceipt(projectId: string | null) {
     id: 'receipt-1',
     status: 'READY',
     projectId,
-    project: projectId ? { id: projectId, name: 'Acme' } : null,
+    project: projectId ? { id: projectId, name: 'Acme', userId: 'u1' } : null,
     transaction: null,
     extractedData: {},
   }
@@ -156,6 +156,44 @@ describe('PATCH /api/receipts/[id]', () => {
       select: { id: true },
     })
     expect(mocks.receiptUpdate).not.toHaveBeenCalled()
+  })
+
+  it('masks a pre-existing foreign project link when the patch does not touch the assignment', async () => {
+    mocks.receiptUpdate.mockResolvedValueOnce({
+      id: 'receipt-1',
+      status: 'READY',
+      projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-user' },
+      transaction: null,
+      extractedData: {},
+    })
+    const res = await patch({ confirmed: true })
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.data).toMatchObject({
+      projectId: null, workspaceId: null, project: null, workspace: null,
+    })
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
+    expect(JSON.stringify(json)).not.toContain('other-user')
+    expect(mocks.projectFindFirst).not.toHaveBeenCalled()
+  })
+
+  it('masks a scalar project id whose relation does not verify as owned', async () => {
+    mocks.receiptUpdate.mockResolvedValueOnce({
+      id: 'receipt-1',
+      status: 'READY',
+      projectId: 'proj-123',
+      project: null,
+      transaction: null,
+      extractedData: {},
+    })
+    const res = await patch({ confirmed: true })
+    const json = await res.json()
+    expect(json.data).toMatchObject({
+      projectId: null, workspaceId: null, project: null, workspace: null,
+    })
+    expect(JSON.stringify(json)).not.toContain('proj-123')
   })
 
   it('emits canonical and legacy scalar + nested project fields in the response', async () => {

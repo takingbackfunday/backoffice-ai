@@ -70,8 +70,15 @@ describe('GET /api/transactions project filter', () => {
       expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
         account: { userId: 'user-1' },
         AND: [{ OR: [
-          { projectId: 'proj-1', splits: { none: {} } },
-          { splits: { some: { projectId: 'proj-1' } } },
+          {
+            projectId: 'proj-1',
+            project: { is: { id: 'proj-1', userId: 'user-1' } },
+            splits: { none: {} },
+          },
+          { splits: { some: {
+            projectId: 'proj-1',
+            project: { is: { id: 'proj-1', userId: 'user-1' } },
+          } } },
         ] }],
       })
       expect(json.data[0].splits[0]).toMatchObject({ projectId: 'proj-2', workspaceId: 'proj-2' })
@@ -94,7 +101,59 @@ describe('GET /api/transactions project filter', () => {
     const where = mocks.txFindMany.mock.calls[0][0].where
     expect(JSON.stringify(where)).toContain('"projectId":null')
     expect(JSON.stringify(where)).toContain('UNATTRIBUTED')
+    // The UNATTRIBUTED role branch is owner-scoped: a foreign user's
+    // UNATTRIBUTED project must not count as this user's unassigned rows.
+    expect(where).toMatchObject({
+      AND: [{ OR: [
+        { OR: [
+          { projectId: null },
+          { project: { is: { userId: 'user-1', accountingRole: 'UNATTRIBUTED' } } },
+        ], splits: { none: {} } },
+        { splits: { some: { OR: [
+          { projectId: null },
+          { project: { is: { userId: 'user-1', accountingRole: 'UNATTRIBUTED' } } },
+        ] } } },
+      ] }],
+    })
   })
+
+  it('scopes a foreign project-id filter to the caller so it can match nothing', async () => {
+    const response = await get('?projectId=proj-foreign')
+    expect(response.status).toBe(200)
+    expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
+      AND: [{ OR: [
+        {
+          projectId: 'proj-foreign',
+          project: { is: { id: 'proj-foreign', userId: 'user-1' } },
+          splits: { none: {} },
+        },
+        { splits: { some: {
+          projectId: 'proj-foreign',
+          project: { is: { id: 'proj-foreign', userId: 'user-1' } },
+        } } },
+      ] }],
+    })
+    expect(mocks.txCount.mock.calls[0][0].where).toEqual(mocks.txFindMany.mock.calls[0][0].where)
+  })
+
+  it.each(['Victim Secret', 'Client A'])(
+    'owner-scopes the global search project-name clause (%s)',
+    async (term) => {
+      const response = await get(`?search=${encodeURIComponent(term)}`)
+      expect(response.status).toBe(200)
+      const where = mocks.txFindMany.mock.calls[0][0].where
+      const searchClause = where.AND.find((clause: { OR?: unknown[] }) =>
+        clause.OR?.some((branch) => branch && typeof branch === 'object' && 'project' in branch))
+      expect(searchClause).toBeDefined()
+      expect(searchClause.OR).toContainEqual(
+        { project: { is: { userId: 'user-1', name: { contains: term, mode: 'insensitive' } } } },
+      )
+      // No unscoped project-name branch may remain anywhere in the where.
+      expect(JSON.stringify(where)).not.toContain(
+        `"project":{"is":{"name":{"contains":"${term}"`,
+      )
+    },
+  )
 
   it('nulls foreign parent and split relations in canonical and legacy outputs', async () => {
     mocks.txFindMany.mockResolvedValue([{

@@ -56,12 +56,12 @@ export const GET = authedRoute({
         { payee: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
         { account: { name: { contains: search, mode: 'insensitive' as const } } },
         { categoryRef: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
-        { project: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
+        { project: { is: { userId, name: { contains: search, mode: 'insensitive' as const } } } },
         ...(!isNaN(searchAsNumber) ? [{ amount: searchAsNumber }, { amount: -searchAsNumber }] : []),
       ],
     } : null
     const andClauses: Prisma.TransactionWhereInput[] = []
-    if (projectId) andClauses.push(transactionProjectScope(projectId))
+    if (projectId) andClauses.push(transactionProjectScope(userId, projectId))
     if (searchClause) andClauses.push(searchClause)
 
     const where = {

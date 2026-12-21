@@ -76,7 +76,7 @@ beforeEach(() => {
     id: 'receipt-1',
     status: 'NEEDS_REVIEW',
     projectId: 'proj-123',
-    project: { id: 'proj-123', name: 'Acme' },
+    project: { id: 'proj-123', name: 'Acme', userId: 'u1' },
     extractedData: { vendor: 'Coffee Shop', date: '2026-01-01', total: 12.5 },
     thumbnailUrl: 'https://example.com/thumb.webp',
   }))
@@ -107,6 +107,7 @@ describe('POST /api/receipts/upload project assignment', () => {
       project: { id: 'proj-123', name: 'Acme' },
       workspace: { id: 'proj-123', name: 'Acme' },
     })
+    expect(json.data.project).not.toHaveProperty('userId')
   })
 
   it('creates an explicitly unassigned receipt without looking up a project', async () => {
@@ -127,6 +128,28 @@ describe('POST /api/receipts/upload project assignment', () => {
     const res = await post({ projectId: 'proj-1', workspaceId: 'proj-2' })
     expect(res.status).toBe(400)
     expect(mocks.receiptCreate).not.toHaveBeenCalled()
+  })
+
+  it('masks a project link that does not verify as owned in the upload response', async () => {
+    // Defense in depth: even if the persisted row somehow carries a foreign
+    // link, the response must not disclose its id, name, or owner.
+    mocks.receiptUpdate.mockResolvedValueOnce({
+      id: 'receipt-1',
+      status: 'NEEDS_REVIEW',
+      projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-user' },
+      extractedData: { vendor: 'Coffee Shop', date: '2026-01-01', total: 12.5 },
+      thumbnailUrl: 'https://example.com/thumb.webp',
+    })
+    const res = await post({ projectId: 'proj-123' })
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.data).toMatchObject({
+      projectId: null, workspaceId: null, project: null, workspace: null,
+    })
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
+    expect(JSON.stringify(json)).not.toContain('other-user')
   })
 
   it('rejects assignment to a project that does not belong to the user', async () => {

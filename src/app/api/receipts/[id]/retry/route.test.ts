@@ -22,7 +22,7 @@ vi.mock('@/lib/log', () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.
 
 import { POST } from './route'
 
-function setupRetry(projectId: string | null) {
+function setupRetry(projectId: string | null, projectUserId: string | null = 'u1') {
   mocks.auth.mockResolvedValue({ userId: 'u1' })
   mocks.findFirst.mockResolvedValue({
     id: 'receipt-1',
@@ -44,6 +44,9 @@ function setupRetry(projectId: string | null) {
       id: 'receipt-1',
       status: 'NEEDS_REVIEW',
       projectId,
+      project: projectId
+        ? { id: projectId, name: 'Acme', userId: projectUserId }
+        : null,
       extractedData: { vendor: 'Coffee Shop', total: 12.5, items: [] },
     })
 }
@@ -72,6 +75,31 @@ describe('POST /api/receipts/[id]/retry', () => {
       projectId: 'proj-123',
       workspaceId: 'proj-123',
     })
+  })
+
+  it('preserves an owned project without leaking the owner id', async () => {
+    setupRetry('proj-123')
+
+    const res = await retry()
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.data.project).toEqual({ id: 'proj-123', name: 'Acme' })
+    expect(json.data.workspace).toEqual({ id: 'proj-123', name: 'Acme' })
+  })
+
+  it('masks a foreign project link in the retry response', async () => {
+    setupRetry('proj-foreign', 'other-user')
+
+    const res = await retry()
+
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.data).toMatchObject({
+      projectId: null, workspaceId: null, project: null, workspace: null,
+    })
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
+    expect(JSON.stringify(json)).not.toContain('other-user')
   })
 
   it('emits workspaceId as null when the retry response has no projectId', async () => {

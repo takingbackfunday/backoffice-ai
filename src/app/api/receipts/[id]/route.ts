@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
-import { withProjectAlias } from '@/lib/project-fields'
+import { withOwnedProjectSummary, withProjectAlias } from '@/lib/project-fields'
 import { logger } from '@/lib/log'
 
 interface RouteParams {
@@ -66,12 +66,12 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         ...(confirmed ? { status: 'READY' } : {}),
       },
       include: {
-        project: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true, userId: true } },
         transaction: { select: { id: true, date: true, amount: true, description: true, category: true } },
       },
     })
 
-    return ok({ ...updated, workspace: updated.project ?? null, workspaceId: updated.projectId })
+    return ok(withOwnedProjectSummary(userId, updated))
   } catch (err) {
     logger.error('receipts-id', 'PATCH error', { message: err instanceof Error ? err.message : String(err) })
     return serverError()

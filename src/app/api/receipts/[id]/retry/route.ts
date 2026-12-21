@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma'
 import { ok, unauthorized, notFound, badRequest, serverError } from '@/lib/api-response'
 import { extractReceiptData, extractReceiptDataFromImage } from '@/lib/ocr/extract-receipt'
 import { classifyReceiptPipelineError, receiptFailureResponseMessage, type ReceiptPipelineStage } from '@/lib/ocr/receipt-failure'
+import { withOwnedProjectSummary } from '@/lib/project-fields'
 import { logger } from '@/lib/log'
 
 interface RouteParams {
@@ -55,11 +56,11 @@ export async function POST(_request: Request, { params }: RouteParams) {
           extractedData: JSON.parse(JSON.stringify(extractedData)) as Prisma.InputJsonValue,
         },
         include: {
-          project: { select: { id: true, name: true } },
+          project: { select: { id: true, name: true, userId: true } },
         },
       })
 
-      return ok({ ...updated, workspace: updated.project ?? null, workspaceId: updated.projectId })
+      return ok(withOwnedProjectSummary(userId, updated))
     } catch (err) {
       const failure = classifyReceiptPipelineError(stage, err)
       await prisma.receipt.update({

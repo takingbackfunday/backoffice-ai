@@ -64,6 +64,12 @@ export function withOwnedProjectRelation<T extends ProjectRow>(userId: string, r
   return withProjectRelation(redactProjectRelation(userId, row))
 }
 
+/** Keep the public id/name shape when the owner was selected only for authorization. */
+export function withOwnedProjectSummary<T extends ProjectRow & { project: { id: string; name: string } | null }>(userId: string, row: T) {
+  const { project, ...rest } = redactProjectRelation(userId, row)
+  return withProjectRelation({ ...rest, project: project ? { id: project.id, name: project.name } : null })
+}
+
 export function withPersonalProjectIds<T extends { personalWorkspaceIds: string[] }>(row: T) {
   return { ...row, personalProjectIds: row.personalWorkspaceIds }
 }

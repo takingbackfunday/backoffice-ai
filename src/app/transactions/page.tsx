@@ -60,7 +60,7 @@ export default async function TransactionsPage({
     account: { userId },
     ...(params.accountId ? { accountId: params.accountId } : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),
-    ...(project.projectId ? { AND: [transactionProjectScope(project.projectId)] } : {}),
+    ...(project.projectId ? { AND: [transactionProjectScope(userId, project.projectId)] } : {}),
   }
 
   const [projects, categoryGroups, payees, accounts, total, transactions, prefRow] = await Promise.all([
