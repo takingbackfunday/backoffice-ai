@@ -19,6 +19,7 @@ import {
 } from './payment-splits'
 import { DebtSplitError, debtNotFound, DEBT_SPLIT_MAX_ROWS } from './policy'
 import { debtEscrowEnabled } from './escrow-config'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 
 export type EscrowModeInput = 'NONE' | 'FIXED_MONTHLY' | 'PER_PAYMENT_OVERRIDE'
 
@@ -39,7 +40,7 @@ export type DebtPaymentRuleInput = {
 
 type Db = Prisma.TransactionClient
 
-export function serializePaymentRule(rule: DebtPaymentRule) {
+export function serializePaymentRule(rule: DebtPaymentRule, ownedProjectIds: ReadonlySet<string>) {
   return {
     id: rule.id,
     debtId: rule.debtId,
@@ -53,7 +54,7 @@ export function serializePaymentRule(rule: DebtPaymentRule) {
     scheduledEscrow: rule.scheduledEscrow === null ? null : rule.scheduledEscrow.toFixed(2),
     scheduledEscrowCents: rule.scheduledEscrow === null ? null : centsFromDecimal(rule.scheduledEscrow),
     escrowCategoryId: rule.escrowCategoryId,
-    workspaceId: rule.projectId,
+    workspaceId: rule.projectId !== null && ownedProjectIds.has(rule.projectId) ? rule.projectId : null,
     isActive: rule.isActive,
     createdAt: rule.createdAt.toISOString(),
     updatedAt: rule.updatedAt.toISOString(),
@@ -143,13 +144,13 @@ export async function upsertPaymentRule(userId: string, debtId: string, input: D
     create: { debtId, ...data },
     update: data,
   })
-  return serializePaymentRule(rule)
+  return serializePaymentRule(rule, await ownedProjectIdSet(prisma, userId, [rule.projectId]))
 }
 
 export async function getPaymentRule(userId: string, debtId: string) {
   await requireOwnedDebt(prisma, userId, debtId)
   const rule = await prisma.debtPaymentRule.findFirst({ where: { debtId, userId } })
-  return rule ? serializePaymentRule(rule) : null
+  return rule ? serializePaymentRule(rule, await ownedProjectIdSet(prisma, userId, [rule.projectId])) : null
 }
 
 export async function deletePaymentRule(userId: string, debtId: string) {

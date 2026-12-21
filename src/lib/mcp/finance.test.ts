@@ -1134,6 +1134,7 @@ describe('finance MCP', () => {
   })
 
   it('exposes the property-accounting catalog only when PROPERTY_ACCOUNTING_ENABLED=1', async () => {
+    mocks.listProjects.mockResolvedValue([{ id: 'prop' }])
     const catalogNames = ['list_fixed_assets', 'preview_depreciation_schedule', 'create_fixed_asset', 'list_mileage_trips', 'summarize_mileage', 'create_mileage_trip']
     grant(FINANCE_READ)
     const offTools = (await rpcBody(await rpc('tools/list'))).result.tools as { name: string }[]
@@ -1326,6 +1327,7 @@ describe('finance MCP', () => {
   })
 
   it('exposes get_escrow_rollforward only with LEDGER_SPLITS_ENABLED + DEBT_ESCROW_ENABLED and rolls entries forward', async () => {
+    mocks.listProjects.mockResolvedValue([{ id: 'prop-1' }])
     grant(FINANCE_READ)
     const names = async () => ((await rpcBody(await rpc('tools/list'))).result.tools as { name: string }[]).map(tool => tool.name)
     vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')

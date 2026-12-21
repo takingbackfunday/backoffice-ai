@@ -318,6 +318,61 @@ it('debts take dated balances; kind OTHER is card metadata and takes none', asyn
   expect(await db.debtBalance.count({ where: { debtId: debt.id } })).toBe(0)
 })
 
+it('live serializers mask corrupt foreign project links; stored rows and snapshot inputs stay raw (B5)', async () => {
+  const foreignProject = await db.project.create({
+    data: { userId: f.foreign, name: 'Foreign synthetic', slug: `foreign-${f.token}`, type: 'PROPERTY' },
+  })
+  const frozen = await service.freezeStatements(f.userId, f.set.id)
+  const storedBefore = await db.financialStatementSnapshot.findUniqueOrThrow({ where: { id: frozen.id } })
+
+  const debt = await service.createDebt(f.userId, {
+    creditor: 'Synthetic Bank', kind: 'MORTGAGE', workspaceId: f.property.id,
+  })
+  const item = await service.createItem(f.userId, {
+    kind: 'OTHER_ASSET', label: 'Synthetic prepaid', date: '2026-01-01', amountCents: 1_000, workspaceId: f.property.id,
+  })
+
+  // Corrupt the live project links directly, bypassing service validation.
+  await db.financialStatementSet.update({
+    where: { id: f.set.id },
+    data: { personalProjectIds: [foreignProject.id] },
+  })
+  await db.debt.update({ where: { id: debt.id }, data: { projectId: foreignProject.id } })
+  await db.balanceItem.update({ where: { id: item.id }, data: { projectId: foreignProject.id } })
+
+  // Live summaries filter personal projects only; account scope passes through raw.
+  const listed = await service.getSet(f.userId, f.set.id)
+  expect(listed.accountIds).toEqual([f.checking.id])
+  expect(listed.personalWorkspaceIds).toEqual([])
+  expect(JSON.stringify(listed.personalWorkspaceIds)).not.toContain(foreignProject.id)
+  const sets = await service.listSets(f.userId)
+  expect(sets.find(set => set.id === f.set.id)?.personalWorkspaceIds).toEqual([])
+
+  const debts = await service.listDebts(f.userId)
+  expect(debts.find(row => row.id === debt.id)?.workspaceId).toBeNull()
+  expect(JSON.stringify(debts)).not.toContain(foreignProject.id)
+  const items = await service.listItems(f.userId)
+  expect(items.find(row => row.id === item.id)?.workspaceId).toBeNull()
+  expect(JSON.stringify(items)).not.toContain(foreignProject.id)
+
+  // Stored rows are never rewritten by a live read.
+  expect((await db.financialStatementSet.findUniqueOrThrow({ where: { id: f.set.id } })).personalProjectIds)
+    .toEqual([foreignProject.id])
+  expect((await db.debt.findUniqueOrThrow({ where: { id: debt.id } })).projectId).toBe(foreignProject.id)
+
+  // The earlier frozen snapshot is a historical record: masking never rewrites it.
+  const snapshot = await service.getSnapshot(f.userId, frozen.id)
+  expect(snapshot.contentHash).toBe(storedBefore.contentHash)
+  expect(JSON.stringify(snapshot.payload)).toBe(JSON.stringify(storedBefore.payload))
+
+  await expect(service.previewStatements(f.userId, f.set.id)).rejects.toMatchObject({ status: 409 })
+  await expect(service.freezeStatements(f.userId, f.set.id)).rejects.toMatchObject({ status: 409 })
+  await db.financialStatementSet.update({ where: { id: f.set.id }, data: { personalProjectIds: [] } })
+  // Even with a valid scope, corrupt grouping inputs must not appear in a live preview.
+  await expect(service.issuePreview(f.userId, f.set.id)).rejects.toMatchObject({ status: 409 })
+  expect(await db.financialStatementSnapshot.count({ where: { setId: f.set.id } })).toBe(1)
+})
+
 it('deletes a set with snapshots only with force', async () => {
   await service.freezeStatements(f.userId, f.set.id)
   await expect(service.deleteSet(f.userId, f.set.id)).rejects.toMatchObject({ status: 409 })

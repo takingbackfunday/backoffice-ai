@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod/v4'
 import type { DebtSplitBatch, Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { purgeDeadline } from '@/lib/finance/ledger-change-sets/retention-policy'
 import { MAX_PAYLOAD_BYTES, QUOTA, QUOTA_WINDOW_MS } from '@/lib/finance/ledger-change-sets/policy'
 import { hashCanonical } from '@/lib/tax-close/snapshot'
@@ -112,7 +113,7 @@ async function buildPayload(
       ? tx.project.findFirst({ where: { id: rule.projectId, userId: debt.userId }, select: { name: true } })
       : null,
   ])
-  if (!principalCategory || !interestCategory) throw staleBatch()
+  if (!principalCategory || !interestCategory || (rule.projectId !== null && !project)) throw staleBatch()
   if (preview.lines.some((line) => line.kind === 'ESCROW') && (!rule.escrowCategoryId || !escrowCategory)) throw staleBatch()
   const categoryFor = (kind: string) =>
     kind === 'PRINCIPAL' ? principalCategory : kind === 'ESCROW' ? escrowCategory : interestCategory
@@ -351,6 +352,10 @@ export function debtSplitBatches() {
       const record = await tx.debtSplitBatch.findUnique({ where: { id, userId, purgeAt: { gt: now } } })
       if (!record) throw batchNotFound()
       const payload = readDebtSplitPayload(record)
+      // A sealed review cannot be redacted in place or presented as a different assignment.
+      const ids = payload.rows.flatMap(row => row.lines.map(line => line.workspaceId))
+      const owned = await ownedProjectIdSet(tx, userId, ids)
+      if (ids.some(id => id != null && !owned.has(id))) throw batchNotFound()
       const result = summary(record, now)
       let isStale = false
       if (result.status === 'pending') {

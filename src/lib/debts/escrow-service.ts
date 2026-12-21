@@ -7,6 +7,7 @@
  * Period-lock checked here, Postgres trigger as backstop.
  */
 import type { EscrowBalanceAnchor, EscrowEntry, Prisma, PrismaClient } from '@/generated/prisma/client'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { assertDatesUnlocked } from '@/lib/period-locks/guard'
 import { assertCents, centsFromDecimal, centsToString, type Cents } from '@/lib/tax-close/types'
 import {
@@ -98,12 +99,12 @@ function mapEscrowError(error: unknown): never {
   throw error
 }
 
-export function serializeEscrowEntry(row: EscrowEntry): EscrowEntryRecord {
+export function serializeEscrowEntry(row: EscrowEntry, ownedProjectIds: ReadonlySet<string>): EscrowEntryRecord {
   const amountCents = centsFromDecimal(row.amount)
   return {
     id: row.id,
     debtId: row.debtId,
-    workspaceId: row.projectId,
+    workspaceId: row.projectId !== null && ownedProjectIds.has(row.projectId) ? row.projectId : null,
     date: isoDay(row.date),
     kind: row.kind,
     amountCents,
@@ -183,9 +184,9 @@ export function createEscrowService(db: Db) {
     return debt
   }
 
-  async function requireOwnedWorkspace(tx: Tx, userId: string, workspaceId: string | null | undefined) {
-    if (workspaceId === null || workspaceId === undefined) return
-    const project = await tx.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+  async function requireOwnedProject(tx: Tx, userId: string, projectId: string | null | undefined) {
+    if (projectId == null) return
+    const project = await tx.project.findFirst({ where: { id: projectId, userId }, select: { id: true } })
     if (!project) throw notFound()
   }
 
@@ -200,22 +201,26 @@ export function createEscrowService(db: Db) {
     userId: string,
     filter: { debtId?: string; workspaceId?: string | null; from?: string; to?: string } = {},
   ): Promise<EscrowEntryRecord[]> {
-    const rows = await db.$transaction(tx => tx.escrowEntry.findMany({
-      where: {
-        userId,
-        ...(filter.debtId ? { debtId: filter.debtId } : {}),
-        ...(filter.workspaceId !== undefined ? { projectId: filter.workspaceId } : {}),
-        ...(filter.from || filter.to
-          ? { date: { ...(filter.from ? { gte: utcDay(assertDay(filter.from)) } : {}), ...(filter.to ? { lte: utcDay(assertDay(filter.to)) } : {}) } }
-          : {}),
-      },
-      orderBy: [{ date: 'asc' }, { id: 'asc' }],
-      take: 5001,
-    }))
-    if (rows.length > 5000) {
-      throw new EscrowServiceError('Too many escrow entries to list; narrow the filter by debt or date range.', 400)
-    }
-    return rows.map(serializeEscrowEntry)
+    const projectId = filter.workspaceId
+    return db.$transaction(async tx => {
+      const rows = await tx.escrowEntry.findMany({
+        where: {
+          userId,
+          ...(filter.debtId ? { debtId: filter.debtId } : {}),
+          ...(projectId !== undefined ? { projectId, ...(projectId !== null ? { project: { userId } } : {}) } : {}),
+          ...(filter.from || filter.to
+            ? { date: { ...(filter.from ? { gte: utcDay(assertDay(filter.from)) } : {}), ...(filter.to ? { lte: utcDay(assertDay(filter.to)) } : {}) } }
+            : {}),
+        },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+        take: 5001,
+      })
+      if (rows.length > 5000) {
+        throw new EscrowServiceError('Too many escrow entries to list; narrow the filter by debt or date range.', 400)
+      }
+      const ownedProjectIds = await ownedProjectIdSet(tx, userId, rows.map(row => row.projectId))
+      return rows.map(row => serializeEscrowEntry(row, ownedProjectIds))
+    })
   }
 
   async function createEscrowEntry(userId: string, debtId: string, input: EscrowEntryInputData): Promise<EscrowEntryRecord> {
@@ -237,14 +242,14 @@ export function createEscrowService(db: Db) {
     const evidence = normalizeEvidence(input.evidence)
     return db.$transaction(async tx => {
       const debt = await requireOwnedDebt(tx, userId, debtId)
-      const workspaceId = input.workspaceId === undefined ? debt.projectId : input.workspaceId
-      await requireOwnedWorkspace(tx, userId, workspaceId)
+      const projectId = input.workspaceId === undefined ? debt.projectId : input.workspaceId
+      await requireOwnedProject(tx, userId, projectId)
       await assertDatesUnlocked(tx, userId, [utcDay(input.date)])
       const row = await tx.escrowEntry.create({
         data: {
           userId,
           debtId,
-          projectId: workspaceId ?? null,
+          projectId: projectId ?? null,
           date: utcDay(input.date),
           kind: input.kind,
           amount: centsToString(input.amountCents),
@@ -253,7 +258,7 @@ export function createEscrowService(db: Db) {
           provenance,
         },
       })
-      return serializeEscrowEntry(row)
+      return serializeEscrowEntry(row, projectId ? new Set([projectId]) : new Set())
     })
   }
 
@@ -378,13 +383,15 @@ export function createEscrowService(db: Db) {
         balanceCents: centsFromDecimal(row.balance),
       }))
       const asOf = `${taxYear}-12-31`
+      // Live display only: computation inputs above keep the stored links.
+      const ownedProjectIds = await ownedProjectIdSet(tx, userId, [debt.projectId, ...rows.map(row => row.projectId)])
       return {
         ...rollforward,
         debtId,
         debtLabel: debt.creditor,
-        workspaceId: debt.projectId,
+        workspaceId: debt.projectId !== null && ownedProjectIds.has(debt.projectId) ? debt.projectId : null,
         currency: debt.currency,
-        entries: rows.map(serializeEscrowEntry),
+        entries: rows.map(row => serializeEscrowEntry(row, ownedProjectIds)),
         anchors: anchorRows.map(serializeEscrowAnchor),
         anchorComparisons: compareEscrowAnchors(entryInputs, anchorInputs, debtId, asOf),
         latestAnchorComparison: latestEscrowAnchorComparison(entryInputs, anchorInputs, debtId, asOf),
