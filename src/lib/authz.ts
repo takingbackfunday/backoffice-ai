@@ -56,30 +56,6 @@ export async function requireVendor(userId: string, vendorId: string) {
   return vendor
 }
 
-export async function requireWorkOrder(userId: string, workOrderId: string, workspaceId: string) {
-  const workOrder = await prisma.workOrder.findFirst({
-    where: { id: workOrderId, workspaceId, userId },
-  })
-  if (!workOrder) throw new NotFoundError('Work order not found')
-  return workOrder
-}
-
-export async function requireJob(userId: string, jobId: string, clientProfileId: string) {
-  const job = await prisma.job.findFirst({
-    where: { id: jobId, clientProfileId },
-  })
-  if (!job) throw new NotFoundError('Job not found')
-  return job
-}
-
-export async function requireLease(userId: string, leaseId: string, unitIds: string[]) {
-  const lease = await prisma.lease.findFirst({
-    where: { id: leaseId, unitId: { in: unitIds } },
-  })
-  if (!lease) throw new NotFoundError('Lease not found')
-  return lease
-}
-
 export async function requireTenant(userId: string, tenantId: string) {
   const tenant = await prisma.tenant.findFirst({
     where: { id: tenantId, userId },
