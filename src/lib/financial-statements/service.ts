@@ -703,7 +703,7 @@ export function createFinancialStatementsService(db: Db) {
     if (changes.status !== undefined && !DEBT_STATUS_VALUES.has(changes.status)) throw new FinancialStatementsError('status is invalid.', 400)
     if (changes.currency !== undefined && !/^[A-Z]{3}$/.test(changes.currency)) throw new FinancialStatementsError('currency must be a three-letter code.', 400)
     if (changes.workspaceId !== undefined) await requireOwnedWorkspace(userId, changes.workspaceId)
-    const data: Prisma.DebtUpdateInput = {}
+    const data: Prisma.DebtUncheckedUpdateInput = {}
     if (changes.creditor !== undefined) {
       const creditor = changes.creditor.trim()
       if (!creditor || creditor.length > 200) throw new FinancialStatementsError('Creditor is required.', 400)
@@ -788,7 +788,7 @@ export function createFinancialStatementsService(db: Db) {
     const existing = await db.balanceItem.findFirst({ where: { id, userId } })
     if (!existing) throw new FinancialStatementsError('Record not found.', 404)
     if (changes.workspaceId !== undefined) await requireOwnedWorkspace(userId, changes.workspaceId)
-    const data: Prisma.BalanceItemUpdateInput = {}
+    const data: Prisma.BalanceItemUncheckedUpdateInput = {}
     if (changes.label !== undefined) {
       const label = changes.label.trim()
       if (!label || label.length > 200) throw new FinancialStatementsError('Label is required.', 400)

@@ -380,6 +380,7 @@ model RuleSuggestion {
   payeeId       String?
   payee         Payee?               @relation(fields: [payeeId], references: [id])
   workspaceId   String?
+  workspace     Workspace?           @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   workspaceName String?
   confidence    String
   impact        String
@@ -391,6 +392,7 @@ model RuleSuggestion {
   updatedAt     DateTime             @updatedAt
 
   @@index([userId, status])
+  @@index([workspaceId])
 }
 
 enum RuleSuggestionStatus {
@@ -479,6 +481,16 @@ model Workspace {
   receipts            Receipt[]
   workOrders          WorkOrder[]
   bills               Bill[]
+  ruleSuggestions       RuleSuggestion[]
+  securityDepositEvents SecurityDepositEvent[]
+  taxCloses             TaxClose[]
+  allocationLines       AllocationLine[]
+  debts                 Debt[]
+  debtPaymentRules      DebtPaymentRule[]
+  escrowEntries         EscrowEntry[]
+  balanceItems          BalanceItem[]
+  fixedAssets           FixedAsset[]
+  mileageTrips          MileageTrip[]
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
 
@@ -863,6 +875,7 @@ model SecurityDepositEvent {
   leaseId       String
   lease         Lease                    @relation(fields: [leaseId], references: [id], onDelete: Restrict)
   workspaceId   String                   @map("projectId")
+  workspace     Workspace                @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   kind          SecurityDepositEventKind
   date          DateTime                 @db.Date
   amount        Decimal                  @db.Decimal(12, 2)
@@ -1709,6 +1722,7 @@ model TaxClose {
   id              String              @id @default(cuid())
   userId          String
   workspaceId     String?             @map("projectId")
+  workspace       Workspace?          @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   taxYear         Int
   filingOwner     String?
   propertyOwners  Json?
@@ -2014,6 +2028,7 @@ model AllocationLine {
   splitId     String?             // the split line this portion allocates
   treatment   AllocationTreatment
   workspaceId String?             @map("projectId")
+  workspace   Workspace?          @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   filingOwner String?
   tenantRef   String?
   depositRef  String?
@@ -2023,6 +2038,7 @@ model AllocationLine {
 
   @@index([setId])
   @@index([userId])
+  @@index([workspaceId])
 }
 
 enum MovementMatchKind {
@@ -2137,6 +2153,7 @@ model Debt {
   id              String        @id @default(cuid())
   userId          String
   workspaceId     String?       @map("projectId")
+  workspace       Workspace?    @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   creditor        String
   kind            DebtKind
   currency        String        @default("USD")
@@ -2160,6 +2177,7 @@ model Debt {
   updatedAt       DateTime      @updatedAt
 
   @@index([userId])
+  @@index([workspaceId])
 }
 
 model DebtBalance {
@@ -2197,11 +2215,13 @@ model DebtPaymentRule {
   scheduledEscrow     Decimal?   @db.Decimal(14, 2)
   escrowCategoryId    String?
   workspaceId         String?    @map("projectId")
+  workspace           Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   isActive            Boolean    @default(true)
   createdAt           DateTime   @default(now())
   updatedAt           DateTime   @updatedAt
 
   @@index([userId])
+  @@index([workspaceId])
 }
 
 // R3 PITI escrow reserve ledger (SDD §4.4). `amount` is a positive magnitude;
@@ -2228,6 +2248,7 @@ model EscrowEntry {
   debtId        String
   debt          Debt              @relation(fields: [debtId], references: [id], onDelete: Cascade)
   workspaceId   String?           @map("projectId")
+  workspace     Workspace?        @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   date          DateTime          @db.Date
   kind          EscrowEntryKind
   amount        Decimal           @db.Decimal(14, 2)
@@ -2316,6 +2337,7 @@ model BalanceItem {
   id          String          @id @default(cuid())
   userId      String
   workspaceId String?         @map("projectId")
+  workspace   Workspace?      @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   kind        BalanceItemKind
   label       String
   date        DateTime        @db.Date
@@ -2326,6 +2348,7 @@ model BalanceItem {
   updatedAt   DateTime        @updatedAt
 
   @@index([userId, kind])
+  @@index([workspaceId])
 }
 
 // ── Fixed assets, MACRS depreciation & mileage (R2) ─────────────────────────
@@ -2364,6 +2387,7 @@ model FixedAsset {
   id                           String                 @id @default(cuid())
   userId                       String
   workspaceId                  String?                @map("projectId")
+  workspace                    Workspace?             @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
   name                         String
   assetClass                   FixedAssetClass
   method                       DepreciationMethod
@@ -2424,6 +2448,7 @@ model MileageTrip {
   id           String   @id @default(cuid())
   userId       String
   workspaceId  String?  @map("projectId")
+  workspace    Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   date         DateTime @db.Date
   origin       String
   destination  String

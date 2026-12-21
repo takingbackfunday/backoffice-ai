@@ -256,7 +256,7 @@ export function createMileageService(db: Db) {
         await assertDatesUnlocked(tx, userId, lockDates)
       }
 
-      const data: Prisma.MileageTripUpdateInput = {}
+      const data: Prisma.MileageTripUncheckedUpdateInput = {}
       if (changes.workspaceId !== undefined) data.workspaceId = changes.workspaceId
       if (changes.date !== undefined) data.date = utcDay(changes.date)
       if (changes.origin !== undefined) data.origin = assertText(changes.origin, 'Origin', 500)

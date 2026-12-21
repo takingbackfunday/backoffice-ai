@@ -462,7 +462,7 @@ export function createFixedAssetService(db: Db) {
         await assertDatesUnlocked(tx, userId, lockDates)
       }
 
-      const data: Prisma.FixedAssetUpdateInput = {}
+      const data: Prisma.FixedAssetUncheckedUpdateInput = {}
       if (changes.name !== undefined) data.name = assertName(changes.name)
       if (changes.workspaceId !== undefined) data.workspaceId = changes.workspaceId
       if (changes.assetClass !== undefined) data.assetClass = schedule.assetClass
