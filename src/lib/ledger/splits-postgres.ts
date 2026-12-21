@@ -267,16 +267,16 @@ it('keeps loadLedgerLines() byte-identical to the "LedgerLine" view', async () =
 
   const sqlRows = await db.$queryRaw<{
     lineId: string; transactionId: string; splitId: string | null; accountId: string; date: string
-    amountCents: string; categoryId: string | null; workspaceId: string | null; payeeId: string | null; description: string
+    amountCents: string; categoryId: string | null; projectId: string | null; payeeId: string | null; description: string
   }[]>`
     SELECT "lineId", "transactionId", "splitId", "accountId", "date"::text AS date,
-      "amountCents"::text AS "amountCents", "categoryId", "workspaceId", "payeeId", "description"
+      "amountCents"::text AS "amountCents", "categoryId", "projectId", "payeeId", "description"
     FROM "LedgerLine"
     WHERE "userId" = ${f.userId}
   `
   const sqlLines = sqlRows.map(row => ({
     lineId: row.lineId, transactionId: row.transactionId, splitId: row.splitId, accountId: row.accountId,
-    date: row.date, amountCents: Number(row.amountCents), categoryId: row.categoryId, workspaceId: row.workspaceId,
+    date: row.date, amountCents: Number(row.amountCents), categoryId: row.categoryId, workspaceId: row.projectId,
     payeeId: row.payeeId, description: row.description,
   }))
 
@@ -367,13 +367,13 @@ it('agrees on category and project totals across every ledger-line surface', asy
   expect(property(f.propertyB.id)).toMatchObject({ rentIncomeCents: 0, expenseCents: -20_000 })
 
   // Pivot SQL: the raw view grouped by category and project.
-  const pivotRows = await db.$queryRaw<{ categoryId: string | null; workspaceId: string | null; total: string }[]>`
-    SELECT "categoryId", "workspaceId", sum("amountCents")::text AS total
+  const pivotRows = await db.$queryRaw<{ categoryId: string | null; projectId: string | null; total: string }[]>`
+    SELECT "categoryId", "projectId", sum("amountCents")::text AS total
     FROM "LedgerLine" WHERE "userId" = ${f.userId}
-    GROUP BY "categoryId", "workspaceId"
+    GROUP BY "categoryId", "projectId"
   `
   expect(totalOf(pivotRows.map(row => [row.categoryId, Number(row.total)] as [string | null, Cents]))).toEqual(expectedByCategory)
-  expect(totalOf(pivotRows.map(row => [row.workspaceId, Number(row.total)] as [string | null, Cents]))).toEqual(expectedByProject)
+  expect(totalOf(pivotRows.map(row => [row.projectId, Number(row.total)] as [string | null, Cents]))).toEqual(expectedByProject)
 
   // Summarize filters: the same line-level where/expand path summarize_transactions uses.
   const summarize = async (filter: { categoryId?: string; projectId?: string }) => {

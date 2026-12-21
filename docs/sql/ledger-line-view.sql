@@ -18,7 +18,8 @@
 
 BEGIN;
 
-CREATE OR REPLACE VIEW "LedgerLine" AS
+DROP VIEW IF EXISTS "LedgerLine";
+CREATE VIEW "LedgerLine" AS
 SELECT
   t."id" AS "lineId",
   t."id" AS "transactionId",
@@ -28,7 +29,7 @@ SELECT
   t."date"::date AS "date",
   (NULLIF(t."amount", 'NaN'::numeric) * 100)::bigint AS "amountCents",
   t."categoryId",
-  t."projectId" AS "workspaceId",
+  t."projectId" AS "projectId",
   t."payeeId",
   t."description"
 FROM "Transaction" t
@@ -44,7 +45,7 @@ SELECT
   t."date"::date AS "date",
   (NULLIF(s."amount", 'NaN'::numeric) * 100)::bigint AS "amountCents",
   s."categoryId",
-  s."projectId" AS "workspaceId",
+  s."projectId" AS "projectId",
   t."payeeId",
   t."description"
 FROM "Transaction" t

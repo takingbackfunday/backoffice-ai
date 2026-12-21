@@ -379,7 +379,7 @@ model RuleSuggestion {
   payeeName     String?
   payeeId       String?
   payee         Payee?               @relation(fields: [payeeId], references: [id])
-  workspaceId   String?
+  workspaceId   String?              @map("projectId")
   workspace     Workspace?           @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   workspaceName String?
   confidence    String
@@ -502,7 +502,7 @@ model Workspace {
 model TimeEntry {
   id          String    @id @default(cuid())
   userId      String
-  workspaceId String
+  workspaceId String    @map("projectId")
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   jobId       String?
   job         Job?      @relation(fields: [jobId], references: [id], onDelete: SetNull)
@@ -1306,7 +1306,7 @@ model Receipt {
   transactionId   String?
   transaction     Transaction?     @relation(fields: [transactionId], references: [id], onDelete: SetNull)
   // Client billing (optional — assign later, then invoice)
-  workspaceId     String?
+  workspaceId     String?          @map("projectId")
   workspace       Workspace?       @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
   status          ReceiptStatus    @default(PROCESSING)
   // Checkpoint D (tree only — prod DDL pending H2 confirmation)
@@ -1462,7 +1462,7 @@ enum VendorDocumentType {
 model WorkOrder {
   id                   String              @id @default(cuid())
   userId               String
-  workspaceId          String
+  workspaceId          String              @map("projectId")
   workspace            Workspace           @relation(fields: [workspaceId], references: [id])
   vendorId             String?
   vendor               Vendor?             @relation(fields: [vendorId], references: [id])
@@ -1760,7 +1760,7 @@ model OverheadProrationPolicy {
   taxClose           TaxClose        @relation(fields: [taxCloseId], references: [id], onDelete: Cascade)
   revision           Int             @default(1)
   method             ProrationMethod
-  targetWorkspaceIds String[]
+  targetWorkspaceIds String[]         @map("targetProjectIds")
   customWeights      Json?           // Record<workspaceId, positive integer>
   timeWeighted       Boolean         @default(true)
   includeLand        Boolean         @default(false)
@@ -2002,7 +2002,7 @@ model AllocationSet {
   reviewerUserId String?
   batchId        String?          @db.Uuid
   derivedCategoryId String?
-  derivedWorkspaceId String?
+  derivedWorkspaceId String?          @map("derivedProjectId")
   sourceSplitRevision Int?         // Transaction.splitRevision at derivation (SDD §3.2 staleness)
   supersededById String?
   supersededBy   AllocationSet?   @relation("AllocationSupersede", fields: [supersededById], references: [id])
@@ -2480,7 +2480,7 @@ model FinancialStatementSet {
   asOfDate             DateTime                    @db.Date
   currency             String
   accountIds           String[]
-  personalWorkspaceIds String[]
+  personalWorkspaceIds String[]                   @map("personalProjectIds")
   comparatives         String[]
   includeDepreciation  Boolean                     @default(false)
   waivers              Json                        @default("[]")
