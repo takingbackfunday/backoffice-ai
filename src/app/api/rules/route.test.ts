@@ -29,7 +29,8 @@ vi.mock('@/lib/business-type', () => ({
 
 import { GET, POST } from './route'
 
-const PROJECT = { id: 'proj-1', name: 'Acme' }
+const PROJECT = { id: 'proj-1', name: 'Acme', userId: 'owner-1' }
+const PUBLIC_PROJECT = { id: 'proj-1', name: 'Acme' }
 
 function storedRule(overrides: Record<string, unknown> = {}) {
   return {
@@ -85,16 +86,33 @@ beforeEach(() => {
 })
 
 describe('GET /api/rules dual assignment output', () => {
-  it('emits project/projectId beside workspace/workspaceId (including nulls)', async () => {
+  it('emits canonical project fields beside their legacy mirrors (including nulls)', async () => {
     mocks.ruleFindMany.mockResolvedValue([storedRule(), storedRule({ id: 'rule-2', projectId: null, project: null })])
     const res = await GET()
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(json.meta.count).toBe(2)
     expect(json.data).toMatchObject([
-      { projectId: 'proj-1', workspaceId: 'proj-1', project: PROJECT, workspace: PROJECT },
+      { projectId: 'proj-1', workspaceId: 'proj-1', project: PUBLIC_PROJECT, workspace: PUBLIC_PROJECT },
       { projectId: null, workspaceId: null, project: null, workspace: null },
     ])
+    // Preexisting public shape: exactly {id, name}, no owner field leaked.
+    expect(json.data[0].project).toEqual(PUBLIC_PROJECT)
+    expect(json.data[0].workspace).toEqual(PUBLIC_PROJECT)
+    expect(json.data[0].project).not.toHaveProperty('userId')
+  })
+
+  it('nulls a foreign project relation without rewriting the stored row', async () => {
+    mocks.ruleFindMany.mockResolvedValue([storedRule({
+      projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-owner' },
+    })])
+    const res = await GET()
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.data[0]).toMatchObject({ projectId: null, project: null })
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
   })
 })
 
@@ -106,8 +124,11 @@ describe('POST /api/rules project assignment aliases', () => {
     expect(createdData()).not.toHaveProperty('workspaceId')
     const json = await res.json()
     expect(json.data).toMatchObject({
-      projectId: 'proj-1', workspaceId: 'proj-1', project: PROJECT, workspace: PROJECT,
+      projectId: 'proj-1', workspaceId: 'proj-1', project: PUBLIC_PROJECT, workspace: PUBLIC_PROJECT,
     })
+    expect(json.data.project).toEqual(PUBLIC_PROJECT)
+    expect(json.data.workspace).toEqual(PUBLIC_PROJECT)
+    expect(json.data.project).not.toHaveProperty('userId')
   })
 
   it('still accepts the legacy workspaceId alias for older clients', async () => {

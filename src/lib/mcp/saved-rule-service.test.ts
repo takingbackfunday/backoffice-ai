@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   prisma: {
     $transaction: vi.fn(),
     categorizationRule: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    project: { findMany: vi.fn() },
     userPreference: { findUnique: vi.fn() },
     savedRuleChangeReceipt: { findUnique: vi.fn(), create: vi.fn() },
   },
@@ -113,7 +114,13 @@ function fakePrepareChange(_db: unknown, userId: string, change: SavedRuleChange
     ...(patch.isActive !== undefined ? { isActive: patch.isActive } : {}),
     ...(patch.categoryId !== undefined ? { categoryId: patch.categoryId, categoryName: 'Software' } : {}),
   }
-  return { before, after, targets: { categoryId: after.categoryId } }
+  return {
+    before, after,
+    targets: {
+      categoryId: after.categoryId,
+      project: after.projectId ? { id: after.projectId, name: null } : null,
+    },
+  }
 }
 
 beforeEach(() => {
@@ -128,6 +135,7 @@ beforeEach(() => {
 
   const tx = {
     categorizationRule: mocks.prisma.categorizationRule,
+    project: mocks.prisma.project,
     userPreference: mocks.prisma.userPreference,
     savedRuleChangeReceipt: mocks.prisma.savedRuleChangeReceipt,
   } as never
@@ -164,6 +172,8 @@ beforeEach(() => {
     rows = rows.filter(row => row.id !== where.id)
     return structuredClone(removed)
   })
+  mocks.prisma.project.findMany.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
+    where.id.in.filter(id => id === 'proj-1').map(id => ({ id })))
   mocks.prisma.userPreference.findUnique.mockImplementation(async () => ({ businessType }))
   mocks.prisma.savedRuleChangeReceipt.findUnique.mockImplementation(
     async ({ where }: { where: { userId_requestId: { userId: string; requestId: string } } }) => (
@@ -228,7 +238,7 @@ describe('previewRuleChange', () => {
 
     expect(scoped.simulation).toEqual({ matched: 3, wins: 2 })
     expect(mocks.simulateChange).toHaveBeenCalledWith(
-      expect.anything(), USER, scope, rows, null, expect.objectContaining({ id: 'derived-create-id' }),
+      expect.anything(), USER, scope, rows, null, expect.objectContaining({ id: 'derived-create-id' }), expect.any(Set),
     )
     expect(scoped.previewHash).not.toBe(unscoped.previewHash)
   })
@@ -245,6 +255,38 @@ describe('previewRuleChange', () => {
     rows = [rule()]
     businessType = 'property'
     expect((await previewRuleChange(USER, { change })).previewHash).not.toBe(first.previewHash)
+  })
+
+  it('nulls a foreign projectId in pause preview DTOs while keeping revisions', async () => {
+    rows = [rule({ projectId: 'proj-foreign' })]
+    const change = {
+      op: 'update' as const,
+      ruleId: 'rule-1',
+      expectedRevision: ruleRevision(rows[0]),
+      patch: { isActive: false },
+    }
+    const preview = await previewRuleChange(USER, { change })
+    expect(preview.before).toMatchObject({ projectId: null, revision: ruleRevision(rows[0]) })
+    expect(preview.after).toMatchObject({ projectId: null, isActive: false })
+    // Public targets are projected; the raw prepared targets remain the
+    // hash input inside the service (apply below re-derives the same hash).
+    expect(preview.targets).toMatchObject({ project: null })
+    expect(JSON.stringify(preview)).not.toContain('proj-foreign')
+    expect(rows[0].projectId).toBe('proj-foreign')
+  })
+
+  it('preserves an owned projectId in preview DTOs', async () => {
+    rows = [rule({ projectId: 'proj-1' })]
+    const change = {
+      op: 'update' as const,
+      ruleId: 'rule-1',
+      expectedRevision: ruleRevision(rows[0]),
+      patch: { isActive: false },
+    }
+    const preview = await previewRuleChange(USER, { change })
+    expect(preview.before).toMatchObject({ projectId: 'proj-1' })
+    expect(preview.after).toMatchObject({ projectId: 'proj-1' })
+    expect(preview.targets).toMatchObject({ project: { id: 'proj-1' } })
   })
 
   it('rejects an update whose expectedRevision is already stale', async () => {
@@ -318,6 +360,25 @@ describe('applyRuleChange', () => {
     })
     expect(result.afterRevision).not.toBe(result.beforeRevision)
     expect(result.rule).toMatchObject({ id: 'rule-1', priority: 10 })
+  })
+
+  it('applies a pause by revision, masks the foreign assignment in the result and preserves storage', async () => {
+    rows = [rule({ projectId: 'proj-foreign' })]
+    const change = {
+      op: 'update' as const,
+      ruleId: 'rule-1',
+      expectedRevision: ruleRevision(rows[0]),
+      patch: { isActive: false },
+    }
+    const preview = await previewRuleChange(USER, { change })
+    const result = await applyRuleChange(USER, {
+      change, previewHash: preview.previewHash, expiresAt: preview.expiresAt, requestId,
+    })
+    expect(result.replayed).toBe(false)
+    expect(result.rule).toMatchObject({ id: 'rule-1', projectId: null, isActive: false })
+    expect(JSON.stringify(result)).not.toContain('proj-foreign')
+    expect(rows[0].projectId).toBe('proj-foreign')
+    expect(result.afterRevision).toBe(ruleRevision(rows[0]))
   })
 
   it('inserts a created rule under its deterministic ID without placeholder timestamps', async () => {

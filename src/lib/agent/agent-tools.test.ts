@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   tenantFindMany: vi.fn(),
   invoicePaymentFindMany: vi.fn(),
   transactionFindMany: vi.fn(),
+  categorizationRuleFindMany: vi.fn(),
   accountFindMany: vi.fn(),
   financialReviewFindFirst: vi.fn(),
   getRentStatus: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('@/lib/prisma', () => ({
     tenant: { findMany: mocks.tenantFindMany },
     invoicePayment: { findMany: mocks.invoicePaymentFindMany },
     transaction: { findMany: mocks.transactionFindMany },
+    categorizationRule: { findMany: mocks.categorizationRuleFindMany },
     account: { findMany: mocks.accountFindMany },
     financialReview: { findFirst: mocks.financialReviewFindFirst },
   },
@@ -43,7 +45,7 @@ vi.mock('@/lib/domain/observed-coverage', async importOriginal => ({
 
 import { STUDIO_TOOLS, dispatchStudioTool } from '@/lib/agent/studio-tools'
 import { PROPERTY_TOOLS, dispatchPropertyTool } from '@/lib/agent/property-tools'
-import { FINANCE_TOOLS, dispatchTool, aggregate_transactions } from '@/lib/agent/finance-tools'
+import { FINANCE_TOOLS, dispatchTool, aggregate_transactions, query_transactions, search_transactions, get_rules, get_projects } from '@/lib/agent/finance-tools'
 
 const toolNames = (tools: typeof STUDIO_TOOLS) => tools.map(t => t.function.name)
 
@@ -209,5 +211,166 @@ describe('Finance read tools per-currency totals (T16)', () => {
     expect(data.reviewLink).toBe('/review/review-1')
     expect(data.reviewMarkdownLink).toBe('[Open review](/review/review-1)')
     expect(JSON.stringify(data)).not.toContain('$')
+  })
+})
+
+describe('Finance tools project ownership (B1)', () => {
+  const tx = (overrides: Record<string, unknown> = {}) => ({
+    date: new Date('2025-01-01'),
+    amount: -10,
+    description: 'Coffee',
+    notes: null,
+    tags: [] as string[],
+    category: null,
+    categoryRef: { name: 'Food', group: { name: 'Expenses' } },
+    payee: null,
+    account: { name: 'A', currency: 'USD' },
+    project: null,
+    splits: [] as unknown[],
+    ...overrides,
+  })
+
+  it('get_rules shows owned project names only and selects project.userId', async () => {
+    mocks.categorizationRuleFindMany.mockResolvedValue([
+      { name: 'Owned rule', isActive: true, priority: 10, conditions: {}, categoryRef: { name: 'Food' }, payee: null, project: { name: 'OwnedProj', userId: 'user-1', id: 'p1' } },
+      { name: 'Foreign rule', isActive: true, priority: 5, conditions: {}, categoryRef: null, payee: null, project: { name: 'ForeignProj', userId: 'user-2', id: 'p2' } },
+      { name: 'Unverifiable rule', isActive: false, priority: 1, conditions: {}, categoryRef: null, payee: null, project: { name: 'MysteryProj', id: 'p3' } },
+    ])
+
+    const out = await get_rules('user-1')
+    expect(out).toContain('project→OwnedProj')
+    expect(out).not.toContain('ForeignProj')
+    expect(out).not.toContain('MysteryProj')
+    expect(mocks.categorizationRuleFindMany.mock.calls[0][0].select.project.select.userId).toBe(true)
+  })
+
+  it('query_transactions hides foreign/unverifiable transaction and split project names', async () => {
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({ project: { name: 'OwnedProj', userId: 'user-1', id: 'p1' } }),
+      tx({ description: 'Foreign proj', amount: -20, project: { name: 'ForeignProj', userId: 'user-2', id: 'p2' } }),
+      tx({
+        description: 'Split proj', amount: -12,
+        splits: [
+          { amount: -5, sortOrder: 0, category: null, project: { name: 'SplitForeign', userId: 'user-2', id: 'p3' } },
+          { amount: -7, sortOrder: 1, category: null, project: { name: 'SplitOwned', userId: 'user-1', id: 'p4' } },
+        ],
+      }),
+      tx({ description: 'Unverifiable', amount: -3, project: { name: 'MysteryProj', id: 'p5' } }),
+    ])
+
+    const out = await query_transactions('user-1', {})
+    expect(out).toContain('[OwnedProj]')
+    expect(out).toContain('[SplitOwned]')
+    expect(out).not.toContain('ForeignProj')
+    expect(out).not.toContain('SplitForeign')
+    expect(out).not.toContain('MysteryProj')
+
+    const select = mocks.transactionFindMany.mock.calls[0][0].select
+    expect(select.project.select.userId).toBe(true)
+    expect(select.splits.select.project.select.userId).toBe(true)
+  })
+
+  it('search_transactions hides foreign project names but keeps owned ones', async () => {
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({ project: { name: 'OwnedProj', userId: 'user-1', id: 'p1' } }),
+      tx({ description: 'Other', project: { name: 'ForeignProj', userId: 'user-2', id: 'p2' } }),
+    ])
+
+    const out = await search_transactions('user-1', { query: 'Coffee' })
+    expect(out).toContain('[OwnedProj]')
+    expect(out).not.toContain('ForeignProj')
+  })
+
+  it('aggregate_transactions by project preserves owned totals', async () => {
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({ amount: -10, project: { name: 'Alpha', userId: 'user-1', id: 'p1' } }),
+      tx({ amount: -20, project: { name: 'Alpha', userId: 'user-1', id: 'p1' } }),
+    ])
+
+    const out = await aggregate_transactions('user-1', { groupBy: 'project' })
+    expect(out).toContain('Alpha (USD): -30.00')
+  })
+
+  it('aggregate_transactions by project fails closed on a foreign same-name project instead of merging totals', async () => {
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({ amount: -10, project: { name: 'Alpha', userId: 'user-1', id: 'p1' } }),
+      tx({ amount: -999, project: { name: 'Alpha', userId: 'user-2', id: 'p2' } }),
+    ])
+
+    const out = await aggregate_transactions('user-1', { groupBy: 'project' })
+    expect(out).toContain('could not be verified as owned')
+    expect(out).toContain('No totals returned')
+    expect(out).not.toContain('Alpha')
+    expect(out).not.toContain('999')
+    expect(out).not.toContain('totals by currency: USD')
+  })
+
+  it('aggregate_transactions by project fails closed when project ownership is unverifiable', async () => {
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({ amount: -10, project: { name: 'MysteryProj', id: 'p9' } }),
+    ])
+
+    const out = await aggregate_transactions('user-1', { groupBy: 'project' })
+    expect(out).toContain('could not be verified as owned')
+    expect(out).not.toContain('MysteryProj')
+    expect(out).not.toContain('totals by currency: USD')
+  })
+
+  it('aggregate_transactions by project fails closed on a foreign split project', async () => {
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({
+        amount: -15,
+        splits: [
+          { amount: -15, sortOrder: 0, category: null, project: { name: 'SplitForeign', userId: 'user-2', id: 'p2' } },
+        ],
+      }),
+    ])
+
+    const out = await aggregate_transactions('user-1', { groupBy: 'project' })
+    expect(out).toContain('could not be verified as owned')
+    expect(out).not.toContain('SplitForeign')
+  })
+
+  it('preserves the existing name grouping for verified owned projects', async () => {
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({ amount: -10, project: { name: 'Alpha', userId: 'user-1', id: 'p1' } }),
+      tx({ amount: -20, project: { name: 'Alpha', userId: 'user-1', id: 'p2' } }),
+    ])
+
+    const out = await aggregate_transactions('user-1', { groupBy: 'project' })
+    expect(out).toContain('Alpha (USD): -30.00')
+  })
+
+  it('aggregate_transactions by category does not leak a foreign project name', async () => {
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({ amount: -10, project: { name: 'ForeignProj', userId: 'user-2', id: 'p2' } }),
+    ])
+
+    const out = await aggregate_transactions('user-1', { groupBy: 'category' })
+    expect(out).toContain('Food (USD): -10.00')
+    expect(out).not.toContain('ForeignProj')
+  })
+
+  it('scopes the projectNames filter to owned projects', async () => {
+    mocks.transactionFindMany.mockResolvedValue([])
+
+    await aggregate_transactions('user-1', { groupBy: 'project', projectNames: ['Alpha'] })
+    const where = mocks.transactionFindMany.mock.calls[0][0].where
+    expect(where.project).toEqual({ userId: 'user-1', name: { in: ['Alpha'] } })
+  })
+
+  it('get_projects does not merge a foreign same-name project into owned totals', async () => {
+    mocks.projectFindMany.mockResolvedValue([
+      { id: 'p1', name: 'Alpha', type: 'CLIENT', isActive: true, description: null },
+    ])
+    mocks.transactionFindMany.mockResolvedValue([
+      tx({ amount: -100, project: { name: 'Alpha', userId: 'user-1', id: 'p1' } }),
+      tx({ amount: -999, project: { name: 'Alpha', userId: 'user-2', id: 'p2' } }),
+    ])
+
+    const out = await get_projects('user-1', {})
+    expect(out).toContain('expenses: 100.00')
+    expect(out).not.toContain('999')
+    expect(out).not.toContain('1099')
   })
 })

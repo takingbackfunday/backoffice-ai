@@ -230,9 +230,22 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
       return ok({ count: 0, suggestions: [] })
     }
 
+    // Defense in depth before persisting (and before the response, which is
+    // built from these saved rows): rebuild both assignment mirrors from the
+    // caller's loaded projects only, so an unverifiable id — or a name with
+    // no verifiable id — is never stored or returned.
+    const ownedProjectIds = new Set(preloaded.projectMap.values())
+    const safeSuggestions = collectedSuggestions.map((s) => {
+      const projectId = s.projectId && ownedProjectIds.has(s.projectId) ? s.projectId : null
+      return {
+        ...s,
+        ...projectAssignmentFields({ projectId, projectName: projectId ? s.projectName : null }),
+      }
+    })
+
     // Persist to DB
     const saved = await Promise.all(
-      collectedSuggestions.map((s) =>
+      safeSuggestions.map((s) =>
         prisma.ruleSuggestion.create({
           data: {
             userId,

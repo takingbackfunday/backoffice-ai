@@ -540,7 +540,7 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
   txCutoff.setMonth(txCutoff.getMonth() - 24)
   const unlockedCutoff = firstUnlockedDay ? new Date(firstUnlockedDay) : txCutoff
 
-  const [transactions, categories, payees, workspaces, existingRules] = await Promise.all([
+  const [transactions, categories, payees, projects, existingRules] = await Promise.all([
     prisma.transaction.findMany({
       where: { account: { userId }, date: { gte: unlockedCutoff > txCutoff ? unlockedCutoff : txCutoff } },
       select: {
@@ -563,24 +563,30 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
     }),
   ])
 
-  const txSnapshots: TxSnapshot[] = transactions.map((t) => ({
-    id: t.id,
-    amount: toDisplay(t.amount),
-    description: t.description,
-    rawDescription: t.description, // no separate DB column — same as description
-    payeeName: t.payee?.name ?? null,
-    categoryId: t.categoryId,
-    accountName: t.account?.name ?? null,
-    currency: t.account?.currency ?? undefined,
-    projectId: t.projectId ?? null,
-    workspaceId: t.projectId ?? null,
-    tags: t.tags ?? [],
-  }))
-
   const categoryMap = new Map(categories.map((c) => [c.name.toLowerCase(), c.id]))
   const payeeMap = new Map(payees.map((p) => [p.name.toLowerCase(), p.id]))
-  const projectMap = new Map(workspaces.map((w) => [w.name.toLowerCase(), w.id]))
+  const projectMap = new Map(projects.map(project => [project.name.toLowerCase(), project.id]))
   const workspaceMap = projectMap
+  // Snapshots only carry assignments verifiably owned by the caller;
+  // anything else is treated as unassigned in agent context.
+  const ownedProjectIds = new Set(projects.map(project => project.id))
+
+  const txSnapshots: TxSnapshot[] = transactions.map((t) => {
+    const ownedProjectId = t.projectId && ownedProjectIds.has(t.projectId) ? t.projectId : null
+    return {
+      id: t.id,
+      amount: toDisplay(t.amount),
+      description: t.description,
+      rawDescription: t.description, // no separate DB column — same as description
+      payeeName: t.payee?.name ?? null,
+      categoryId: t.categoryId,
+      accountName: t.account?.name ?? null,
+      currency: t.account?.currency ?? undefined,
+      projectId: ownedProjectId,
+      workspaceId: ownedProjectId,
+      tags: t.tags ?? [],
+    }
+  })
 
   const coveredByExisting = new Set<string>()
   for (const r of existingRules) {
@@ -816,7 +822,8 @@ export async function get_project_transactions(
     if (!result) continue
     const { key, matchField } = result
     const pid = txProjectId(tx)!
-    const projectName = projectIdToName.get(pid) ?? pid
+    const projectName = projectIdToName.get(pid)
+    if (!projectName) continue
     const e = groups.get(key) ?? { count: 0, projectName, totalAmount: 0, samples: [], matchField }
     e.count++
     e.totalAmount += tx.amount

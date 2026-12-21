@@ -2,7 +2,7 @@ import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, businessTypeErrorResponse, unauthorized, notFound, serverError } from '@/lib/api-response'
 import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
-import { withProjectAlias, withProjectRelation } from '@/lib/project-fields'
+import { withProjectAlias, withOwnedProjectSummary } from '@/lib/project-fields'
 import { z } from 'zod'
 import { resolveRulePayee } from '@/lib/rules/rule-write'
 
@@ -85,7 +85,7 @@ export async function POST(
           isActive: true,
         },
         include: {
-          project: { select: { id: true, name: true } },
+          project: { select: { id: true, name: true, userId: true } },
           categoryRef: { include: { group: true } },
           payee: true,
         },
@@ -97,7 +97,7 @@ export async function POST(
     ])
 
     // Dual output: canonical project/projectId beside legacy workspace/workspaceId.
-    return ok(withProjectRelation(rule))
+    return ok(withOwnedProjectSummary(userId, rule))
   } catch (err) {
     return businessTypeErrorResponse(err) ?? serverError('Failed to accept suggestion')
   }

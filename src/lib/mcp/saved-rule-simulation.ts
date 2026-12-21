@@ -92,6 +92,7 @@ export async function simulateChange(
   rows: CategorizationRule[],
   before: CategorizationRule | null,
   after: CategorizationRule | null,
+  ownedProjectIds?: ReadonlySet<string>,
 ): Promise<{ summary: unknown; digest: string }> {
   const where = transactionFilter(userId, scope)
   const days = (Date.parse(scope.dateTo) - Date.parse(scope.dateFrom)) / 86_400_000 + 1
@@ -158,6 +159,14 @@ export async function simulateChange(
     after: { ruleId: string | null; action: CanonAction | null }
   }[] = []
   const examples: Record<string, unknown>[] = []
+  // Examples are a public projection: only their action copies are masked.
+  // The digest plan (and all counting above) always uses the raw action.
+  const publicExampleAction = (action: CanonAction | null): CanonAction | null => {
+    const projectId = action?.workspaceId
+    return action && ownedProjectIds && projectId && !ownedProjectIds.has(projectId)
+      ? { ...action, workspaceId: null }
+      : action
+  }
 
   for (const row of txRows) {
     const { state } = resolveLedgerCategory(userId, row)
@@ -225,12 +234,12 @@ export async function simulateChange(
           before: {
             ruleId: beforeRuleId,
             ruleName: beforeRuleId ? beforeNames.get(beforeRuleId) ?? null : null,
-            action: beforeAction,
+            action: publicExampleAction(beforeAction),
           },
           after: {
             ruleId: afterRuleId,
             ruleName: afterRuleId ? afterNames.get(afterRuleId) ?? null : null,
-            action: afterAction,
+            action: publicExampleAction(afterAction),
           },
         })
       }

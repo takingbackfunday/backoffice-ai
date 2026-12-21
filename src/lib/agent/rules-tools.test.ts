@@ -25,6 +25,7 @@ vi.mock('@/lib/agent/finance-tools', () => ({
 import {
   RULES_TOOLS,
   emit_rule_suggestion,
+  get_project_transactions,
   loadRulesContext,
   type RulesContext,
   type RulesSseEvent,
@@ -168,5 +169,35 @@ describe('loadRulesContext dual project fields', () => {
     expect(loaded.projectMap.get(ACME.toLowerCase())).toBe('proj-1')
     expect(loaded.workspaceMap.get(ACME.toLowerCase())).toBe('proj-1')
     expect(loaded.projectMap).toBe(loaded.workspaceMap)
+  })
+
+  it('treats a foreign stored projectId on a transaction as unassigned', async () => {
+    mocks.transactionFindMany.mockResolvedValue([{
+      id: 'tx-foreign',
+      amount: '-50',
+      description: 'Acme Ltd invoice payment',
+      categoryId: null,
+      projectId: 'proj-foreign',
+      tags: [],
+      payee: null,
+      account: { name: 'Main', currency: 'EUR' },
+    }])
+    const loaded = await loadRulesContext('user-1')
+    expect(loaded.transactions[0].projectId).toBeNull()
+    expect(JSON.stringify(loaded.transactions)).not.toContain('proj-foreign')
+  })
+})
+
+describe('get_project_transactions foreign assignment', () => {
+  it('does not surface an assignment id that is not in the owned map', async () => {
+    const { ctx } = makeCtx()
+    const base = ctx.transactions[0]
+    ctx.transactions = [
+      { ...base, id: 'tx-foreign-1', projectId: 'proj-foreign' },
+      { ...base, id: 'tx-foreign-2', projectId: 'proj-foreign' },
+    ]
+    const result = await get_project_transactions('user-1', {}, ctx)
+    expect(result).not.toContain('proj-foreign')
+    expect(result).toBe('No project-tagged groups with 2+ transactions found.')
   })
 })

@@ -19,6 +19,7 @@ import { assignmentSelect, getUserBusinessType, type BusinessType } from '@/lib/
 import { proposalId } from '@/lib/finance/ledger-change-sets/policy'
 import { money, toDisplay } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { FinanceInputError, id, paged, pagination, signedAmount } from './finance-data'
 import { rulePreviewObjectSchema } from './finance-rule-preview'
 import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
@@ -345,13 +346,17 @@ export async function listRules(
     orderBy: [{ priority: 'asc' }, { id: 'asc' }],
     ...window,
   }))
+  // Live list only: a stored assignment the caller cannot verify is nulled
+  // here; its revision (over the raw stored row) is preserved so pause and
+  // delete by revision remain possible.
+  const ownedProjectIds = await ownedProjectIdSet(prisma, userId, result.items.map(row => row.projectId))
   return {
     items: result.items.map(row => ({
       id: row.id, name: row.name, priority: row.priority, isActive: row.isActive,
       conditions: row.conditions, categoryId: row.categoryId, categoryName: row.categoryName,
       payeeId: row.payeeId, setNotes: row.setNotes, addTags: row.addTags,
       createdAt: row.createdAt, updatedAt: row.updatedAt,
-      projectId: row.projectId,
+      projectId: row.projectId && ownedProjectIds.has(row.projectId) ? row.projectId : null,
       revision: ruleRevision(row),
       editable: isEditableRule(row),
     })),

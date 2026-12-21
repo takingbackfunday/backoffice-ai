@@ -80,12 +80,18 @@ beforeEach(() => {
   mocks.auth.mockResolvedValue({ userId: 'owner-1' })
   mocks.findFirst.mockImplementation(async () => stored)
   mocks.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
-    stored = { ...stored!, ...data, updatedAt: new Date(T2) } as StoredRule
+    const project = data.projectId === null
+      ? null
+      : data.projectId ? { id: data.projectId as string, name: 'Acme', userId: 'owner-1' } : stored!.project
+    stored = { ...stored!, ...data, project, updatedAt: new Date(T2) } as unknown as StoredRule
     return stored
   })
   mocks.updateMany.mockImplementation(async ({ where, data }: { where: { updatedAt: Date }; data: Record<string, unknown> }) => {
     if (!stored || where.updatedAt.getTime() !== stored.updatedAt.getTime()) return { count: 0 }
-    stored = { ...stored, ...data, updatedAt: new Date(T2) } as StoredRule
+    const project = data.projectId === null
+      ? null
+      : data.projectId ? { id: data.projectId as string, name: 'Acme', userId: 'owner-1' } : stored.project
+    stored = { ...stored, ...data, project, updatedAt: new Date(T2) } as unknown as StoredRule
     return { count: 1 }
   })
   mocks.deleteOne.mockImplementation(async () => { stored = null; return freshRule() })
@@ -177,10 +183,42 @@ describe('PATCH /api/rules/[id] project assignment aliases', () => {
     const json = await res.json()
     expect(json.data.projectId).toBe('proj-1')
     expect(json.data.workspaceId).toBe('proj-1')
-    // Stored fixture has project: null; the mock update spreads data onto it,
-    // so both mirrors are present (null here because the fixture is unlinked).
+    expect(json.data.project).toEqual({ id: 'proj-1', name: 'Acme' })
+    expect(json.data.workspace).toEqual({ id: 'proj-1', name: 'Acme' })
+    expect(json.data.project).not.toHaveProperty('userId')
+  })
+
+  it('masks a foreign assignment on pause without rewriting it', async () => {
+    stored = {
+      ...stored!,
+      projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-owner' },
+    } as unknown as StoredRule
+    const res = await patch({ isActive: false })
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.data.isActive).toBe(false)
+    expect(json.data.projectId).toBeNull()
     expect(json.data.project).toBeNull()
-    expect(json.data.workspace).toBeNull()
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
+    expect(stored!.projectId).toBe('proj-foreign')
+  })
+
+  it('masks a foreign assignment in the 409 stale payload', async () => {
+    stored = {
+      ...stored!,
+      projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-owner' },
+    } as unknown as StoredRule
+    const res = await patch({ isActive: false, expectedUpdatedAt: T2 })
+    expect(res.status).toBe(409)
+    expect(mocks.update).not.toHaveBeenCalled()
+    const json = await res.json()
+    expect(json.data.projectId).toBeNull()
+    expect(json.data.project).toBeNull()
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
   })
 
   it('still accepts the legacy workspaceId alias for older clients', async () => {

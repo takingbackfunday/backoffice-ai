@@ -49,6 +49,7 @@ function freshSuggestion() {
     payeeId: null,
     payeeName: null,
     projectId: 'project-original',
+    project: { id: 'project-original', userId: OWNER },
     workspaceName: 'Original Co',
     confidence: 'high',
     impact: '3 transactions',
@@ -80,7 +81,7 @@ beforeEach(() => {
     addTags: [] as string[],
     isActive: true,
     ...data,
-    project: data.projectId ? { id: data.projectId, name: PROJECTS[data.projectId as string]?.name ?? 'Unknown' } : null,
+    project: data.projectId ? { id: data.projectId, name: PROJECTS[data.projectId as string]?.name ?? 'Unknown', userId: OWNER } : null,
     categoryRef: null,
     payee: null,
   }))
@@ -94,12 +95,30 @@ beforeEach(() => {
 })
 
 it('lists pending suggestions with both assignment keys, including unassigned rows', async () => {
-  mocks.suggestionFindMany.mockResolvedValue([freshSuggestion(), { ...freshSuggestion(), projectId: null }])
+  mocks.suggestionFindMany.mockResolvedValue([freshSuggestion(), { ...freshSuggestion(), projectId: null, project: null }])
   const { data } = await (await GET()).json()
   expect(data).toMatchObject([
     { projectId: ORIGINAL.id, workspaceId: ORIGINAL.id, projectName: 'Original Co', workspaceName: 'Original Co' },
-    { projectId: null, workspaceId: null, projectName: 'Original Co', workspaceName: 'Original Co' },
+    { projectId: null, workspaceId: null, projectName: 'Original Co' },
   ])
+})
+
+it('nulls a foreign project assignment in the live list without rewriting storage fields', async () => {
+  const foreignRow = {
+    ...freshSuggestion(),
+    projectId: 'project-foreign',
+    workspaceName: 'Victim Secret',
+    project: { id: 'project-foreign', userId: 'other-owner' },
+  }
+  mocks.suggestionFindMany.mockResolvedValue([foreignRow])
+  const storedBefore = JSON.stringify(foreignRow)
+  const res = await GET()
+  const json = await res.json()
+  expect(res.status).toBe(200)
+  expect(json.data[0]).toMatchObject({ projectId: null, projectName: null })
+  expect(JSON.stringify(json)).not.toContain('Victim Secret')
+  expect(JSON.stringify(json)).not.toContain('project-foreign')
+  expect(JSON.stringify(foreignRow)).toBe(storedBefore)
 })
 
 describe('POST /api/rules/suggestions/[id] assignment on accept', () => {
@@ -113,6 +132,7 @@ describe('POST /api/rules/suggestions/[id] assignment on accept', () => {
     expect(json.data.workspaceId).toBe('project-original')
     expect(json.data.project).toEqual({ id: 'project-original', name: 'Original Co' })
     expect(json.data.workspace).toEqual(json.data.project)
+    expect(json.data.project).not.toHaveProperty('userId')
     expect(mocks.suggestionUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'ACCEPTED' }) }),
     )
@@ -172,6 +192,8 @@ describe('POST /api/rules/suggestions/[id] assignment on accept', () => {
       project: { id: 'project-new', name: 'New Co' },
       workspace: { id: 'project-new', name: 'New Co' },
     })
+    expect(json.data.project).toEqual({ id: 'project-new', name: 'New Co' })
+    expect(json.data.project).not.toHaveProperty('userId')
   })
 
   it('asserts ownership for a canonical projectId override too', async () => {

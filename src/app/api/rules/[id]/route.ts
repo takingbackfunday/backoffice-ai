@@ -1,6 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
-import { withProjectAlias, withProjectRelation } from '@/lib/project-fields'
+import type { Prisma } from '@/generated/prisma/client'
+import { withProjectAlias, withOwnedProjectSummary } from '@/lib/project-fields'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, notFound, serverError, businessTypeErrorResponse, conflict } from '@/lib/api-response'
 import { resolveRulePayee, conflictsForSavedRule } from '@/lib/rules/rule-write'
@@ -47,7 +48,7 @@ const UpdateRuleSchema = withProjectAlias(z.object({
 
 
 const RULE_INCLUDE = {
-  project: { select: { id: true, name: true } },
+  project: { select: { id: true, name: true, userId: true } },
   categoryRef: { include: { group: true } },
   payee: true,
 } as const
@@ -57,14 +58,15 @@ function parseExpectedUpdatedAt(value: string): Date | null {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
+type RuleWithRelations = Prisma.CategorizationRuleGetPayload<{ include: typeof RULE_INCLUDE }>
+
 /** 409 carrying the current rule so callers can offer a reload of the latest version. */
-function staleRuleResponse<T extends { updatedAt: Date }>(current: T) {
-  const row = current as T & { project?: unknown; projectId?: string | null }
+function staleRuleResponse(userId: string, current: RuleWithRelations) {
   return conflict('This rule was changed elsewhere. Reload the latest version before saving.', {
     meta: { code: 'STALE_RULE', currentUpdatedAt: current.updatedAt.toISOString() },
-    // Dual output: project is already on the row; ensure it (and the legacy
-    // workspace mirror) is present even for rows fetched without the include.
-    data: { ...row, project: row.project ?? null, projectId: row.projectId ?? null, workspace: row.project ?? null, workspaceId: row.projectId ?? null },
+    // Live DTO only: an unverifiable stored project relation is nulled in
+    // both mirrors; the stored row and its revision are untouched.
+    data: withOwnedProjectSummary(userId, current),
   })
 }
 
@@ -93,7 +95,7 @@ export async function PATCH(
       const parsedExpected = parseExpectedUpdatedAt(expectedUpdatedAt)
       if (!parsedExpected) return badRequest('expectedUpdatedAt must be a valid ISO timestamp')
       expectedDate = parsedExpected
-      if (existing.updatedAt.getTime() !== expectedDate.getTime()) return staleRuleResponse(existing)
+      if (existing.updatedAt.getTime() !== expectedDate.getTime()) return staleRuleResponse(userId, existing)
     }
 
     if (projectId) {
@@ -128,7 +130,7 @@ export async function PATCH(
       if (count !== 1) {
         const current = await prisma.categorizationRule.findFirst({ where: { id, userId }, include: RULE_INCLUDE })
         if (!current) return notFound('Rule not found')
-        return staleRuleResponse(current)
+        return staleRuleResponse(userId, current)
       }
       rule = await prisma.categorizationRule.findFirst({ where: { id, userId }, include: RULE_INCLUDE })
       if (!rule) return serverError('Failed to update rule')
@@ -136,7 +138,7 @@ export async function PATCH(
       rule = await prisma.categorizationRule.update({ where: { id }, data, include: RULE_INCLUDE })
     }
     const conflicts = await conflictsForSavedRule(userId, rule)
-    return ok(withProjectRelation(rule), { conflicts })
+    return ok(withOwnedProjectSummary(userId, rule), { conflicts })
   } catch (err) {
     const mapped = businessTypeErrorResponse(err)
     if (mapped) return mapped
@@ -164,7 +166,7 @@ export async function DELETE(
       const parsedExpected = parseExpectedUpdatedAt(expectedParam)
       if (!parsedExpected) return badRequest('expectedUpdatedAt must be a valid ISO timestamp')
       expectedDate = parsedExpected
-      if (existing.updatedAt.getTime() !== expectedDate.getTime()) return staleRuleResponse(existing)
+      if (existing.updatedAt.getTime() !== expectedDate.getTime()) return staleRuleResponse(userId, existing)
     }
 
     if (expectedDate) {
@@ -174,7 +176,7 @@ export async function DELETE(
       if (count !== 1) {
         const current = await prisma.categorizationRule.findFirst({ where: { id, userId }, include: RULE_INCLUDE })
         if (!current) return notFound('Rule not found')
-        return staleRuleResponse(current)
+        return staleRuleResponse(userId, current)
       }
     } else {
       await prisma.categorizationRule.delete({ where: { id } })

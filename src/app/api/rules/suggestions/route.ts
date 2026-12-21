@@ -13,13 +13,20 @@ export async function GET() {
       include: {
         categoryRef: { include: { group: true } },
         payee: true,
+        project: { select: { id: true, userId: true } },
       },
       orderBy: { createdAt: 'desc' },
     })
 
-    // Dual output: workspaceId beside projectId, and projectName beside the
-    // stored RuleSuggestion.workspaceName (the DB column is preserved as-is).
-    return ok(suggestions.map((s) => ({ ...withWorkspaceId(s), projectName: s.workspaceName })))
+    // Dual output on a live DTO only: a non-null stored assignment that is
+    // not verifiably the caller's is nulled (id and name) without rewriting
+    // the stored suggestion. A null assignment keeps its stored label.
+    return ok(suggestions.map((s) => {
+      const { project, ...rest } = s
+      const foreign = rest.projectId != null && !(project?.userId === userId && project.id === rest.projectId)
+      const row = foreign ? { ...rest, projectId: null, workspaceName: null } : rest
+      return { ...withWorkspaceId(row), projectName: row.workspaceName }
+    }))
   } catch {
     return serverError('Failed to fetch suggestions')
   }
