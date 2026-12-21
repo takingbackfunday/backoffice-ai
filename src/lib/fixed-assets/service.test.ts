@@ -7,7 +7,7 @@ const day = (value: string) => new Date(`${value}T00:00:00Z`)
 /** Minimal stored-row shape for the serializer. */
 function assetRow(overrides: Record<string, unknown> = {}) {
   return {
-    id: 'asset-1', userId: 'owner', workspaceId: 'prop-1', name: 'Building',
+    id: 'asset-1', userId: 'owner', projectId: 'prop-1', name: 'Building',
     assetClass: 'RESIDENTIAL_RENTAL_BUILDING', method: 'SL', convention: 'MID_MONTH',
     recoveryMonths: 330, currency: 'USD', placedInServiceDate: day('2025-01-15'),
     costBasis: money('275000.00'), bonusPct: 0, section179: money('0'),
@@ -46,22 +46,22 @@ function fakeDb(overrides: {
     periodLock: {
       findUnique: vi.fn(async () => state.lockThrough ? { lockedThroughDate: day(state.lockThrough) } : null),
     },
-    workspace: {
+    project: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
         state.workspaces.has(where.id) ? { id: where.id, name: 'Maple House' } : null),
       findMany: vi.fn(async () => [...state.workspaces].map(id => ({ id, name: 'Maple House' }))),
     },
     fixedAsset: {
-      findFirst: vi.fn(async ({ where }: { where: { id?: string; userId?: string; workspaceId?: string | null } }) => {
+      findFirst: vi.fn(async ({ where }: { where: { id?: string; userId?: string; projectId?: string | null } }) => {
         const row = state.asset as Record<string, unknown> | null
         if (!row) return null
         if (where.id && row.id !== where.id) return null
-        if (where.workspaceId !== undefined && row.workspaceId !== where.workspaceId) return null
+        if (where.projectId !== undefined && row.projectId !== where.projectId) return null
         return row
       }),
       findMany: vi.fn(async (args: { select?: unknown }) => (args?.select ? state.sameYearAssets : [state.asset])),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => assetRow({
-        id: 'asset-new', name: data.name, workspaceId: data.workspaceId ?? null,
+        id: 'asset-new', name: data.name, projectId: data.projectId ?? null,
         assetClass: data.assetClass, method: data.method, convention: data.convention,
         recoveryMonths: data.recoveryMonths ?? null, currency: data.currency ?? 'USD',
         placedInServiceDate: data.placedInServiceDate, costBasis: money(String(data.costBasis)),
@@ -113,7 +113,7 @@ describe('fixed asset CRUD + config resolution', () => {
     const created = await service.createFixedAsset('owner', baseInput)
     expect(created).toMatchObject({ method: 'SL', convention: 'MID_MONTH', recoveryMonths: 330, costBasisCents: 27_500_000 })
     expect(tx.fixedAsset.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ provenance: 'APP', workspaceId: null }),
+      data: expect.objectContaining({ provenance: 'APP', projectId: null }),
     }))
   })
 
@@ -163,7 +163,7 @@ describe('fixed asset CRUD + config resolution', () => {
 
 describe('promoteLinesToFixedAsset', () => {
   const outflowTx = (over: Record<string, unknown> = {}) => ({
-    id: 'tx-1', date: day('2025-03-01'), amount: money('-5000.00'), workspaceId: 'prop-1',
+    id: 'tx-1', date: day('2025-03-01'), amount: money('-5000.00'), projectId: 'prop-1',
     splitRevision: 2, account: { currency: 'USD' }, splits: [], ...over,
   })
 
@@ -189,8 +189,8 @@ describe('promoteLinesToFixedAsset', () => {
   it('promotes a split line only (lineKey with split id) and bumps the parent revision once', async () => {
     const splitTx = outflowTx({
       splits: [
-        { id: 'split-1', amount: money('-3000.00'), workspaceId: 'prop-1' },
-        { id: 'split-2', amount: money('-2000.00'), workspaceId: 'prop-1' },
+        { id: 'split-1', amount: money('-3000.00'), projectId: 'prop-1' },
+        { id: 'split-2', amount: money('-2000.00'), projectId: 'prop-1' },
       ],
     })
     const { db, tx } = fakeDb({ transactions: [splitTx] })

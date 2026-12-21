@@ -128,13 +128,13 @@ export function summarizeSpendingCents(
     t.count++
     const splitMap = new Map(row.splits.map(s => [s.id, s]))
     const lines = expandLedgerLine({
-      ...row, transactionId: row.id, date: day(row.date), amountCents: centsFromDecimal(row.amount),
-      splits: row.splits.map(s => ({ ...s, amountCents: centsFromDecimal(s.amount) })),
+      ...row, workspaceId: row.projectId, transactionId: row.id, date: day(row.date), amountCents: centsFromDecimal(row.amount),
+      splits: row.splits.map(s => ({ ...s, workspaceId: s.projectId, amountCents: centsFromDecimal(s.amount) })),
     })
     const deposit = !!row.securityDepositEvent && !row.securityDepositEvent.reversedAt
     for (const line of lines) {
       const split = line.splitId ? splitMap.get(line.splitId) : undefined
-      const role = (split ?? row).workspace?.accountingRole
+      const role = (split ?? row).project?.accountingRole
       const statementRole = (split ? split.category : row.categoryRef)?.statementRole ?? null
       const categoryId = split ? split.categoryId : row.categoryId
       const amount = line.amountCents

@@ -43,7 +43,7 @@ it('gates review requests, preserves owner checks, and confirms a legacy alias o
   expect((await patch()).status).toBe(200)
   expect(await db.reviewReceipt.count({ where: { userId } })).toBe(1)
   expect(await db.invoicePayment.count({ where: { transactionId: row.id } })).toBe(0)
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).workspaceId).toBeNull()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).projectId).toBeNull()
   const standard = (await (await read()).json()).data.choices.find((c: { projectId: string }) => c.projectId === project.id)
   await db.userPreference.update({ where: { userId }, data: { businessType: 'freelance' } })
   const stale = await assign(request({ ...input, workspaceId: project.id, previewVersion: standard.previewVersion, idempotencyKey: randomUUID() }), params)
@@ -85,7 +85,7 @@ it('T07 defers a rent credit without financial writes and reveals live facts aft
   expect((await deferred.json()).data).toMatchObject({ disposition: 'DEFERRED' })
   expect(await db.invoicePayment.count({ where: { transactionId: row.id } })).toBe(0)
   expect(await db.securityDepositEvent.count({ where: { transactionId: row.id } })).toBe(0)
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).workspaceId).not.toBeNull()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).projectId).not.toBeNull()
   expect((await read()).queue.exceptions[0]).toMatchObject({ disposition: 'DEFERRED' })
 
   // A later bank-row change invalidates the deferred facts and reopens the item.

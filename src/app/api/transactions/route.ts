@@ -20,7 +20,7 @@ export const GET = authedRoute({
     const page = Math.max(1, parseInt(searchParams.get('page') ?? '1'))
     const pageSize = Math.min(200, Math.max(1, parseInt(searchParams.get('pageSize') ?? '50')))
     const accountId = searchParams.get('accountId') ?? undefined
-    const workspaceId = searchParams.get('projectId') ?? searchParams.get('workspaceId') ?? undefined
+    const projectId = searchParams.get('projectId') ?? searchParams.get('workspaceId') ?? undefined
     const dateFrom = searchParams.get('dateFrom') ?? undefined
     const dateTo = searchParams.get('dateTo') ?? undefined
 
@@ -51,10 +51,10 @@ export const GET = authedRoute({
     // unsplit parent row or a split line for that project. The workspace
     // clause and the global-search clause both use OR, so combine them
     // under AND instead of letting one key overwrite the other.
-    const assignment = workspaceId === 'unassigned'
-      ? { OR: [{ workspaceId: null }, { workspace: { is: { accountingRole: 'UNATTRIBUTED' as const } } }] }
-      : { workspaceId }
-    const workspaceClause = workspaceId ? {
+    const assignment = projectId === 'unassigned'
+      ? { OR: [{ projectId: null }, { project: { is: { accountingRole: 'UNATTRIBUTED' as const } } }] }
+      : { projectId }
+    const workspaceClause = projectId ? {
       OR: [
         { ...assignment, splits: { none: {} } },
         { splits: { some: assignment } },
@@ -68,7 +68,7 @@ export const GET = authedRoute({
         { payee: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
         { account: { name: { contains: search, mode: 'insensitive' as const } } },
         { categoryRef: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
-        { workspace: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
+        { project: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
         ...(!isNaN(searchAsNumber) ? [{ amount: searchAsNumber }, { amount: -searchAsNumber }] : []),
       ],
     } : null
@@ -106,11 +106,11 @@ export const GET = authedRoute({
         where,
         include: {
           account: { include: { institution: true } },
-          workspace: true,
+          project: true,
           categoryRef: { include: { group: true } },
           payee: true,
           receipts: { select: { id: true } },
-          splits: { include: { workspace: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+          splits: { include: { project: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
         },
         orderBy: { [sortBy]: sortDir },
         skip: (page - 1) * pageSize,
@@ -118,7 +118,12 @@ export const GET = authedRoute({
       }),
     ])
 
-    return ok(transactions, {
+    return ok(transactions.map((tx) => ({
+      ...tx,
+      workspace: tx.project,
+      workspaceId: tx.projectId,
+      splits: tx.splits.map((s) => ({ ...s, workspace: s.project, workspaceId: s.projectId })),
+    })), {
       page,
       pageSize,
       total,
@@ -139,8 +144,8 @@ export const POST = authedRoute<void, z.infer<typeof manual>>({
     if (body.projectId !== undefined && body.workspaceId !== undefined && body.projectId !== body.workspaceId) {
       return badRequest('Conflicting assignment fields.')
     }
-    const workspaceId = body.projectId !== undefined ? body.projectId : body.workspaceId
-    if (workspaceId != null && (typeof workspaceId !== 'string' || !workspaceId.trim())) return badRequest('Invalid assignment.')
+    const projectId = body.projectId !== undefined ? body.projectId : body.workspaceId
+    if (projectId != null && (typeof projectId !== 'string' || !projectId.trim())) return badRequest('Invalid assignment.')
 
     if (!accountId || !date || amount === undefined || amount === '' || !description) {
       return badRequest('accountId, date, amount and description are required')
@@ -151,9 +156,9 @@ export const POST = authedRoute<void, z.infer<typeof manual>>({
     if (categoryId && !await prisma.category.findFirst({ where: { id: categoryId, userId } })) return notFound('Category not found')
     if (payeeId && !await prisma.payee.findFirst({ where: { id: payeeId, userId } })) return notFound('Payee not found')
 
-    if (workspaceId) {
-      const project = await prisma.workspace.findFirst({
-        where: { id: workspaceId, userId },
+    if (projectId) {
+      const project = await prisma.project.findFirst({
+        where: { id: projectId, userId },
         select: assignmentSelect,
       })
       if (!project) return badRequest('Project not found or does not belong to you')
@@ -176,12 +181,12 @@ export const POST = authedRoute<void, z.infer<typeof manual>>({
           rawData: {},
           ...(categoryId ? { categoryId } : {}),
           ...(payeeId ? { payeeId } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
+          ...(projectId ? { projectId } : {}),
           ...(notes ? { notes } : {}),
         },
         include: {
           account: { include: { institution: true } },
-          workspace: true,
+          project: true,
           categoryRef: { include: { group: true } },
           payee: true,
         },
@@ -190,7 +195,7 @@ export const POST = authedRoute<void, z.infer<typeof manual>>({
         matchInvoicePayments(userId, [transaction.id]),
         matchReceiptTransactions(userId, [transaction.id]),
       ])
-      return created(transaction)
+      return created({ ...transaction, workspace: transaction.project, workspaceId: transaction.projectId })
     } catch (e: unknown) {
       if (e && typeof e === 'object' && 'code' in e && (e as { code: string }).code === 'P2002') {
         return badRequest('Duplicate transaction')

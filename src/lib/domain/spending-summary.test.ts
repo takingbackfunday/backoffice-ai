@@ -4,7 +4,7 @@ import { applyFxToTotal, summarizeSpending, summarizeSpendingCents } from './spe
 import type { BankRecord } from './records'
 
 const date = new Date('2026-12-01')
-const base = { date, account: { currency: 'USD' }, splits: [], workspace: { accountingRole: 'STANDARD' as const } }
+const base = { date, account: { currency: 'USD' }, splits: [], project: { accountingRole: 'STANDARD' as const } }
 
 const unsplit = (supersedes: Record<string, unknown>, amount: string) =>
   ({ ...base, id: `tx-${amount}-${Math.random()}`, amount: money(amount), ...supersedes }) as unknown as BankRecord
@@ -36,9 +36,9 @@ it('counts debt-split principal (debtId) separately from interest on the same pa
   const payment = {
     ...base, id: 'tx-debt', amount: money('-1000'),
     splits: [
-      { id: 's-principal', sortOrder: 0, amount: money('-800'), workspace: { accountingRole: 'STANDARD' },
+      { id: 's-principal', sortOrder: 0, amount: money('-800'), project: { accountingRole: 'STANDARD' },
         categoryId: 'cat-principal', category: { statementRole: null }, debtId: 'debt-1' },
-      { id: 's-interest', sortOrder: 1, amount: money('-200'), workspace: { accountingRole: 'STANDARD' },
+      { id: 's-interest', sortOrder: 1, amount: money('-200'), project: { accountingRole: 'STANDARD' },
         categoryId: 'cat-interest', category: { statementRole: null }, debtId: null },
     ],
   } as unknown as BankRecord
@@ -47,7 +47,7 @@ it('counts debt-split principal (debtId) separately from interest on the same pa
   // Principal via rule category alone (no debtId, no statement role) is still principal.
   const rulePrincipal = {
     ...base, id: 'tx-rule', amount: money('-400'), categoryId: 'cat-principal',
-    splits: [], workspace: { accountingRole: 'STANDARD' },
+    splits: [], project: { accountingRole: 'STANDARD' },
   } as unknown as BankRecord
   expect(summarizeSpending([rulePrincipal], 'property', { principalCategoryIds: new Set(['cat-principal']) }))
     .toMatchObject([{ spendingOutflow: '0.00', loanPrincipalOutflow: '400.00' }])
@@ -55,10 +55,10 @@ it('counts debt-split principal (debtId) separately from interest on the same pa
 
 it('excludes personal and undecided lines from spending for business types', () => {
   const rows = [
-    { ...base, id: 'tx-personal', amount: money('-100'), workspace: { accountingRole: 'PERSONAL' } },
-    { ...base, id: 'tx-undecided', amount: money('-50'), workspace: null, workspaceId: null },
-    { ...base, id: 'tx-standard', amount: money('-75'), workspace: { accountingRole: 'STANDARD' } },
-    { ...base, id: 'tx-overhead', amount: money('-25'), workspace: { accountingRole: 'SHARED_OVERHEAD' } },
+    { ...base, id: 'tx-personal', amount: money('-100'), project: { accountingRole: 'PERSONAL' } },
+    { ...base, id: 'tx-undecided', amount: money('-50'), project: null, projectId: null },
+    { ...base, id: 'tx-standard', amount: money('-75'), project: { accountingRole: 'STANDARD' } },
+    { ...base, id: 'tx-overhead', amount: money('-25'), project: { accountingRole: 'SHARED_OVERHEAD' } },
   ] as unknown as BankRecord[]
   expect(summarizeSpending(rows, 'property')).toMatchObject([{
     spendingOutflow: '100.00', personalNet: '-100.00', overheadNet: '-25.00',

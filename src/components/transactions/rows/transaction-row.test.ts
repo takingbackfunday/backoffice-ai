@@ -21,7 +21,7 @@ const selectedTimestamp = `${selectedDate}T00:00:00.000Z`
 const fixtureRow = (id: string) => ({
   id, accountId: 'synthetic-account', date: originalDate, amount: '12.50',
   description: 'Synthetic transaction', notes: null, category: null, categoryId: null,
-  categoryRef: null, payeeId: null, payee: null, workspaceId: null, workspace: null, receipts: [],
+  categoryRef: null, payeeId: null, payee: null, projectId: null, project: null, splits: [], receipts: [],
   account: { id: 'synthetic-account', name: 'Synthetic account', currency: 'USD', userId: 'synthetic-owner' },
 })
 

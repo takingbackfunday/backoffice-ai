@@ -10,7 +10,7 @@ function competitorRule(overrides: Partial<CategorizationRule> = {}): Categoriza
   return {
     id: 'rule-first', userId: 'user-1', name: 'Coffee', priority: 5,
     conditions: { all: [{ field: 'description', operator: 'contains', value: 'coffee' }] },
-    categoryName: 'Food', categoryId: 'cat-other', payeeId: null, workspaceId: null,
+    categoryName: 'Food', categoryId: 'cat-other', payeeId: null, projectId: null,
     setNotes: null, addTags: [], isActive: true,
     createdAt: new Date('2025-01-01T00:00:00Z'), updatedAt: new Date('2025-01-01T00:00:00Z'),
     ...overrides,
@@ -27,7 +27,7 @@ function selectedRule(overrides: Partial<CategorizationRule> = {}): Categorizati
         { field: 'date', operator: 'equals', value: '2025-03-15' },
       ],
     },
-    categoryName: 'Travel', categoryId: 'cat-target', payeeId: null, workspaceId: null,
+    categoryName: 'Travel', categoryId: 'cat-target', payeeId: null, projectId: null,
     setNotes: null, addTags: [], isActive: true,
     createdAt: new Date('2025-01-01T00:00:00Z'), updatedAt: new Date('2025-03-01T00:00:00Z'),
     ...overrides,
@@ -38,16 +38,16 @@ function txRow(overrides: Record<string, unknown> = {}) {
   return {
     id: 'tx-1', accountId: 'acct-1', date: new Date('2025-03-10T00:00:00Z'), amount: money('-12.34'),
     updatedAt: new Date('2025-03-10T01:00:00Z'), description: 'Fuel stop', notes: null as string | null,
-    categoryId: null, category: 'Fuel', workspaceId: null, tags: [] as string[],
+    categoryId: null, category: 'Fuel', projectId: null, tags: [] as string[],
     account: { userId: 'user-1', name: 'Checking', currency: 'USD' },
-    categoryRef: null, workspace: null, splits: [] as { id: string }[],
+    categoryRef: null, project: null, splits: [] as { id: string }[],
     payee: null, invoicePayment: null, invoicePaymentSuggestions: [] as { id: string }[], bill: null,
     ...overrides,
   }
 }
 
 const mocks = vi.hoisted(() => ({
-  accountFindMany: vi.fn(), workspaceFindFirst: vi.fn(), categoryFindFirst: vi.fn(),
+  accountFindMany: vi.fn(), projectFindFirst: vi.fn(), categoryFindFirst: vi.fn(),
   periodLockFindUnique: vi.fn(), transactionFindMany: vi.fn(), transactionUpdateMany: vi.fn(),
   ruleFindMany: vi.fn(), ruleFindFirst: vi.fn(),
   findUnique: vi.fn(), retiredFindUnique: vi.fn(), count: vi.fn(), create: vi.fn(), updateMany: vi.fn(),
@@ -56,7 +56,7 @@ const mocks = vi.hoisted(() => ({
 type Mock = ReturnType<typeof vi.fn>
 type FakeTx = {
   account: { findMany: Mock }
-  workspace: { findFirst: Mock }
+  project: { findFirst: Mock }
   category: { findFirst: Mock }
   periodLock: { findUnique: Mock }
   transaction: { findMany: Mock; updateMany: Mock }
@@ -68,7 +68,7 @@ type FakeTx = {
 function fakeDb() {
   const tx: FakeTx = {
     account: { findMany: mocks.accountFindMany },
-    workspace: { findFirst: mocks.workspaceFindFirst },
+    project: { findFirst: mocks.projectFindFirst },
     category: { findFirst: mocks.categoryFindFirst },
     periodLock: { findUnique: mocks.periodLockFindUnique },
     transaction: { findMany: mocks.transactionFindMany, updateMany: mocks.transactionUpdateMany },
@@ -99,7 +99,7 @@ function createdData() {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.accountFindMany.mockResolvedValue([{ id: 'acct-1' }])
-  mocks.workspaceFindFirst.mockResolvedValue(null)
+  mocks.projectFindFirst.mockResolvedValue(null)
   mocks.categoryFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
     where.id === 'cat-target' ? { id: 'cat-target', name: 'Travel' } : null)
   mocks.periodLockFindUnique.mockResolvedValue({ lockedThroughDate: new Date('2025-02-28T00:00:00Z') })
@@ -196,7 +196,7 @@ describe('proposeSavedRuleRun', () => {
 
   it.each([
     ['payee', { payeeId: 'payee-1' }],
-    ['project', { workspaceId: 'proj-1' }],
+    ['project', { projectId: 'proj-1' }],
     ['notes', { setNotes: 'filed' }],
     ['tags', { addTags: ['fuel'] }],
   ] satisfies [string, Partial<CategorizationRule>][])(

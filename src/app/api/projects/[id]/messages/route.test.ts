@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
-  workspaceFindFirst: vi.fn(),
+  projectFindFirst: vi.fn(),
   tenantFindFirst: vi.fn(),
   messageFindMany: vi.fn(),
   messageCreate: vi.fn(),
@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    workspace: { findFirst: mocks.workspaceFindFirst },
+    project: { findFirst: mocks.projectFindFirst },
     tenant: { findFirst: mocks.tenantFindFirst },
     message: { findMany: mocks.messageFindMany, create: mocks.messageCreate },
   },
@@ -42,7 +42,7 @@ function post(body: unknown) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth.mockResolvedValue({ userId: 'owner-1', sessionClaims: { metadata: { role: 'owner' } } })
-  mocks.workspaceFindFirst.mockResolvedValue(project)
+  mocks.projectFindFirst.mockResolvedValue(project)
   mocks.tenantFindFirst.mockResolvedValue(null)
   mocks.messageFindMany.mockResolvedValue([])
   mocks.messageCreate.mockResolvedValue({ id: 'msg-1' })
@@ -77,7 +77,7 @@ describe('messages route ownership scoping (T29)', () => {
     expect(res.status).toBe(404)
     expect(mocks.tenantFindFirst.mock.calls[0][0].where).toMatchObject({
       id: 'foreign-tenant',
-      leases: { some: { unit: { propertyProfile: { workspaceId: 'proj-owned' } } } },
+      leases: { some: { unit: { propertyProfile: { projectId: 'proj-owned' } } } },
     })
     expect(mocks.messageCreate).not.toHaveBeenCalled()
     expect(mocks.sendNotification).not.toHaveBeenCalled()

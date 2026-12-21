@@ -32,10 +32,10 @@ async function seed() {
   const account = await db.account.create({
     data: { userId, name: 'Checking', type: 'CHECKING', currency: 'USD', institutionSchemaId: institution.id },
   })
-  const property = await db.workspace.create({
+  const property = await db.project.create({
     data: { userId, name: `Property ${token}`, slug: `property-${token}`, type: 'PROPERTY' },
   })
-  const propertyProfile = await db.propertyProfile.create({ data: { workspaceId: property.id, address: '1 Fixture St' } })
+  const propertyProfile = await db.propertyProfile.create({ data: { projectId: property.id, address: '1 Fixture St' } })
   const unit = await db.unit.create({ data: { propertyProfileId: propertyProfile.id, unitLabel: 'A' } })
   const tenant = await db.tenant.create({ data: { userId, name: 'Fixture Tenant', email: `tenant-${token}@example.com` } })
   const lease = await db.lease.create({
@@ -71,7 +71,7 @@ async function createCashTx(f: Awaited<ReturnType<typeof seed>>, date: string) {
   return db.transaction.create({
     data: {
       accountId: f.account.id,
-      workspaceId: f.property.id,
+      projectId: f.property.id,
       date: new Date(`${date}T00:00:00Z`),
       amount: '100.00',
       description: 'Tenant payment',
@@ -173,7 +173,7 @@ describe('cash-row mutual exclusion (T06)', () => {
     await db.bill.create({
       data: {
         userId: f.userId,
-        workspaceId: f.property.id,
+        projectId: f.property.id,
         vendorId: vendor.id,
         amount: '100.00',
         issueDate: new Date('2026-01-05T00:00:00Z'),

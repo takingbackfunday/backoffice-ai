@@ -12,7 +12,7 @@ export async function POST(_request: Request, { params }: RouteParams) {
     const { id, quoteId } = await params
 
     const quote = await prisma.quote.findFirst({
-      where: { id: quoteId, clientProfile: { workspace: { id, userId } } },
+      where: { id: quoteId, clientProfile: { project: { id, userId } } },
     })
     if (!quote) return notFound('Quote not found')
     if (quote.status !== 'SENT' && quote.status !== 'DRAFT') {

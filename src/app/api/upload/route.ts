@@ -83,7 +83,7 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
     const [userRules, businessType, projects] = await Promise.all([
       loadUserRules(userId),
       getUserBusinessType(userId),
-      prisma.workspace.findMany({ where: { userId, isActive: true }, select: assignmentSelect, orderBy: { name: 'asc' } }),
+      prisma.project.findMany({ where: { userId, isActive: true }, select: assignmentSelect, orderBy: { name: 'asc' } }),
     ])
     const baseRows = allRows.map((row) => ({
       description: row.description,

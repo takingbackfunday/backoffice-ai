@@ -60,7 +60,7 @@ type SetRecord = {
   asOfDate: Date
   currency: string
   accountIds: string[]
-  personalWorkspaceIds: string[]
+  personalProjectIds: string[]
   comparatives: string[]
   includeDepreciation: boolean
   waivers: Prisma.JsonValue
@@ -142,7 +142,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     db.debt.findMany({
       where: { userId },
       select: {
-        id: true, creditor: true, kind: true, workspaceId: true, currency: true, originalAmount: true,
+        id: true, creditor: true, kind: true, projectId: true, currency: true, originalAmount: true,
         originationDate: true, interestRatePct: true, monthlyPayment: true, maturityDate: true, collateral: true,
         status: true, toBeRefinanced: true,
         balances: { select: { id: true, date: true, balance: true, evidence: true } },
@@ -151,10 +151,10 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     }),
     db.balanceItem.findMany({
       where: { userId },
-      select: { id: true, workspaceId: true, kind: true, label: true, date: true, amount: true, evidence: true },
+      select: { id: true, projectId: true, kind: true, label: true, date: true, amount: true, evidence: true },
       orderBy: [{ date: 'asc' }, { id: 'asc' }],
     }),
-    db.workspace.findMany({
+    db.project.findMany({
       where: { userId, ...scheduleUnitWhere },
       select: { id: true, name: true, propertyProfile: { select: { purchasePrice: true, purchaseDate: true } } },
       orderBy: { id: 'asc' },
@@ -183,7 +183,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     id: debt.id,
     creditor: debt.creditor,
     kind: (DEBT_KINDS.has(debt.kind) ? debt.kind : 'OTHER') as DebtKind,
-    workspaceId: debt.workspaceId,
+    workspaceId: debt.projectId,
     currency: debt.currency,
     originalAmountCents: debt.originalAmount === null ? null : centsFromDecimal(debt.originalAmount),
     originationDate: safeDay(debt.originationDate),
@@ -199,7 +199,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   }))
 
   const balanceItems: BalanceItemInput[] = itemsRaw.map(item => ({
-    id: item.id, workspaceId: item.workspaceId, kind: item.kind, label: item.label,
+    id: item.id, workspaceId: item.projectId, kind: item.kind, label: item.label,
     date: iso(item.date), amountCents: centsFromDecimal(item.amount), evidence: item.evidence,
   }))
 
@@ -217,7 +217,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     ? await db.fixedAsset.findMany({
         where: { userId },
         select: {
-          id: true, workspaceId: true, name: true, currency: true,
+          id: true, projectId: true, name: true, currency: true,
           placedInServiceDate: true, costBasis: true,
           priorAccumulatedDepreciation: true, priorAsOfDate: true,
           disposedDate: true, saleProceeds: true,
@@ -230,7 +230,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
       })
     : []
   const fixedAssets: FixedAssetInput[] = fixedAssetsRaw.map(asset => ({
-    id: asset.id, workspaceId: asset.workspaceId, name: asset.name, currency: asset.currency,
+    id: asset.id, workspaceId: asset.projectId, name: asset.name, currency: asset.currency,
     placedInServiceDate: iso(asset.placedInServiceDate),
     costBasisCents: centsFromDecimal(asset.costBasis),
     priorAccumulatedDepreciationCents: centsFromDecimal(asset.priorAccumulatedDepreciation),
@@ -248,12 +248,12 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   const escrowEntriesRaw = typeof db.escrowEntry?.findMany === 'function'
     ? await db.escrowEntry.findMany({
         where: { userId },
-        select: { id: true, debtId: true, workspaceId: true, date: true, kind: true, amount: true },
+        select: { id: true, debtId: true, projectId: true, date: true, kind: true, amount: true },
         orderBy: [{ date: 'asc' }, { id: 'asc' }],
       })
     : []
   const escrowEntries: EscrowEntryInput[] = escrowEntriesRaw.map(entry => ({
-    id: entry.id, debtId: entry.debtId, workspaceId: entry.workspaceId,
+    id: entry.id, debtId: entry.debtId, workspaceId: entry.projectId,
     date: iso(entry.date), kind: entry.kind as EscrowEntryKind,
     amountCents: centsFromDecimal(entry.amount),
   }))
@@ -273,10 +273,10 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   }))
 
   const leasesRaw = await db.lease.findMany({
-    where: { tenant: { userId }, unit: { propertyProfile: { workspace: { userId } } } },
+    where: { tenant: { userId }, unit: { propertyProfile: { project: { userId } } } },
     select: {
       id: true, status: true, startDate: true, endDate: true, securityDeposit: true, currency: true,
-      unit: { select: { propertyProfile: { select: { workspaceId: true } } } },
+      unit: { select: { propertyProfile: { select: { projectId: true } } } },
     },
     orderBy: { id: 'asc' },
   })
@@ -287,13 +287,13 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   // A tenant liability belongs to the lease, not the bank that received the cash.
   // Keep its lifecycle together for the current and comparative P&Ls and both balance dates.
   const business = isBusiness(await getUserBusinessType(userId, db))
-  const excludedProjects = new Set(business ? (await db.workspace.findMany({
+  const excludedProjects = new Set(business ? (await db.project.findMany({
     where: { userId, accountingRole: 'PERSONAL' }, select: { id: true }, orderBy: { id: 'asc' },
-  })).map(p => p.id) : set.personalWorkspaceIds)
-  if (set.personalWorkspaceIds.some(id => !excludedProjects.has(id)) || [...excludedProjects].some(id => !set.personalWorkspaceIds.includes(id))) {
+  })).map(p => p.id) : set.personalProjectIds)
+  if (set.personalProjectIds.some(id => !excludedProjects.has(id)) || [...excludedProjects].some(id => !set.personalProjectIds.includes(id))) {
     notes.push('Review the saved personal exclusions: they differ from current accounting roles. This preview uses the current roles.')
   }
-  const scopedLeases = leasesRaw.filter(lease => !excludedProjects.has(lease.unit.propertyProfile.workspaceId))
+  const scopedLeases = leasesRaw.filter(lease => !excludedProjects.has(lease.unit.propertyProfile.projectId))
   const scopedLeaseIds = new Set(scopedLeases.map(lease => lease.id))
   const scopedDeposits = depositRecords.filter(event => scopedLeaseIds.has(event.leaseId))
   const depositEvents = scopedDeposits.filter(event => event.currency === set.currency)
@@ -306,7 +306,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     lease.currency === set.currency && (!trackedLeases.has(lease.id) || usedLeases.has(lease.id)),
   ).map(lease => ({
     id: lease.id,
-    workspaceId: lease.unit.propertyProfile.workspaceId,
+    workspaceId: lease.unit.propertyProfile.projectId,
     startDate: iso(lease.startDate),
     endDate: safeDay(lease.endDate),
     status: lease.status,
@@ -323,12 +323,12 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   const rowsRaw = await db.transaction.findMany({
     where: { account: { userId }, accountId: { in: accountIds }, date: { gte: utc(windowFrom), lt: new Date(utc(windowTo).getTime() + 86_400_000) } },
     select: {
-      id: true, accountId: true, workspaceId: true, date: true, amount: true, description: true,
+      id: true, accountId: true, projectId: true, date: true, amount: true, description: true,
       category: true, categoryId: true, splitRevision: true,
       categoryRef: { select: { id: true, name: true, groupId: true, statementRole: true, userId: true, group: { select: { name: true, taxType: true } } } },
       splits: {
         select: {
-          id: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true,
+          id: true, amount: true, categoryId: true, projectId: true, sortOrder: true,
           category: { select: { id: true, name: true, groupId: true, statementRole: true, userId: true, group: { select: { name: true, taxType: true } } } },
         },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
@@ -356,7 +356,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     if (row.splits.length === 0 || allocationIgnoresSplits.has(row.id)) {
       const resolved = resolveLedgerCategory(userId, row)
       return [{
-        ...base, lineId: row.id, splitId: null, workspaceId: row.workspaceId, amountCents: centsFromDecimal(row.amount),
+        ...base, lineId: row.id, splitId: null, workspaceId: row.projectId, amountCents: centsFromDecimal(row.amount),
         category: resolved.state === 'current' && row.categoryRef ? toCategoryInput(row.categoryRef) : null,
         legacyLabel: resolved.state === 'legacy' ? resolved.label : null,
         ...(allocationIgnoresSplits.has(row.id) ? { allocationIgnoresSplits: true } : {}),
@@ -365,7 +365,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     return orderSplitLines(row.splits).map(split => {
       const resolved = resolveLedgerCategory(userId, { categoryId: split.categoryId, category: null, categoryRef: split.category })
       return {
-        ...base, lineId: ledgerLineId(row.id, split.id), splitId: split.id, workspaceId: split.workspaceId,
+        ...base, lineId: ledgerLineId(row.id, split.id), splitId: split.id, workspaceId: split.projectId,
         amountCents: centsFromDecimal(split.amount),
         category: resolved.state === 'current' && split.category ? toCategoryInput(split.category) : null,
         legacyLabel: null,
@@ -388,7 +388,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     const tx = txById.get(allocation.transactionId)
     if (!tx) continue
     const personal = (id: string | null) => !!id && excludedProjects.has(id)
-    if (tx.splits.length && (tx.splits.some(s => personal(s.workspaceId)) || allocation.lines.some(l => personal(l.workspaceId))) &&
+    if (tx.splits.length && (tx.splits.some(s => personal(s.projectId)) || allocation.lines.some(l => personal(l.projectId))) &&
         allocation.lines.some(l => !l.splitId)) {
       notes.push(`Review allocation ${allocation.id}: it covers a split with personal lines. Classifying lines separately.`)
       continue
@@ -397,7 +397,22 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
       notes.push(`Allocation set ${allocation.id} no longer matches its currency and was ignored.`)
       continue
     }
-    if (isStaleDerivedAllocation(allocation, tx)) {
+    // Bridge at the Prisma boundary: AllocationSet/Transaction now expose
+    // derivedProjectId/projectId, while the staleness helper is keyed by the
+    // workspace spellings — carry both so either spelling resolves.
+    const staleSet = {
+      derivedCategoryId: allocation.derivedCategoryId,
+      derivedWorkspaceId: allocation.derivedProjectId,
+      derivedProjectId: allocation.derivedProjectId,
+      sourceSplitRevision: allocation.sourceSplitRevision,
+    }
+    const staleRow = {
+      categoryId: tx.categoryId,
+      workspaceId: tx.projectId,
+      projectId: tx.projectId,
+      splitRevision: tx.splitRevision,
+    }
+    if (isStaleDerivedAllocation(staleSet, staleRow)) {
       notes.push(`Allocation set ${allocation.id} was ignored: ${STALE_ALLOCATION_REASON}.`)
       continue
     }
@@ -411,7 +426,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
         continue
       }
       allocatedTx.add(tx.id)
-      if (personal(tx.workspaceId) || allocation.lines.some(l => personal(l.workspaceId))) {
+      if (personal(tx.projectId) || allocation.lines.some(l => personal(l.projectId))) {
         notes.push(`Review allocation ${allocation.id}: it conflicts with a personal assignment.`)
       } else allocationsByLineId.set(tx.id, allocation.lines.map(toPortion))
     } else if (splitAware) {
@@ -439,8 +454,8 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
       }
       allocatedTx.add(tx.id)
       for (const [splitId, list] of bySplit) {
-        if (personal(tx.splits.find(s => s.id === splitId)!.workspaceId) ||
-          allocation.lines.some(l => l.splitId === splitId && personal(l.workspaceId))) {
+        if (personal(tx.splits.find(s => s.id === splitId)!.projectId) ||
+          allocation.lines.some(l => l.splitId === splitId && personal(l.projectId))) {
           notes.push(`Review allocation ${allocation.id}: a portion conflicts with a personal assignment.`)
         } else allocationsByLineId.set(ledgerLineId(tx.id, splitId), list)
       }
@@ -460,7 +475,7 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   for (const event of depositEvents) {
     if (!event.transactionId || !event.cashValid || !event.propertyValid) continue
     const row = txById.get(event.transactionId)
-    if (!row || row.splits.length || (row.workspaceId && excludedProjects.has(row.workspaceId))) continue
+    if (!row || row.splits.length || (row.projectId && excludedProjects.has(row.projectId))) continue
     if (allocationsByLineId.get(row.id)?.some(p => p.treatment !== 'refundable_deposit')) {
       notes.push(`Review allocation on ${row.id}: it conflicts with a linked refundable deposit.`)
     }

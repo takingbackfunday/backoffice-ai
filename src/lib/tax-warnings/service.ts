@@ -23,8 +23,8 @@ export async function loadWarningRows(db: Prisma.TransactionClient, userId: stri
     where: { account: { userId }, ...(accountIds && { accountId: { in: accountIds } }), date: {
       gte: start, lt: through ? new Date(Math.min(end.getTime(), through.getTime() + 86_400_000)) : end,
     } },
-    select: { id: true, accountId: true, date: true, updatedAt: true, amount: true, description: true, workspaceId: true, splitRevision: true,
-      account: { select: { currency: true } }, workspace: { select: { id: true, userId: true, type: true, accountingRole: true } },
+    select: { id: true, accountId: true, date: true, updatedAt: true, amount: true, description: true, projectId: true, splitRevision: true,
+      account: { select: { currency: true } }, project: { select: { id: true, userId: true, type: true, accountingRole: true } },
       payee: { select: { id: true, userId: true } }, categoryRef: { select: { id: true, userId: true, name: true, statementRole: true,
         group: { select: { userId: true, name: true, taxType: true } } } } },
     take: ROW_CAP + 1, orderBy: { id: 'asc' },
@@ -44,9 +44,9 @@ export async function loadWarningRows(db: Prisma.TransactionClient, userId: stri
   }
   const inputs = rows.map(row => {
     const cat = row.categoryRef?.userId === userId && row.categoryRef.group.userId === userId ? row.categoryRef : null
-    const project = row.workspace?.userId === userId ? row.workspace : undefined
+    const project = row.project?.userId === userId ? row.project : undefined
     return { transactionId: row.id, accountId: row.accountId, date: row.date.toISOString().slice(0, 10), updatedAt: row.updatedAt.toISOString(),
-      amountCents: centsFromDecimal(row.amount), currency: row.account.currency, description: row.description, workspaceId: row.workspaceId,
+      amountCents: centsFromDecimal(row.amount), currency: row.account.currency, description: row.description, workspaceId: row.projectId,
       splitRevision: row.splitRevision,
       project, personalProject: isPersonal(project), matchedMovement: matched.has(row.id),
       payeeId: row.payee?.userId === userId ? row.payee.id : null,
@@ -72,13 +72,13 @@ export async function loadWarningRows(db: Prisma.TransactionClient, userId: stri
   const depositProjects = [...new Set(inputs.flatMap(row => row.amountCents > 0 && isScheduleUnit(row.project) &&
     row.project && isDepositHeldCategory(row.category) ? [row.project.id] : []))]
   const leases = depositProjects.length ? await db.lease.findMany({
-    where: { tenant: { userId }, unit: { propertyProfile: { workspaceId: { in: depositProjects }, workspace: { userId } } },
+    where: { tenant: { userId }, unit: { propertyProfile: { projectId: { in: depositProjects }, project: { userId } } },
       status: { not: 'DRAFT' }, startDate: { lt: end }, endDate: { gte: start } },
     select: { currency: true, startDate: true, endDate: true, monthlyRent: true,
-      unit: { select: { propertyProfile: { select: { workspaceId: true } } } } }, take: ROW_CAP + 1,
+      unit: { select: { propertyProfile: { select: { projectId: true } } } } }, take: ROW_CAP + 1,
   }) : []
   if (leases.length > ROW_CAP) throw new WarningScanError('This period has too many leases to check deposit amounts without truncation.')
-  const byPropertyCurrency = groupBy(leases, lease => JSON.stringify([lease.unit.propertyProfile.workspaceId, lease.currency]))
+  const byPropertyCurrency = groupBy(leases, lease => JSON.stringify([lease.unit.propertyProfile.projectId, lease.currency]))
   return inputs.map(row => {
     if (row.amountCents <= 0 || !isDepositHeldCategory(row.category)) return row
     const key = rentalKey(row)

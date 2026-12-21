@@ -10,9 +10,9 @@ import {
 import { withAppUrl } from '@/lib/mcp/app-url'
 
 const reviewSelect = {
-  id: true, accountId: true, date: true, amount: true, updatedAt: true, description: true, workspaceId: true,
+  id: true, accountId: true, date: true, amount: true, updatedAt: true, description: true, projectId: true,
   account: { select: { userId: true, name: true, currency: true } },
-  workspace: { select: { userId: true, name: true } },
+  project: { select: { userId: true, name: true } },
   splits: { select: { id: true }, take: 1 },
 } satisfies Prisma.TransactionSelect
 type ReviewTransaction = Prisma.TransactionGetPayload<{ select: typeof reviewSelect }>
@@ -52,7 +52,7 @@ async function resolveTarget(
   db: Prisma.TransactionClient, userId: string, projectId: string | null,
 ): Promise<ProjectSide> {
   if (projectId === null) return { projectId: null, projectName: null }
-  const project = await db.workspace.findFirst({ where: { id: projectId, userId, isActive: true }, select: { id: true, name: true } })
+  const project = await db.project.findFirst({ where: { id: projectId, userId, isActive: true }, select: { id: true, name: true } })
   if (!project) throw notFound()
   return { projectId: project.id, projectName: project.name }
 }
@@ -62,7 +62,7 @@ async function resolveRow(db: Prisma.TransactionClient, userId: string, transact
     where: { id: transactionId, AND: [editableTransactionWhere(userId)] }, select: reviewSelect,
   })
   if (!row || row.account.userId !== userId
-    || (row.workspaceId !== null && row.workspace?.userId !== userId)) throw notFound()
+    || (row.projectId !== null && row.project?.userId !== userId)) throw notFound()
   // Split rows carry their project on the lines; the parent is uncategorized
   // by design (SDD §3.9, 409 HAS_SPLITS).
   if (row.splits.length > 0) {
@@ -73,8 +73,8 @@ async function resolveRow(db: Prisma.TransactionClient, userId: string, transact
 
 function currentSide(row: ReviewTransaction, userId: string): ProjectSide {
   return {
-    projectId: row.workspaceId,
-    projectName: row.workspaceId !== null && row.workspace?.userId === userId ? (row.workspace.name ?? null) : null,
+    projectId: row.projectId,
+    projectName: row.projectId !== null && row.project?.userId === userId ? (row.project.name ?? null) : null,
   }
 }
 
@@ -125,10 +125,10 @@ export async function closeImpact(db: Prisma.TransactionClient, userId: string, 
     const projects = new Map<string, string | null>()
     if (set) {
       for (const line of set.lines) {
-        if (line.workspaceId && !projects.has(line.workspaceId)) projects.set(line.workspaceId, null)
+        if (line.projectId && !projects.has(line.projectId)) projects.set(line.projectId, null)
       }
       if (projects.size) {
-        const workspaces = await db.workspace.findMany({
+        const workspaces = await db.project.findMany({
           where: { id: { in: [...projects.keys()] }, userId }, select: { id: true, name: true },
         })
         for (const workspace of workspaces) projects.set(workspace.id, workspace.name)
@@ -142,7 +142,7 @@ export async function closeImpact(db: Prisma.TransactionClient, userId: string, 
   return entries.sort((a, b) => a.closeId.localeCompare(b.closeId))
 }
 
-type Database = Pick<PrismaClient, 'propertyChangeIntent' | 'ledgerChangeSet' | 'transaction' | 'workspace' | 'taxClose' | 'allocationSet'> & {
+type Database = Pick<PrismaClient, 'propertyChangeIntent' | 'ledgerChangeSet' | 'transaction' | 'project' | 'taxClose' | 'allocationSet'> & {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   $transaction<T>(run: (tx: any) => Promise<T>, options: { isolationLevel: 'Serializable'; timeout: number }): Promise<T>
 }
@@ -274,10 +274,10 @@ export function propertyChanges(db: Database, clock: () => Date = () => new Date
       const write = await tx.transaction.updateMany({
         where: {
           id: row.id, accountId: row.accountId, updatedAt: row.updatedAt, date: row.date, amount: row.amount,
-          description: row.description, workspaceId: payload.before.projectId,
+          description: row.description, projectId: payload.before.projectId,
           AND: [editableTransactionWhere(userId)],
         },
-        data: { workspaceId: payload.after.projectId },
+        data: { projectId: payload.after.projectId },
       })
       if (write.count !== 1) throw stale()
 
@@ -285,7 +285,7 @@ export function propertyChanges(db: Database, clock: () => Date = () => new Date
         where: { id: payload.transactionId, account: { userId } }, select: reviewSelect,
       })
       const after: ProjectSide = afterRow
-        ? { projectId: afterRow.workspaceId, projectName: afterRow.workspaceId !== null && afterRow.workspace?.userId === userId ? (afterRow.workspace.name ?? null) : null }
+        ? { projectId: afterRow.projectId, projectName: afterRow.projectId !== null && afterRow.project?.userId === userId ? (afterRow.project.name ?? null) : null }
         : payload.after
       return receipt({ ...record, state: 'APPLIED', resolvedAt, approvalChannel: approval.channel }, payload, after, resolvedAt)
     })

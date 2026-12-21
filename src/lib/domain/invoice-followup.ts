@@ -100,14 +100,14 @@ async function requireFreelance(db: Tx, userId: string) {
 
 async function loadClientInvoice(db: Tx, userId: string, invoiceId: string, now: Date) {
   const invoice = await db.invoice.findFirst({
-    where: { id: invoiceId, clientProfile: { workspace: { userId } } },
+    where: { id: invoiceId, clientProfile: { project: { userId } } },
     select: {
       id: true, invoiceNumber: true, status: true, issueDate: true, dueDate: true, currency: true,
       lineItems: { select: { quantity: true, unitPrice: true, forgivenAt: true } },
       payments: { select: { amount: true, voidedAt: true } },
       clientProfile: { select: {
         contactName: true, company: true, email: true,
-        workspace: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true } },
       } },
     },
   })
@@ -126,11 +126,11 @@ async function loadClientInvoice(db: Tx, userId: string, invoiceId: string, now:
     total: total.toFixed(2), paid: paid.toFixed(2), balance: balance.toFixed(2),
     dueDate: dueDay, issued, canDraft, reason,
     clientName: invoice.clientProfile.company || invoice.clientProfile.contactName ||
-      invoice.clientProfile.workspace.name,
+      invoice.clientProfile.project.name,
     recipientEmail: invoice.clientProfile.email || null,
     overdue: dueDay < now.toISOString().slice(0, 10) && balance.gt(0),
   }
-  return { balance, summary, clientProjectId: invoice.clientProfile.workspace.id }
+  return { balance, summary, clientProjectId: invoice.clientProfile.project.id }
 }
 
 export async function getInvoiceCandidateCredits(
@@ -149,11 +149,11 @@ export async function getInvoiceCandidateCredits(
     if (linked(row)) { excluded.linked += 1; continue }
     if (row.splits.length) { excluded.split += 1; continue }
     if (row.account.currency !== summary.currency) { excluded.currency += 1; continue }
-    const role = row.workspace?.accountingRole
+    const role = row.project?.accountingRole
     const flags = candidateFlags(row, balance, summary.invoiceNumber)
     if (role === 'PERSONAL' || role === 'SHARED_OVERHEAD') { excluded.personalOrOverhead += 1; continue }
     if (role === 'STANDARD') {
-      if (row.workspaceId !== clientProjectId) { excluded.otherProject += 1; continue }
+      if (row.projectId !== clientProjectId) { excluded.otherProject += 1; continue }
       candidates.push(toCredit(row, 'ASSIGNED_TO_CLIENT', flags))
       continue
     }
@@ -237,13 +237,13 @@ export async function buildReminderDraft(
 export async function listOpenClientInvoices(db: Tx, userId: string, now: Date = new Date()) {
   await requireFreelance(db, userId)
   const invoices = await db.invoice.findMany({
-    where: { status: { notIn: ['DRAFT', 'VOID'] }, clientProfile: { workspace: { userId } } },
+    where: { status: { notIn: ['DRAFT', 'VOID'] }, clientProfile: { project: { userId } } },
     select: {
       id: true, invoiceNumber: true, status: true, dueDate: true, currency: true,
       lineItems: { select: { quantity: true, unitPrice: true, forgivenAt: true } },
       payments: { select: { amount: true, voidedAt: true } },
       clientProfile: { select: {
-        contactName: true, company: true, workspace: { select: { id: true, name: true } },
+        contactName: true, company: true, project: { select: { id: true, name: true } },
       } },
     },
     orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
@@ -257,8 +257,8 @@ export async function listOpenClientInvoices(db: Tx, userId: string, now: Date =
       id: invoice.id, invoiceNumber: invoice.invoiceNumber, status,
       currency: invoice.currency, balance: balance.toFixed(2), dueDate: day(invoice.dueDate),
       clientName: invoice.clientProfile?.company || invoice.clientProfile?.contactName ||
-        invoice.clientProfile?.workspace.name || '',
-      projectId: invoice.clientProfile?.workspace.id ?? null,
+        invoice.clientProfile?.project.name || '',
+      projectId: invoice.clientProfile?.project.id ?? null,
     })
   }
   return { invoices: out }

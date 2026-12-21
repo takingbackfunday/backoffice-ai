@@ -97,7 +97,7 @@ export async function loadTax1099Report(userId: string, taxYear: number): Promis
           },
           include: {
             splits: {
-              select: { id: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true },
+              select: { id: true, amount: true, categoryId: true, projectId: true, sortOrder: true },
             },
           },
         }),
@@ -137,14 +137,14 @@ export async function loadTax1099Report(userId: string, taxYear: number): Promis
       date: dateString(tx.date),
       amountCents: centsFromDecimal(tx.amount),
       categoryId: tx.categoryId,
-      workspaceId: tx.workspaceId,
+      workspaceId: tx.projectId,
       payeeId: tx.payeeId,
       description: tx.description,
       splits: tx.splits.map((split) => ({
         id: split.id,
         amountCents: centsFromDecimal(split.amount),
         categoryId: split.categoryId,
-        workspaceId: split.workspaceId,
+        workspaceId: split.projectId,
         sortOrder: split.sortOrder,
       })),
     })
@@ -177,7 +177,7 @@ export async function loadTax1099Report(userId: string, taxYear: number): Promis
         }),
     workspaceIds.length === 0
       ? Promise.resolve([])
-      : prisma.workspace.findMany({
+      : prisma.project.findMany({
           where: { id: { in: workspaceIds }, userId },
           select: { id: true, accountingRole: true },
         }),

@@ -38,7 +38,7 @@ export function hydrateUserRules(
         categoryName: row.categoryName,
         categoryId: row.categoryId ?? null,
         payeeId: row.payeeId ?? null,
-        workspaceId: row.workspaceId ?? null,
+        workspaceId: row.projectId ?? null,
         notes: row.setNotes ?? null,
         addTags: row.addTags ?? [],
         confidence: 'high' as const,

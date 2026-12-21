@@ -45,7 +45,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id } = await params
 
-    const project = await prisma.workspace.findFirst({
+    const project = await prisma.project.findFirst({
       where: { id, userId },
       include: {
         clientProfile: { include: { jobs: { orderBy: { createdAt: 'desc' } } } },
@@ -70,7 +70,11 @@ export async function GET(_request: Request, { params }: RouteParams) {
     })
 
     if (!project) return notFound('Project not found')
-    return ok(project)
+    return ok({
+      ...project,
+      clientProfile: project.clientProfile ? { ...project.clientProfile, workspaceId: project.clientProfile.projectId } : null,
+      propertyProfile: project.propertyProfile ? { ...project.propertyProfile, workspaceId: project.propertyProfile.projectId } : null,
+    })
   } catch {
     return serverError('Failed to fetch project')
   }
@@ -82,7 +86,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id } = await params
 
-    const existing = await prisma.workspace.findFirst({ where: { id, userId } })
+    const existing = await prisma.project.findFirst({ where: { id, userId } })
     if (!existing) return notFound('Project not found')
 
     const body = await request.json()
@@ -94,7 +98,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     const { name, description, isActive, accountingRole, client, property } = parsed.data
     if (accountingRole !== undefined && !closeVelocityEnabled()) return notFound()
 
-    const project = await prisma.workspace.update({
+    const project = await prisma.project.update({
       where: { id, userId },
       data: {
         ...(name !== undefined ? { name } : {}),
@@ -119,7 +123,11 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       },
     })
 
-    return ok(project)
+    return ok({
+      ...project,
+      clientProfile: project.clientProfile ? { ...project.clientProfile, workspaceId: project.clientProfile.projectId } : null,
+      propertyProfile: project.propertyProfile ? { ...project.propertyProfile, workspaceId: project.propertyProfile.projectId } : null,
+    })
   } catch {
     return serverError('Failed to update project')
   }
@@ -131,7 +139,7 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id } = await params
 
-    const existing = await prisma.workspace.findFirst({ where: { id, userId } })
+    const existing = await prisma.project.findFirst({ where: { id, userId } })
     if (!existing) return notFound('Project not found')
     if (existing.isDefault || existing.accountingRole === 'PERSONAL' || existing.accountingRole === 'SHARED_OVERHEAD') {
       return badRequest('Built-in assignment destinations cannot be deleted here.')
@@ -139,12 +147,12 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
 
     // Split lines reference their project with FK Restrict; refuse with a
     // friendly message instead of surfacing a foreign-key error (SDD §2.2).
-    const splitCount = await prisma.transactionSplit.count({ where: { workspaceId: id, userId } })
+    const splitCount = await prisma.transactionSplit.count({ where: { projectId: id, userId } })
     if (splitCount > 0) {
       return badRequest('Cannot delete project: it is used by transaction splits')
     }
 
-    await prisma.workspace.delete({ where: { id } })
+    await prisma.project.delete({ where: { id } })
     return ok({ deleted: true })
   } catch (error) {
     return periodLockResponse(error) ?? depositEvidenceResponse(error) ?? serverError('Failed to delete project')

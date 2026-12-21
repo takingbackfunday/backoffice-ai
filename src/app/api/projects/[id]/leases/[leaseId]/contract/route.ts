@@ -13,7 +13,7 @@ export async function POST(_request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id, leaseId } = await params
 
-    const project = await prisma.workspace.findFirst({
+    const project = await prisma.project.findFirst({
       where: { id, userId, type: 'PROPERTY' },
       include: {
         propertyProfile: {
@@ -79,7 +79,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id, leaseId } = await params
 
-    const project = await prisma.workspace.findFirst({
+    const project = await prisma.project.findFirst({
       where: { id, userId, type: 'PROPERTY' },
       include: {
         propertyProfile: {

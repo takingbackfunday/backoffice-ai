@@ -17,7 +17,7 @@ const request = (body?: object) => new Request('http://localhost/', {
 
 it('gates assignment-batch routes behind the broad-batch flag and commits once through the route', async () => {
   const { userId, base, reviewId, checking } = await owner('property')
-  const oak = await db.workspace.create({ data: { userId, type: 'PROPERTY', name: 'Oak', slug: 'oak' } })
+  const oak = await db.project.create({ data: { userId, type: 'PROPERTY', name: 'Oak', slug: 'oak' } })
   const row = await db.transaction.create({ data: { ...base, accountId: checking.id, amount: -45,
     date: new Date('2026-12-02'), description: 'Supplies', duplicateHash: randomUUID() } })
   session.userId = userId
@@ -42,7 +42,7 @@ it('gates assignment-batch routes behind the broad-batch flag and commits once t
   const [ja, jb] = [await a.json(), await b.json()]
   expect(ja.data).toMatchObject({ actionType: 'ASSIGNMENT_BATCH_APPLY', targetIds: [row.id] })
   expect(jb.data.id).toBe(ja.data.id)
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).workspaceId).toBe(oak.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).projectId).toBe(oak.id)
 
   session.sessionClaims.metadata.role = 'tenant'
   expect((await choices(request(), params)).status).toBe(403)

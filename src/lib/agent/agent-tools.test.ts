@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  workspaceFindMany: vi.fn(),
+  projectFindMany: vi.fn(),
   invoiceFindMany: vi.fn(),
   leaseFindMany: vi.fn(),
   propertyProfileFindMany: vi.fn(),
@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    workspace: { findMany: mocks.workspaceFindMany },
+    project: { findMany: mocks.projectFindMany },
     invoice: { findMany: mocks.invoiceFindMany },
     lease: { findMany: mocks.leaseFindMany },
     propertyProfile: { findMany: mocks.propertyProfileFindMany },
@@ -78,7 +78,7 @@ describe('Omni tool inventory (T05)', () => {
 describe('get_outstanding_summary per-currency derivation (T05/T16)', () => {
   it('excludes DRAFT/VOID, respects forgiven/voided, and groups totals by currency', async () => {
     const today = new Date()
-    mocks.workspaceFindMany.mockResolvedValue([{
+    mocks.projectFindMany.mockResolvedValue([{
       id: 'p1',
       name: 'Acme',
       clientProfile: {
@@ -165,7 +165,7 @@ describe('Property read tools per-currency and overdue math (T05/T16)', () => {
 
   it('list_properties groups monthly revenue by lease currency', async () => {
     mocks.propertyProfileFindMany.mockResolvedValue([{
-      workspace: { name: 'Oak', slug: 'oak' },
+      project: { name: 'Oak', slug: 'oak' },
       address: '1 Oak St',
       city: 'Springfield',
       units: [
@@ -183,9 +183,9 @@ describe('Property read tools per-currency and overdue math (T05/T16)', () => {
 describe('Finance read tools per-currency totals (T16)', () => {
   it('aggregate_transactions groups bucket and grand totals by currency', async () => {
     mocks.transactionFindMany.mockResolvedValue([
-      { date: new Date('2025-01-01'), amount: 10, tags: [], category: null, categoryRef: { name: 'Income', group: { name: 'Income' } }, payee: null, account: { name: 'A', currency: 'USD' }, workspace: null, splits: [] },
-      { date: new Date('2025-01-02'), amount: 20, tags: [], category: null, categoryRef: { name: 'Income', group: { name: 'Income' } }, payee: null, account: { name: 'A', currency: 'USD' }, workspace: null, splits: [] },
-      { date: new Date('2025-01-03'), amount: 30, tags: [], category: null, categoryRef: { name: 'Income', group: { name: 'Income' } }, payee: null, account: { name: 'B', currency: 'EUR' }, workspace: null, splits: [] },
+      { date: new Date('2025-01-01'), amount: 10, tags: [], category: null, categoryRef: { name: 'Income', group: { name: 'Income' } }, payee: null, account: { name: 'A', currency: 'USD' }, project: null, splits: [] },
+      { date: new Date('2025-01-02'), amount: 20, tags: [], category: null, categoryRef: { name: 'Income', group: { name: 'Income' } }, payee: null, account: { name: 'A', currency: 'USD' }, project: null, splits: [] },
+      { date: new Date('2025-01-03'), amount: 30, tags: [], category: null, categoryRef: { name: 'Income', group: { name: 'Income' } }, payee: null, account: { name: 'B', currency: 'EUR' }, project: null, splits: [] },
     ])
 
     const out = await aggregate_transactions('user-1', { groupBy: 'category' })

@@ -112,7 +112,7 @@ export async function simulateChange(
     where: { userId, id: { in: scope.accountIds } }, select: { id: true },
   })
   if (accounts.length !== scope.accountIds.length) throw new FinanceInputError('Record not found.')
-  if (typeof scope.projectId === 'string' && !await db.workspace.findFirst({
+  if (typeof scope.projectId === 'string' && !await db.project.findFirst({
     where: { id: scope.projectId, userId }, select: { id: true },
   })) throw new FinanceInputError('Record not found.')
 

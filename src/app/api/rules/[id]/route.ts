@@ -43,7 +43,7 @@ const UpdateRuleSchema = z.object({
 })
 
 const RULE_INCLUDE = {
-  workspace: { select: { id: true, name: true } },
+  project: { select: { id: true, name: true } },
   categoryRef: { include: { group: true } },
   payee: true,
 } as const
@@ -55,9 +55,10 @@ function parseExpectedUpdatedAt(value: string): Date | null {
 
 /** 409 carrying the current rule so callers can offer a reload of the latest version. */
 function staleRuleResponse<T extends { updatedAt: Date }>(current: T) {
+  const row = current as T & { project?: unknown; projectId?: string | null }
   return conflict('This rule was changed elsewhere. Reload the latest version before saving.', {
     meta: { code: 'STALE_RULE', currentUpdatedAt: current.updatedAt.toISOString() },
-    data: current,
+    data: { ...row, workspace: row.project ?? null, workspaceId: row.projectId ?? null },
   })
 }
 
@@ -77,7 +78,7 @@ export async function PATCH(
     const parsed = UpdateRuleSchema.safeParse(body)
     if (!parsed.success) return badRequest(parsed.error.errors.map((e) => e.message).join(', '))
 
-    const { payeeName, payeeId: rawPayeeId, expectedUpdatedAt, ...rest } = parsed.data
+    const { payeeName, payeeId: rawPayeeId, expectedUpdatedAt, workspaceId, ...rest } = parsed.data
 
     // Stale-editor guard: reject before touching anything when the caller
     // based this edit on an older revision of the rule.
@@ -89,9 +90,9 @@ export async function PATCH(
       if (existing.updatedAt.getTime() !== expectedDate.getTime()) return staleRuleResponse(existing)
     }
 
-    if (rest.workspaceId) {
-      const project = await prisma.workspace.findFirst({
-        where: { id: rest.workspaceId, userId },
+    if (workspaceId) {
+      const project = await prisma.project.findFirst({
+        where: { id: workspaceId, userId },
         select: assignmentSelect,
       })
       if (!project) return badRequest('Project not found or does not belong to you')
@@ -108,7 +109,7 @@ export async function PATCH(
       payeeId = resolved.payeeId
     }
 
-    const data = { ...rest, ...(payeeId !== undefined ? { payeeId } : {}) }
+    const data = { ...rest, ...(workspaceId !== undefined ? { projectId: workspaceId } : {}), ...(payeeId !== undefined ? { payeeId } : {}) }
     let rule
     if (expectedDate) {
       // Atomic compare-and-swap on updatedAt: the update only lands while the
@@ -129,7 +130,7 @@ export async function PATCH(
       rule = await prisma.categorizationRule.update({ where: { id }, data, include: RULE_INCLUDE })
     }
     const conflicts = await conflictsForSavedRule(userId, rule)
-    return ok(rule, { conflicts })
+    return ok({ ...rule, workspace: rule.project, workspaceId: rule.projectId }, { conflicts })
   } catch (err) {
     const mapped = businessTypeErrorResponse(err)
     if (mapped) return mapped

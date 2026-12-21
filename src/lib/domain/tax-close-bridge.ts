@@ -238,7 +238,7 @@ export async function getTaxCloseReviewBridge(db: Tx, userId: string, closeId: s
       reversedReceiptCount: reversedByReview.get(review.id) ?? 0,
     }
   })
-  return assembleBridge({ close: { id: close.id, taxYear: close.taxYear, status: close.status, workspaceId: close.workspaceId, accountIds: close.accountIds },
+  return assembleBridge({ close: { id: close.id, taxYear: close.taxYear, status: close.status, workspaceId: close.projectId, accountIds: close.accountIds },
     periods: periods.map(p => ({ id: p.id, accountId: p.accountId, period: p.period, currency: p.currency, status: p.status })),
     reviews, coverage })
 }

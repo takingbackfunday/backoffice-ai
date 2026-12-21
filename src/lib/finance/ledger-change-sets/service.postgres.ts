@@ -22,7 +22,7 @@ async function seed() {
     data: { userId: owner, name, currency, type: 'CHECKING', institutionSchemaId: institution.id },
   })
   const [eur, usd, otherAccount] = await Promise.all([account(userId, 'EUR test', 'EUR'), account(userId, 'USD test', 'USD'), account(foreign, 'Foreign account', 'USD')])
-  const project = (owner: string, name: string, isActive = true) => db.workspace.create({ data: { userId: owner, name, slug: name, type: 'OTHER', isActive } })
+  const project = (owner: string, name: string, isActive = true) => db.project.create({ data: { userId: owner, name, slug: name, type: 'OTHER', isActive } })
   const [target, inactive, foreignProject] = await Promise.all([project(userId, 'New project'), project(userId, 'Old project', false), project(foreign, 'Foreign project')])
   const group = await db.categoryGroup.create({ data: { userId, name: 'Expenses' } })
   const foreignGroup = await db.categoryGroup.create({ data: { userId: foreign, name: 'Other expenses' } })
@@ -34,9 +34,9 @@ async function seed() {
     duplicateHash: id, tags: ['test'], rawData: { private: 'Sensitive bank payload' }, ...rest,
   })
   await db.transaction.createMany({ data: [
-    transaction(a, eur.id, { category: '  ', workspaceId: inactive.id }),
+    transaction(a, eur.id, { category: '  ', projectId: inactive.id }),
     transaction(b, usd.id, { categoryId: food.id, category: 'Old legacy', amount: '4.20' }),
-    transaction(c, eur.id, { categoryId: travel.id, workspaceId: target.id }),
+    transaction(c, eur.id, { categoryId: travel.id, projectId: target.id }),
     transaction(other, otherAccount.id, {}),
   ] })
   return { token, userId, foreign, eur, usd, target, inactive, travel, food, foreignCategory, foreignProject, a, b, c, other }
@@ -66,9 +66,9 @@ function readPayload(record: Parameters<typeof readVersionedPayload>[0]) {
 
 async function attributionFixture() {
   vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
-  const property = (name: string) => db.workspace.create({ data: { userId: f.userId, name, slug: name, type: 'PROPERTY' } })
+  const property = (name: string) => db.project.create({ data: { userId: f.userId, name, slug: name, type: 'PROPERTY' } })
   const [maple, oak] = await Promise.all([property('Maple'), property('Oakview')])
-  await db.workspace.update({ where: { id: f.inactive.id }, data: { accountingRole: 'UNATTRIBUTED' } })
+  await db.project.update({ where: { id: f.inactive.id }, data: { accountingRole: 'UNATTRIBUTED' } })
   await db.transaction.update({ where: { id: f.a }, data: { description: 'Maple work' } })
   await db.transaction.update({ where: { id: f.b }, data: { description: 'Oakview rent' } })
   const args = { requestId: randomUUID(), year: 2026, assignments: [
@@ -94,15 +94,15 @@ it('stores a grouped v2 attribution intent and retries approval without editing 
   expect(await sets.proposeAttribution(f.userId, args)).toEqual(receipt)
   expect(await decision(stored)).toEqual(receipt)
   expect(await ledger()).toEqual([
-    { ...before[0], workspaceId: maple.id, updatedAt: expect.any(Date) },
-    { ...before[1], workspaceId: oak.id, updatedAt: expect.any(Date) }, before[2],
+    { ...before[0], projectId: maple.id, updatedAt: expect.any(Date) },
+    { ...before[1], projectId: oak.id, updatedAt: expect.any(Date) }, before[2],
   ])
 })
 
 it('rejects a stale v2 batch without writing any selected rows or claiming the audit', async () => {
   const { args, oak } = await attributionFixture()
   const stored = await audit((await sets.proposeAttribution(f.userId, args)).id)
-  await db.workspace.update({ where: { id: oak.id }, data: { accountingRole: 'PERSONAL' } })
+  await db.project.update({ where: { id: oak.id }, data: { accountingRole: 'PERSONAL' } })
   const before = await ledger()
   expect(await sets.review(f.userId, stored.id)).toMatchObject({ isStale: true })
   await expect(decision(stored)).rejects.toMatchObject({ status: 409 })
@@ -113,8 +113,8 @@ it('rejects a stale v2 batch without writing any selected rows or claiming the a
 it('rejects bill-linked rows at v2 staging and rejects invoice links added before approval', async () => {
   const { args } = await attributionFixture()
   const vendor = await db.vendor.create({ data: { userId: f.userId, name: 'Vendor' } })
-  const workOrder = await db.workOrder.create({ data: { userId: f.userId, workspaceId: f.target.id, vendorId: vendor.id, title: 'Work order' } })
-  const bill = await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, workspaceId: f.target.id, vendorId: vendor.id, amount: '12.34', issueDate: date, transactionId: f.a } })
+  const workOrder = await db.workOrder.create({ data: { userId: f.userId, projectId: f.target.id, vendorId: vendor.id, title: 'Work order' } })
+  const bill = await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, projectId: f.target.id, vendorId: vendor.id, amount: '12.34', issueDate: date, transactionId: f.a } })
   await expect(sets.proposeAttribution(f.userId, args)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('linked') })
   expect(await db.ledgerChangeSet.count({ where: { userId: f.userId } })).toBe(0)
   await db.bill.update({ where: { id: bill.id }, data: { transactionId: null } })
@@ -186,14 +186,14 @@ it('stages exact mixed before/after values, then atomically writes only approved
   expect(await audit(proposal.id)).toEqual(stored)
 
   // Skipped rows are not revalidated or edited, even if they changed since proposal.
-  const skipped = await db.transaction.update({ where: { id: f.c }, data: { workspaceId: null } })
+  const skipped = await db.transaction.update({ where: { id: f.c }, data: { projectId: null } })
   now += 1_000
   const applied = await decision(stored)
   expect(applied).toMatchObject({ status: 'applied', resolvedAt: clock().toISOString() })
   const changedAt = expect.any(Date)
   expect(await ledger()).toEqual([
-    { ...original[0], categoryId: f.travel.id, category: null, workspaceId: f.target.id, updatedAt: changedAt },
-    { ...original[1], categoryId: f.travel.id, category: null, workspaceId: f.target.id, updatedAt: changedAt },
+    { ...original[0], categoryId: f.travel.id, category: null, projectId: f.target.id, updatedAt: changedAt },
+    { ...original[1], categoryId: f.travel.id, category: null, projectId: f.target.id, updatedAt: changedAt },
     skipped,
   ])
   expect(await audit(stored.id)).toEqual({ ...stored, state: 'APPLIED', resolvedAt: clock(), resolvedByUserId: f.userId,
@@ -211,8 +211,8 @@ it('clears category and exact legacy label without changing project, and clears 
   await decision(category)
   await decision(project)
   const [a, , c] = await ledger()
-  expect(a).toMatchObject({ categoryId: null, category: null, workspaceId: f.inactive.id })
-  expect(c).toMatchObject({ categoryId: f.travel.id, category: null, workspaceId: null })
+  expect(a).toMatchObject({ categoryId: null, category: null, projectId: f.inactive.id })
+  expect(c).toMatchObject({ categoryId: f.travel.id, category: null, projectId: null })
   await db.transaction.update({ where: { id: f.a }, data: { category: '' } })
   const exactEmpty = await pending(input({ projectId: f.target.id }, [f.a]))
   expect(readPayload(exactEmpty).rows[0].before.legacyCategory).toBe('')
@@ -223,7 +223,7 @@ it('clears category and exact legacy label without changing project, and clears 
 
 it('rejects all-no-op and oversized proposals without storing them or touching ledger rows', async () => {
   await expect(propose(input(undefined, [f.c]))).rejects.toMatchObject({ status: 400, message: expect.stringContaining('would change') })
-  await db.workspace.update({ where: { id: f.target.id }, data: { name: '🧪'.repeat(70_000) } })
+  await db.project.update({ where: { id: f.target.id }, data: { name: '🧪'.repeat(70_000) } })
   const original = await ledger()
   await expect(propose()).rejects.toMatchObject({ status: 400, message: expect.stringContaining('too large') })
   expect(await ledger()).toEqual(original)
@@ -237,15 +237,15 @@ it('rejects missing, foreign and inactive scope uniformly, including malformed e
     input({ categoryId: f.foreignCategory.id }), input({ categoryId: 'missing' })]) {
     await expect(propose(args)).rejects.toMatchObject(unavailable)
   }
-  await db.transaction.update({ where: { id: f.c }, data: { workspaceId: f.foreignProject.id } })
+  await db.transaction.update({ where: { id: f.c }, data: { projectId: f.foreignProject.id } })
   await expect(propose()).rejects.toMatchObject(unavailable)
-  await db.transaction.update({ where: { id: f.c }, data: { workspaceId: f.target.id, categoryId: f.foreignCategory.id } })
+  await db.transaction.update({ where: { id: f.c }, data: { projectId: f.target.id, categoryId: f.foreignCategory.id } })
   await expect(propose()).rejects.toMatchObject(unavailable)
   expect(await db.ledgerChangeSet.count({ where: { userId: f.userId } })).toBe(0)
 })
 
 async function invoice() {
-  const client = await db.clientProfile.create({ data: { workspaceId: f.target.id } })
+  const client = await db.clientProfile.create({ data: { projectId: f.target.id } })
   return db.invoice.create({ data: { clientProfileId: client.id, invoiceNumber: `test-${f.token}`, dueDate: date } })
 }
 
@@ -254,8 +254,8 @@ it('rejects a voided invoice payment, a dismissed suggestion, and a void bill, e
   await db.invoicePayment.create({ data: { invoiceId, transactionId: f.a, amount: '12.34', paidDate: date, voidedAt: date } })
   await db.invoicePaymentSuggestion.create({ data: { invoiceId, userId: f.foreign, transactionId: f.b, confidence: 'high', reasoning: 'test', status: 'DISMISSED' } })
   const vendor = await db.vendor.create({ data: { userId: f.userId, name: 'Vendor' } })
-  const workOrder = await db.workOrder.create({ data: { userId: f.userId, workspaceId: f.target.id, vendorId: vendor.id, title: 'Work order' } })
-  await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, workspaceId: f.target.id, vendorId: vendor.id, amount: '4.20', issueDate: date, transactionId: f.c, status: 'VOID' } })
+  const workOrder = await db.workOrder.create({ data: { userId: f.userId, projectId: f.target.id, vendorId: vendor.id, title: 'Work order' } })
+  await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, projectId: f.target.id, vendorId: vendor.id, amount: '4.20', issueDate: date, transactionId: f.c, status: 'VOID' } })
   for (const id of [f.a, f.b, f.c]) await expect(propose(input(undefined, [id]))).rejects.toMatchObject({ status: 404, message: 'Record not found.' })
 })
 
@@ -330,8 +330,8 @@ it.each([
 it.each(['category rename', 'project rename', 'archive', 'account currency'] as const)('invalidates the review on %s', async operation => {
   const stored = await pending()
   if (operation === 'category rename') await db.category.update({ where: { id: f.travel.id }, data: { name: 'New name' } })
-  if (operation === 'project rename') await db.workspace.update({ where: { id: f.target.id }, data: { name: 'New name' } })
-  if (operation === 'archive') await db.workspace.update({ where: { id: f.target.id }, data: { isActive: false } })
+  if (operation === 'project rename') await db.project.update({ where: { id: f.target.id }, data: { name: 'New name' } })
+  if (operation === 'archive') await db.project.update({ where: { id: f.target.id }, data: { isActive: false } })
   if (operation === 'account currency') await db.account.update({ where: { id: f.eur.id }, data: { currency: 'GBP' } })
   expect(await sets.review(f.userId, stored.id)).toMatchObject({ isStale: true })
   await expect(decision(stored)).rejects.toMatchObject({ status: 409 })
@@ -427,8 +427,8 @@ it('arbitrates concurrent apply/discard with one terminal decision and a stable 
   expect(receipt).toMatchObject({ resolvedAt: clock(), resolvedByUserId: f.userId })
   if (receipt.state === 'DISCARDED') expect(await ledger()).toEqual(original)
   else expect((await ledger()).slice(0, 2)).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: f.a, categoryId: f.travel.id, workspaceId: f.target.id }),
-    expect.objectContaining({ id: f.b, categoryId: f.travel.id, workspaceId: f.target.id }),
+    expect.objectContaining({ id: f.a, categoryId: f.travel.id, projectId: f.target.id }),
+    expect.objectContaining({ id: f.b, categoryId: f.travel.id, projectId: f.target.id }),
   ]))
   now += LIFETIME_MS
   expect(await decision(stored, receipt.state === 'APPLIED' ? 'apply' : 'discard')).toEqual(success?.value)
@@ -449,7 +449,7 @@ it('serializes conflicting proposals without a partial write or a second audit d
   expect(await db.ledgerChangeSet.count({ where: { userId: f.userId, state: 'APPLIED' } })).toBe(1)
   for (const [index, row] of (await ledger()).slice(0, 2).entries()) {
     const reviewed = readPayload(winner).rows[index]
-    expect(row).toMatchObject({ id: reviewed.id, categoryId: reviewed.after.categoryId, category: reviewed.after.legacyCategory, workspaceId: reviewed.after.workspaceId })
+    expect(row).toMatchObject({ id: reviewed.id, categoryId: reviewed.after.categoryId, category: reviewed.after.legacyCategory, projectId: reviewed.after.workspaceId })
   }
 })
 

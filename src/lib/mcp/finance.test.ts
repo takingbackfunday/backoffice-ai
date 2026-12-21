@@ -80,7 +80,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   escrowEntry: { findMany: mocks.listEscrowEntries },
   fixedAsset: { findMany: mocks.listFixedAssets, findFirst: mocks.findFixedAssetRow, create: mocks.createFixedAssetRow },
   mileageTrip: { findMany: mocks.listMileageTrips, create: mocks.createMileageTripRow },
-  workspace: { findMany: mocks.listProjects, findFirst: mocks.findProject, update: mocks.updateProject },
+  project: { findMany: mocks.listProjects, findFirst: mocks.findProject, update: mocks.updateProject },
   userPreference: { findUnique: mocks.findUserPreference },
   importBatch: { findMany: mocks.listImportBatches },
   invoice: { findMany: mocks.listInvoices },
@@ -453,8 +453,8 @@ describe('finance MCP', () => {
     vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
     mocks.readTransaction.mockImplementation(async (queries: Promise<unknown>[]) => Promise.all(queries))
     mocks.listProjects.mockResolvedValue([{ ...project, type: 'PROPERTY', accountingRole: 'STANDARD', propertyProfile: { address: '321 Main Street' } }])
-    mocks.listTransactions.mockResolvedValue([{ ...listed({ description: 'work at 321 Main Street' }), workspaceId: null,
-      workspace: null, payee: null, _count: { invoicePaymentSuggestions: 0 } }])
+    mocks.listTransactions.mockResolvedValue([{ ...listed({ description: 'work at 321 Main Street' }), projectId: null,
+      project: null, payee: null, _count: { invoicePaymentSuggestions: 0 } }])
 
     const preview = await rpcBodyForTool('suggest_property_attribution', { year: 2026 })
     expect(preview.result.structuredContent).toMatchObject({ year: 2026, suggestionCount: 1, exceptionCount: 0, nextOffset: null,
@@ -646,13 +646,13 @@ describe('finance MCP', () => {
     const tax = { id: 'property-tax', name: 'Property taxes', statementRole: null, userId,
       group: { userId, name: 'Property costs', taxType: 'expense' } }
     const workspace = { ...project, type: 'PROPERTY', accountingRole: 'STANDARD' }
-    const base = { accountId: 'bank', updatedAt: transaction.date, workspaceId: project.id, workspace, categoryRef: tax, payee: null }
+    const base = { accountId: 'bank', updatedAt: transaction.date, projectId: project.id, project: workspace, categoryRef: tax, payee: null }
     mocks.listTransactions.mockResolvedValue([
       listed({ ...base, id: 'property-tax-a', description: 'private memo text' }),
-      listed({ ...base, id: 'property-tax-b', workspaceId: null, workspace: null }),
+      listed({ ...base, id: 'property-tax-b', projectId: null, project: null }),
       listed({ ...base, id: 'already-allocated' }),
     ])
-    mocks.taxCloseFindFirst.mockResolvedValue({ taxYear: 2026, workspaceId: null, accountIds: ['bank'], filingOwner: 'Private owner' })
+    mocks.taxCloseFindFirst.mockResolvedValue({ taxYear: 2026, projectId: null, accountIds: ['bank'], filingOwner: 'Private owner' })
     mocks.movementMatchFindMany.mockResolvedValue([])
     mocks.allocationSetFindMany.mockResolvedValue([{ transactionId: 'already-allocated', version: 2 }])
     const result = await rpcBodyForTool('preview_bulk_allocation', { closeId: 'close' })
@@ -705,7 +705,7 @@ describe('finance MCP', () => {
     mocks.listSavedRules.mockResolvedValue([{
       id: 'rule1', userId, name: 'Hosting', priority: 40, isActive: true,
       conditions: { all: [{ field: 'description', operator: 'contains', value: 'ACME' }] },
-      categoryId: 'software', categoryName: 'Software', payeeId: null, workspaceId: null,
+      categoryId: 'software', categoryName: 'Software', payeeId: null, projectId: null,
       setNotes: null, addTags: [], createdAt: new Date(0), updatedAt: new Date(0),
     }])
     const listed = (await rpcBodyForTool('list_categorization_rules', {})).result.structuredContent
@@ -889,11 +889,11 @@ describe('finance MCP', () => {
 
     const splitParent = (overrides: Record<string, unknown> = {}) => ({
       id: 'tx-split', amount: money('1600.00'), date: new Date('2026-11-10T00:00:00Z'),
-      categoryId: null, category: null, workspaceId: null, splitRevision: 2,
+      categoryId: null, category: null, projectId: null, splitRevision: 2,
       account: { currency: 'USD' }, ...overrides,
     })
     const storedLine = (overrides: Record<string, unknown> = {}) => ({
-      id: 'sp-1', amount: money('1800.00'), categoryId: 'cat-rent', workspaceId: 'ws-property',
+      id: 'sp-1', amount: money('1800.00'), categoryId: 'cat-rent', projectId: 'ws-property',
       debtId: null, sortOrder: 0, notes: null, ...overrides,
     })
 
@@ -940,7 +940,7 @@ describe('finance MCP', () => {
 
       mocks.findTransaction.mockResolvedValue(splitParent())
       mocks.splitFindMany.mockResolvedValue([
-        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', workspaceId: null, sortOrder: 1 }),
+        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', projectId: null, sortOrder: 1 }),
         storedLine(),
       ])
       const reply = await rpcBodyForTool('get_transaction_splits', { transactionId: 'tx-split' })
@@ -967,7 +967,7 @@ describe('finance MCP', () => {
       mocks.splitCreateMany.mockResolvedValue({ count: 2 })
       mocks.splitFindMany.mockResolvedValue([
         storedLine(),
-        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: null, workspaceId: null, sortOrder: 1 }),
+        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: null, projectId: null, sortOrder: 1 }),
       ])
       const reply = await rpcBodyForTool('set_transaction_splits', {
         transactionId: 'tx-split', expectedSplitRevision: 2, idempotencyKey: 'split-write-1',
@@ -977,19 +977,19 @@ describe('finance MCP', () => {
       expect(reply.result.structuredContent).toMatchObject({ transactionId: 'tx-split', splitRevision: 3, amount: '1600.00' })
       expect(mocks.updateManyTransactions).toHaveBeenCalledWith({
         where: { id: 'tx-split', splitRevision: 2, account: { userId } },
-        data: { splitRevision: { increment: 1 }, categoryId: null, category: null, workspaceId: null },
+        data: { splitRevision: { increment: 1 }, categoryId: null, category: null, projectId: null },
       })
       expect(mocks.splitDeleteMany).toHaveBeenCalledWith({ where: { transactionId: 'tx-split' } })
       expect(mocks.splitCreateMany).toHaveBeenCalledWith({ data: [
-        { transactionId: 'tx-split', userId, sortOrder: 0, amount: '1800.00', categoryId: 'cat-rent', workspaceId: 'ws-property', debtId: null, notes: null },
-        { transactionId: 'tx-split', userId, sortOrder: 1, amount: '-200.00', categoryId: null, workspaceId: null, debtId: null, notes: null },
+        { transactionId: 'tx-split', userId, sortOrder: 0, amount: '1800.00', categoryId: 'cat-rent', projectId: 'ws-property', debtId: null, notes: null },
+        { transactionId: 'tx-split', userId, sortOrder: 1, amount: '-200.00', categoryId: null, projectId: null, debtId: null, notes: null },
       ] })
     })
 
     it('rejects a stale revision with the current one and writes nothing', async () => {
       await runThroughPrisma()
       mocks.findTransaction.mockResolvedValue(splitParent({ splitRevision: 3 }))
-      mocks.splitFindMany.mockResolvedValue([storedLine({ amount: money('1600.00'), categoryId: null, workspaceId: null })])
+      mocks.splitFindMany.mockResolvedValue([storedLine({ amount: money('1600.00'), categoryId: null, projectId: null })])
       const reply = await rpcBodyForTool('set_transaction_splits', {
         transactionId: 'tx-split', expectedSplitRevision: 2, idempotencyKey: 'split-write-stale',
         lines: [{ amount: '1000.00' }, { amount: '600.00' }],
@@ -1008,7 +1008,7 @@ describe('finance MCP', () => {
       mocks.listProjects.mockResolvedValue([{ id: 'ws-property', type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' }])
       mocks.splitFindMany.mockResolvedValue([
         storedLine(),
-        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', workspaceId: null, sortOrder: 1 }),
+        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', projectId: null, sortOrder: 1 }),
       ])
       const reply = await rpcBodyForTool('set_transaction_splits', {
         transactionId: 'tx-split', expectedSplitRevision: 2, idempotencyKey: 'split-write-1',
@@ -1044,7 +1044,7 @@ describe('finance MCP', () => {
       expect(reply.result.structuredContent).toEqual({ transactionId: 'tx-split', splitRevision: 3, currency: 'USD', amount: '1600.00', splits: [] })
       expect(mocks.updateManyTransactions).toHaveBeenCalledWith({
         where: { id: 'tx-split', splitRevision: 2, account: { userId } },
-        data: { splitRevision: { increment: 1 }, categoryId: 'cat-rent', category: null, workspaceId: 'ws-property' },
+        data: { splitRevision: { increment: 1 }, categoryId: 'cat-rent', category: null, projectId: 'ws-property' },
       })
       expect(mocks.splitCreateMany).not.toHaveBeenCalled()
     })
@@ -1084,8 +1084,8 @@ describe('finance MCP', () => {
       mocks.listTransactions.mockResolvedValue([listed({
         id: 'tx-split',
         splits: [
-          { id: 'sp-1', amount: money('1800.00'), categoryId: 'cat-rent', workspaceId: 'ws-own', workspace: { id: 'ws-own', name: 'Rockbluff', userId }, debtId: null, sortOrder: 0, notes: null },
-          { id: 'sp-2', amount: money('-200.00'), categoryId: null, workspaceId: 'ws-other', workspace: { id: 'ws-other', name: 'Foreign', userId: 'user_other' }, debtId: null, sortOrder: 1, notes: null },
+          { id: 'sp-1', amount: money('1800.00'), categoryId: 'cat-rent', projectId: 'ws-own', project: { id: 'ws-own', name: 'Rockbluff', userId }, debtId: null, sortOrder: 0, notes: null },
+          { id: 'sp-2', amount: money('-200.00'), categoryId: null, projectId: 'ws-other', project: { id: 'ws-other', name: 'Foreign', userId: 'user_other' }, debtId: null, sortOrder: 1, notes: null },
         ],
       })])
       const reply = await rpcBodyForTool('list_transactions', {})
@@ -1124,7 +1124,7 @@ describe('finance MCP', () => {
 
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.taxCloseFindMany.mockResolvedValue([{
-      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null,
+      id: 'close-1', userId, taxYear: 2025, projectId: null, filingOwner: null,
       accountIds: ['acc'], status: 'DRAFT', createdAt: new Date('2026-11-29T00:00:00.000Z'), updatedAt: new Date('2026-11-29T00:00:00.000Z'),
     }])
     const listed = await rpcBodyForTool('list_tax_closes', {})
@@ -1155,7 +1155,7 @@ describe('finance MCP', () => {
     mocks.readTransaction.mockImplementation(async fn => fn(prisma))
     const day = (value: string) => new Date(`${value}T00:00:00Z`)
     const assetRow = {
-      id: 'fa-1', userId, workspaceId: 'prop', name: 'Boiler', assetClass: 'RENTAL_PERSONAL_PROPERTY',
+      id: 'fa-1', userId, projectId: 'prop', name: 'Boiler', assetClass: 'RENTAL_PERSONAL_PROPERTY',
       method: 'DB200', convention: 'HALF_YEAR', recoveryMonths: 60, currency: 'USD',
       placedInServiceDate: day('2025-01-15'), costBasis: money('1000.00'), bonusPct: 0, section179: money('0.00'),
       electionSource: null, priorAccumulatedDepreciation: money('0.00'), priorAsOfDate: null,
@@ -1189,7 +1189,7 @@ describe('finance MCP', () => {
       // The service already stores day fields as Date objects.
       disposedDate: null, saleProceeds: null,
       createdAt: new Date('2026-01-01T00:00:00.000Z'), updatedAt: new Date('2026-01-01T00:00:00.000Z'),
-      currency: data.currency ?? 'USD', workspaceId: data.workspaceId ?? null,
+      currency: data.currency ?? 'USD', projectId: data.projectId ?? null,
       electionSource: data.electionSource ?? null, evidence: data.evidence ?? null,
     }))
     const createdAsset = await rpcBodyForTool('create_fixed_asset', {
@@ -1199,7 +1199,7 @@ describe('finance MCP', () => {
     expect(mocks.createFixedAssetRow.mock.calls[0][0].data).toMatchObject({ provenance: 'OWNER_STATED' })
 
     const tripRow = {
-      id: 'trip-1', userId, workspaceId: 'prop', date: day('2025-06-15'), origin: 'Office', destination: 'Property',
+      id: 'trip-1', userId, projectId: 'prop', date: day('2025-06-15'), origin: 'Office', destination: 'Property',
       purpose: 'Inspection', miles: money('10.00'), roundTrip: false, vehicleLabel: 'Truck',
       recordedAs: 'CONTEMPORANEOUS', provenance: 'APP', notes: null,
       createdAt: new Date('2025-06-15T12:00:00.000Z'), updatedAt: new Date('2025-06-15T12:00:00.000Z'),
@@ -1342,10 +1342,10 @@ describe('finance MCP', () => {
     mocks.readTransaction.mockImplementation(async fn => fn(prisma))
     const day = (value: string) => new Date(`${value}T00:00:00Z`)
     const stamp = new Date('2026-01-01T00:00:00.000Z')
-    mocks.findDebt.mockResolvedValue({ id: 'debt-1', creditor: 'Big Bank', workspaceId: 'prop-1', currency: 'USD' })
+    mocks.findDebt.mockResolvedValue({ id: 'debt-1', creditor: 'Big Bank', projectId: 'prop-1', currency: 'USD' })
     mocks.listEscrowEntries.mockResolvedValue([
-      { id: 'e-open', userId, debtId: 'debt-1', workspaceId: 'prop-1', date: day('2025-06-01'), kind: 'OPENING_BALANCE', amount: money('1000.00'), currency: 'USD', sourceSplitId: null, evidence: null, provenance: 'APP', createdAt: stamp, updatedAt: stamp },
-      { id: 'e-tax', userId, debtId: 'debt-1', workspaceId: 'prop-1', date: day('2026-04-01'), kind: 'TAX_DISBURSEMENT', amount: money('600.00'), currency: 'USD', sourceSplitId: null, evidence: 'Servicer stmt', provenance: 'APP', createdAt: stamp, updatedAt: stamp },
+      { id: 'e-open', userId, debtId: 'debt-1', projectId: 'prop-1', date: day('2025-06-01'), kind: 'OPENING_BALANCE', amount: money('1000.00'), currency: 'USD', sourceSplitId: null, evidence: null, provenance: 'APP', createdAt: stamp, updatedAt: stamp },
+      { id: 'e-tax', userId, debtId: 'debt-1', projectId: 'prop-1', date: day('2026-04-01'), kind: 'TAX_DISBURSEMENT', amount: money('600.00'), currency: 'USD', sourceSplitId: null, evidence: 'Servicer stmt', provenance: 'APP', createdAt: stamp, updatedAt: stamp },
     ])
     const reply = await rpcBodyForTool('get_escrow_rollforward', { debtId: 'debt-1', taxYear: 2026 })
     expect(JSON.parse(reply.result.content[0].text)).toMatchObject({
@@ -1377,7 +1377,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.taxCloseFindFirst.mockResolvedValue({
-      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: 'Sam Owner', status: 'DRAFT',
+      id: 'close-1', userId, taxYear: 2025, projectId: null, filingOwner: 'Sam Owner', status: 'DRAFT',
       accountIds: ['acc'], createdAt: new Date(), updatedAt: new Date(),
       reviewProgress: { revision: 1, state: { items: [], completedStages: [] } },
     })
@@ -1394,7 +1394,7 @@ describe('finance MCP', () => {
     expect(mocks.reviewUpdateMany).toHaveBeenCalledTimes(1)
 
     mocks.taxCloseFindFirst.mockResolvedValue({
-      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null, accountIds: ['acc'], status: 'DRAFT',
+      id: 'close-1', userId, taxYear: 2025, projectId: null, filingOwner: null, accountIds: ['acc'], status: 'DRAFT',
       createdAt: new Date(), updatedAt: new Date(), _count: { snapshots: 0 },
     })
     mocks.taxCloseDeleteMany.mockResolvedValue({ count: 1 })
@@ -1406,7 +1406,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.taxCloseFindFirst.mockResolvedValue({
-      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null, status: 'DRAFT',
+      id: 'close-1', userId, taxYear: 2025, projectId: null, filingOwner: null, status: 'DRAFT',
       accountIds: ['acc'], createdAt: new Date(), updatedAt: new Date(),
       reviewProgress: { revision: 1, state: { items: [], completedStages: [] } },
     })
@@ -1434,7 +1434,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ)
     const accounts = [{ id: 'checking', name: 'BOA Business X9114' }, { id: 'card', name: 'Discover X6613' }]
-    mocks.taxCloseFindFirst.mockResolvedValue({ id: 'close-1', userId, taxYear: 2025, workspaceId: null,
+    mocks.taxCloseFindFirst.mockResolvedValue({ id: 'close-1', userId, taxYear: 2025, projectId: null,
       filingOwner: null, status: 'DRAFT', accountIds: accounts.map(row => row.id) })
     mocks.listAccounts.mockResolvedValue(accounts)
     const periods = accounts.flatMap(account => Array.from({ length: 12 }, (_, i) => {
@@ -1487,7 +1487,7 @@ describe('finance MCP', () => {
   it('returns owner-scoped close transactions, movements, snapshots, and period detail', async () => {
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     grant(FINANCE_READ)
-    const close = { id: 'close-1', userId, taxYear: 2025, workspaceId: null, status: 'DRAFT' as const, accountIds: ['acct-1', 'acct-2'], filingOwner: null, createdAt: new Date(), updatedAt: new Date() }
+    const close = { id: 'close-1', userId, taxYear: 2025, projectId: null, status: 'DRAFT' as const, accountIds: ['acct-1', 'acct-2'], filingOwner: null, createdAt: new Date(), updatedAt: new Date() }
     mocks.taxCloseFindFirst.mockResolvedValue(close)
 
     mocks.listTransactions.mockResolvedValue([{
@@ -1547,11 +1547,11 @@ describe('finance MCP', () => {
     ])
     mocks.listTransactions.mockResolvedValue([
       ...Array.from({ length: 6 }, (_, i) => ({
-        accountId: 'main', workspaceId: null, date: new Date(Date.UTC(2025, i, 15)), amount: money('10.00'),
+        accountId: 'main', projectId: null, date: new Date(Date.UTC(2025, i, 15)), amount: money('10.00'),
       })),
-      { accountId: 'wf-5074', workspaceId: null, date: new Date('2025-03-01'), amount: money('1.00') },
-      { accountId: 'wf-5075', workspaceId: null, date: new Date('2025-03-01'), amount: money('1.00') },
-      { accountId: 'wf-5076', workspaceId: null, date: new Date('2025-03-01'), amount: money('1.00') },
+      { accountId: 'wf-5074', projectId: null, date: new Date('2025-03-01'), amount: money('1.00') },
+      { accountId: 'wf-5075', projectId: null, date: new Date('2025-03-01'), amount: money('1.00') },
+      { accountId: 'wf-5076', projectId: null, date: new Date('2025-03-01'), amount: money('1.00') },
     ])
     mocks.listProjects.mockResolvedValue([])
     mocks.taxCloseFindMany.mockResolvedValue([])
@@ -1563,7 +1563,7 @@ describe('finance MCP', () => {
     expect(triage.recommendedAccountIds).toEqual(['main'])
 
     mocks.taxCloseFindFirst.mockResolvedValue({
-      id: 'close-1', userId, taxYear: 2025, workspaceId: null, filingOwner: null, status: 'DRAFT',
+      id: 'close-1', userId, taxYear: 2025, projectId: null, filingOwner: null, status: 'DRAFT',
       accountIds: ['main'], createdAt: new Date(), updatedAt: new Date(),
     })
     mocks.statementPeriodFindMany.mockResolvedValue([])
@@ -1571,7 +1571,7 @@ describe('finance MCP', () => {
     mocks.movementMatchFindMany.mockResolvedValue([])
     const txRow = (id: string) => ({
       id, accountId: 'main', date: new Date('2025-01-15'), amount: money('10.00'), category: null, categoryId: null,
-      categoryRef: null, workspaceId: null, splitRevision: 0, splits: [], account: { currency: 'USD', type: 'CHECKING' },
+      categoryRef: null, projectId: null, splitRevision: 0, splits: [], account: { currency: 'USD', type: 'CHECKING' },
     })
     mocks.listTransactions.mockResolvedValue([txRow('tx-c'), txRow('tx-a'), txRow('tx-b')])
     const firstPage = (await rpcBodyForTool('list_close_unresolved_items', { closeId: 'close-1', limit: 2, offset: 0 })).result.structuredContent
@@ -1610,7 +1610,7 @@ describe('finance MCP', () => {
 
   it('returns project metadata after editing an assigned transaction', async () => {
     grant(FINANCE_READ, FINANCE_WRITE)
-    mocks.updateTransaction.mockResolvedValue({ ...transaction, workspace: project })
+    mocks.updateTransaction.mockResolvedValue({ ...transaction, project })
     const result = await rpcBody(await rpc('tools/call', { name: 'update_transaction', arguments: {
       id: 'tx', changes: { notes: 'Updated' },
     } }))
@@ -1635,7 +1635,7 @@ describe('finance MCP', () => {
 
   it('keeps the old response shape for normal writes while protecting every linked relation', async () => {
     grant(FINANCE_READ, FINANCE_WRITE)
-    mocks.updateTransaction.mockResolvedValue({ ...transaction, workspace: project })
+    mocks.updateTransaction.mockResolvedValue({ ...transaction, project })
     const normal = await rpcBody(await rpc('tools/call', { name: 'update_transaction', arguments: {
       id: 'tx', changes: { notes: 'Updated' },
     } }))
@@ -1667,7 +1667,7 @@ describe('finance MCP', () => {
     expect(filter).not.toHaveProperty('bill')
     expect(filter).not.toHaveProperty('invoicePayment')
     expect(filter).not.toHaveProperty('invoicePaymentSuggestions')
-    expect(filter).not.toHaveProperty('workspaceId')
+    expect(filter).not.toHaveProperty('projectId')
     expect(() => transactionFilter(userId, { dateFrom: '2026-12-01', dateTo: '2026-11-30' })).toThrow()
   })
 
@@ -1722,12 +1722,12 @@ describe('finance MCP', () => {
 
   it('annotates visible linkage on list items without leaking nested records', async () => {
     mocks.listTransactions.mockResolvedValue([
-      listed({ id: 'live', workspace: project, invoicePayment: { id: 'payment-1' },
+      listed({ id: 'live', project, invoicePayment: { id: 'payment-1' },
         invoicePaymentSuggestions: [{ id: 'suggestion-1' }], bill: { id: 'bill-1' } }),
       listed({ id: 'voided', invoicePayment: null }),
       listed({ id: 'dismissed' }),
       listed({ id: 'foreign-related', invoicePayment: null, invoicePaymentSuggestions: [], bill: null }),
-      listed({ id: 'foreign-project', workspace: { id: 'other-project', name: 'Private', userId: 'other-user' } }),
+      listed({ id: 'foreign-project', project: { id: 'other-project', name: 'Private', userId: 'other-user' } }),
     ])
     const response = await rpcBody(await rpc('tools/call', { name: 'list_transactions', arguments: {} }))
     const body = JSON.parse(response.result.content[0].text)
@@ -1755,24 +1755,24 @@ describe('finance MCP', () => {
       where: { status: 'PENDING', userId, invoice: invoiceOwnerWhere(userId) }, select: { id: true }, take: 1,
     })
     expect(call.select.bill).toEqual({
-      where: { workOrder: { userId, workspace: { userId } } }, select: { id: true },
+      where: { workOrder: { userId, project: { userId } } }, select: { id: true },
     })
   })
 
   it('matches all four invoice ownership paths for linkage evidence', () => {
     expect(invoiceOwnerWhere(userId)).toEqual({ OR: [
-      { clientProfile: { workspace: { userId } } },
-      { lease: { unit: { propertyProfile: { workspace: { userId } } } } },
-      { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { userId } } } } } } },
-      { applicant: { propertyProfile: { workspace: { userId } } } },
+      { clientProfile: { project: { userId } } },
+      { lease: { unit: { propertyProfile: { project: { userId } } } } },
+      { tenant: { userId, leases: { some: { unit: { propertyProfile: { project: { userId } } } } } } },
+      { applicant: { propertyProfile: { project: { userId } } } },
     ] })
   })
 
   it('lists project metadata only for projects owned by the signed-in user', async () => {
     mocks.listTransactions.mockResolvedValue([
-      listed({ workspace: project }),
-      listed({ id: 'unassigned', workspace: null }),
-      listed({ id: 'foreign-link', workspace: { id: 'other-project', name: 'Private', userId: 'other-user' } }),
+      listed({ project }),
+      listed({ id: 'unassigned', project: null }),
+      listed({ id: 'foreign-link', project: { id: 'other-project', name: 'Private', userId: 'other-user' } }),
     ])
     const result = await rpcBody(await rpc('tools/call', { name: 'list_transactions', arguments: {} }))
     expect(JSON.parse(result.result.content[0].text)).toEqual({ nextPage: null, items: [
@@ -1780,13 +1780,13 @@ describe('finance MCP', () => {
       { id: 'unassigned', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], splits: [], currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
       { id: 'foreign-link', date: '2026-11-26', amount: '-2.10', description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc', payeeId: null, notes: null, tags: [], splits: [], currency: 'EUR', projectId: null, projectName: null, linkage: noLinkage },
     ] })
-    expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('workspaceId')
+    expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('projectId')
   })
 
   it.each([
     ['omitted', undefined, {}],
-    ['owned project', project.id, { workspaceId: project.id, workspace: { userId } }],
-    ['physically unassigned', null, { workspaceId: null }],
+    ['owned project', project.id, { projectId: project.id, project: { userId } }],
+    ['physically unassigned', null, { projectId: null }],
   ] as const)('applies projectId %s to lists and both summary aggregations', async (_label, projectId, scope) => {
     mocks.findAccount.mockResolvedValue({ id: 'acc' })
     mocks.findProject.mockResolvedValue({ id: project.id })
@@ -1796,7 +1796,7 @@ describe('finance MCP', () => {
       // List → empty; the line-aware summary fetch → one matching line.
       mocks.listTransactions
         .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ accountId: 'acc', amount: money('-2.10'), categoryId: null, workspaceId: projectId, splits: [] }])
+        .mockResolvedValueOnce([{ accountId: 'acc', amount: money('-2.10'), categoryId: null, projectId: projectId, splits: [] }])
       mocks.groupTransactions.mockResolvedValue([])
     } else {
       mocks.listTransactions.mockResolvedValue([])
@@ -1822,8 +1822,8 @@ describe('finance MCP', () => {
       // on their own category/project, unsplit rows on the parent's.
       expect(mocks.groupTransactions).not.toHaveBeenCalled()
       expect(mocks.listTransactions.mock.calls[1][0].where).toEqual({ AND: [baseWhere, { OR: [
-        { splits: { some: { workspaceId: projectId } } },
-        { splits: { none: {} }, workspaceId: projectId },
+        { splits: { some: { projectId: projectId } } },
+        { splits: { none: {} }, projectId: projectId },
       ] }] })
     } else {
       expect(mocks.groupTransactions).toHaveBeenCalledTimes(2)
@@ -1837,7 +1837,7 @@ describe('finance MCP', () => {
       expect(call.where).not.toHaveProperty('invoicePaymentSuggestions')
     }
     if (projectId === null) {
-      expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('workspace')
+      expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('project')
     }
   })
 
@@ -1932,7 +1932,7 @@ describe('finance MCP', () => {
     const call = mocks.listTransactions.mock.calls[0][0]
     expect(call).toMatchObject({
       where: {
-        account: { userId, currency: 'EUR' }, accountId: { in: ['acc'] }, workspaceId: project.id, workspace: { userId },
+        account: { userId, currency: 'EUR' }, accountId: { in: ['acc'] }, projectId: project.id, project: { userId },
         date: { gte: new Date('2026-11-01T00:00:00Z'), lte: new Date('2026-11-30T23:59:59.999Z') }, amount: { gte: '-10.00' },
       },
       select: { payee: { select: { name: true, userId: true } }, categoryRef: { select: { userId: true } } },
@@ -1958,8 +1958,8 @@ describe('finance MCP', () => {
     expect(body.examples).toHaveLength(20)
     expect(body.examples[0]).toMatchObject({ id: 'tx-0', descriptionTruncated: true })
     expect(body.examples[0].description).toHaveLength(240)
-    expect(mocks.listTransactions.mock.calls[0][0].where).toMatchObject({ workspaceId: null })
-    expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('workspace')
+    expect(mocks.listTransactions.mock.calls[0][0].where).toMatchObject({ projectId: null })
+    expect(mocks.listTransactions.mock.calls[0][0].where).not.toHaveProperty('project')
     const rejected = await rpcBody(await rpc('tools/call', call))
     expect(rejected.result).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('exceeds 2000 candidate transactions') }] })
   })
@@ -2411,7 +2411,7 @@ describe('finance MCP', () => {
     const invoiceRow = (overrides: Record<string, unknown> = {}) => ({
       id: 'inv-1', invoiceNumber: 'INV-0001', status: 'PARTIAL',
       issueDate: new Date('2026-10-01T00:00:00Z'), dueDate: new Date('2026-10-31T00:00:00Z'), currency: 'EUR',
-      clientProfile: { id: 'cp-1', company: 'Acme Ltd', contactName: 'Jane Doe', workspaceId: 'project-1' },
+      clientProfile: { id: 'cp-1', company: 'Acme Ltd', contactName: 'Jane Doe', projectId: 'project-1' },
       lease: null, tenant: null, applicant: null,
       lineItems: [
         { quantity: money('10'), unitPrice: money('100'), forgivenAt: null },
@@ -2427,8 +2427,8 @@ describe('finance MCP', () => {
     const billRow = (overrides: Record<string, unknown> = {}) => ({
       id: 'bill-1', billNumber: 'B-19', status: 'RECEIVED', source: 'WORK_ORDER', amount: money('480.00'),
       issueDate: new Date('2026-11-02T00:00:00Z'), dueDate: new Date('2026-11-10T00:00:00Z'), paidDate: null,
-      workOrderId: 'wo-1', workOrder: { id: 'wo-1', workspaceId: 'project-1' },
-      workspace: { id: 'project-1', userId },
+      workOrderId: 'wo-1', workOrder: { id: 'wo-1', projectId: 'project-1' },
+      project: { id: 'project-1', userId },
       vendor: { id: 'ven-1', name: 'Northwind' },
       transaction: { id: 'tx-1', account: { userId } },
       ...overrides,
@@ -2461,7 +2461,7 @@ describe('finance MCP', () => {
         invoiceRow({
           id: 'inv-3', invoiceNumber: 'INV-0003', status: 'SENT', clientProfile: null, tenant: null,
           lease: { tenant: { id: 'tenant-foreign', name: 'Foreign Tenant', userId: 'other' },
-            unit: { propertyProfile: { workspaceId: 'project-1' } } },
+            unit: { propertyProfile: { projectId: 'project-1' } } },
         }),
       ])
       const result = await rpcBodyForTool('list_invoices', { asOf: '2026-11-27' })
@@ -2531,7 +2531,7 @@ describe('finance MCP', () => {
       mocks.listWorkOrders.mockResolvedValue([{
         id: 'wo-1', status: 'ASSIGNED', agreedCost: null,
         scheduledDate: new Date('2026-12-01T00:00:00Z'), completedDate: null,
-        createdAt: new Date('2026-11-02T09:00:00Z'), workspaceId: 'project-1', vendorId: 'ven-1',
+        createdAt: new Date('2026-11-02T09:00:00Z'), projectId: 'project-1', vendorId: 'ven-1',
         vendor: { id: 'ven-1', name: 'Northwind' }, title: 'Fix', description: 'Unit 4 tenant Jane',
       }])
       const result = await rpcBodyForTool('list_work_orders', {})
@@ -2551,10 +2551,10 @@ describe('finance MCP', () => {
         .mockResolvedValueOnce([
           { id: 'rcpt-1', status: 'READY', source: 'UPLOAD', createdAt: new Date('2026-11-20T14:05:00Z'), originalSizeKb: 812,
             mimeType: 'image/jpeg', transaction: { id: 'tx-1', account: { userId } },
-            workspace: { id: 'project-1', userId }, invoiceLineItem: { invoiceId: 'inv-1' } },
+            project: { id: 'project-1', userId }, invoiceLineItem: { invoiceId: 'inv-1' } },
           { id: 'rcpt-2', status: 'PROCESSING', source: 'EMAIL', createdAt: new Date('2026-11-21T14:05:00Z'), originalSizeKb: 100,
             mimeType: 'application/pdf', transaction: { id: 'foreign-tx', account: { userId: 'other' } },
-            workspace: { id: 'foreign-project', userId: 'other' }, invoiceLineItem: { invoiceId: 'foreign-inv' } },
+            project: { id: 'foreign-project', userId: 'other' }, invoiceLineItem: { invoiceId: 'foreign-inv' } },
         ])
         .mockResolvedValueOnce([{ id: 'rcpt-1' }])
       mocks.listInvoiceLineItems.mockResolvedValue([{ receiptId: 'rcpt-1', invoiceId: 'inv-1' }])
@@ -2606,15 +2606,15 @@ describe('finance MCP', () => {
       billingType: null, defaultRate: money('95.00'),
       createdAt: new Date('2026-01-01T10:00:00Z'), updatedAt: new Date('2026-02-01T10:00:00Z'),
       clientProfileId: 'cp-1',
-      clientProfile: { workspaceId: 'project-1', company: 'Acme Ltd', workspace: { name: 'Acme retainer' } },
+      clientProfile: { projectId: 'project-1', company: 'Acme Ltd', project: { name: 'Acme retainer' } },
       ...overrides,
     })
 
     const timeRow = (overrides: Record<string, unknown> = {}) => ({
       id: 'te-1', date: new Date('2026-11-20T00:00:00Z'), minutes: 90, description: 'Design review',
-      billable: true, rate: money('95.00'), workspaceId: 'project-1', jobId: 'job-1',
+      billable: true, rate: money('95.00'), projectId: 'project-1', jobId: 'job-1',
       createdAt: new Date('2026-11-20T17:00:00Z'), updatedAt: new Date('2026-11-20T17:00:00Z'),
-      job: { id: 'job-1', name: 'Website build', clientProfile: { workspace: { userId } } },
+      job: { id: 'job-1', name: 'Website build', clientProfile: { project: { userId } } },
       ...overrides,
     })
 
@@ -2625,7 +2625,7 @@ describe('finance MCP', () => {
       createdAt: new Date('2026-10-28T09:00:00Z'), updatedAt: new Date('2026-11-01T09:00:00Z'),
       jobId: 'job-1', clientProfileId: 'cp-1',
       job: { id: 'job-1', name: 'Website build' },
-      clientProfile: { workspaceId: 'project-1', workspace: { name: 'Acme retainer' } },
+      clientProfile: { projectId: 'project-1', project: { name: 'Acme retainer' } },
       ...overrides,
     })
 
@@ -2691,7 +2691,7 @@ describe('finance MCP', () => {
         timeRow(),
         timeRow({
           id: 'te-2', jobId: 'foreign-job', rate: null,
-          job: { id: 'foreign-job', name: 'Secret job', clientProfile: { workspace: { userId: 'other' } } },
+          job: { id: 'foreign-job', name: 'Secret job', clientProfile: { project: { userId: 'other' } } },
         }),
       ])
       mocks.findProject.mockResolvedValue({ id: 'project-1' })
@@ -2707,7 +2707,7 @@ describe('finance MCP', () => {
       })
       expect(body.items[1]).toMatchObject({ rate: null, jobId: null, jobName: null, projectId: 'project-1' })
       const call = mocks.listTimeEntries.mock.calls[0][0]
-      expect(call.where.AND).toContainEqual({ userId, workspace: { userId } })
+      expect(call.where.AND).toContainEqual({ userId, project: { userId } })
       expect(call.where.AND).toContainEqual({ date: { gte: new Date('2026-11-01T00:00:00Z'), lte: new Date('2026-11-30T23:59:59.999Z') } })
       expect(call.orderBy).toEqual([{ date: 'desc' }, { id: 'asc' }])
       expect(result.result.content[0].text).not.toContain('Secret job')

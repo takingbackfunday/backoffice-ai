@@ -88,10 +88,10 @@ export function transactionPreviewVersions(derived: Awaited<ReturnType<typeof lo
 }
 
 const splitSelect = {
-  id: true, transactionId: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true,
+  id: true, transactionId: true, amount: true, categoryId: true, projectId: true, sortOrder: true,
   category: { select: { id: true, userId: true, name: true, statementRole: true,
     group: { select: { userId: true, name: true, taxType: true } } } },
-  workspace: { select: { id: true, userId: true, type: true, accountingRole: true } },
+  project: { select: { id: true, userId: true, type: true, accountingRole: true } },
 } satisfies Prisma.TransactionSplitSelect
 
 type SplitRow = Prisma.TransactionSplitGetPayload<{ select: typeof splitSelect }>
@@ -100,11 +100,11 @@ type AllocationSource = Parameters<typeof deriveAllocationBatch>[0]['rows'][numb
 export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: string, closeId: string,
   ownerMap?: Record<string, string>, selection?: ReadonlySet<string>, filingOwnerOverride?: string | null) {
   const close = await tx.taxClose.findFirst({ where: { userId, id: closeId }, select: {
-    workspaceId: true, taxYear: true, accountIds: true, filingOwner: true, propertyOwners: true,
+    projectId: true, taxYear: true, accountIds: true, filingOwner: true, propertyOwners: true,
   } })
   if (!close) throw new TaxCloseServiceError('Record not found.', 404)
   const ownerIds = Object.keys(ownerMap ?? {})
-  if (ownerIds.length && await tx.workspace.count({ where: { userId, id: { in: ownerIds } } }) !== ownerIds.length) {
+  if (ownerIds.length && await tx.project.count({ where: { userId, id: { in: ownerIds } } }) !== ownerIds.length) {
     throw new TaxCloseServiceError('Record not found.', 404)
   }
   // Precedence (Gate 2): call-time ownerMap → stored close.propertyOwners → close.filingOwner (in derive).
@@ -134,15 +134,15 @@ export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: s
     const roles = [row.category?.statementRole, ...(splitsByTransaction.get(row.transactionId)?.map(split => split.category?.statementRole) ?? [])]
     return roles.some(role => role === 'DEPOSIT_HELD' || role === 'DEPOSIT_RETURNED')
   })
-  const depositEvents = hasDepositRole ? await loadDepositEvents(tx, userId, { workspaceId: close.workspaceId }) : []
+  const depositEvents = hasDepositRole ? await loadDepositEvents(tx, userId, { workspaceId: close.projectId }) : []
   const deposits = new Map(depositEvents.flatMap(event => event.transactionId && event.cashValid && event.propertyValid &&
     (event.kind === 'HELD' || event.kind === 'RETURNED') ? [[event.transactionId, { leaseId: event.leaseId,
       workspaceId: event.workspaceId, kind: event.kind, amountCents: event.amountCents }] as const] : []))
-  const activeById = new Map<string, { id: string; closeId: string; version: number; derivedCategoryId: string | null; derivedWorkspaceId: string | null; sourceSplitRevision: number | null }[]>()
+  const activeById = new Map<string, { id: string; closeId: string; version: number; derivedCategoryId: string | null; derivedProjectId: string | null; sourceSplitRevision: number | null }[]>()
   for (let from = 0; from < requested.length; from += 4_000) {
     const sets = await tx.allocationSet.findMany({
       where: { userId, close: { userId }, isActive: true, transactionId: { in: requested.slice(from, from + 4_000).map(row => row.transactionId) } },
-      select: { id: true, closeId: true, transactionId: true, version: true, derivedCategoryId: true, derivedWorkspaceId: true, sourceSplitRevision: true },
+      select: { id: true, closeId: true, transactionId: true, version: true, derivedCategoryId: true, derivedProjectId: true, sourceSplitRevision: true },
       orderBy: [{ transactionId: 'asc' }, { version: 'desc' }],
     })
     for (const set of sets) {
@@ -157,23 +157,23 @@ export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: s
       const shared = {
         activeVersion: active[0]?.version ?? null,
         canRederive: active.length === 1 && active[0].closeId === closeId &&
-          isStaleDerivedAllocation(active[0], { categoryId: row.category?.id ?? null, workspaceId: row.workspaceId, splitRevision: row.splitRevision }),
+          isStaleDerivedAllocation({ derivedCategoryId: active[0].derivedCategoryId, derivedWorkspaceId: active[0].derivedProjectId, sourceSplitRevision: active[0].sourceSplitRevision }, { categoryId: row.category?.id ?? null, workspaceId: row.workspaceId, splitRevision: row.splitRevision }),
         deposit: deposits.get(row.transactionId),
       }
       const splits = splitsByTransaction.get(row.transactionId)
       if (!splits?.length) return [{ ...row, ...shared, splitId: null, splitRevision: row.splitRevision }]
       return splits.map(split => {
         const splitCategory = split.category?.userId === userId && split.category.group.userId === userId ? split.category : null
-        const splitProject = split.workspace?.userId === userId ? split.workspace : undefined
+        const splitProject = split.project?.userId === userId ? split.project : undefined
         return { ...row, ...shared, splitId: split.id, splitSortOrder: split.sortOrder, splitRevision: row.splitRevision,
-          amountCents: centsFromDecimal(split.amount), workspaceId: split.workspaceId,
+          amountCents: centsFromDecimal(split.amount), workspaceId: split.projectId,
           project: splitProject, personalProject: isPersonal(splitProject),
           category: splitCategory ? { id: splitCategory.id, name: splitCategory.name, groupName: splitCategory.group.name,
             groupTaxType: splitCategory.group.taxType, statementRole: splitCategory.statementRole } : null,
           pendingRole: splitCategory && !splitCategory.statementRole ? suggestedRoleFor(splitCategory.name) ?? undefined : undefined }
       })
     }),
-    selection, closeWorkspaceId: close.workspaceId, filingOwner: filingOwnerOverride ?? close.filingOwner,
+    selection, closeWorkspaceId: close.projectId, filingOwner: filingOwnerOverride ?? close.filingOwner,
     filingOwnersByProject: new Map(Object.entries(effectiveOwnerMap)),
   })
   return { ...result, close, activeById, currencyById: new Map(requested.map(row => [row.transactionId, row.currency])) }

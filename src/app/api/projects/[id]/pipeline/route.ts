@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { authedRoute } from '@/lib/api-handler'
-import { requireWorkspace } from '@/lib/authz'
+import { requireProject } from '@/lib/authz'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest } from '@/lib/api-response'
 import { computeInvoiceTotals, toDisplay } from '@/lib/money'
@@ -24,7 +24,7 @@ export const GET = authedRoute<{ id: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params, request }) => {
     const { id: projectId } = params
-    await requireWorkspace(userId, projectId)
+    await requireProject(userId, projectId)
 
     const url = new URL(request.url)
     const entity = url.searchParams.get('entity') as PipelineEntity | null
@@ -41,7 +41,7 @@ export const GET = authedRoute<{ id: string }>({
 
     if (entity === 'quote') {
       const quote = await prisma.quote.findFirst({
-        where: { id: entityId, clientProfile: { workspaceId: projectId } },
+        where: { id: entityId, clientProfile: { projectId: projectId } },
         include: {
           job: { select: { id: true } },
           invoices: {
@@ -88,10 +88,10 @@ export const GET = authedRoute<{ id: string }>({
         where: {
           id: entityId,
           OR: [
-            { clientProfile: { workspaceId: projectId } },
-            { lease: { unit: { propertyProfile: { workspaceId: projectId } } } },
-            { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspaceId: projectId } } } } } },
-            { applicant: { propertyProfile: { workspaceId: projectId } } },
+            { clientProfile: { projectId: projectId } },
+            { lease: { unit: { propertyProfile: { projectId: projectId } } } },
+            { tenant: { userId, leases: { some: { unit: { propertyProfile: { projectId: projectId } } } } } },
+            { applicant: { propertyProfile: { projectId: projectId } } },
           ],
         },
         include: {

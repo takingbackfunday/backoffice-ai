@@ -75,7 +75,7 @@ export type SplitWriteInput = {
 const notFound = () => new SplitServiceError('Record not found.', 404)
 
 const txSelect = {
-  id: true, amount: true, date: true, categoryId: true, category: true, workspaceId: true, splitRevision: true,
+  id: true, amount: true, date: true, categoryId: true, category: true, projectId: true, splitRevision: true,
   account: { select: { currency: true } },
   bill: { select: { id: true } }, securityDepositEvent: { select: { id: true } }, invoicePayment: { select: { voidedAt: true } },
 } satisfies Prisma.TransactionSelect
@@ -83,7 +83,7 @@ const txSelect = {
 type OwnedTransaction = Prisma.TransactionGetPayload<{ select: typeof txSelect }>
 
 const lineSelect = {
-  id: true, amount: true, categoryId: true, workspaceId: true, debtId: true, sortOrder: true, notes: true,
+  id: true, amount: true, categoryId: true, projectId: true, debtId: true, sortOrder: true, notes: true,
 } satisfies Prisma.TransactionSplitSelect
 
 type StoredLine = Prisma.TransactionSplitGetPayload<{ select: typeof lineSelect }>
@@ -104,7 +104,7 @@ async function buildState(tx: Prisma.TransactionClient, record: OwnedTransaction
       lineId: ledgerLineId(record.id, row.id),
       amountCents: centsFromDecimal(row.amount),
       categoryId: row.categoryId,
-      workspaceId: row.workspaceId,
+      workspaceId: row.projectId,
       debtId: row.debtId,
       sortOrder: row.sortOrder,
       notes: row.notes,
@@ -147,7 +147,7 @@ async function loadOwnership(tx: Prisma.TransactionClient, userId: string, lines
   const debtIds = [...new Set(lines.flatMap(line => (line.debtId ? [line.debtId] : [])))]
   const [categories, workspaces, debts] = await Promise.all([
     categoryIds.length ? tx.category.findMany({ where: { userId, id: { in: categoryIds } }, select: { id: true } }) : [],
-    workspaceIds.length ? tx.workspace.findMany({ where: { userId, id: { in: workspaceIds } }, select: { id: true } }) : [],
+    workspaceIds.length ? tx.project.findMany({ where: { userId, id: { in: workspaceIds } }, select: { id: true } }) : [],
     debtIds.length ? tx.debt.findMany({ where: { userId, id: { in: debtIds } }, select: { id: true } }) : [],
   ])
   return {
@@ -160,7 +160,7 @@ async function loadOwnership(tx: Prisma.TransactionClient, userId: string, lines
 const sameLine = (row: StoredLine, line: SplitLineInput) =>
   centsFromDecimal(row.amount) === line.amountCents &&
   row.categoryId === (line.categoryId ?? null) &&
-  row.workspaceId === (line.workspaceId ?? null) &&
+  row.projectId === (line.workspaceId ?? null) &&
   row.debtId === (line.debtId ?? null) &&
   (row.notes ?? null) === (line.notes ?? null)
 
@@ -174,7 +174,7 @@ async function isIdempotentReplay(tx: Prisma.TransactionClient, record: OwnedTra
     // The prior write was an UNSLIT promotion: the line moved to the parent.
     return rows.length === 0 &&
       record.categoryId === (lines[0].categoryId ?? null) &&
-      record.workspaceId === (lines[0].workspaceId ?? null) &&
+      record.projectId === (lines[0].workspaceId ?? null) &&
       record.category === null
   }
   return rows.length === lines.length && rows.every((row, index) => sameLine(row, lines[index]))
@@ -245,7 +245,7 @@ async function writeSplits(
       splitRevision: { increment: 1 },
       categoryId: patch.categoryId,
       category: patch.category,
-      workspaceId: patch.workspaceId,
+      projectId: patch.workspaceId,
     },
   })
   if (updated.count !== 1) throw new SplitServiceError('Splits changed while saving. Reload and try again.', 409, 'SPLIT_REVISION_CONFLICT')
@@ -260,7 +260,7 @@ async function writeSplits(
         sortOrder: line.sortOrder,
         amount: centsToString(line.amountCents),
         categoryId: line.categoryId ?? null,
-        workspaceId: line.workspaceId ?? null,
+        projectId: line.workspaceId ?? null,
         debtId: line.debtId ?? null,
         notes: line.notes ?? null,
       })),
@@ -351,7 +351,7 @@ export async function unsplitTransaction(
         lines: [{
           amountCents: centsFromDecimal(survivor.amount),
           categoryId: survivor.categoryId,
-          workspaceId: survivor.workspaceId,
+          workspaceId: survivor.projectId,
           debtId: survivor.debtId,
           notes: survivor.notes,
         }],

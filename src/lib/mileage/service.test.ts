@@ -6,7 +6,7 @@ const day = (value: string) => new Date(`${value}T00:00:00Z`)
 
 function tripRow(overrides: Record<string, unknown> = {}) {
   return {
-    id: 'trip-1', userId: 'owner', workspaceId: 'prop-1', date: day('2026-06-30'),
+    id: 'trip-1', userId: 'owner', projectId: 'prop-1', date: day('2026-06-30'),
     origin: 'Depot', destination: 'Site', purpose: 'Inspection', miles: money('100.00'),
     roundTrip: false, vehicleLabel: 'Truck', recordedAs: 'CONTEMPORANEOUS',
     provenance: 'APP', notes: null, createdAt: day('2026-06-30'), updatedAt: day('2026-06-30'),
@@ -30,7 +30,7 @@ function fakeDb(overrides: {
     periodLock: {
       findUnique: vi.fn(async () => state.lockThrough ? { lockedThroughDate: day(state.lockThrough) } : null),
     },
-    workspace: {
+    project: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
         state.workspaces.has(where.id) ? { id: where.id } : null),
     },
@@ -43,7 +43,7 @@ function fakeDb(overrides: {
       }),
       findMany: vi.fn(async () => state.trips),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => tripRow({
-        id: 'trip-new', workspaceId: data.workspaceId ?? null, date: data.date,
+        id: 'trip-new', projectId: data.projectId ?? null, date: data.date,
         origin: data.origin, destination: data.destination, purpose: data.purpose,
         miles: money(String(data.miles)), roundTrip: data.roundTrip ?? false,
         vehicleLabel: data.vehicleLabel, recordedAs: data.recordedAs,
@@ -121,9 +121,9 @@ describe('mileage trip CRUD + contemporaneity', () => {
 describe('getMileageSummary', () => {
   it('buckets 2026 trips across the mid-year rate split per workspace', async () => {
     const trips = [
-      tripRow({ id: 't1', date: day('2026-06-30'), miles: money('100.00'), workspaceId: 'prop-1' }),
-      tripRow({ id: 't2', date: day('2026-07-01'), miles: money('100.00'), workspaceId: 'prop-1' }),
-      tripRow({ id: 't3', date: day('2026-07-01'), miles: money('10.00'), roundTrip: true, workspaceId: null }),
+      tripRow({ id: 't1', date: day('2026-06-30'), miles: money('100.00'), projectId: 'prop-1' }),
+      tripRow({ id: 't2', date: day('2026-07-01'), miles: money('100.00'), projectId: 'prop-1' }),
+      tripRow({ id: 't3', date: day('2026-07-01'), miles: money('10.00'), roundTrip: true, projectId: null }),
     ]
     const service = createMileageService(fakeDb({ trips }).db)
     const summary = await service.getMileageSummary('owner', { year: 2026 })

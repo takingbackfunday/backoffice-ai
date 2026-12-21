@@ -12,7 +12,7 @@ export default async function ProjectMessagesPage({ params }: PageParams) {
 
   const { slug } = await params
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug, type: 'PROPERTY' },
     include: { propertyProfile: { include: { units: { select: { id: true } } } } },
   })

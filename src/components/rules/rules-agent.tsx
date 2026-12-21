@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { RuleEditor, type UserRule, type CategoryGroup, type Payee } from './rule-editor'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
@@ -35,7 +35,7 @@ export interface PersistedSuggestion extends Omit<AgentSuggestion, 'autoAccepted
 interface RulesAgentProps {
   categoryGroups: CategoryGroup[]
   payees: Payee[]
-  projects: Workspace[]
+  projects: Project[]
   accounts?: { id: string; name: string }[]
   onRuleAccepted: (rule: unknown) => void
   onClose: (summary?: { uncategorised: number; noPayee: number }) => void
@@ -88,7 +88,7 @@ export function SuggestionCard({
   total: number
   categoryGroups: CategoryGroup[]
   payees: Payee[]
-  projects: Workspace[]
+  projects: Project[]
   accounts?: { id: string; name: string }[]
   onAccepted: (rule: UserRule, index: number) => void
   onDecline: () => void

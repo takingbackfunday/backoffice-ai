@@ -22,10 +22,10 @@ async function setup() {
   const userId = `phase1-${randomUUID()}`
   const institution = await db.institutionSchema.create({ data: { name: 'Fixture bank', country: 'US', csvMapping: {} } })
   const account = await db.account.create({ data: { userId, name: 'Fixture account', type: 'CHECKING', currency: 'USD', institutionSchemaId: institution.id } })
-  const workspace = await db.workspace.create({ data: { userId, name: 'Fixture property', slug: 'fixture-property', type: 'PROPERTY' } })
+  const workspace = await db.project.create({ data: { userId, name: 'Fixture property', slug: 'fixture-property', type: 'PROPERTY' } })
   const group = await db.categoryGroup.create({ data: { userId, name: 'Expense', taxType: 'expense' } })
   const categories = await Promise.all(['Loan principal repayment', 'Credit card payment'].map(name => db.category.create({ data: { userId, name, groupId: group.id } })))
-  const rowData = { accountId: account.id, amount: '-10.00', date: day, rawData: {}, description: 'Vehicle lease', categoryId: categories[0].id, workspaceId: workspace.id }
+  const rowData = { accountId: account.id, amount: '-10.00', date: day, rawData: {}, description: 'Vehicle lease', categoryId: categories[0].id, projectId: workspace.id }
   const row = await db.transaction.create({ data: { ...rowData, duplicateHash: randomUUID() } })
   const open = await db.transaction.create({ data: { ...rowData, date: nextDay, duplicateHash: randomUUID(), categoryId: categories[1].id } })
   const close = await db.taxClose.create({ data: { userId, taxYear: 2025, accountIds: [account.id] } })
@@ -53,12 +53,12 @@ async function mustLock(tryWrite: Promise<unknown>, lockedDay = '2025-12-31') {
 
 it('enforces dated writes and cascades after disabling the UI, but keeps notes and tags editable', async () => {
   const { userId, account, workspace, row, rowData, open, categories, close, period } = f
-  const fixedAsset = await db.fixedAsset.create({ data: { userId, workspaceId: workspace.id, name: 'Fixture building',
+  const fixedAsset = await db.fixedAsset.create({ data: { userId, projectId: workspace.id, name: 'Fixture building',
     assetClass: 'RESIDENTIAL_RENTAL_BUILDING', method: 'SL', convention: 'MID_MONTH', recoveryMonths: 330,
     placedInServiceDate: day, costBasis: '275000.00', provenance: 'APP' } })
   const depreciationEntry = await db.depreciationEntry.create({ data: { userId, fixedAssetId: fixedAsset.id,
     month: '2025-12', amount: '1000.00', basis: 'RECOMMENDED' } })
-  const mileageTrip = await db.mileageTrip.create({ data: { userId, workspaceId: workspace.id, date: day,
+  const mileageTrip = await db.mileageTrip.create({ data: { userId, projectId: workspace.id, date: day,
     origin: 'Depot', destination: 'Site', purpose: 'Inspection', miles: '10.00', vehicleLabel: 'Truck',
     recordedAs: 'CONTEMPORANEOUS', provenance: 'APP' } })
   expect(await setLock()).toEqual({ lockedThroughDate: '2025-12-31' })
@@ -70,7 +70,7 @@ it('enforces dated writes and cascades after disabling the UI, but keeps notes a
   await mustLock(db.transaction.deleteMany({ where: { accountId: account.id } }))
   await mustLock(db.account.delete({ where: { id: account.id } }))
   await mustLock(db.category.delete({ where: { id: categories[0].id } }))
-  await mustLock(db.workspace.delete({ where: { id: workspace.id } }))
+  await mustLock(db.project.delete({ where: { id: workspace.id } }))
   await mustLock(db.statementLine.create({ data: { userId, periodId: period.id, date: day, amount: '-10.00' } }))
   await mustLock(db.timingItem.create({ data: { userId, periodId: period.id, amount: '-10.00', reason: 'fixture' } }))
   await mustLock(db.taxClose.delete({ where: { id: close.id } }))
@@ -149,7 +149,7 @@ it('rejects an entire statement-role batch when a category version changed', asy
 
 it('uses the owned lease lifecycle, refuses a foreign owner, and protects a cash link', async () => {
   const service = depositService(db)
-  const property = await db.propertyProfile.create({ data: { workspaceId: f.workspace.id, address: 'Fixture address' } })
+  const property = await db.propertyProfile.create({ data: { projectId: f.workspace.id, address: 'Fixture address' } })
   const unit = await db.unit.create({ data: { propertyProfileId: property.id, unitLabel: 'Fixture unit' } })
   const tenant = await db.tenant.create({ data: { userId: f.userId, name: 'Fixture tenant', email: `${f.userId}@example.invalid` } })
   const lease = await db.lease.create({ data: { unitId: unit.id, tenantId: tenant.id, status: 'ACTIVE', startDate: new Date('2025-01-01'),
@@ -189,7 +189,7 @@ it('does not let a stale derived allocation override the current statements cate
   vi.stubEnv('CLOSE_VELOCITY_ENABLED', undefined)
   const { userId, close, open, categories } = f
   await db.allocationSet.create({ data: { userId, closeId: close.id, transactionId: open.id, currency: 'USD', sourceAmount: open.amount,
-    derivedCategoryId: categories[0].id, derivedWorkspaceId: open.workspaceId, lines: { create: { userId, amount: open.amount, treatment: 'EXCLUDED' } } } })
+    derivedCategoryId: categories[0].id, derivedProjectId: open.projectId, lines: { create: { userId, amount: open.amount, treatment: 'EXCLUDED' } } } })
   const result = await createFinancialStatementsService(db).previewStatements(userId, f.set.id)
   expect(result.preview.classified.find(line => line.transactionId === open.id)).toMatchObject({ bucket: 'EXPENSE' })
   expect(result.notes.join()).toContain('allocation derived from a category/project that changed')
@@ -212,7 +212,7 @@ it('discloses the independent deposit project scope in live statements and both 
   const reporting = await db.account.create({ data: { userId, name: 'Reporting bank', type: 'CHECKING', currency: 'USD', institutionSchemaId: account.institutionSchemaId } })
   const group = await db.categoryGroup.create({ data: { userId, name: 'Receipts', taxType: 'income' } })
   const category = await db.category.create({ data: { userId, name: 'Cash revenue', groupId: group.id } })
-  const property = await db.propertyProfile.create({ data: { workspaceId: workspace.id, address: 'Fixture address' } })
+  const property = await db.propertyProfile.create({ data: { projectId: workspace.id, address: 'Fixture address' } })
   const unit = await db.unit.create({ data: { propertyProfileId: property.id, unitLabel: 'Fixture unit' } })
   const tenant = await db.tenant.create({ data: { userId, name: 'Fixture tenant', email: `${userId}@example.invalid` } })
   const leaseData = { unitId: unit.id, tenantId: tenant.id, status: 'ACTIVE' as const, startDate: new Date('2025-01-01'),
@@ -265,7 +265,7 @@ it('discloses the independent deposit project scope in live statements and both 
   // not resurrect the tracked lease's fallback or retain untracked balances.
   await db.lease.create({ data: { ...leaseData, currency: 'USD', securityDeposit: '70.00' } })
   expect((await sets.previewStatements(userId, set.id)).preview.balanceSheet.depositsHeldCents).toBe(49_000)
-  await db.financialStatementSet.update({ where: { id: set.id }, data: { personalWorkspaceIds: [workspace.id] } })
+  await db.financialStatementSet.update({ where: { id: set.id }, data: { personalProjectIds: [workspace.id] } })
   const excluded = (await sets.previewStatements(userId, set.id)).preview
   expect(excluded.comparatives?.lines).toContainEqual(fy(13_000))
   expect(excluded.balanceSheet).toMatchObject({ depositsHeldCents: 0, opening: { depositsHeldCents: 0 } })

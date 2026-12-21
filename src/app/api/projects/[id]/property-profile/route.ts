@@ -21,7 +21,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id } = await params
 
-    const workspace = await prisma.workspace.findFirst({
+    const workspace = await prisma.project.findFirst({
       where: { id, userId, type: 'PROPERTY' },
       include: { propertyProfile: true },
     })
@@ -37,7 +37,7 @@ export async function POST(request: Request, { params }: RouteParams) {
         where: { id: workspace.propertyProfile.id },
         data: parsed.data,
       })
-      return ok(updated)
+      return ok({ ...updated, workspaceId: updated.projectId })
     }
 
     const body = await request.json()
@@ -46,7 +46,7 @@ export async function POST(request: Request, { params }: RouteParams) {
 
     const profile = await prisma.propertyProfile.create({
       data: {
-        workspaceId: id,
+        projectId: id,
         address: parsed.data.address,
         city: parsed.data.city,
         state: parsed.data.state,
@@ -56,7 +56,7 @@ export async function POST(request: Request, { params }: RouteParams) {
       },
     })
 
-    return ok(profile)
+    return ok({ ...profile, workspaceId: profile.projectId })
   } catch (err) {
     logger.error('property-profile', 'POST error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to save property details')

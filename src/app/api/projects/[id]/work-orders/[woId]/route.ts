@@ -20,7 +20,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     const { userId } = await auth()
     if (!userId) return unauthorized()
     const { id, woId } = await params
-    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, workspaceId: id, userId } })
+    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, projectId: id, userId } })
     if (!workOrder) return notFound('Work order not found')
     const body = await request.json()
     const parsed = UpdateWorkOrderSchema.safeParse(body)
@@ -47,7 +47,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         bills: true,
       },
     })
-    return ok(updated)
+    return ok({ ...updated, workspaceId: updated.projectId, bills: (updated.bills ?? []).map((b) => ({ ...b, workspaceId: b.projectId })) })
   } catch {
     return serverError('Failed to update work order')
   }
@@ -58,7 +58,7 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
     const { userId } = await auth()
     if (!userId) return unauthorized()
     const { id, woId } = await params
-    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, workspaceId: id, userId } })
+    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, projectId: id, userId } })
     if (!workOrder) return notFound('Work order not found')
     await prisma.workOrder.delete({ where: { id: woId } })
     return ok({ deleted: true })

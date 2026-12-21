@@ -25,8 +25,8 @@ export async function owner(businessType: BusinessType = 'property') {
 }
 
 export async function property(userId: string, name: string) {
-  const project = await db.workspace.create({ data: { userId, type: 'PROPERTY', name, slug: name.toLowerCase() } })
-  const profile = await db.propertyProfile.create({ data: { workspaceId: project.id, address: name } })
+  const project = await db.project.create({ data: { userId, type: 'PROPERTY', name, slug: name.toLowerCase() } })
+  const profile = await db.propertyProfile.create({ data: { projectId: project.id, address: name } })
   const unit = await db.unit.create({ data: { propertyProfileId: profile.id, unitLabel: 'Apartment 2' } })
   const tenant = await db.tenant.create({ data: { userId, name: 'Renter', email: `${randomUUID()}@example.org` } })
   const lease = await db.lease.create({ data: { tenantId: tenant.id, unitId: unit.id, startDate: new Date('2026-01-01'),
@@ -42,6 +42,6 @@ export async function property(userId: string, name: string) {
 export async function rental() {
   const person = await owner()
   const oak = await property(person.userId, 'Oak')
-  const row = await db.transaction.create({ data: { ...person.base, workspaceId: oak.project.id, duplicateHash: randomUUID() } })
+  const row = await db.transaction.create({ data: { ...person.base, projectId: oak.project.id, duplicateHash: randomUUID() } })
   return { ...person, ...oak, row }
 }

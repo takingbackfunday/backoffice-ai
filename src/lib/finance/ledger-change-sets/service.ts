@@ -25,10 +25,10 @@ import type { RuleChangeSetInput } from '@/lib/mcp/finance-rule-preview'
 
 const reviewSelect = {
   id: true, accountId: true, date: true, amount: true, updatedAt: true, description: true,
-  categoryId: true, category: true, workspaceId: true,
+  categoryId: true, category: true, projectId: true,
   account: { select: { userId: true, name: true, currency: true } },
   categoryRef: { select: { userId: true, name: true } },
-  workspace: { select: { userId: true, name: true, type: true, accountingRole: true } },
+  project: { select: { userId: true, name: true, type: true, accountingRole: true } },
   splits: { select: { id: true }, take: 1 },
 } satisfies Prisma.TransactionSelect
 type ReviewTransaction = Prisma.TransactionGetPayload<{ select: typeof reviewSelect }>
@@ -68,7 +68,7 @@ async function validateRuleScope(tx: Prisma.TransactionClient, userId: string, s
   }
   const accounts = await tx.account.findMany({ where: { userId, id: { in: scope.accountIds } }, select: { id: true } })
   if (accounts.length !== scope.accountIds.length) throw notFound()
-  if (typeof scope.projectId === 'string' && !await tx.workspace.findFirst({
+  if (typeof scope.projectId === 'string' && !await tx.project.findFirst({
     where: { id: scope.projectId, userId }, select: { id: true },
   })) throw notFound()
 }
@@ -80,8 +80,8 @@ async function loadRuleCandidates(tx: Prisma.TransactionClient, userId: string, 
       account: scope.currency ? { userId, currency: scope.currency } : { userId },
       accountId: { in: scope.accountIds },
       date: { gte: new Date(`${scope.dateFrom}T00:00:00Z`), lt: new Date(Date.parse(scope.dateTo) + 86_400_000) },
-      ...(scope.projectId !== undefined && { workspaceId: scope.projectId }),
-      ...(scope.projectId ? { workspace: { userId } } : {}),
+      ...(scope.projectId !== undefined && { projectId: scope.projectId }),
+      ...(scope.projectId ? { project: { userId } } : {}),
       ...(scope.amountMin !== undefined || scope.amountMax !== undefined
         ? { amount: { gte: scope.amountMin, lte: scope.amountMax } } : {}),
     },
@@ -145,7 +145,7 @@ function isWriteConflict(error: unknown) {
 async function resolveTargets(db: Prisma.TransactionClient, userId: string, changes: ProposalInput['changes']): Promise<Targets> {
   const { categoryId, projectId } = changes
   const category = typeof categoryId === 'string' ? await db.category.findFirst({ where: { id: categoryId, userId }, select: { id: true, name: true } }) : categoryId
-  const project = typeof projectId === 'string' ? await db.workspace.findFirst({ where: { id: projectId, userId, isActive: true }, select: { id: true, name: true } }) : projectId
+  const project = typeof projectId === 'string' ? await db.project.findFirst({ where: { id: projectId, userId, isActive: true }, select: { id: true, name: true } }) : projectId
   if ((categoryId && !category) || (projectId && !project)) throw notFound()
   return { ...(category !== undefined && { category }), ...(project !== undefined && { project }) }
 }
@@ -159,7 +159,7 @@ async function resolveRows(db: Prisma.TransactionClient, userId: string, ids: st
   return ids.map(id => {
     const row = byId.get(id)
     if (!row || row.account.userId !== userId || (row.categoryId !== null && row.categoryRef?.userId !== userId)
-      || (row.workspaceId !== null && row.workspace?.userId !== userId)) throw notFound()
+      || (row.projectId !== null && row.project?.userId !== userId)) throw notFound()
     // Split rows carry their category and project on the lines; a change set
     // must not write the cleared parent (SDD §3.9, 409 HAS_SPLITS).
     if (row.splits.length > 0) {
@@ -171,20 +171,20 @@ async function resolveRows(db: Prisma.TransactionClient, userId: string, ids: st
 
 function snapshot(row: ReviewTransaction, targets: Targets, attribution = false): SnapshotRow {
   const before: Values = {
-    categoryId: row.categoryId, legacyCategory: row.category, workspaceId: row.workspaceId,
-    categoryName: row.categoryRef?.name ?? null, projectName: row.workspace?.name ?? null,
+    categoryId: row.categoryId, legacyCategory: row.category, workspaceId: row.projectId,
+    categoryName: row.categoryRef?.name ?? null, projectName: row.project?.name ?? null,
   }
   const base = {
     id: row.id, accountId: row.accountId, accountName: row.account.name, currency: row.account.currency,
     date: row.date.toISOString(), amount: row.amount.toFixed(2), before,
   }
-  const source = attribution ? row.workspace ? [row.workspace.type, row.workspace.accountingRole] as const : null : undefined
+  const source = attribution ? row.project ? [row.project.type, row.project.accountingRole] as const : null : undefined
   return { ...base, after: afterValues(before, targets), fingerprint: fingerprint(base, row.updatedAt, row.description, source) }
 }
 
 function rowCas(row: ReviewTransaction): Prisma.TransactionWhereInput {
   return { id: row.id, accountId: row.accountId, updatedAt: row.updatedAt, date: row.date, amount: row.amount,
-    description: row.description, categoryId: row.categoryId, category: row.category, workspaceId: row.workspaceId }
+    description: row.description, categoryId: row.categoryId, category: row.category, projectId: row.projectId }
 }
 
 async function verifiedRows(db: Prisma.TransactionClient, userId: string, payload: Payload) {
@@ -196,7 +196,7 @@ async function verifiedRows(db: Prisma.TransactionClient, userId: string, payloa
       categoryId: payload.targets.category.id,
     }) : null
     if (payload.version === ATTRIBUTION_VERSION) {
-      const projects = await db.workspace.findMany({
+      const projects = await db.project.findMany({
         where: { userId, isActive: true, ...scheduleUnitWhere, id: { in: payload.groups.map(group => group.project.id) } },
         select: { id: true, name: true },
       })
@@ -272,8 +272,8 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
         const suggestion = byId.get(current.id)
         const target = projectById.get(targetWorkspaceId)
         if (!target) throw notFound()
-        if (suggestion?.targetWorkspaceId !== target.id || current.workspaceId === target.id ||
-          !(needsAttribution(current.workspace) || isScheduleUnit(current.workspace))) throw stale()
+        if (suggestion?.targetWorkspaceId !== target.id || current.projectId === target.id ||
+          !(needsAttribution(current.project) || isScheduleUnit(current.project))) throw stale()
         const group: AttributionGroup = groups.get(target.id) ?? { project: { id: target.id, name: target.name }, rows: [] }
         group.rows.push({ ...snapshot(current, { project: group.project }, true), confidence: suggestion.confidence, evidence: suggestion.evidence })
         groups.set(target.id, group)
@@ -316,7 +316,7 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
         if (through && row.date.toISOString().slice(0, 10) <= through) { exceptions.lockedCount++; continue }
         if (row.invoicePayment || row.bill || row.invoicePaymentSuggestions.length > 0
           || (row.categoryId !== null && row.categoryRef?.userId !== userId)
-          || (row.workspaceId !== null && row.workspace?.userId !== userId)) { exceptions.ineligibleCount++; continue }
+          || (row.projectId !== null && row.project?.userId !== userId)) { exceptions.ineligibleCount++; continue }
         if (row.categoryId === targetCategoryId && row.categoryRef?.userId === userId) {
           exceptions.alreadyInTargetCount++
           continue
@@ -426,7 +426,7 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
         if (through && row.date.toISOString().slice(0, 10) <= through) { exceptions.lockedCount++; continue }
         if (row.invoicePayment || row.bill || row.invoicePaymentSuggestions.length > 0
           || (row.categoryId !== null && row.categoryRef?.userId !== userId)
-          || (row.workspaceId !== null && row.workspace?.userId !== userId)) { exceptions.ineligibleCount++; continue }
+          || (row.projectId !== null && row.project?.userId !== userId)) { exceptions.ineligibleCount++; continue }
         if (row.categoryId === targetCategoryId && row.categoryRef?.userId === userId) {
           exceptions.alreadyInTargetCount++
           continue
@@ -569,7 +569,7 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
           const group = byProject.get(workspaceId)!
           const write = await tx.transaction.updateMany({
             where: { AND: [editableTransactionWhere(userId), { OR: group.map(({ current }) => rowCas(current)) }] },
-            data: { workspaceId },
+            data: { projectId: workspaceId },
           })
           if (write.count !== group.length) throw stale()
         }
@@ -579,7 +579,7 @@ export function ledgerChangeSets(db: Database, clock: () => Date = () => new Dat
             where: { ...rowCas(row), AND: [editableTransactionWhere(userId)] },
             data: {
               ...(targets.category !== undefined && { categoryId: after.categoryId, category: after.legacyCategory }),
-              ...(targets.project !== undefined && { workspaceId: after.workspaceId }),
+              ...(targets.project !== undefined && { projectId: after.workspaceId }),
             },
           })
           if (write.count !== 1) throw stale()

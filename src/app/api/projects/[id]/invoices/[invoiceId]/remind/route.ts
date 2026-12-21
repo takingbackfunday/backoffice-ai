@@ -24,13 +24,13 @@ export async function POST(request: Request, { params }: RouteParams) {
       where: {
         id: invoiceId,
         OR: [
-          { clientProfile: { workspace: { id, userId } } },
-          { lease: { unit: { propertyProfile: { workspace: { id, userId } } } } },
-          { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { id, userId } } } } } } },
+          { clientProfile: { project: { id, userId } } },
+          { lease: { unit: { propertyProfile: { project: { id, userId } } } } },
+          { tenant: { userId, leases: { some: { unit: { propertyProfile: { project: { id, userId } } } } } } },
         ],
       },
       include: {
-        clientProfile: { select: { email: true, contactName: true, company: true, phone: true, address: true, workspace: { select: { name: true, slug: true } } } },
+        clientProfile: { select: { email: true, contactName: true, company: true, phone: true, address: true, project: { select: { name: true, slug: true } } } },
         tenant: { select: { id: true, name: true, email: true, phone: true } },
         lease: { include: { unit: true, tenant: { select: { name: true, email: true, phone: true } } } },
         lineItems: true,
@@ -49,7 +49,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     const email = cp?.email ?? leaseTenant?.email ?? directTenant?.email
     if (!email) return badRequest('No email address found for this invoice recipient')
 
-    const recipientName = cp?.contactName ?? cp?.workspace.name ?? leaseTenant?.name ?? directTenant?.name ?? 'Tenant'
+    const recipientName = cp?.contactName ?? cp?.project.name ?? leaseTenant?.name ?? directTenant?.name ?? 'Tenant'
     const clientPhone = cp?.phone ?? leaseTenant?.phone ?? directTenant?.phone
     const clientAddress = cp?.address ?? null
 
@@ -59,7 +59,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     const paymentMethods = prefsData.paymentMethods ?? {}
     const invoicePaymentNote = prefsData.invoicePaymentNote
     const logoDataUri = prefsData.logoUrl ? await fetchImageAsDataUri(prefsData.logoUrl) : null
-    const fromName = prefsData.businessName || prefsData.yourName || cp?.workspace.name || 'Invoice'
+    const fromName = prefsData.businessName || prefsData.yourName || cp?.project.name || 'Invoice'
     const template = isInvoiceTemplateId(prefsData.invoiceTemplate) ? prefsData.invoiceTemplate : 'top-left'
     const showBusinessName = prefsData.invoiceShowBusinessName !== false
 
@@ -108,7 +108,7 @@ export async function POST(request: Request, { params }: RouteParams) {
       fromName,
       invoiceNumber: invoice.invoiceNumber,
       invoiceId: invoice.id,
-      projectSlug: cp?.workspace.slug ?? id,
+      projectSlug: cp?.project.slug ?? id,
       balance,
       currency: invoice.currency,
       dueDate: invoice.dueDate.toISOString(),

@@ -13,7 +13,7 @@ export default async function ProjectWorkOrdersPage({ params }: PageParams) {
 
   const { slug } = await params
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug },
   })
 
@@ -21,7 +21,7 @@ export default async function ProjectWorkOrdersPage({ params }: PageParams) {
   if (project.type !== 'CLIENT') redirect(`/projects/${slug}`)
 
   const workOrders = await prisma.workOrder.findMany({
-    where: { workspaceId: project.id },
+    where: { projectId: project.id },
     include: {
       vendor: { select: { id: true, name: true } },
       job: { select: { id: true, name: true } },

@@ -254,14 +254,14 @@ async function applyRows(tx: Prisma.TransactionClient, batch: AllocationBatch, r
     return { predecessorId: first.predecessorId, set: { id: randomUUID(), userId: batch.userId, closeId: batch.closeId, transactionId,
       currency: first.currency, version: (versions.get(transactionId) ?? 0) + 1, sourceAmount: centsToString(sourceAmount),
       reviewerUserId: batch.userId, batchId: batch.id,
-      derivedCategoryId: splitAware ? null : derivedCategoryId, derivedWorkspaceId: splitAware ? null : derivedWorkspaceId,
+      derivedCategoryId: splitAware ? null : derivedCategoryId, derivedProjectId: splitAware ? null : derivedWorkspaceId,
       sourceSplitRevision: first.sourceFingerprint[9], idempotencyKey: `${batch.requestId}:${transactionId}` },
     lines: group.map(row => ({ ...row.line, splitId: row.sourceFingerprint[8], sortOrder: row.sourceFingerprint[10] })) }
   })
   await tx.allocationSet.createMany({ data: sets.map(({ set }) => set) })
   await tx.allocationLine.createMany({ data: sets.flatMap(({ set, lines }) => lines.map(line => ({ setId: set.id, userId: batch.userId,
     amount: centsToString(line.amountCents), treatment: line.treatment.toUpperCase() as Uppercase<typeof line.treatment>,
-    workspaceId: line.workspaceId, filingOwner: line.filingOwner, tenantRef: line.tenantRef, depositRef: line.depositRef,
+    projectId: line.workspaceId, filingOwner: line.filingOwner, tenantRef: line.tenantRef, depositRef: line.depositRef,
     evidenceRef: line.evidenceRef, splitId: line.splitId ?? null, sortOrder: line.sortOrder ?? 0 }))) })
   for (const { set, predecessorId } of sets) if (predecessorId) await supersede(tx, batch, predecessorId, set.id)
 }
@@ -288,11 +288,11 @@ async function revertRows(tx: Prisma.TransactionClient, batch: AllocationBatch) 
     const next = { id: randomUUID(), userId: batch.userId, closeId: batch.closeId, transactionId: set.transactionId,
       version: (versions.get(set.transactionId) ?? set.version) + 1, sourceAmount, reviewerUserId: batch.userId,
       currency: previous?.currency ?? source?.account.currency ?? set.currency,
-      derivedCategoryId: previous?.derivedCategoryId, derivedWorkspaceId: previous?.derivedWorkspaceId,
+      derivedCategoryId: previous?.derivedCategoryId, derivedProjectId: previous?.derivedProjectId,
       sourceSplitRevision: previous?.sourceSplitRevision ?? null }
     const restoredSplit = stillSplit.has(set.transactionId)
-    const lines = previous ? previous.lines.map(({ amount, treatment, workspaceId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId }) => ({
-      amount, treatment, workspaceId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId: restoredSplit ? splitId : null,
+    const lines = previous ? previous.lines.map(({ amount, treatment, projectId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId }) => ({
+      amount, treatment, projectId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId: restoredSplit ? splitId : null,
     })) : [{ amount: sourceAmount, treatment: 'UNRESOLVED' as const }]
     return { previousId: set.id, next, lines: lines.map(line => ({ ...line, setId: next.id, userId: batch.userId })) }
   })

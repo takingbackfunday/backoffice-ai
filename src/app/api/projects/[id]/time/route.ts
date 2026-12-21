@@ -12,16 +12,16 @@ export async function GET(_request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id } = await params
 
-    const project = await prisma.workspace.findFirst({ where: { id, userId } })
+    const project = await prisma.project.findFirst({ where: { id, userId } })
     if (!project) return notFound('Project not found')
 
     const entries = await prisma.timeEntry.findMany({
-      where: { workspaceId: id },
+      where: { projectId: id },
       include: { job: { select: { id: true, name: true } } },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
     })
 
-    return ok(JSON.parse(JSON.stringify(entries)), { count: entries.length })
+    return ok(JSON.parse(JSON.stringify(entries.map((e) => ({ ...e, workspaceId: e.projectId })))), { count: entries.length })
   } catch (e) {
     logger.error('time', 'GET error', { message: e instanceof Error ? e.message : String(e) })
     return serverError()
@@ -43,7 +43,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id } = await params
 
-    const project = await prisma.workspace.findFirst({ where: { id, userId } })
+    const project = await prisma.project.findFirst({ where: { id, userId } })
     if (!project) return notFound('Project not found')
 
     const body = await request.json()
@@ -54,7 +54,7 @@ export async function POST(request: Request, { params }: RouteParams) {
 
     if (jobId) {
       const job = await prisma.job.findFirst({
-        where: { id: jobId, clientProfile: { workspaceId: id } },
+        where: { id: jobId, clientProfile: { projectId: id } },
       })
       if (!job) return notFound('Job not found')
     }
@@ -62,7 +62,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     const entry = await prisma.timeEntry.create({
       data: {
         userId,
-        workspaceId: id,
+        projectId: id,
         jobId: jobId ?? null,
         date: new Date(date),
         minutes,
@@ -73,7 +73,7 @@ export async function POST(request: Request, { params }: RouteParams) {
       include: { job: { select: { id: true, name: true } } },
     })
 
-    return created(JSON.parse(JSON.stringify(entry)))
+    return created(JSON.parse(JSON.stringify({ ...entry, workspaceId: entry.projectId })))
   } catch (e) {
     logger.error('time', 'POST error', { message: e instanceof Error ? e.message : String(e) })
     return serverError()

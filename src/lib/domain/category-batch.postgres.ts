@@ -9,11 +9,11 @@ afterAll(() => db.$disconnect())
 
 async function crossFixture() {
   const { userId, base, reviewId, checking } = await owner('freelance')
-  const client = await db.workspace.create({ data: { userId, name: 'Client', type: 'CLIENT', slug: 'client' } })
+  const client = await db.project.create({ data: { userId, name: 'Client', type: 'CLIENT', slug: 'client' } })
   const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
   const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Cleaning' } })
   const make = (description: string, amount: number) => db.transaction.create({
-    data: { ...base, accountId: checking.id, workspaceId: client.id, description, amount, duplicateHash: randomUUID() },
+    data: { ...base, accountId: checking.id, projectId: client.id, description, amount, duplicateHash: randomUUID() },
   })
   // Two multi-row groups (4-digit suffixes normalize identically) + one outlier.
   // Suffix letters would keep the buckets distinct, so use numbers as the

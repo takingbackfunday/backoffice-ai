@@ -21,7 +21,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     const { userId } = await auth()
     if (!userId) return unauthorized()
     const { id, woId } = await params
-    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, workspaceId: id, userId } })
+    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, projectId: id, userId } })
     if (!workOrder) return notFound('Work order not found')
     const body = await request.json()
     const parsed = CreateBillSchema.safeParse(body)
@@ -33,7 +33,7 @@ export async function POST(request: Request, { params }: RouteParams) {
       data: {
         userId,
         workOrderId: woId,
-        workspaceId: workOrder.workspaceId,
+        projectId: workOrder.projectId,
         vendorId: parsed.data.vendorId,
         billNumber: parsed.data.billNumber ?? null,
         amount: parsed.data.amount,
@@ -53,7 +53,7 @@ export async function POST(request: Request, { params }: RouteParams) {
       where: { id: woId },
       data: { status: 'BILLED' },
     })
-    return created(bill)
+    return created({ ...bill, workspaceId: bill.projectId })
   } catch {
     return serverError('Failed to create bill')
   }

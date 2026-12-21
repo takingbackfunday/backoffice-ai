@@ -20,7 +20,7 @@ function row(overrides: Partial<CategorizationRule> = {}): CategorizationRule {
   return {
     id: 'rule-1', userId, name: 'ACME hosting', priority: 50, isActive: true,
     conditions: { all: [{ field: 'description', operator: 'contains', value: 'ACME' }] },
-    categoryId: 'cat-1', categoryName: 'Software', payeeId: null, workspaceId: null,
+    categoryId: 'cat-1', categoryName: 'Software', payeeId: null, projectId: null,
     setNotes: null, addTags: [], createdAt: epoch, updatedAt: epoch,
     ...overrides,
   }
@@ -38,7 +38,7 @@ function fakeDb(overrides: {
     userPreference: { findUnique: vi.fn(async () => ({ businessType: overrides.businessType === undefined ? 'freelance' : overrides.businessType })) },
     category: { findFirst: vi.fn(async () => (overrides.category === undefined ? { id: 'cat-1', name: 'Software' } : overrides.category)) },
     payee: { findFirst: vi.fn(async () => (overrides.payee === undefined ? { id: 'pay-1', name: 'ACME Inc' } : overrides.payee)) },
-    workspace: {
+    project: {
       findFirst: vi.fn(async () => (overrides.project === undefined
         ? { id: 'proj-1', name: 'Client work', type: 'CLIENT', accountingRole: 'STANDARD', isActive: true }
         : overrides.project)),
@@ -231,7 +231,7 @@ describe('assertEvaluable', () => {
 
 describe('listRules', () => {
   const stored = [
-    row({ id: 'rule-2', priority: 60, workspaceId: 'proj-1' }),
+    row({ id: 'rule-2', priority: 60, projectId: 'proj-1' }),
     row({ id: 'rule-1', priority: 40 }),
     row({
       id: 'rule-3', priority: 60, isActive: false,
@@ -295,7 +295,7 @@ describe('prepareChange', () => {
     expect(first.before).toBeNull()
     expect(first.after).toMatchObject({
       userId, name: 'ACME hosting', priority: 50, isActive: false,
-      categoryId: 'cat-1', categoryName: 'Software', payeeId: 'pay-1', workspaceId: 'proj-1',
+      categoryId: 'cat-1', categoryName: 'Software', payeeId: 'pay-1', projectId: 'proj-1',
       setNotes: null, addTags: [],
       conditions: { all: [{ field: 'description', operator: 'contains', value: 'ACME' }] },
     })
@@ -385,7 +385,7 @@ describe('prepareChange', () => {
   it('refuses to reactivate unsupported predicates or an ineligible project through a toggle', async () => {
     const { db } = fakeDb({ project: null })
     for (const before of [
-      row({ isActive: false, workspaceId: 'stale-project' }),
+      row({ isActive: false, projectId: 'stale-project' }),
       row({ isActive: false, conditions: { any: [{ field: 'description', operator: 'regex', value: 'x' }] } }),
       row({ isActive: false, categoryId: null, categoryName: 'Legacy' }),
     ]) {

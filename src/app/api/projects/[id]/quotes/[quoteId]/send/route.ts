@@ -20,11 +20,11 @@ export async function POST(request: Request, { params }: RouteParams) {
     const markOnly: boolean = body.markOnly === true
 
     const quote = await prisma.quote.findFirst({
-      where: { id: quoteId, clientProfile: { workspace: { id, userId } } },
+      where: { id: quoteId, clientProfile: { project: { id, userId } } },
       include: {
         sections: { include: { items: { orderBy: { sortOrder: 'asc' } } }, orderBy: { sortOrder: 'asc' } },
         clientProfile: {
-          include: { workspace: { select: { name: true } } },
+          include: { project: { select: { name: true } } },
         },
       },
     })
@@ -47,7 +47,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     const prefs = await prisma.userPreference.findUnique({ where: { userId } })
     const prefsData = parsePreferences(prefs?.data)
     const logoDataUri = prefsData.logoUrl ? await fetchImageAsDataUri(prefsData.logoUrl) : null
-    const fromName = prefsData.businessName || prefsData.yourName || quote.clientProfile.workspace.name || 'Quote'
+    const fromName = prefsData.businessName || prefsData.yourName || quote.clientProfile.project.name || 'Quote'
     const resendApiKey = process.env.RESEND_API_KEY
     const resendFrom = process.env.RESEND_FROM || 'Backoffice <noreply@backoffice.cv>'
 
@@ -63,7 +63,7 @@ export async function POST(request: Request, { params }: RouteParams) {
       terms: quote.terms ?? null,
       notes: quote.notes ?? null,
       paymentSchedule: (quote.paymentSchedule ?? null) as { milestone: string; percent: number }[] | null,
-      clientName: quote.clientProfile.contactName ?? quote.clientProfile.workspace.name,
+      clientName: quote.clientProfile.contactName ?? quote.clientProfile.project.name,
       clientEmail: email,
       fromName,
       logoUrl: logoDataUri,
@@ -83,7 +83,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     if (resendApiKey) {
       const { Resend } = await import('resend')
       const resend = new Resend(resendApiKey)
-      const recipientName = quote.clientProfile.contactName ?? quote.clientProfile.workspace.name ?? 'there'
+      const recipientName = quote.clientProfile.contactName ?? quote.clientProfile.project.name ?? 'there'
 
       await resend.emails.send({
         from: resendFrom,

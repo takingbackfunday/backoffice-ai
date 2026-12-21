@@ -4,7 +4,7 @@ import { useAssignmentType } from '@/components/assignment-label'
 import { isBusiness } from '@/lib/assignments'
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import type { TransactionWithRelations } from '@/types'
 import type { CategoryGroup } from '@/components/rules/rule-types'
 import { centsToString, parseCents } from '@/lib/tax-close/types'
@@ -66,7 +66,7 @@ export function SplitDrawer({
   onSaved,
 }: {
   row: TransactionWithRelations
-  projects: Workspace[]
+  projects: Project[]
   categoryGroups: CategoryGroup[]
   onClose: () => void
   onSaved: () => void

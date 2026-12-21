@@ -46,10 +46,10 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
   // excluded individually (SDD §3.9); net worth stays transaction-level.
   const kpiSelect = {
     amount: true, date: true, account: { select: { currency: true } },
-    workspace: measureProject, securityDepositEvent: measureDeposit,
+    project: measureProject, securityDepositEvent: measureDeposit,
     categoryRef: { select: { statementRole: true, group: { select: { taxType: true } } } },
     splits: {
-      select: { amount: true, sortOrder: true, workspace: measureProject, category: { select: { statementRole: true, group: { select: { taxType: true } } } } },
+      select: { amount: true, sortOrder: true, project: measureProject, category: { select: { statementRole: true, group: { select: { taxType: true } } } } },
       orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     },
   } satisfies Prisma.TransactionSelect
@@ -77,7 +77,7 @@ export async function fetchKpi(userId: string, currency: DashboardCurrency): Pro
     rows.flatMap(row => {
       if (row.securityDepositEvent && !row.securityDepositEvent.reversedAt) return []
       const lines = row.splits.length ? row.splits : [{ ...row, category: row.categoryRef }]
-      return lines.filter(l => operatingLine(type, l.workspace?.accountingRole, l.category?.statementRole) &&
+      return lines.filter(l => operatingLine(type, l.project?.accountingRole, l.category?.statementRole) &&
         l.category?.group?.taxType !== 'non_deductible').map(l => ({ amount: l.amount, date: row.date, account: row.account }))
     })
 

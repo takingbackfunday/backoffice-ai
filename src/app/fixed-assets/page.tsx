@@ -13,7 +13,7 @@ export default async function FixedAssetsPage() {
 
   const [assets, workspaces, capitalCategories] = await Promise.all([
     fixedAssetsService.listFixedAssets(userId),
-    prisma.workspace.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.project.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     prisma.category.findMany({
       where: { userId, statementRole: 'CAPITAL_PURCHASE' },
       select: { id: true, name: true }, orderBy: { name: 'asc' },

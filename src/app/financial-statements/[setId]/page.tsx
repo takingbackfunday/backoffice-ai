@@ -28,7 +28,7 @@ export default async function FinancialStatementsSetPage({ params }: { params: P
       select: { id: true, name: true, currency: true, type: true },
       orderBy: { name: 'asc' },
     }),
-    prisma.workspace.findMany({
+    prisma.project.findMany({
       where: { userId },
       select: { id: true, name: true, slug: true, type: true },
       orderBy: { name: 'asc' },

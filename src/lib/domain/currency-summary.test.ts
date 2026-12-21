@@ -4,12 +4,12 @@ import { summarize } from './currency-summary'
 import type { BankRecord } from './records'
 
 it('keeps unlike currencies and personal-account spending, honoring split IDs regardless of input order', () => {
-  const base = { date: new Date('2026-12-01'), account: { currency: 'USD' }, splits: [], workspace: { accountingRole: 'PERSONAL' } }
+  const base = { date: new Date('2026-12-01'), account: { currency: 'USD' }, splits: [], project: { accountingRole: 'PERSONAL' } }
   const rows = [
     { ...base, amount: money('-45.01') }, { ...base, account: { currency: 'EUR' }, amount: money('45.01') },
     { ...base, amount: money(-300), splits: [
-      { id: 'b', sortOrder: 1, amount: money(-50), workspace: base.workspace },
-      { id: 'a', sortOrder: 0, amount: money(-250), workspace: { accountingRole: 'STANDARD' } },
+      { id: 'b', sortOrder: 1, amount: money(-50), project: base.project },
+      { id: 'a', sortOrder: 0, amount: money(-250), project: { accountingRole: 'STANDARD' } },
     ] },
   ] as unknown as BankRecord[]
   expect(summarize(rows, 'property')).toMatchObject([
@@ -23,13 +23,13 @@ it('keeps unlike currencies and personal-account spending, honoring split IDs re
 it('reports undecided business inflow and outflow separately from strict assigned measures', () => {
   const base = { date: new Date('2026-12-01'), account: { currency: 'USD' }, splits: [] }
   const rows = [
-    { ...base, amount: money('120.50'), workspace: null, workspaceId: null },
-    { ...base, amount: money('-75.25'), workspace: { accountingRole: 'UNATTRIBUTED' }, workspaceId: 'legacy' },
-    { ...base, amount: money('-10.00'), workspace: { accountingRole: 'PERSONAL' }, workspaceId: 'personal' },
-    { ...base, amount: money('-5.00'), workspace: { accountingRole: 'STANDARD' }, workspaceId: 'oak' },
+    { ...base, amount: money('120.50'), project: null, projectId: null },
+    { ...base, amount: money('-75.25'), project: { accountingRole: 'UNATTRIBUTED' }, projectId: 'legacy' },
+    { ...base, amount: money('-10.00'), project: { accountingRole: 'PERSONAL' }, projectId: 'personal' },
+    { ...base, amount: money('-5.00'), project: { accountingRole: 'STANDARD' }, projectId: 'oak' },
     { ...base, amount: money(-30.00), splits: [
-      { id: 's1', sortOrder: 0, amount: money(-20), workspace: null, workspaceId: null },
-      { id: 's2', sortOrder: 1, amount: money(-10), workspace: { accountingRole: 'STANDARD' }, workspaceId: 'oak' },
+      { id: 's1', sortOrder: 0, amount: money(-20), project: null, projectId: null },
+      { id: 's2', sortOrder: 1, amount: money(-10), project: { accountingRole: 'STANDARD' }, projectId: 'oak' },
     ] },
   ] as unknown as BankRecord[]
   expect(summarize(rows, 'property')).toMatchObject([{

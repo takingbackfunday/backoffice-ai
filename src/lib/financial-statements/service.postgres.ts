@@ -37,13 +37,13 @@ async function seed() {
   const settings = await db.account.create({
     data: { userId, institutionSchemaId: institution.id, name: 'EUR account', type: 'CHECKING', currency: 'EUR' },
   })
-  const property = await db.workspace.create({ data: { userId, name: 'Duplex', slug: `duplex-${token}`, type: 'PROPERTY' } })
+  const property = await db.project.create({ data: { userId, name: 'Duplex', slug: `duplex-${token}`, type: 'PROPERTY' } })
   const incomeGroup = await db.categoryGroup.create({ data: { userId, name: 'Rental income', sortOrder: 0, taxType: 'income', scheduleRef: 'E' } })
   const rentCategory = await db.category.create({ data: { userId, groupId: incomeGroup.id, name: 'Rents received', sortOrder: 0 } })
   const transferGroup = await db.categoryGroup.create({ data: { userId, name: 'Transfers & non-deductible', sortOrder: 1, taxType: 'non_deductible', scheduleRef: 'none' } })
   const transferCategory = await db.category.create({ data: { userId, groupId: transferGroup.id, name: 'Account transfer', sortOrder: 0, statementRole: 'TRANSFER' } })
-  const transaction = (id: string, accountId: string, date: string, amount: string, categoryId: string | null, workspaceId: string | null) => ({
-    id: `${token}-${id}`, accountId, workspaceId, date: day(date), amount, description: `Row ${id}`, categoryId, duplicateHash: `dup-${token}-${id}`, rawData: {},
+  const transaction = (id: string, accountId: string, date: string, amount: string, categoryId: string | null, projectId: string | null) => ({
+    id: `${token}-${id}`, accountId, projectId, date: day(date), amount, description: `Row ${id}`, categoryId, duplicateHash: `dup-${token}-${id}`, rawData: {},
   })
   await db.transaction.createMany({ data: [
     transaction('rent', checking.id, '2026-01-15', '1000.00', rentCategory.id, property.id),
@@ -54,7 +54,7 @@ async function seed() {
     { userId, accountId: checking.id, date: day('2026-01-31'), balance: '1000.00', source: 'STATEMENT', evidence: 'Jan 2026 statement', createdByUserId: userId },
   ] })
   await db.balanceItem.create({
-    data: { userId, workspaceId: property.id, kind: 'FIXED_ASSET_COST', label: 'Purchase price', date: day('2024-06-01'), amount: '5000.00', evidence: 'Closing statement' },
+    data: { userId, projectId: property.id, kind: 'FIXED_ASSET_COST', label: 'Purchase price', date: day('2024-06-01'), amount: '5000.00', evidence: 'Closing statement' },
   })
   const set = await service.createSet(userId, {
     entityName: 'GMAS Properties', fiscalYear: 2026, asOfDate: '2026-01-31',

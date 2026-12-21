@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { RuleEditor, Toast, type UserRule, type CategoryGroup, type Payee } from './rule-editor'
 import { RulesAgent, type PersistedSuggestion } from './rules-agent'
 import { RuleCard } from './rule-card'
@@ -17,7 +17,7 @@ export function RulesManager({
   initialRules, initialWorkspaces, initialPayees, initialAccounts, initialCategoryGroups,
   initialPendingSuggestions, initialPaymentSuggestions, aiSuggestionsEnabled, aiNudgeDismissed,
 }: {
-  initialRules?: UserRule[]; initialWorkspaces?: Workspace[]; initialPayees?: Payee[]
+  initialRules?: UserRule[]; initialWorkspaces?: Project[]; initialPayees?: Payee[]
   initialAccounts?: { id: string; name: string }[]; initialCategoryGroups?: CategoryGroup[]
   initialPendingSuggestions?: PersistedSuggestion[]; initialPaymentSuggestions?: PaymentSuggestion[]
   aiSuggestionsEnabled?: boolean; aiNudgeDismissed?: boolean
@@ -28,7 +28,7 @@ export function RulesManager({
   const aiEnabled = aiSuggestionsEnabled ?? false
 
   const [rules, setRules] = useState<UserRule[]>(initialRules ?? [])
-  const [projects, setWorkspaces] = useState<Workspace[]>(initialWorkspaces ?? [])
+  const [projects, setWorkspaces] = useState<Project[]>(initialWorkspaces ?? [])
   const [payees, setPayees] = useState<Payee[]>(initialPayees ?? [])
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(initialAccounts ?? [])
   const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>(initialCategoryGroups ?? [])

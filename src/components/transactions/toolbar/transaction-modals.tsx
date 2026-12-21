@@ -1,6 +1,6 @@
 'use client'
 
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { RuleEditor, type CategoryGroup, type Payee } from '@/components/rules/rule-editor'
 import { RulesAgent } from '@/components/rules/rules-agent'
 
@@ -19,7 +19,7 @@ export function TransactionModals({
   setShowNewRuleModal: (v: boolean) => void
   showAgentModal: boolean
   setShowAgentModal: (v: boolean) => void
-  projects: Workspace[]
+  projects: Project[]
   payees: Payee[]
   accounts: { id: string; name: string }[]
   categoryGroups: CategoryGroup[]

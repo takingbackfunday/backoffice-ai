@@ -49,14 +49,14 @@ export async function GET() {
     const rules = await prisma.categorizationRule.findMany({
       where: { userId },
       include: {
-        workspace: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true } },
         categoryRef: { include: { group: true } },
         payee: true,
       },
       orderBy: { updatedAt: 'desc' },
     })
 
-    return ok(rules, { count: rules.length })
+    return ok(rules.map((r) => ({ ...r, workspace: r.project, workspaceId: r.projectId })), { count: rules.length })
   } catch {
     return serverError('Failed to fetch rules')
   }
@@ -77,7 +77,7 @@ export async function POST(request: Request) {
 
     // Verify project belongs to user and is allowed by their business type
     if (workspaceId) {
-      const project = await prisma.workspace.findFirst({
+      const project = await prisma.project.findFirst({
         where: { id: workspaceId, userId },
         select: assignmentSelect,
       })
@@ -94,14 +94,14 @@ export async function POST(request: Request) {
       data: {
         ...rest,
         payeeId,
-        workspaceId: workspaceId ?? null,
+        projectId: workspaceId ?? null,
         categoryId: categoryId ?? null,
         setNotes: setNotes ?? null,
         addTags: addTags ?? [],
         userId,
       },
       include: {
-        workspace: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true } },
         categoryRef: { include: { group: true } },
         payee: true,
       },
@@ -109,7 +109,8 @@ export async function POST(request: Request) {
 
     // Informational conflict warnings (defense in depth — never blocks the write)
     const conflicts = await conflictsForSavedRule(userId, rule)
-    return NextResponse.json<ApiResponse<typeof rule>>({ data: rule, error: null, meta: { conflicts } }, { status: 201 })
+    const mappedRule = { ...rule, workspace: rule.project, workspaceId: rule.projectId }
+    return NextResponse.json<ApiResponse<typeof mappedRule>>({ data: mappedRule, error: null, meta: { conflicts } }, { status: 201 })
   } catch (err) {
     const mapped = businessTypeErrorResponse(err)
     if (mapped) return mapped

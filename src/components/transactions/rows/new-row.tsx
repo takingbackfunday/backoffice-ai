@@ -3,7 +3,7 @@
 import React from 'react'
 import type { Payee } from '@/components/rules/rule-editor'
 import type { CategoryGroup } from '@/components/rules/rule-editor'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { TextCell } from '../cells/text-cell'
 import { WorkspaceCell } from '../cells/workspace-cell'
 import { CategoryCell } from '../cells/category-cell'
@@ -31,7 +31,7 @@ export function NewRow({
   payees: Payee[]
   setPayees: React.Dispatch<React.SetStateAction<Payee[]>>
   categoryGroups: CategoryGroup[]
-  projects: Workspace[]
+  projects: Project[]
   todayISO: string
   onSave: () => void
   onCancel: () => void
@@ -135,7 +135,7 @@ export function NewRow({
           className="w-full rounded border border-blue-400 bg-white px-1 py-0 text-xs outline-none focus:ring-1 focus:ring-blue-400"
         />
       </td>
-      {/* Workspace */}
+      {/* Project */}
       <td className="px-3 py-1 min-w-[120px]">
         <WorkspaceCell
           value={newRow.projectId || null}

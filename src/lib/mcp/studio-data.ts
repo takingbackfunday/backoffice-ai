@@ -31,7 +31,7 @@ function bounds(from: string | undefined, to: string | undefined) {
 
 /** Jobs hang off a client profile, which hangs off an owned workspace. */
 export function jobOwnerWhere(userId: string): Prisma.JobWhereInput {
-  return { clientProfile: { workspace: { userId } } }
+  return { clientProfile: { project: { userId } } }
 }
 
 /**
@@ -40,18 +40,18 @@ export function jobOwnerWhere(userId: string): Prisma.JobWhereInput {
  */
 export function quoteOwnerWhere(userId: string): Prisma.QuoteWhereInput {
   return { AND: [
-    { job: { clientProfile: { workspace: { userId } } } },
-    { clientProfile: { workspace: { userId } } },
+    { job: { clientProfile: { project: { userId } } } },
+    { clientProfile: { project: { userId } } },
   ] }
 }
 
 /** Time entries carry their own owner and must also sit in an owned workspace. */
 export function timeEntryOwnerWhere(userId: string): Prisma.TimeEntryWhereInput {
-  return { userId, workspace: { userId } }
+  return { userId, project: { userId } }
 }
 
 async function requireProject(userId: string, projectId: string | undefined) {
-  if (projectId && !await prisma.workspace.findFirst({ where: { id: projectId, userId }, select: { id: true } })) {
+  if (projectId && !await prisma.project.findFirst({ where: { id: projectId, userId }, select: { id: true } })) {
     throw new FinanceInputError('Record not found.')
   }
 }
@@ -68,7 +68,7 @@ const jobSelect = {
   id: true, name: true, description: true, status: true, budgetAmount: true,
   startDate: true, endDate: true, billingType: true, defaultRate: true,
   createdAt: true, updatedAt: true, clientProfileId: true,
-  clientProfile: { select: { workspaceId: true, company: true, workspace: { select: { name: true } } } },
+  clientProfile: { select: { projectId: true, company: true, project: { select: { name: true } } } },
 } satisfies Prisma.JobSelect
 
 type JobRow = Prisma.JobGetPayload<{ select: typeof jobSelect }>
@@ -87,8 +87,8 @@ function jobSummary(row: JobRow) {
     id: row.id,
     name: row.name,
     status: row.status,
-    projectId: row.clientProfile.workspaceId,
-    projectName: row.clientProfile.workspace.name,
+    projectId: row.clientProfile.projectId,
+    projectName: row.clientProfile.project.name,
     clientProfileId: row.clientProfileId,
     clientName: row.clientProfile.company?.trim() || null,
     budgetAmount: row.budgetAmount === null ? null : money(row.budgetAmount).toFixed(2),
@@ -106,7 +106,7 @@ export async function listJobs(userId: string, input: z.infer<typeof jobListSche
   const where: Prisma.JobWhereInput = { AND: [
     jobOwnerWhere(userId),
     ...(input.status ? [{ status: { in: [...new Set(input.status)] } }] : []),
-    ...(input.projectId ? [{ clientProfile: { workspaceId: input.projectId } }] : []),
+    ...(input.projectId ? [{ clientProfile: { projectId: input.projectId } }] : []),
   ] }
   const result = await paged(input, window => prisma.job.findMany({
     where, select: jobSelect, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], ...window,
@@ -122,8 +122,8 @@ export async function getJob(userId: string, { id: jobId }: { id: string }) {
 
 const timeEntrySelect = {
   id: true, date: true, minutes: true, description: true, billable: true, rate: true,
-  workspaceId: true, jobId: true, createdAt: true, updatedAt: true,
-  job: { select: { id: true, name: true, clientProfile: { select: { workspace: { select: { userId: true } } } } } },
+  projectId: true, jobId: true, createdAt: true, updatedAt: true,
+  job: { select: { id: true, name: true, clientProfile: { select: { project: { select: { userId: true } } } } } },
 } satisfies Prisma.TimeEntrySelect
 
 type TimeEntryRow = Prisma.TimeEntryGetPayload<{ select: typeof timeEntrySelect }>
@@ -145,7 +145,7 @@ export async function listTimeEntries(userId: string, input: z.infer<typeof time
     timeEntryOwnerWhere(userId),
     ...(bounds(input.dateFrom, input.dateTo) ? [{ date: bounds(input.dateFrom, input.dateTo) }] : []),
     ...(input.jobId ? [{ jobId: input.jobId }] : []),
-    ...(input.projectId ? [{ workspaceId: input.projectId }] : []),
+    ...(input.projectId ? [{ projectId: input.projectId }] : []),
     ...(input.billable === undefined ? [] : [{ billable: input.billable }]),
   ] }
   const result = await paged(input, window => prisma.timeEntry.findMany({
@@ -153,7 +153,7 @@ export async function listTimeEntries(userId: string, input: z.infer<typeof time
   }))
   const items = result.items.map((row: TimeEntryRow) => {
     // A job link is not an ownership path. Redact it when it points elsewhere.
-    const job = row.job?.clientProfile.workspace.userId === userId ? row.job : null
+    const job = row.job?.clientProfile.project.userId === userId ? row.job : null
     return {
       id: row.id,
       date: day(row.date),
@@ -161,7 +161,7 @@ export async function listTimeEntries(userId: string, input: z.infer<typeof time
       description: row.description,
       billable: row.billable,
       rate: row.rate === null ? null : money(row.rate).toFixed(2),
-      projectId: row.workspaceId,
+      projectId: row.projectId,
       jobId: job?.id ?? null,
       jobName: job?.name ?? null,
       createdAt: row.createdAt.toISOString(),
@@ -176,7 +176,7 @@ const quoteSelect = {
   validUntil: true, totalQuoted: true, sentAt: true, signedAt: true, isAmendment: true,
   createdAt: true, updatedAt: true, jobId: true, clientProfileId: true,
   job: { select: { id: true, name: true } },
-  clientProfile: { select: { workspaceId: true, workspace: { select: { name: true } } } },
+  clientProfile: { select: { projectId: true, project: { select: { name: true } } } },
 } satisfies Prisma.QuoteSelect
 
 type QuoteRow = Prisma.QuoteGetPayload<{ select: typeof quoteSelect }>
@@ -208,8 +208,8 @@ function quoteSummary(row: QuoteRow) {
     jobId: row.jobId,
     jobName: row.job.name,
     clientProfileId: row.clientProfileId,
-    projectId: row.clientProfile.workspaceId,
-    projectName: row.clientProfile.workspace.name,
+    projectId: row.clientProfile.projectId,
+    projectName: row.clientProfile.project.name,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -222,7 +222,7 @@ export async function listQuotes(userId: string, input: z.infer<typeof quoteList
     quoteOwnerWhere(userId),
     ...(input.status ? [{ status: { in: [...new Set(input.status)] } }] : []),
     ...(input.jobId ? [{ jobId: input.jobId }] : []),
-    ...(input.projectId ? [{ clientProfile: { workspaceId: input.projectId } }] : []),
+    ...(input.projectId ? [{ clientProfile: { projectId: input.projectId } }] : []),
     ...(input.currency ? [{ currency: input.currency }] : []),
   ] }
   const result = await paged(input, window => prisma.quote.findMany({

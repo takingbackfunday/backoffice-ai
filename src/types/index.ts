@@ -1,13 +1,10 @@
-import type { Account, Workspace, Transaction, TransactionSplit, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile } from '@/generated/prisma/client'
+import type { Account, Project, ProjectType, Transaction, TransactionSplit, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile } from '@/generated/prisma/client'
 import type { StatementHeaderDraft } from '@/lib/csv-processor'
 
 // Re-export Prisma types for convenience
-export type { Account, Workspace, Transaction, TransactionSplit, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile }
-export type Project = Workspace  // backward compat alias
+export type { Account, Project, ProjectType, Transaction, TransactionSplit, ImportBatch, InstitutionSchema, Category, CategoryGroup, Payee, ImportProfile }
 
 export type AccountType = 'CREDIT_CARD' | 'DEBIT_CARD' | 'CHECKING' | 'SAVINGS' | 'BUSINESS_CHECKING' | 'TRUST_ACCOUNT'
-export type WorkspaceType = 'CLIENT' | 'PROPERTY' | 'OTHER'
-export type ProjectType = WorkspaceType  // backward compat alias
 
 // CSV column mapping stored in InstitutionSchema.csvMapping
 export type AmountMode = 'single' | 'split'
@@ -104,12 +101,12 @@ export interface PaginationMeta {
 // Transaction with relations for display
 export type TransactionWithRelations = Transaction & {
   account: Account & { institution: InstitutionSchema }
-  workspace: Workspace | null
+  workspace: Project | null
   categoryRef: (Category & { group: CategoryGroup }) | null
   payee: Payee | null
   receipts: { id: string }[]
   /** Ledger split lines when the row is split; expanded reads always include them. */
-  splits?: (TransactionSplit & { workspace: Workspace | null })[]
+  splits?: (TransactionSplit & { workspace: Project | null })[]
 }
 
 // === Projects expansion types ===

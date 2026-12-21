@@ -13,7 +13,7 @@ export default async function NewQuotePage({ params }: PageParams) {
 
   const { slug } = await params
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug, type: 'CLIENT' },
     include: { clientProfile: true },
   })
@@ -21,7 +21,7 @@ export default async function NewQuotePage({ params }: PageParams) {
 
   const [jobs, templates, recentQuotes, prefs] = await Promise.all([
     prisma.job.findMany({
-      where: { clientProfile: { workspaceId: project.id }, status: 'ACTIVE' },
+      where: { clientProfile: { projectId: project.id }, status: 'ACTIVE' },
       select: { id: true, name: true },
       orderBy: { createdAt: 'desc' },
     }),
@@ -31,7 +31,7 @@ export default async function NewQuotePage({ params }: PageParams) {
       orderBy: { createdAt: 'desc' },
     }),
     prisma.quote.findMany({
-      where: { clientProfile: { workspaceId: project.id } },
+      where: { clientProfile: { projectId: project.id } },
       select: { id: true, quoteNumber: true, title: true },
       orderBy: { createdAt: 'desc' },
       take: 10,

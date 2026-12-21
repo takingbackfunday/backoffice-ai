@@ -2,7 +2,7 @@
 
 import { useAssignmentLabel } from '@/components/assignment-label'
 import { useRef, useState, useEffect, useCallback } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { assignmentName } from '@/lib/assignments'
 import type { CategoryGroup, ConditionDef, ConditionOp, OutputAction, Payee } from './rule-types'
 
@@ -35,7 +35,7 @@ export function LivePreview({ conditions, op, outputs, categoryGroups, projects,
   op: ConditionOp
   outputs: OutputAction[]
   categoryGroups: CategoryGroup[]
-  projects: Workspace[]
+  projects: Project[]
   payees: Payee[]
 }) {
   const assignment = useAssignmentLabel()

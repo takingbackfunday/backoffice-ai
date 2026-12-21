@@ -17,7 +17,7 @@ async function batchWithRow(checkingId: string, date: string) {
 it('T12: opt-in rent check evaluates on import and surfaces one finding into /review', async () => {
   const f = await owner('property')
   const p = await property(f.userId, 'Oak')
-  await db.transaction.updateMany({ where: { accountId: f.checking.id }, data: { workspaceId: p.project.id } })
+  await db.transaction.updateMany({ where: { accountId: f.checking.id }, data: { projectId: p.project.id } })
   const batch = await batchWithRow(f.checking.id, '2026-12-01')
   await createMonitor(db, f.userId, { type: 'RENT_CHECK', config: { periodMonth: '2026-12' } })
 

@@ -48,7 +48,7 @@ async function seed() {
   const foreign = `debt-other-${token}`
   const institution = await db.institutionSchema.create({ data: { name: `Debt bank ${token}`, country: 'US', csvMapping: {} } })
   const account = await db.account.create({ data: { userId, institutionSchemaId: institution.id, name: 'Checking', type: 'CHECKING', currency: 'USD' } })
-  const property = await db.workspace.create({ data: { userId, name: 'Maple', slug: `maple-${token}`, type: 'PROPERTY' } })
+  const property = await db.project.create({ data: { userId, name: 'Maple', slug: `maple-${token}`, type: 'PROPERTY' } })
   const principalGroup = await db.categoryGroup.create({ data: { userId, name: 'Debt payments', taxType: 'expense', scheduleRef: 'E' } })
   const interestGroup = await db.categoryGroup.create({ data: { userId, name: 'Mortgage interest', taxType: 'expense', scheduleRef: 'E' } })
   const principalCat = await db.category.create({ data: { userId, groupId: principalGroup.id, name: 'Loan principal', statementRole: 'LOAN_PRINCIPAL' } })
@@ -62,7 +62,7 @@ async function seed() {
     },
   })
   const debt = await db.debt.create({
-    data: { userId, workspaceId: property.id, creditor: 'First Bank', kind: 'VEHICLE', interestRatePct: '6.125', monthlyPayment: '1000.00' },
+    data: { userId, projectId: property.id, creditor: 'First Bank', kind: 'VEHICLE', interestRatePct: '6.125', monthlyPayment: '1000.00' },
   })
   await db.debtBalance.createMany({
     data: [
@@ -73,7 +73,7 @@ async function seed() {
   const pay = (suffix: string, date: string, description = 'Vehicle loan payment') => db.transaction.create({
     data: {
       accountId: account.id, date: day(date), amount: '-1000.00', description,
-      categoryId: principalCat.id, workspaceId: property.id,
+      categoryId: principalCat.id, projectId: property.id,
       duplicateHash: `dup-${token}-${suffix}`, rawData: {},
     },
   })
@@ -291,7 +291,7 @@ it('batch apply with escrow writes split-linked CONTRIBUTION entries (R3)', asyn
   expect(entries).toHaveLength(3)
   for (const entry of entries) {
     expect(entry).toMatchObject({
-      kind: 'CONTRIBUTION', provenance: 'SPLIT_APPLY', workspaceId: f.property.id, currency: 'USD',
+      kind: 'CONTRIBUTION', provenance: 'SPLIT_APPLY', projectId: f.property.id, currency: 'USD',
     })
     expect(entry.amount.toFixed(2)).toBe('200.00')
     expect(entry.sourceSplitId).not.toBeNull()
@@ -345,7 +345,7 @@ it('period-lock guard and trigger reject locked-period escrow inserts (R3)', asy
 
   // A direct write bypassing the service must still fail inside the trigger.
   await expect(db.escrowEntry.create({ data: {
-    userId: f.userId, debtId: f.debt.id, workspaceId: f.property.id,
+    userId: f.userId, debtId: f.debt.id, projectId: f.property.id,
     date: day('2026-01-15'), kind: 'TAX_DISBURSEMENT', amount: '100.00', currency: 'USD', provenance: 'APP',
   } })).rejects.toThrow(/PERIOD_LOCKED:2026-01-15/)
   expect(await db.escrowEntry.count({ where: { userId: f.userId } })).toBe(0)

@@ -58,7 +58,7 @@ export function replaceDatesWithIsoStrings(value: unknown): unknown {
 export const categorySelect = { id: true, name: true, groupId: true, sortOrder: true, statementRole: true, is1099Trackable: true } satisfies Prisma.CategorySelect
 export const groupSelect = { id: true, name: true, sortOrder: true, scheduleRef: true, taxType: true } satisfies Prisma.CategoryGroupSelect
 export const payeeSelect = { id: true, name: true, defaultCategoryId: true, vendorId: true, networkDisposition: true } satisfies Prisma.PayeeSelect
-export const projectSelect = { id: true, name: true, slug: true, type: true, isActive: true, accountingRole: true } satisfies Prisma.WorkspaceSelect
+export const projectSelect = { id: true, name: true, slug: true, type: true, isActive: true, accountingRole: true } satisfies Prisma.ProjectSelect
 
 /** Resolve category state identically for ledger review and the accountant export. */
 export function resolveLedgerCategory<T extends { userId: string }>(
@@ -106,7 +106,7 @@ export function requireOwnedPayee(userId: string, payeeId: string | undefined) {
 }
 
 export function requireOwnedProject(userId: string, projectId: string | null | undefined) {
-  return requireOwned(userId, projectId, where => prisma.workspace.findFirst({ where, select: { id: true } }))
+  return requireOwned(userId, projectId, where => prisma.project.findFirst({ where, select: { id: true } }))
 }
 
 export function requireOwnedGroup(userId: string, groupId: string | undefined) {
@@ -128,23 +128,23 @@ export async function requireOwnedCategoryFilter(userId: string, categoryId: str
  */
 export function invoiceOwnerWhere(userId: string): Prisma.InvoiceWhereInput {
   return { OR: [
-    { clientProfile: { workspace: { userId } } },
-    { lease: { unit: { propertyProfile: { workspace: { userId } } } } },
-    { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { userId } } } } } } },
-    { applicant: { propertyProfile: { workspace: { userId } } } },
+    { clientProfile: { project: { userId } } },
+    { lease: { unit: { propertyProfile: { project: { userId } } } } },
+    { tenant: { userId, leases: { some: { unit: { propertyProfile: { project: { userId } } } } } } },
+    { applicant: { propertyProfile: { project: { userId } } } },
   ] }
 }
 
 export const transactionSelect = {
   id: true, date: true, amount: true, description: true, categoryId: true, category: true,
   accountId: true, payeeId: true, notes: true, tags: true, account: { select: { currency: true } },
-  workspace: { select: { id: true, name: true, userId: true } },
+  project: { select: { id: true, name: true, userId: true } },
 } satisfies Prisma.TransactionSelect
 
 export function serializeTransaction(userId: string, row: Prisma.TransactionGetPayload<{ select: typeof transactionSelect }>) {
-  const { account, workspace, ...data } = row
+  const { account, project: linkedProject, ...data } = row
   // A transaction's account and its linked project have independent owners.
-  const project = workspace?.userId === userId ? workspace : null
+  const project = linkedProject?.userId === userId ? linkedProject : null
   return {
     ...data, date: row.date.toISOString().slice(0, 10), amount: row.amount.toFixed(2), currency: account.currency,
     projectId: project?.id ?? null, projectName: project?.name ?? null,
@@ -157,8 +157,8 @@ export function transactionListSelect(userId: string) {
     ...transactionSelect,
     splits: {
       select: {
-        id: true, amount: true, categoryId: true, workspaceId: true, debtId: true, sortOrder: true, notes: true,
-        workspace: { select: { id: true, name: true, userId: true } },
+        id: true, amount: true, categoryId: true, projectId: true, debtId: true, sortOrder: true, notes: true,
+        project: { select: { id: true, name: true, userId: true } },
       },
       orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
     },
@@ -171,7 +171,7 @@ export function transactionListSelect(userId: string) {
       select: { id: true }, take: 1,
     },
     bill: {
-      where: { workOrder: { userId, workspace: { userId } } },
+      where: { workOrder: { userId, project: { userId } } },
       select: { id: true },
     },
   } satisfies Prisma.TransactionSelect
@@ -186,7 +186,7 @@ export function serializeTransactionList(userId: string, row: TransactionListRow
     // Split lines are the canonical category/project of a split row; the
     // parent returns them so agents never infer from the cleared parent.
     splits: splits.map(split => {
-      const project = split.workspace?.userId === userId ? split.workspace : null
+      const project = split.project?.userId === userId ? split.project : null
       return {
         id: split.id,
         lineId: `${row.id}:${split.id}`,
@@ -248,8 +248,8 @@ export function transactionFilter(userId: string, input: TransactionFilters): Pr
     ...financeTransactionWhere(userId), accountId, categoryId, payeeId,
     ...(currency ? { account: { userId, currency } } : {}),
     ...(amountMin !== undefined || amountMax !== undefined ? { amount: { gte: amountMin, lte: amountMax } } : {}),
-    ...(projectId !== undefined ? { workspaceId: projectId } : {}),
-    ...(projectId ? { workspace: { userId } } : {}),
+    ...(projectId !== undefined ? { projectId: projectId } : {}),
+    ...(projectId ? { project: { userId } } : {}),
     ...(search ? { description: { contains: escapeLike(search), mode: 'insensitive' } } : {}),
     ...(dateFrom || dateTo ? { date: {
       gte: dateFrom ? new Date(`${dateFrom}T00:00:00Z`) : undefined,
@@ -274,8 +274,8 @@ export function ledgerLineScopeWhere(input: { categoryId?: string | null; projec
   }
   if (input.projectId !== undefined) {
     conditions.push({ OR: [
-      { splits: { some: { workspaceId: input.projectId } } },
-      { splits: { none: {} }, workspaceId: input.projectId },
+      { splits: { some: { projectId: input.projectId } } },
+      { splits: { none: {} }, projectId: input.projectId },
     ] })
   }
   return conditions

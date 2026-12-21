@@ -13,7 +13,7 @@ vi.mock('@/lib/prisma', () => ({
   prisma: {
     account: { findMany: vi.fn() },
     financialReview: { findFirst: vi.fn(), findMany: vi.fn() },
-    workspace: { findMany: vi.fn() },
+    project: { findMany: vi.fn() },
     invoicePayment: { create: mocks.invoicePaymentCreate, findMany: vi.fn() },
     securityDepositEvent: { create: mocks.securityDepositCreate },
     transaction: { update: mocks.transactionUpdate, findMany: vi.fn() },

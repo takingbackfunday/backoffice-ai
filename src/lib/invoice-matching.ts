@@ -30,14 +30,14 @@ import type { Prisma } from '@/generated/prisma/client'
 
 export const matchableCredit = (userId: string, projectId?: string): Prisma.TransactionWhereInput => ({
   account: { userId }, amount: { gt: 0 }, invoicePayment: null, securityDepositEvent: null, bill: null, splits: { none: {} },
-  workspace: { id: projectId, userId, type: { in: ['CLIENT', 'PROPERTY'] }, accountingRole: 'STANDARD', isActive: true },
+  project: { id: projectId, userId, type: { in: ['CLIENT', 'PROPERTY'] }, accountingRole: 'STANDARD', isActive: true },
 })
 
 export const invoiceOnProject = (userId: string, projectId: string): Prisma.InvoiceWhereInput => ({
   OR: [
-    { clientProfile: { workspace: { userId, id: projectId } } },
-    { lease: { tenant: { userId }, unit: { propertyProfile: { workspace: { userId, id: projectId } } } } },
-    { applicant: { propertyProfile: { workspace: { userId, id: projectId } } } },
+    { clientProfile: { project: { userId, id: projectId } } },
+    { lease: { tenant: { userId }, unit: { propertyProfile: { project: { userId, id: projectId } } } } },
+    { applicant: { propertyProfile: { project: { userId, id: projectId } } } },
   ],
 })
 
@@ -50,20 +50,20 @@ export async function liveSuggestions(db: Prisma.TransactionClient, userId: stri
     where: { userId, id: filter.id, invoiceId: filter.invoiceId, status: 'PENDING',
       transaction: matchableCredit(userId, filter.projectId),
       invoice: { leaseId: filter.leaseId, status: { notIn: ['VOID', 'PAID'] },
-        ...(filter.clientsOnly && { clientProfile: { workspace: { userId } } }) } },
+        ...(filter.clientsOnly && { clientProfile: { project: { userId } } }) } },
     include: {
-      transaction: { select: { id: true, description: true, date: true, amount: true, workspaceId: true,
+      transaction: { select: { id: true, description: true, date: true, amount: true, projectId: true,
         account: { select: { currency: true } } } },
       invoice: { select: { id: true, invoiceNumber: true, currency: true, lineItems: true, payments: true,
-        clientProfile: { select: { workspaceId: true } },
-        lease: { select: { tenant: { select: { userId: true } }, unit: { select: { propertyProfile: { select: { workspaceId: true } } } } } },
-        applicant: { select: { propertyProfile: { select: { workspaceId: true } } } } } },
+        clientProfile: { select: { projectId: true } },
+        lease: { select: { tenant: { select: { userId: true } }, unit: { select: { propertyProfile: { select: { projectId: true } } } } } },
+        applicant: { select: { propertyProfile: { select: { projectId: true } } } } } },
     }, orderBy: { createdAt: 'desc' },
   })
   return pending.flatMap(({ transaction, invoice, ...hint }) => {
-    const projectId = invoice.clientProfile?.workspaceId ?? invoice.lease?.unit.propertyProfile.workspaceId ??
-      invoice.applicant?.propertyProfile.workspaceId
-    if (!projectId || projectId !== transaction.workspaceId || (invoice.lease && invoice.lease.tenant.userId !== userId) ||
+    const projectId = invoice.clientProfile?.projectId ?? invoice.lease?.unit.propertyProfile.projectId ??
+      invoice.applicant?.propertyProfile.projectId
+    if (!projectId || projectId !== transaction.projectId || (invoice.lease && invoice.lease.tenant.userId !== userId) ||
       invoice.currency !== transaction.account.currency || transaction.amount.gt(computeInvoiceTotals(invoice).balance)) return []
     const { id, description, date, amount } = transaction
     return [{ ...hint, transaction: { id, description, date, amount }, invoice: { id: invoice.id, invoiceNumber: invoice.invoiceNumber } }]
@@ -190,7 +190,7 @@ export function matchTransactionToInvoices(opts: {
 
 async function getOpenInvoicesForTransaction(tx: {
   id: string
-  workspace: {
+  project: {
     type: string
     clientProfile?: {
       invoices: OpenInvoice[]
@@ -207,14 +207,14 @@ async function getOpenInvoicesForTransaction(tx: {
     } | null
   } | null
 }): Promise<OpenInvoice[]> {
-  if (!tx.workspace) return []
+  if (!tx.project) return []
 
-  if (tx.workspace.type === 'CLIENT') {
-    return tx.workspace.clientProfile?.invoices ?? []
+  if (tx.project.type === 'CLIENT') {
+    return tx.project.clientProfile?.invoices ?? []
   }
 
-  if (tx.workspace.type === 'PROPERTY') {
-    const pp = tx.workspace.propertyProfile
+  if (tx.project.type === 'PROPERTY') {
+    const pp = tx.project.propertyProfile
     if (!pp) return []
     const leaseInvoices = pp.units.flatMap(u => u.leases.flatMap(l => l.invoices))
     const applicantInvoices = pp.applicants.flatMap(a => a.invoices)
@@ -242,7 +242,7 @@ export async function matchInvoicePayments(userId: string, newTxIds: string[]): 
         where: { status: 'PENDING' },
         select: { invoiceId: true },
       },
-      workspace: {
+      project: {
         include: {
           // CLIENT path
           clientProfile: {
@@ -299,7 +299,7 @@ export async function matchInvoicePayments(userId: string, newTxIds: string[]): 
   for (const tx of txs) {
     const openInvoices = await getOpenInvoicesForTransaction(tx as Parameters<typeof getOpenInvoicesForTransaction>[0])
 
-    console.log(`[invoice-matching] tx=${tx.id} amount=${money(tx.amount).toFixed(2)} desc="${tx.description}" project.type=${tx.workspace?.type} openInvoices=${openInvoices.length}`)
+    console.log(`[invoice-matching] tx=${tx.id} amount=${money(tx.amount).toFixed(2)} desc="${tx.description}" project.type=${tx.project?.type} openInvoices=${openInvoices.length}`)
 
     if (openInvoices.length === 0) {
       console.log(`[invoice-matching]   → no open invoices for this project, skipping`)

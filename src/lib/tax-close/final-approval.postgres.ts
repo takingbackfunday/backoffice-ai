@@ -61,7 +61,7 @@ async function seed() {
   const userId = `final-approval-owner-${token}`
   const institution = await db.institutionSchema.create({ data: { name: `Final approval bank ${token}`, country: 'US', csvMapping: {} } })
   const account = await db.account.create({ data: { userId, institutionSchemaId: institution.id, name: 'Checking', type: 'CHECKING', currency: 'USD' } })
-  const property = await db.workspace.create({
+  const property = await db.project.create({
     data: { userId, name: 'Maple', slug: `maple-${token}`, type: 'PROPERTY', accountingRole: 'STANDARD' },
   })
   const incomeGroup = await db.categoryGroup.create({ data: { userId, name: 'Rental income', taxType: 'income', scheduleRef: 'E' } })
@@ -69,7 +69,7 @@ async function seed() {
   const rentTx = await db.transaction.create({
     data: {
       accountId: account.id, date: day('2025-01-10'), amount: '100.00', description: 'January rent',
-      categoryId: rentCategory.id, workspaceId: property.id, duplicateHash: `dup-${token}-rent`, rawData: {},
+      categoryId: rentCategory.id, projectId: property.id, duplicateHash: `dup-${token}-rent`, rawData: {},
     },
   })
 
@@ -102,7 +102,7 @@ async function seed() {
       currency: 'USD', sourceAmount: '100.00',
       lines: {
         create: [{
-          userId, amount: '100.00', treatment: 'RENT_INCOME', workspaceId: property.id,
+          userId, amount: '100.00', treatment: 'RENT_INCOME', projectId: property.id,
           filingOwner: 'Fixture owner', evidenceRef: 'rent-roll', sortOrder: 0,
         }],
       },

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { SuggestionCard, type PersistedSuggestion } from './rules-agent'
 import type { CategoryGroup, Payee, UserRule } from './rule-types'
 
@@ -24,7 +24,7 @@ export function RuleSuggestionsPanel({
   suggestions: PersistedSuggestion[]
   categoryGroups: CategoryGroup[]
   payees: Payee[]
-  projects: Workspace[]
+  projects: Project[]
   accounts?: { id: string; name: string }[]
   onAccepted: (rule: UserRule) => void
   onIgnoreAll: () => void

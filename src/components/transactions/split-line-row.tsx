@@ -3,7 +3,7 @@
 import { useAssignmentLabel, useAssignmentType } from '@/components/assignment-label'
 import { AssignmentOptions } from '@/components/assignment-options'
 import React from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import type { CategoryGroup } from '@/components/rules/rule-types'
 
 export interface SplitLineDraft {
@@ -38,7 +38,7 @@ export function SplitLineRow({
   line: SplitLineDraft
   index: number
   groups: CategoryGroup[]
-  projects: Workspace[]
+  projects: Project[]
   debts: { id: string; label: string }[]
   onChange: (patch: Partial<SplitLineDraft>) => void
   onRemove: () => void

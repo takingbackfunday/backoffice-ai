@@ -30,7 +30,7 @@ export default async function TransactionsPage({
   const where = { account: { userId } }
 
   const [projects, categoryGroups, payees, accounts, total, transactions, prefRow] = await Promise.all([
-    prisma.workspace.findMany({
+    prisma.project.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
     }),
@@ -54,10 +54,10 @@ export default async function TransactionsPage({
       where,
       include: {
         account: { include: { institution: true } },
-        workspace: true,
+        project: true,
         categoryRef: { include: { group: true } },
         payee: true,
-        splits: { include: { workspace: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+        splits: { include: { project: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
       },
       orderBy: { date: 'desc' },
       take: PAGE_SIZE,
@@ -75,7 +75,7 @@ export default async function TransactionsPage({
           <AssignmentUpgrade projects={projects} businessType={prefRow?.businessType ?? null} />
           <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)} businessType={prefRow?.businessType}>
             <TransactionTable
-              initialRows={transactions as never}
+              initialRows={transactions.map(t => ({ ...t, workspace: t.project, splits: t.splits.map(s => ({ ...s, workspace: s.project })) })) as never}
               initialTotal={total}
               initialWorkspaces={projects}
               initialCategoryGroups={categoryGroups.map((g) => ({

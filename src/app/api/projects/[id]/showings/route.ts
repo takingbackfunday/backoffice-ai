@@ -14,7 +14,7 @@ const CreateShowingSchema = z.object({
 interface RouteParams { params: Promise<{ id: string }> }
 
 async function getPropertyProfile(id: string, userId: string) {
-  return prisma.workspace.findFirst({
+  return prisma.project.findFirst({
     where: { id, userId, type: 'PROPERTY' },
     include: { propertyProfile: { include: { units: { select: { id: true } } } } },
   })

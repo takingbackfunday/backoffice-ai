@@ -24,7 +24,7 @@ const row = (amount: number, currency: string) => ({
   amount,
   date: new Date('2025-01-15T00:00:00.000Z'),
   account: { currency },
-  workspace: { accountingRole: 'STANDARD' },
+  project: { accountingRole: 'STANDARD' },
   categoryRef: { group: { taxType: null } },
   splits: [],
 })
@@ -41,10 +41,10 @@ describe('GET /api/widgets/kpi missing FX rate handling (T16)', () => {
   it('excludes an unseeded currency from converted totals and labels it instead of 1:1', async () => {
     const personal = { accountingRole: 'PERSONAL' }
     const currentRows = [row(200, 'USD'), row(-50, 'CAD'),
-      { ...row(45, 'USD'), workspace: personal },
+      { ...row(45, 'USD'), project: personal },
       { ...row(-145, 'USD'), splits: [
-        { amount: -100, workspace: { accountingRole: 'SHARED_OVERHEAD' } },
-        { amount: -45, workspace: personal },
+        { amount: -100, project: { accountingRole: 'SHARED_OVERHEAD' } },
+        { amount: -45, project: personal },
       ] }]
     mocks.findMany
       .mockResolvedValueOnce(currentRows) // this month

@@ -18,7 +18,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
     const { id, quoteId } = await params
 
     const rootQuote = await prisma.quote.findFirst({
-      where: { id: quoteId, clientProfile: { workspace: { id, userId } } },
+      where: { id: quoteId, clientProfile: { project: { id, userId } } },
       select: { rootQuoteId: true, id: true },
     })
     if (!rootQuote) return notFound('Quote not found')
@@ -26,7 +26,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
     const rootQuoteId = rootQuote.rootQuoteId ?? rootQuote.id
 
     const quote = await prisma.quote.findFirst({
-      where: { id: quoteId, clientProfile: { workspace: { id, userId } } },
+      where: { id: quoteId, clientProfile: { project: { id, userId } } },
       include: {
         sections: { include: { items: true } },
         amendments: {

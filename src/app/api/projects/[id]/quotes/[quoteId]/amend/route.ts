@@ -30,7 +30,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     const { id, quoteId } = await params
 
     const quote = await prisma.quote.findFirst({
-      where: { id: quoteId, clientProfile: { workspace: { id, userId } } },
+      where: { id: quoteId, clientProfile: { project: { id, userId } } },
     })
     if (!quote) return notFound('Quote not found')
     if (quote.status !== 'ACCEPTED' && quote.status !== 'INVOICED') {
@@ -42,7 +42,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     if (!parsed.success) return badRequest(parsed.error.errors[0].message)
 
     const quoteCount = await prisma.quote.count({
-      where: { clientProfile: { workspace: { userId } } },
+      where: { clientProfile: { project: { userId } } },
     })
     const quoteNumber = `QTE-${String(quoteCount + 1).padStart(4, '0')}`
 

@@ -2,7 +2,7 @@
 
 import { useAssignmentLabel, useAssignmentType } from '@/components/assignment-label'
 import { AssignmentOptions } from '@/components/assignment-options'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { CategoryCombobox } from '@/components/ui/category-combobox'
 import { PayeeCombobox } from '@/components/ui/payee-combobox'
 import {
@@ -27,7 +27,7 @@ const OUTPUT_LABELS: Record<OutputActionType, string> = {
 export function OutputRow({
   action, projects, payees, categoryGroups, onChange, onRemove, canRemove, onPayeeCreated,
 }: {
-  action: OutputAction; projects: Workspace[]; payees: Payee[]; categoryGroups: CategoryGroup[]
+  action: OutputAction; projects: Project[]; payees: Payee[]; categoryGroups: CategoryGroup[]
   onChange: (a: OutputAction) => void; onRemove: () => void; canRemove: boolean
   onPayeeCreated?: (p: Payee) => void
 }) {

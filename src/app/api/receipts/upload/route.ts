@@ -63,7 +63,7 @@ export async function POST(request: Request) {
 
     // ── Validate workspace ownership if provided ──────────────────────────
     if (workspaceId) {
-      const ws = await prisma.workspace.findFirst({
+      const ws = await prisma.project.findFirst({
         where: { id: workspaceId, userId },
         select: { id: true },
       })
@@ -91,7 +91,7 @@ export async function POST(request: Request) {
       data: {
         userId,
         transactionId: transactionId ?? null,
-        workspaceId: workspaceId ?? null,
+        projectId: workspaceId ?? null,
         status: 'PROCESSING',
         originalHash,
         originalSizeKb,
@@ -165,7 +165,7 @@ export async function POST(request: Request) {
         },
       })
 
-      return ok(updated)
+      return ok({ ...updated, workspaceId: updated.projectId })
     } catch (pipelineErr) {
       const failure = classifyReceiptPipelineError(stage, pipelineErr)
       logger.error('receipt-upload', 'pipeline error', { receiptId: receipt.id, ...failure, cause: pipelineErr instanceof Error ? pipelineErr.message : String(pipelineErr) })

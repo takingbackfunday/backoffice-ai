@@ -2,7 +2,7 @@
 
 import { useAssignmentLabel } from '@/components/assignment-label'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { detectRuleConflicts, type UserRuleLike } from '@/lib/rules/rule-conflicts'
 import { ConditionRow } from './condition-row'
 import { OutputRow } from './output-row'
@@ -53,7 +53,7 @@ export function RuleEditor({
   projects, payees, accounts, categoryGroups, editingRule, onSave, onCancel, saveLabel, cancelLabel, showSaveAndApply, onApplyComplete,
   cardHeader, onSaveOverride, allRules, onPayeeCreated, onRuleReloaded,
 }: {
-  projects: Workspace[]
+  projects: Project[]
   payees: Payee[]
   accounts?: { id: string; name: string }[]
   categoryGroups: CategoryGroup[]

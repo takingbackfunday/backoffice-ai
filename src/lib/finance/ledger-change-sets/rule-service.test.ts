@@ -8,16 +8,16 @@ function txRow(overrides: Record<string, unknown> = {}) {
   return {
     id: 'tx-1', accountId: 'acct-1', date: new Date('2025-03-10T00:00:00Z'), amount: money('-12.34'),
     updatedAt: new Date('2025-03-10T01:00:00Z'), description: 'Fuel stop', categoryId: null, category: 'Fuel',
-    workspaceId: null, tags: [] as string[],
+    projectId: null, tags: [] as string[],
     account: { userId: 'user-1', name: 'Checking', currency: 'USD' },
-    categoryRef: null, workspace: null, splits: [] as { id: string }[],
+    categoryRef: null, project: null, splits: [] as { id: string }[],
     payee: null, invoicePayment: null, invoicePaymentSuggestions: [] as { id: string }[], bill: null,
     ...overrides,
   }
 }
 
 const mocks = vi.hoisted(() => ({
-  accountFindMany: vi.fn(), workspaceFindFirst: vi.fn(), categoryFindFirst: vi.fn(),
+  accountFindMany: vi.fn(), projectFindFirst: vi.fn(), categoryFindFirst: vi.fn(),
   periodLockFindUnique: vi.fn(), transactionFindMany: vi.fn(),
   findUnique: vi.fn(), retiredFindUnique: vi.fn(), count: vi.fn(), create: vi.fn(),
 }))
@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 function fakeDb() {
   const tx = {
     account: { findMany: mocks.accountFindMany },
-    workspace: { findFirst: mocks.workspaceFindFirst },
+    project: { findFirst: mocks.projectFindFirst },
     category: { findFirst: mocks.categoryFindFirst },
     periodLock: { findUnique: mocks.periodLockFindUnique },
     transaction: { findMany: mocks.transactionFindMany },

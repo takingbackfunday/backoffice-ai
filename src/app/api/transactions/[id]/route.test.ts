@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), workspaceFindFirst: vi.fn(), splitCount: vi.fn(), prefFindUnique: vi.fn() }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), projectFindFirst: vi.fn(), splitCount: vi.fn(), prefFindUnique: vi.fn() }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   transaction: { findFirst: mocks.findFirst, update: mocks.update },
   transactionSplit: { count: mocks.splitCount },
-  workspace: { findFirst: mocks.workspaceFindFirst },
+  project: { findFirst: mocks.projectFindFirst },
   userPreference: { findUnique: mocks.prefFindUnique },
 } }))
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: mocks.match }))
@@ -22,8 +22,8 @@ beforeEach(() => {
   vi.resetAllMocks()
   storedDate = originalDate
   mocks.auth.mockResolvedValue({ userId: 'synthetic-owner' })
-  mocks.findFirst.mockResolvedValue({ id: 'synthetic-row', date: storedDate, workspaceId: null })
-  mocks.workspaceFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner', isActive: true, accountingRole: 'STANDARD', type: 'CLIENT' })
+  mocks.findFirst.mockResolvedValue({ id: 'synthetic-row', date: storedDate, projectId: null })
+  mocks.projectFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner', isActive: true, accountingRole: 'STANDARD', type: 'CLIENT' })
   mocks.splitCount.mockResolvedValue(0)
   mocks.prefFindUnique.mockResolvedValue({ businessType: 'freelance' })
   mocks.update.mockImplementation(async ({ data }) => {

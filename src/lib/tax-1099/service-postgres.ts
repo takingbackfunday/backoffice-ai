@@ -61,8 +61,8 @@ async function seed() {
   const checking = await db.account.create({ data: { userId, institutionSchemaId: institution.id, name: 'Checking', type: 'CHECKING', currency: 'USD' } })
   const credit = await db.account.create({ data: { userId, institutionSchemaId: institution.id, name: 'Card', type: 'CREDIT_CARD', currency: 'USD' } })
   const [property, personal] = await Promise.all([
-    db.workspace.create({ data: { userId, name: 'Maple', slug: `maple-${token}`, type: 'PROPERTY', accountingRole: 'STANDARD' } }),
-    db.workspace.create({ data: { userId, name: 'Personal', slug: `personal-${token}`, type: 'OTHER', accountingRole: 'PERSONAL' } }),
+    db.project.create({ data: { userId, name: 'Maple', slug: `maple-${token}`, type: 'PROPERTY', accountingRole: 'STANDARD' } }),
+    db.project.create({ data: { userId, name: 'Personal', slug: `personal-${token}`, type: 'OTHER', accountingRole: 'PERSONAL' } }),
   ])
   const repairsGroup = await db.categoryGroup.create({ data: { userId, name: 'Repairs', taxType: 'expense', scheduleRef: 'E' } })
   const suppliesGroup = await db.categoryGroup.create({ data: { userId, name: 'Supplies', taxType: 'expense', scheduleRef: 'E' } })
@@ -93,7 +93,7 @@ async function seed() {
       amount: input.amount,
       description: input.description ?? `Row ${suffix}`,
       categoryId: input.categoryId ?? null,
-      workspaceId: input.workspaceId ?? null,
+      projectId: input.workspaceId ?? null,
       payeeId: input.payeeId ?? null,
       duplicateHash: `dup-${token}-${suffix}`,
       rawData: {},
@@ -117,7 +117,7 @@ async function seed() {
   })
 
   const close = await db.taxClose.create({
-    data: { userId, workspaceId: property.id, taxYear: 2026, accountIds: [checking.id], status: 'DRAFT' },
+    data: { userId, projectId: property.id, taxYear: 2026, accountIds: [checking.id], status: 'DRAFT' },
   })
 
   return { token, userId, foreign, checking, credit, property, personal, repairCat, suppliesCat, vendor, payeeLinked, payeeUnlinked, close }
@@ -204,7 +204,7 @@ it('honours owner-tagged categories and per-payee network overrides', async () =
   await db.transaction.create({
     data: {
       accountId: f.checking.id, date: day('2026-08-15'), amount: '-700.00', description: 'Contract labor',
-      categoryId: taggedCat.id, workspaceId: f.property.id, payeeId: f.payeeLinked.id,
+      categoryId: taggedCat.id, projectId: f.property.id, payeeId: f.payeeLinked.id,
       duplicateHash: `dup-${f.token}-tagged`, rawData: {},
     },
   })

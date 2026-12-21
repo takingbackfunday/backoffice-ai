@@ -29,7 +29,7 @@ export async function POST(
     const conditions = (overrides.conditions ?? suggestion.conditions) as object
     const categoryName = (overrides.categoryName as string | undefined) ?? suggestion.categoryName
     const categoryId = (overrides.categoryId as string | null | undefined) ?? suggestion.categoryId ?? null
-    const workspaceId = (overrides.workspaceId as string | null | undefined) ?? suggestion.workspaceId ?? null
+    const workspaceId = (overrides.workspaceId as string | null | undefined) ?? suggestion.projectId ?? null
     const workspaceName = suggestion.workspaceName ?? null
 
     // Payee: explicit overrides resolve-or-reject (never create implicitly);
@@ -60,11 +60,11 @@ export async function POST(
           categoryName,
           categoryId,
           payeeId,
-          workspaceId,
+          projectId: workspaceId,
           isActive: true,
         },
         include: {
-          workspace: { select: { id: true, name: true } },
+          project: { select: { id: true, name: true } },
           categoryRef: { include: { group: true } },
           payee: true,
         },
@@ -75,7 +75,7 @@ export async function POST(
       }),
     ])
 
-    return ok(rule)
+    return ok({ ...rule, workspace: rule.project, workspaceId: rule.projectId })
   } catch {
     return serverError('Failed to accept suggestion')
   }

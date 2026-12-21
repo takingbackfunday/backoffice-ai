@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   updateMany: vi.fn(),
   deleteOne: vi.fn(),
   deleteMany: vi.fn(),
-  workspaceFindFirst: vi.fn(),
+  projectFindFirst: vi.fn(),
   resolveRulePayee: vi.fn(),
   conflictsForSavedRule: vi.fn(),
 }))
@@ -22,7 +22,7 @@ vi.mock('@/lib/prisma', () => ({
       delete: mocks.deleteOne,
       deleteMany: mocks.deleteMany,
     },
-    workspace: { findFirst: mocks.workspaceFindFirst },
+    project: { findFirst: mocks.projectFindFirst },
   },
 }))
 vi.mock('@/lib/rules/rule-write', () => ({
@@ -54,13 +54,13 @@ function freshRule() {
     categoryName: 'Software',
     categoryId: 'cat-1',
     payeeId: null,
-    workspaceId: null,
+    projectId: null,
     setNotes: null,
     addTags: [] as string[],
     isActive: true,
     createdAt: new Date(T1),
     updatedAt: new Date(T1),
-    workspace: null,
+    project: null,
     categoryRef: { id: 'cat-1', name: 'Software', group: { id: 'g1', name: 'Expenses' } },
     payee: null,
   }

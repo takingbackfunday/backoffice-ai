@@ -4,7 +4,7 @@ import React from 'react'
 import type { TransactionWithRelations } from '@/types'
 import type { Payee } from '@/components/rules/rule-editor'
 import type { CategoryGroup } from '@/components/rules/rule-editor'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { toDisplay } from '@/lib/money'
 import { categoryPillColor } from '@/lib/category-colors'
 import { TextCell } from '../cells/text-cell'
@@ -29,7 +29,7 @@ export function renderEditableCell(
     editingRowInitialField: EditableField | null
     savingIds: Set<string>
     errorIds: Set<string>
-    projects: Workspace[]
+    projects: Project[]
     emptyAssignment?: string
     categoryGroups: CategoryGroup[]
     payees: Payee[]
@@ -80,7 +80,7 @@ export function renderEditableCell(
       return (
         <td key={field} className="px-3 py-0.5 min-w-[120px]">
           <WorkspaceCell
-            value={row.workspaceId ?? null}
+            value={row.projectId ?? null}
             projects={projects}
             autoFocus={isInitialField}
             onCommit={(v) => commitEdit(row.id, 'projectId', v)}
@@ -240,7 +240,7 @@ export function TransactionRow({
   makeRuleSnap: MakeRuleSnapType | null
   showMakeRuleEditor: boolean
   lastEditedRowId: string | null
-  projects: Workspace[]
+  projects: Project[]
   categoryGroups: CategoryGroup[]
   payees: Payee[]
   accounts: { id: string; name: string }[]

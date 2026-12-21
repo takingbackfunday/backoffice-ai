@@ -31,7 +31,7 @@ function bounds(from: string | undefined, to: string | undefined) {
 }
 
 async function requireProject(userId: string, projectId: string | undefined) {
-  if (projectId && !await prisma.workspace.findFirst({ where: { id: projectId, userId }, select: { id: true } })) {
+  if (projectId && !await prisma.project.findFirst({ where: { id: projectId, userId }, select: { id: true } })) {
     throw new FinanceInputError('Record not found.')
   }
 }
@@ -44,7 +44,7 @@ async function requireVendor(userId: string, vendorId: string | undefined) {
 
 async function requireWorkOrder(userId: string, workOrderId: string | undefined) {
   if (workOrderId && !await prisma.workOrder.findFirst({
-    where: { id: workOrderId, userId, workspace: { userId } }, select: { id: true },
+    where: { id: workOrderId, userId, project: { userId } }, select: { id: true },
   })) {
     throw new FinanceInputError('Record not found.')
   }
@@ -56,13 +56,13 @@ async function requireWorkOrder(userId: string, workOrderId: string | undefined)
  * boolean linkage flags and must not be used for record reads.
  */
 export function invoiceStrictOwnerWhere(userId: string): Prisma.InvoiceWhereInput {
-  const client = { clientProfile: { workspace: { userId } } } satisfies Prisma.InvoiceWhereInput
-  const lease = { lease: { unit: { propertyProfile: { workspace: { userId } } } } } satisfies Prisma.InvoiceWhereInput
+  const client = { clientProfile: { project: { userId } } } satisfies Prisma.InvoiceWhereInput
+  const lease = { lease: { unit: { propertyProfile: { project: { userId } } } } } satisfies Prisma.InvoiceWhereInput
   const tenant = { tenant: {
     userId,
-    leases: { some: { unit: { propertyProfile: { workspace: { userId } } } } },
+    leases: { some: { unit: { propertyProfile: { project: { userId } } } } },
   } } satisfies Prisma.InvoiceWhereInput
-  const applicant = { applicant: { propertyProfile: { workspace: { userId } } } } satisfies Prisma.InvoiceWhereInput
+  const applicant = { applicant: { propertyProfile: { project: { userId } } } } satisfies Prisma.InvoiceWhereInput
   return {
     AND: [
       { OR: [client, lease, tenant, applicant] },
@@ -82,22 +82,22 @@ export function billOwnerWhere(userId: string): Prisma.BillWhereInput {
     userId,
     vendor: { userId },
     OR: [
-      { workOrderId: null, workspace: { userId } },
-      { workOrder: { userId, workspace: { userId } } },
+      { workOrderId: null, project: { userId } },
+      { workOrder: { userId, project: { userId } } },
     ],
   }
 }
 
 export function workOrderOwnerWhere(userId: string): Prisma.WorkOrderWhereInput {
-  return { userId, workspace: { userId }, OR: [{ vendorId: null }, { vendor: { userId } }] }
+  return { userId, project: { userId }, OR: [{ vendorId: null }, { vendor: { userId } }] }
 }
 
 const invoiceSelect = {
   id: true, invoiceNumber: true, status: true, issueDate: true, dueDate: true, currency: true,
-  clientProfile: { select: { id: true, company: true, contactName: true, workspaceId: true } },
-  lease: { select: { tenant: { select: { id: true, name: true, userId: true } }, unit: { select: { propertyProfile: { select: { workspaceId: true } } } } } },
+  clientProfile: { select: { id: true, company: true, contactName: true, projectId: true } },
+  lease: { select: { tenant: { select: { id: true, name: true, userId: true } }, unit: { select: { propertyProfile: { select: { projectId: true } } } } } },
   tenant: { select: { id: true, name: true, userId: true } },
-  applicant: { select: { id: true, name: true, propertyProfile: { select: { workspaceId: true } } } },
+  applicant: { select: { id: true, name: true, propertyProfile: { select: { projectId: true } } } },
   lineItems: { select: { quantity: true, unitPrice: true, forgivenAt: true } },
   payments: { select: { amount: true, voidedAt: true } },
 } satisfies Prisma.InvoiceSelect
@@ -132,9 +132,9 @@ function serializeInvoice(userId: string, row: InvoiceRow, asOf: string) {
     outstanding: outstanding.toFixed(2),
     overdue: !voided && row.status !== 'DRAFT' && outstanding.gt(0) && day(row.dueDate) < asOf,
     party: invoiceParty(userId, row),
-    projectId: row.clientProfile?.workspaceId
-      ?? row.lease?.unit.propertyProfile.workspaceId
-      ?? row.applicant?.propertyProfile.workspaceId
+    projectId: row.clientProfile?.projectId
+      ?? row.lease?.unit.propertyProfile.projectId
+      ?? row.applicant?.propertyProfile.projectId
       ?? null,
   }
 }
@@ -165,9 +165,9 @@ export async function listInvoices(userId: string, input: z.infer<typeof invoice
     ...(bounds(input.issueFrom, input.issueTo) ? [{ issueDate: bounds(input.issueFrom, input.issueTo) }] : []),
     ...(bounds(input.dueFrom, input.dueTo) ? [{ dueDate: bounds(input.dueFrom, input.dueTo) }] : []),
     ...(input.projectId ? [{ OR: [
-      { clientProfile: { workspaceId: input.projectId } },
-      { lease: { unit: { propertyProfile: { workspaceId: input.projectId } } } },
-      { applicant: { propertyProfile: { workspaceId: input.projectId } } },
+      { clientProfile: { projectId: input.projectId } },
+      { lease: { unit: { propertyProfile: { projectId: input.projectId } } } },
+      { applicant: { propertyProfile: { projectId: input.projectId } } },
     ] }] : []),
   ] }
   const result = await paged(input, window => prisma.invoice.findMany({
@@ -179,8 +179,8 @@ export async function listInvoices(userId: string, input: z.infer<typeof invoice
 const billSelect = {
   id: true, billNumber: true, status: true, amount: true, issueDate: true, dueDate: true, paidDate: true,
   source: true, workOrderId: true,
-  workOrder: { select: { id: true, workspaceId: true } },
-  workspace: { select: { id: true, userId: true } },
+  workOrder: { select: { id: true, projectId: true } },
+  project: { select: { id: true, userId: true } },
   vendor: { select: { id: true, name: true } },
   transaction: { select: { id: true, account: { select: { userId: true } } } },
 } satisfies Prisma.BillSelect
@@ -242,7 +242,7 @@ export async function listBills(userId: string, input: z.infer<typeof billListSc
     status: row.status,
     source: row.source,
     workOrderId: row.workOrderId,
-    projectId: row.workspace?.userId === userId ? row.workspace.id : row.workOrder?.workspaceId ?? null,
+    projectId: row.project?.userId === userId ? row.project.id : row.workOrder?.projectId ?? null,
     vendorId: row.vendor.id,
     vendorName: row.vendor.name,
     amount: money(row.amount).toFixed(2),
@@ -274,7 +274,7 @@ export const createDirectBillSchema = z.strictObject({
 const billSummarySelect = {
   id: true, billNumber: true, status: true, source: true, amount: true,
   issueDate: true, dueDate: true, paidDate: true, notes: true,
-  workOrderId: true, workspaceId: true, vendorId: true,
+  workOrderId: true, projectId: true, vendorId: true,
   vendor: { select: { id: true, name: true } },
 } satisfies Prisma.BillSelect
 
@@ -285,7 +285,7 @@ function serializeBillSummary(row: Prisma.BillGetPayload<{ select: typeof billSu
     status: row.status,
     source: row.source,
     workOrderId: row.workOrderId,
-    projectId: row.workspaceId,
+    projectId: row.projectId,
     vendorId: row.vendor.id,
     vendorName: row.vendor.name,
     amount: money(row.amount).toFixed(2),
@@ -304,7 +304,7 @@ export async function createDirectBill(userId: string, input: z.infer<typeof cre
     data: {
       userId,
       vendorId: input.vendorId,
-      workspaceId: input.projectId,
+      projectId: input.projectId,
       source: 'MANUAL',
       billNumber: input.billNumber ?? null,
       amount: input.amount,
@@ -356,7 +356,7 @@ export async function deleteDirectBill(userId: string, billId: string) {
 
 const workOrderSelect = {
   id: true, status: true, agreedCost: true, scheduledDate: true, completedDate: true, createdAt: true,
-  workspaceId: true, vendorId: true, vendor: { select: { id: true, name: true } },
+  projectId: true, vendorId: true, vendor: { select: { id: true, name: true } },
 } satisfies Prisma.WorkOrderSelect
 
 type WorkOrderRow = Prisma.WorkOrderGetPayload<{ select: typeof workOrderSelect }>
@@ -382,7 +382,7 @@ export async function listWorkOrders(userId: string, input: z.infer<typeof workO
   const where: Prisma.WorkOrderWhereInput = { AND: [
     workOrderOwnerWhere(userId),
     ...(input.status ? [{ status: { in: [...new Set(input.status)] } }] : []),
-    ...(input.projectId ? [{ workspaceId: input.projectId }] : []),
+    ...(input.projectId ? [{ projectId: input.projectId }] : []),
     ...(input.vendorId ? [{ vendorId: input.vendorId }] : []),
     ...(bounds(input.scheduledFrom, input.scheduledTo) ? [{ scheduledDate: bounds(input.scheduledFrom, input.scheduledTo) }] : []),
     ...(bounds(input.completedFrom, input.completedTo) ? [{ completedDate: bounds(input.completedFrom, input.completedTo) }] : []),
@@ -392,7 +392,7 @@ export async function listWorkOrders(userId: string, input: z.infer<typeof workO
   }))
   const items = result.items.map((row: WorkOrderRow) => ({
     id: row.id,
-    projectId: row.workspaceId,
+    projectId: row.projectId,
     vendorId: row.vendorId,
     vendorName: row.vendor?.name ?? null,
     status: row.status,
@@ -409,7 +409,7 @@ export async function listWorkOrders(userId: string, input: z.infer<typeof workO
 const receiptSelect = {
   id: true, status: true, source: true, createdAt: true, originalSizeKb: true, mimeType: true,
   transaction: { select: { id: true, account: { select: { userId: true } } } },
-  workspace: { select: { id: true, userId: true } },
+  project: { select: { id: true, userId: true } },
   invoiceLineItem: { select: { invoiceId: true } },
 } satisfies Prisma.ReceiptSelect
 
@@ -468,7 +468,7 @@ export async function listReceipts(userId: string, input: z.infer<typeof receipt
       : ownedInvoice.has(row.id)
         ? { state: 'owned' as const, id: ownedInvoice.get(row.id)! }
         : { state: 'unavailable' as const, id: null },
-    projectId: row.workspace?.userId === userId ? row.workspace.id : null,
+    projectId: row.project?.userId === userId ? row.project.id : null,
   }))
   return { ...result, items, warnings: [] }
 }

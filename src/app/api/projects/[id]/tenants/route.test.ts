@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
-  workspaceFindFirst: vi.fn(),
+  projectFindFirst: vi.fn(),
   tenantFindUnique: vi.fn(),
   tenantCreate: vi.fn(),
   payeeUpsert: vi.fn(),
@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    workspace: { findFirst: mocks.workspaceFindFirst },
+    project: { findFirst: mocks.projectFindFirst },
     tenant: { findUnique: mocks.tenantFindUnique, create: mocks.tenantCreate },
     payee: { upsert: mocks.payeeUpsert },
     categorizationRule: { findFirst: mocks.ruleFindFirst, create: mocks.ruleCreate },
@@ -25,7 +25,7 @@ import { POST } from './route'
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth.mockResolvedValue({ userId: 'owner-1', sessionClaims: { metadata: { role: 'owner' } } })
-  mocks.workspaceFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'owner-1', type: 'PROPERTY' })
+  mocks.projectFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'owner-1', type: 'PROPERTY' })
   mocks.tenantFindUnique.mockResolvedValue(null)
   mocks.tenantCreate.mockResolvedValue({ id: 'tenant-1', userId: 'owner-1', name: 'Jane Doe', email: 'jane@example.com' })
 })

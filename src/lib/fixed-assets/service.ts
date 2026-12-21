@@ -223,7 +223,7 @@ export function depreciationInputFromAsset(row: FixedAsset): DepreciationInput {
 export function serializeFixedAsset(row: FixedAsset): FixedAssetRecord {
   return {
     id: row.id,
-    workspaceId: row.workspaceId,
+    workspaceId: row.projectId,
     name: row.name,
     assetClass: row.assetClass as FixedAssetClass,
     method: row.method as DepreciationMethod,
@@ -263,8 +263,8 @@ export function createFixedAssetService(db: Db) {
 
   async function requireOwnedWorkspace(tx: Tx, userId: string, workspaceId: string | null | undefined) {
     if (workspaceId === null || workspaceId === undefined) return
-    const workspace = await tx.workspace.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
-    if (!workspace) throw notFound()
+    const project = await tx.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+    if (!project) throw notFound()
   }
 
   async function requireAsset(tx: Tx, userId: string, assetId: string): Promise<FixedAsset> {
@@ -305,7 +305,7 @@ export function createFixedAssetService(db: Db) {
 
   async function listFixedAssets(userId: string, workspaceId?: string | null) {
     const rows = await db.$transaction(tx => tx.fixedAsset.findMany({
-      where: { userId, ...(workspaceId !== undefined ? { workspaceId } : {}) },
+      where: { userId, ...(workspaceId !== undefined ? { projectId: workspaceId } : {}) },
       include: { _count: { select: { depreciationEntries: true } } },
       orderBy: [{ placedInServiceDate: 'asc' }, { id: 'asc' }],
     }))
@@ -367,7 +367,7 @@ export function createFixedAssetService(db: Db) {
       const row = await tx.fixedAsset.create({
         data: {
           userId,
-          workspaceId: input.workspaceId ?? null,
+          projectId: input.workspaceId ?? null,
           name,
           assetClass: schedule.assetClass,
           method: schedule.method,
@@ -414,7 +414,7 @@ export function createFixedAssetService(db: Db) {
       const classChanged = changes.assetClass !== undefined && changes.assetClass !== existing.assetClass
       const merged: FixedAssetInput = {
         name: changes.name ?? existing.name,
-        workspaceId: changes.workspaceId !== undefined ? changes.workspaceId : existing.workspaceId,
+        workspaceId: changes.workspaceId !== undefined ? changes.workspaceId : existing.projectId,
         assetClass: (changes.assetClass ?? existing.assetClass) as FixedAssetClass,
         method: changes.method !== undefined ? changes.method : classChanged ? undefined : (existing.method as DepreciationMethod),
         convention: changes.convention !== undefined ? changes.convention : classChanged ? undefined : (existing.convention as DepreciationConvention),
@@ -464,7 +464,7 @@ export function createFixedAssetService(db: Db) {
 
       const data: Prisma.FixedAssetUncheckedUpdateInput = {}
       if (changes.name !== undefined) data.name = assertName(changes.name)
-      if (changes.workspaceId !== undefined) data.workspaceId = changes.workspaceId
+      if (changes.workspaceId !== undefined) data.projectId = changes.workspaceId
       if (changes.assetClass !== undefined) data.assetClass = schedule.assetClass
       if (changes.method !== undefined || changes.convention !== undefined || changes.recoveryMonths !== undefined ||
         changes.assetClass !== undefined) {
@@ -564,9 +564,9 @@ export function createFixedAssetService(db: Db) {
         const transactions = await tx.transaction.findMany({
           where: { id: { in: txIds }, account: { userId } },
           select: {
-            id: true, date: true, amount: true, workspaceId: true, splitRevision: true,
+            id: true, date: true, amount: true, projectId: true, splitRevision: true,
             account: { select: { currency: true } },
-            splits: { select: { id: true, amount: true, workspaceId: true } },
+            splits: { select: { id: true, amount: true, projectId: true } },
           },
         })
         const txById = new Map(transactions.map(row => [row.id, row]))
@@ -581,7 +581,7 @@ export function createFixedAssetService(db: Db) {
             return {
               lineKey, transactionId: line.transactionId, splitId: line.splitId,
               amountCents: centsFromDecimal(split.amount), date: isoDay(record.date),
-              workspaceId: split.workspaceId, splitRevision: record.splitRevision,
+              workspaceId: split.projectId, splitRevision: record.splitRevision,
               currency: record.account.currency,
             }
           }
@@ -592,7 +592,7 @@ export function createFixedAssetService(db: Db) {
           return {
             lineKey, transactionId: line.transactionId, splitId: null,
             amountCents: centsFromDecimal(record.amount), date: isoDay(record.date),
-            workspaceId: record.workspaceId, splitRevision: record.splitRevision,
+            workspaceId: record.projectId, splitRevision: record.splitRevision,
             currency: record.account.currency,
           }
         })
@@ -667,7 +667,7 @@ export function createFixedAssetService(db: Db) {
         const asset = await tx.fixedAsset.create({
           data: {
             userId,
-            workspaceId: finalWorkspaceId,
+            projectId: finalWorkspaceId,
             name: assetName,
             assetClass: schedule.assetClass,
             method: schedule.method,
@@ -951,7 +951,7 @@ export function createFixedAssetService(db: Db) {
     return db.$transaction(async tx => {
       if (input.workspaceId) await requireOwnedWorkspace(tx, userId, input.workspaceId)
       const existingAssets = await tx.fixedAsset.findFirst({
-        where: { userId, workspaceId: input.workspaceId }, select: { id: true },
+        where: { userId, projectId: input.workspaceId }, select: { id: true },
       })
       if (existingAssets) {
         throw new FixedAssetServiceError(
@@ -960,7 +960,7 @@ export function createFixedAssetService(db: Db) {
       const items = await tx.balanceItem.findMany({
         where: {
           userId,
-          workspaceId: input.workspaceId,
+          projectId: input.workspaceId,
           kind: { in: ['FIXED_ASSET_COST', 'IMPROVEMENTS', 'ACCUMULATED_DEPRECIATION'] },
         },
         select: { id: true, kind: true, date: true, amount: true, currency: true },
@@ -1011,10 +1011,10 @@ export function createFixedAssetService(db: Db) {
       if (landCents > 0) lockDates.push(utcDay(landPlaced))
       await assertDatesUnlocked(tx, userId, lockDates)
 
-      const workspaceRow = input.workspaceId
-        ? await tx.workspace.findFirst({ where: { id: input.workspaceId, userId }, select: { name: true } })
+      const projectRow = input.workspaceId
+        ? await tx.project.findFirst({ where: { id: input.workspaceId, userId }, select: { name: true } })
         : null
-      const baseName = workspaceRow?.name ?? 'Converted property'
+      const baseName = projectRow?.name ?? 'Converted property'
       const evidenceText = `Converted from legacy BalanceItem rows at ${input.asOfDate}. Legacy NBV ${centsToString(legacyNBVCents)}; converted NBV ${centsToString(convertedNBVCents)}.${nbvMatches ? ' NBV verified.' : ` Owner explanation: ${explanation}`}`
 
       const created: FixedAssetRecord[] = []
@@ -1026,7 +1026,7 @@ export function createFixedAssetService(db: Db) {
         })
         const land = await tx.fixedAsset.create({
           data: {
-            userId, workspaceId: input.workspaceId, name: `${baseName} - land (converted)`,
+            userId, projectId: input.workspaceId, name: `${baseName} - land (converted)`,
             assetClass: 'LAND', method: 'NONE', convention: 'NONE', recoveryMonths: null, currency,
             placedInServiceDate: utcDay(landPlaced), costBasis: centsToString(landCents),
             bonusPct: 0, section179: '0.00', priorAccumulatedDepreciation: '0.00',
@@ -1043,7 +1043,7 @@ export function createFixedAssetService(db: Db) {
         })
         const building = await tx.fixedAsset.create({
           data: {
-            userId, workspaceId: input.workspaceId, name: `${baseName} - building (converted)`,
+            userId, projectId: input.workspaceId, name: `${baseName} - building (converted)`,
             assetClass: schedule.assetClass, method: schedule.method, convention: schedule.convention,
             recoveryMonths: schedule.recoveryMonths, currency,
             placedInServiceDate: utcDay(buildingPlaced), costBasis: centsToString(buildingCents),

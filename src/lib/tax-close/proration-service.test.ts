@@ -22,7 +22,7 @@ function fakeDb(overrides: {
   }
   const db = {
     taxClose: { findFirst: vi.fn(async () => state.close) },
-    workspace: {
+    project: {
       findMany: vi.fn(async () => overrides.workspaces ?? [
         { id: 'prop-a', type: 'PROPERTY', accountingRole: 'STANDARD',
           propertyProfile: { propertyType: 'RESIDENTIAL', squareFootage: 500, purchaseDate: new Date('2020-01-01T00:00:00Z'), units: [{ squareFootage: 500 }] } },
@@ -88,7 +88,7 @@ describe('policy CRUD', () => {
   it('reads and deletes only the owner’s policy', async () => {
     const { db, state } = fakeDb({ policy: {
       id: 'policy-1', userId: 'owner', taxCloseId: 'close-1', revision: 3, method: 'EQUAL',
-      targetWorkspaceIds: ['prop-a'], customWeights: null, timeWeighted: true, includeLand: false,
+      targetProjectIds: ['prop-a'], customWeights: null, timeWeighted: true, includeLand: false,
       updatedByUserId: 'owner', updatedAt: new Date('2026-01-01T00:00:00Z'),
     } })
     expect(await getPolicy('owner', 'close-1', db)).toMatchObject({ revision: 3, updatedAt: '2026-01-01T00:00:00.000Z' })

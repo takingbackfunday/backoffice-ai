@@ -198,10 +198,10 @@ function exportSelect(userId: string) {
     // Split lines carry their own category and project (SDD §3.9).
     splits: {
       select: {
-        id: true, amount: true, categoryId: true, workspaceId: true, sortOrder: true,
+        id: true, amount: true, categoryId: true, projectId: true, sortOrder: true,
         category: { select: { id: true, name: true, groupId: true, userId: true,
           group: { select: { name: true, taxType: true, scheduleRef: true, userId: true } } } },
-        workspace: { select: { id: true, name: true, userId: true } },
+        project: { select: { id: true, name: true, userId: true } },
       },
       orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
     },
@@ -313,7 +313,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
   }
 
   const exportRows: ExportRow[] = rows.flatMap(row => {
-    const project = row.workspace?.userId === userId ? row.workspace : null
+    const project = row.project?.userId === userId ? row.project : null
     const base = {
       id: row.id,
       date: row.date.toISOString().slice(0, 10),
@@ -332,7 +332,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
       ? row.splits.map(split => ({
           lineId: `${row.id}:${split.id}`, splitId: split.id, amount: split.amount.toFixed(2),
           categorySource: { categoryId: split.categoryId, category: null, categoryRef: split.category } as CategorySource,
-          project: split.workspace?.userId === userId ? split.workspace : null,
+          project: split.project?.userId === userId ? split.project : null,
         }))
       : [{ lineId: row.id, splitId: null, amount: row.amount.toFixed(2), categorySource: row as CategorySource, project }]
     const filteredLines = scope.projectId === undefined

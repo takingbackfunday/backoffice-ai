@@ -33,27 +33,27 @@ export const advanceRent = (amount: number, rent: number, description: string) =
 type Tx = Prisma.TransactionClient
 type Db = Pick<PrismaClient, '$transaction'>
 
-export const ownedDepositLease = (userId: string) => ({ tenant: { userId }, unit: { propertyProfile: { workspace: { userId } } } })
+export const ownedDepositLease = (userId: string) => ({ tenant: { userId }, unit: { propertyProfile: { project: { userId } } } })
 
-const eventSelect = { id: true, leaseId: true, workspaceId: true, kind: true, amount: true, date: true, evidence: true,
-  pairedEventId: true, transactionId: true, lease: { select: { currency: true, monthlyRent: true, unit: { select: { propertyProfile: { select: { workspaceId: true } } } } } },
-  transaction: { select: { accountId: true, account: { select: { userId: true, currency: true } }, workspaceId: true, date: true, amount: true, description: true } },
+const eventSelect = { id: true, leaseId: true, projectId: true, kind: true, amount: true, date: true, evidence: true,
+  pairedEventId: true, transactionId: true, lease: { select: { currency: true, monthlyRent: true, unit: { select: { propertyProfile: { select: { projectId: true } } } } } },
+  transaction: { select: { accountId: true, account: { select: { userId: true, currency: true } }, projectId: true, date: true, amount: true, description: true } },
 } satisfies Prisma.SecurityDepositEventSelect
 
 /** Checked values from the current ledger; no document/evidence is returned to MCP. */
 export async function loadDepositEvents(tx: Tx, userId: string, scope: { leaseId?: string; workspaceId?: string | null } = {}) {
   const records = await tx.securityDepositEvent.findMany({ where: { userId, reversedAt: null, lease: ownedDepositLease(userId),
-    ...(scope.leaseId && { leaseId: scope.leaseId }), ...(scope.workspaceId && { workspaceId: scope.workspaceId }) }, select: eventSelect,
+    ...(scope.leaseId && { leaseId: scope.leaseId }), ...(scope.workspaceId && { projectId: scope.workspaceId }) }, select: eventSelect,
     take: 20_001, orderBy: [{ date: 'asc' }, { id: 'asc' }] })
   if (records.length > 20_000) throw new TaxCloseServiceError('Too many deposit events to review without truncation.', 400)
   return records.map(record => {
-    const { id, leaseId, workspaceId, kind, amount, date, pairedEventId, transactionId, lease, transaction, evidence } = record
+    const { id, leaseId, projectId: workspaceId, kind, amount, date, pairedEventId, transactionId, lease, transaction, evidence } = record
     const event: DepositEvent = { id, leaseId, workspaceId, kind, amountCents: centsFromDecimal(amount),
       date: day(date), pairedEventId, transactionId, currency: lease.currency }
     const cash = transaction?.account.userId === userId ? transaction : null
     const cashValid = (kind !== 'HELD' && kind !== 'RETURNED') || Boolean(cash && day(cash.date) === event.date && cash.account.currency === event.currency &&
-      (cash.workspaceId === null || cash.workspaceId === workspaceId) && centsFromDecimal(cash.amount) === event.amountCents * (kind === 'HELD' ? 1 : -1))
-    return { ...event, evidence, accountId: cash?.accountId ?? null, cashValid, propertyValid: workspaceId === lease.unit.propertyProfile.workspaceId,
+      (cash.projectId === null || cash.projectId === workspaceId) && centsFromDecimal(cash.amount) === event.amountCents * (kind === 'HELD' ? 1 : -1))
+    return { ...event, evidence, accountId: cash?.accountId ?? null, cashValid, propertyValid: workspaceId === lease.unit.propertyProfile.projectId,
       advanceRentWarning: kind === 'HELD' && Boolean(cash && advanceRent(event.amountCents, centsFromDecimal(lease.monthlyRent), cash.description)) }
   })
 }
@@ -61,7 +61,7 @@ export async function loadDepositEvents(tx: Tx, userId: string, scope: { leaseId
 async function requireLease(tx: Tx, userId: string, leaseId: string) {
   const lease = await tx.lease.findFirst({ where: { id: leaseId, ...ownedDepositLease(userId) }, select: {
     id: true, currency: true, status: true, startDate: true, endDate: true, securityDeposit: true, monthlyRent: true, replacesLeaseId: true,
-    unit: { select: { propertyProfile: { select: { workspaceId: true, requireLastMonth: true } } } },
+    unit: { select: { propertyProfile: { select: { projectId: true, requireLastMonth: true } } } },
   } })
   if (!lease) throw notFound()
   return lease
@@ -110,7 +110,7 @@ export function depositService(db: Db) {
         ...(events.some(event => event.date >= from && event.date <= through && event.advanceRentWarning) ?
           ['ADVANCE_RENT_AS_DEPOSIT: Some held deposits resemble rent. Confirm they are refundable rather than advance rent.'] : []),
       ]
-      const summary = depositRollforwardOutput.parse({ leaseId, workspaceId: lease.unit.propertyProfile.workspaceId, year, currency: lease.currency,
+      const summary = depositRollforwardOutput.parse({ leaseId, workspaceId: lease.unit.propertyProfile.projectId, year, currency: lease.currency,
         source: events.length ? 'events' : 'lease', openingBalance: centsToString(events.length ? result.openingCents : legacyBalance(openingDay)),
         closingBalance: centsToString(events.length ? result.closingCents : legacyBalance(through)),
         activity: Object.fromEntries(DEPOSIT_KINDS.map(kind => [kind, centsToString(result.activity[kind])])),
@@ -126,7 +126,7 @@ export function depositService(db: Db) {
     return write(async tx => {
       const lease = await requireLease(tx, userId, input.leaseId)
       if (lease.status === 'DRAFT') throw conflict('Deposit events require a non-draft lease.')
-      const { workspaceId, requireLastMonth } = lease.unit.propertyProfile
+      const { projectId: workspaceId, requireLastMonth } = lease.unit.propertyProfile
       const date = new Date(`${input.date}T00:00:00Z`)
       const eventId = randomUUID()
       const event = { id: eventId, date: input.date, kind: input.kind, leaseId: lease.id, workspaceId, amountCents, currency: lease.currency,
@@ -134,15 +134,15 @@ export function depositService(db: Db) {
       const warnings: string[] = []
       if (input.kind === 'HELD' || input.kind === 'RETURNED') {
         const source = await tx.transaction.findFirst({ where: { id: input.transactionId, account: { userId }, splits: { none: {} },
-          OR: [{ workspaceId: null }, { workspace: { userId, type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' } }] }, select: {
-          date: true, amount: true, description: true, workspaceId: true, account: { select: { currency: true } },
+          OR: [{ projectId: null }, { project: { userId, type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' } }] }, select: {
+          date: true, amount: true, description: true, projectId: true, account: { select: { currency: true } },
         } })
         if (!source) throw notFound()
         await lockRows(tx, userId, [input.transactionId])
         // One cash row cannot back multiple obligations (InvoicePayment / deposit / Bill).
         await assertCashRowUnlinked(tx, input.transactionId)
         if (day(source.date) !== input.date || source.account.currency !== lease.currency ||
-          (source.workspaceId !== null && source.workspaceId !== workspaceId) || centsFromDecimal(source.amount) !== amountCents * (input.kind === 'HELD' ? 1 : -1)) {
+          (source.projectId !== null && source.projectId !== workspaceId) || centsFromDecimal(source.amount) !== amountCents * (input.kind === 'HELD' ? 1 : -1)) {
           throw conflict('The cash row must match the lease property, date, currency, sign and full amount.')
         }
         if (input.kind === 'HELD') {
@@ -153,7 +153,7 @@ export function depositService(db: Db) {
           }
         }
       }
-      const data = { id: eventId, userId, leaseId: lease.id, workspaceId, kind: input.kind, date, amount: input.amount,
+      const data = { id: eventId, userId, leaseId: lease.id, projectId: workspaceId, kind: input.kind, date, amount: input.amount,
         evidence: input.evidence, transactionId: event.transactionId }
       verifyTimeline([...await loadDepositEvents(tx, userId, { leaseId: lease.id }), event])
       if (input.kind === 'TRANSFERRED_OUT') {
@@ -163,10 +163,10 @@ export function depositService(db: Db) {
         }
         const pairedEventId = randomUUID()
         const incoming = { ...event, id: pairedEventId, kind: 'TRANSFERRED_IN' as const, leaseId: successor.id,
-          workspaceId: successor.unit.propertyProfile.workspaceId, pairedEventId: eventId }
+          workspaceId: successor.unit.propertyProfile.projectId, pairedEventId: eventId }
         verifyTimeline([...await loadDepositEvents(tx, userId, { leaseId: successor.id }), incoming])
         await tx.securityDepositEvent.createMany({ data: [{ ...data, pairedEventId }, { ...data, id: incoming.id,
-          leaseId: incoming.leaseId, workspaceId: incoming.workspaceId, kind: incoming.kind, pairedEventId: eventId }] })
+          leaseId: incoming.leaseId, projectId: incoming.workspaceId, kind: incoming.kind, pairedEventId: eventId }] })
       } else await tx.securityDepositEvent.create({ data })
       return { id: eventId, warnings }
     })

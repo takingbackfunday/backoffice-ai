@@ -12,12 +12,12 @@ async function seed() {
   const userId = `owner-${randomUUID()}`
   const institution = await db.institutionSchema.create({ data: { name: 'Test institution', country: 'US', csvMapping: {} } })
   const account = await db.account.create({ data: { userId, name: 'Test checking', currency: 'USD', type: 'CHECKING', institutionSchemaId: institution.id } })
-  const workspace = await db.workspace.create({ data: { userId, name: 'Rental', slug: 'test-rental', type: 'PROPERTY' } })
+  const workspace = await db.project.create({ data: { userId, name: 'Rental', slug: 'test-rental', type: 'PROPERTY' } })
   const group = await db.categoryGroup.create({ data: { userId, name: 'Expenses', taxType: 'expense' } })
   const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Insurance' } })
   const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [account.id], filingOwner: 'Fixture owner' } })
   const rows = await Promise.all(['-12.34', '2.50'].map(amount => db.transaction.create({ data: {
-    accountId: account.id, duplicateHash: randomUUID(), workspaceId: workspace.id, categoryId: category.id,
+    accountId: account.id, duplicateHash: randomUUID(), projectId: workspace.id, categoryId: category.id,
     date, amount, description: 'Fixture transaction', rawData: {},
   } })))
   return { userId, closeId: close.id, rows, categoryId: category.id, workspaceId: workspace.id }
@@ -135,7 +135,7 @@ it('rolls back snapshot removal if writing a retired request marker fails', asyn
 
 it('rejects a stale row or foreign ID before writing any allocations or changing the intent', async () => {
   const record = await stage()
-  await db.transaction.update({ where: { id: fixture.rows[1].id }, data: { workspaceId: null } })
+  await db.transaction.update({ where: { id: fixture.rows[1].id }, data: { projectId: null } })
   expect(await service.review(fixture.userId, fixture.closeId, record.id)).toMatchObject({ isStale: true })
   await expect(resolve(record)).rejects.toMatchObject({ status: 409 })
   await expect(service.review('foreign', fixture.closeId, record.id)).rejects.toMatchObject({ status: 404 })
@@ -171,7 +171,7 @@ it('resolves filing owners from stored propertyOwners, with a call-time ownerMap
   const accountId = (await db.transaction.findUniqueOrThrow({ where: { id: fixture.rows[0].id }, select: { accountId: true } })).accountId
   const extra = await Promise.all(['-3.00', '4.00'].map(amount => db.transaction.create({ data: {
     accountId,
-    duplicateHash: randomUUID(), workspaceId: fixture.workspaceId, categoryId: fixture.categoryId,
+    duplicateHash: randomUUID(), projectId: fixture.workspaceId, categoryId: fixture.categoryId,
     date, amount, description: 'Fixture transaction', rawData: {},
   } })))
   const overridden = await stage({ closeId: fixture.closeId, requestId: randomUUID(),

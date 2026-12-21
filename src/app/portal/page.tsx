@@ -17,7 +17,7 @@ export default async function PortalDashboardPage() {
         include: {
           unit: {
             include: {
-              propertyProfile: { include: { workspace: true } },
+              propertyProfile: { include: { project: true } },
             },
           },
           invoices: {
@@ -60,7 +60,7 @@ export default async function PortalDashboardPage() {
             <div>
               <p className="text-xs text-muted-foreground mb-1">Current lease</p>
               <p className="text-lg font-semibold">
-                {activeLease.unit.propertyProfile?.workspace?.name ?? activeLease.unit.unitLabel}
+                {activeLease.unit.propertyProfile?.project?.name ?? activeLease.unit.unitLabel}
               </p>
               {activeLease.unit.unitLabel !== 'Main' && (
                 <p className="text-sm text-muted-foreground">{activeLease.unit.unitLabel}</p>

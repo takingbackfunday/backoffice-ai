@@ -10,15 +10,15 @@ const now = new Date('2026-12-16T12:00:00Z')
 async function followupFixture() {
   const f = await owner('freelance')
   const ws = (name: string, role?: 'STANDARD' | 'PERSONAL' | 'SHARED_OVERHEAD' | 'UNATTRIBUTED') =>
-    db.workspace.create({ data: { userId: f.userId, type: 'CLIENT', name, slug: name.toLowerCase(),
+    db.project.create({ data: { userId: f.userId, type: 'CLIENT', name, slug: name.toLowerCase(),
       ...(role && { accountingRole: role }) } })
   const [acme, other, personal, overhead, legacy] = await Promise.all([
     ws('Acme'), ws('Other'), ws('Personal', 'PERSONAL'), ws('Overhead', 'SHARED_OVERHEAD'), ws('Legacy', 'UNATTRIBUTED'),
   ])
   const acmeProfile = await db.clientProfile.create({ data: {
-    workspaceId: acme.id, company: 'Acme Ltd', contactName: 'Jane Doe', email: 'jane@example.com',
+    projectId: acme.id, company: 'Acme Ltd', contactName: 'Jane Doe', email: 'jane@example.com',
   } })
-  const otherProfile = await db.clientProfile.create({ data: { workspaceId: other.id, company: 'Other Co' } })
+  const otherProfile = await db.clientProfile.create({ data: { projectId: other.id, company: 'Other Co' } })
   const invoice = await db.invoice.create({ data: {
     clientProfileId: acmeProfile.id, invoiceNumber: 'INV-0042', status: 'SENT',
     issueDate: new Date('2026-11-01'), dueDate: new Date('2026-11-30'), currency: 'USD',
@@ -42,16 +42,16 @@ async function followupFixture() {
     data: { accountId: f.checking.id, date: new Date(date), rawData: {}, description: 'Bank entry',
       amount, duplicateHash: randomUUID(), ...extra },
   })
-  const assigned = await row('300.00', '2026-12-10', { description: 'Acme transfer', workspaceId: acme.id })
-  const otherClient = await row('750.00', '2026-12-10', { description: 'Other client', workspaceId: other.id })
-  const personalRow = await row('750.00', '2026-12-11', { description: 'Gift', workspaceId: personal.id })
-  const overheadRow = await row('750.00', '2026-12-11', { description: 'Refund', workspaceId: overhead.id })
+  const assigned = await row('300.00', '2026-12-10', { description: 'Acme transfer', projectId: acme.id })
+  const otherClient = await row('750.00', '2026-12-10', { description: 'Other client', projectId: other.id })
+  const personalRow = await row('750.00', '2026-12-11', { description: 'Gift', projectId: personal.id })
+  const overheadRow = await row('750.00', '2026-12-11', { description: 'Refund', projectId: overhead.id })
   const ambiguousExact = await row('750.00', '2026-12-12', { description: 'Bank credit' })
-  const ambiguousRef = await row('500.00', '2026-12-13', { description: 'Payment for INV-0042', workspaceId: legacy.id })
+  const ambiguousRef = await row('500.00', '2026-12-13', { description: 'Payment for INV-0042', projectId: legacy.id })
   const unrelated = await row('42.00', '2026-12-14', { description: 'Coffee refund' })
   const split = await row('750.00', '2026-12-15', { description: 'Split credit',
-    splits: { create: [{ userId: f.userId, workspaceId: acme.id, amount: '750.00' }] } })
-  const linkedTx = await row('750.00', '2026-12-15', { description: 'Already recorded', workspaceId: acme.id })
+    splits: { create: [{ userId: f.userId, projectId: acme.id, amount: '750.00' }] } })
+  const linkedTx = await row('750.00', '2026-12-15', { description: 'Already recorded', projectId: acme.id })
   // Link via a separate settled invoice so the follow-up target keeps a
   // 750.00 balance (a payment on the target would change its totals).
   const linkedInvoice = await db.invoice.create({ data: {
@@ -63,7 +63,7 @@ async function followupFixture() {
     paidDate: new Date('2026-12-15'), transactionId: linkedTx.id } })
   const eur = await f.account('Savings', 'EUR')
   const eurTx = await db.transaction.create({ data: { accountId: eur.id, date: new Date('2026-12-10'),
-    rawData: {}, description: 'Euro credit', amount: '750.00', workspaceId: acme.id, duplicateHash: randomUUID() } })
+    rawData: {}, description: 'Euro credit', amount: '750.00', projectId: acme.id, duplicateHash: randomUUID() } })
   const scope = { accountIds: [f.checking.id, eur.id], periodStart: '2026-12-01', periodEnd: '2026-12-31' }
   return { ...f, acme, other, personal, overhead, legacy, acmeProfile, otherProfile, invoice, paidInvoice,
     draftInvoice, assigned, otherClient, personalRow, overheadRow, ambiguousExact, ambiguousRef, unrelated,

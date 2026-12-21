@@ -12,11 +12,11 @@ afterEach(() => vi.unstubAllEnvs())
 
 async function groupFixture() {
   const { base, userId, reviewId, checking } = await owner('freelance')
-  const client = await db.workspace.create({ data: { userId, name: 'Personal', type: 'CLIENT', slug: 'client' } })
+  const client = await db.project.create({ data: { userId, name: 'Personal', type: 'CLIENT', slug: 'client' } })
   const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
   const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Cleaning' } })
   const rows = await db.transaction.createManyAndReturn({ data: Array.from({ length: 24 }, (_, i) => ({
-    ...base, duplicateHash: randomUUID(), workspaceId: client.id, description: `Bright Cleaning ${10000 + i}`, amount: -60,
+    ...base, duplicateHash: randomUUID(), projectId: client.id, description: `Bright Cleaning ${10000 + i}`, amount: -60,
   })) })
   const select = { transactionIds: rows.slice(2).map(r => r.id), targetCategoryId: category.id }
   const preview = await previewCategoryGroup(db, userId, reviewId, select)
@@ -37,7 +37,7 @@ async function categorizedPersonalRow(accountId: string, userId: string, date: s
   const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
   const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Groceries' } })
   return db.transaction.create({ data: { accountId, date: new Date(date), rawData: {}, description: 'Groceries',
-    amount: '-20.00', categoryId: category.id, category: 'Groceries', workspaceId: null, duplicateHash: randomUUID() } })
+    amount: '-20.00', categoryId: category.id, category: 'Groceries', projectId: null, duplicateHash: randomUUID() } })
 }
 
 async function createStatementPeriod(userId: string, accountId: string, period: string, status: 'RECONCILED' | 'MISMATCHED') {
@@ -51,7 +51,7 @@ it('recalculates exclusions, applies one currency and category once, then restor
   expect(preview).toMatchObject({ eligibleCount: 22, excludedCount: 2, totalAmount: '-1320.00', currency: 'USD' })
   const receipt = await commit()
   expect((await commit()).id).toBe(receipt.id)
-  const where = { accountId: checking.id, workspaceId: client.id, categoryId: category.id }
+  const where = { accountId: checking.id, projectId: client.id, categoryId: category.id }
   expect(await db.transaction.count({ where })).toBe(22)
   expect((await reviewDetail(db, userId, reviewId)).queue.groups[0].rows.map(r => r.id).sort()).toEqual(rows.slice(0, 2).map(r => r.id).sort())
   const { previewVersion } = await previewCorrection(db, userId, receipt.id)
@@ -120,7 +120,7 @@ it('invalidates a pending payment on deferral, and finishes only with current da
   expect(await db.invoicePayment.count({ where: { invoiceId: invoice.id } })).toBe(0)
   const state = (await read()).queue.exceptions[0]
   await setReviewItem(db, userId, reviewId, { itemKey, itemType, version: state.version, disposition: 'DISMISSED' })
-  await db.transaction.create({ data: { ...base, workspaceId: project.id, amount: -35, category: 'Fees', date: new Date('2026-12-31'), duplicateHash: randomUUID() } })
+  await db.transaction.create({ data: { ...base, projectId: project.id, amount: -35, category: 'Fees', date: new Date('2026-12-31'), duplicateHash: randomUUID() } })
   expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
   await db.invoiceLineItem.create({ data: { invoiceId: invoice.id, description: 'Fee', unitPrice: 1, quantity: 1, chargeType: 'OTHER' } })
   expect(await read()).toMatchObject({ status: 'IN_PROGRESS', openItems: 1 })
@@ -128,14 +128,14 @@ it('invalidates a pending payment on deferral, and finishes only with current da
 
 it('keeps categorized business rows with no or UNATTRIBUTED assignment open as undecided work until resolved', async () => {
   const { userId, base, reviewId, scope } = await owner('freelance')
-  const legacy = await db.workspace.create({ data: { userId, name: 'Business', type: 'OTHER', slug: 'business', accountingRole: 'UNATTRIBUTED' } })
-  const client = await db.workspace.create({ data: { userId, name: 'Client', type: 'CLIENT', slug: 'client' } })
+  const legacy = await db.project.create({ data: { userId, name: 'Business', type: 'OTHER', slug: 'business', accountingRole: 'UNATTRIBUTED' } })
+  const client = await db.project.create({ data: { userId, name: 'Client', type: 'CLIENT', slug: 'client' } })
   const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
   const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Cleaning' } })
   const nullRow = await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], categoryId: category.id, category: 'Cleaning',
-    amount: -60, workspaceId: null, date: new Date('2026-12-02'), duplicateHash: randomUUID(), rawData: {} } })
+    amount: -60, projectId: null, date: new Date('2026-12-02'), duplicateHash: randomUUID(), rawData: {} } })
   const legacyRow = await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], categoryId: category.id, category: 'Cleaning',
-    amount: -40, workspaceId: legacy.id, date: new Date('2026-12-03'), duplicateHash: randomUUID(), rawData: {} } })
+    amount: -40, projectId: legacy.id, date: new Date('2026-12-03'), duplicateHash: randomUUID(), rawData: {} } })
   const read = () => reviewDetail(db, userId, reviewId)
   const finish = () => patchReview(db, userId, reviewId, { status: 'COMPLETED' })
   const initial = await read()
@@ -149,13 +149,13 @@ it('keeps categorized business rows with no or UNATTRIBUTED assignment open as u
     version: first.version, disposition: 'DEFERRED' })
   expect((await read()).queue.undecided.find(item => item.itemKey === first.itemKey)).toMatchObject({ disposition: 'DEFERRED' })
 
-  await db.transaction.update({ where: { id: nullRow.id }, data: { workspaceId: client.id } })
+  await db.transaction.update({ where: { id: nullRow.id }, data: { projectId: client.id } })
   const afterAssign = await read()
   expect(afterAssign.queue.undecided.map(item => item.rows[0].id)).toEqual([legacyRow.id])
   expect(afterAssign).toMatchObject({ openItems: 1 })
   expect(afterAssign.queue.undecided.every(item => item.disposition === 'OPEN')).toBe(true)
 
-  await db.transaction.update({ where: { id: legacyRow.id }, data: { workspaceId: client.id } })
+  await db.transaction.update({ where: { id: legacyRow.id }, data: { projectId: client.id } })
   const cleared = await read()
   expect(cleared.queue.undecided).toHaveLength(0)
   expect(cleared.queue.alreadyCategorized).toHaveLength(2)
@@ -169,7 +169,7 @@ it('never prompts personal-mode rows for an assignment', async () => {
   const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
   const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Groceries' } })
   await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], categoryId: category.id, category: 'Groceries',
-    amount: -20, workspaceId: null, date: new Date('2026-12-02'), duplicateHash: randomUUID(), rawData: {} } })
+    amount: -20, projectId: null, date: new Date('2026-12-02'), duplicateHash: randomUUID(), rawData: {} } })
   const detail = await reviewDetail(db, userId, reviewId)
   expect(detail.queue.undecided).toHaveLength(0)
   expect(detail.queue.alreadyCategorized).toHaveLength(1)

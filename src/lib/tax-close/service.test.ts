@@ -28,7 +28,7 @@ const splitLines = [
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mocks.taxCloseFindFirst.mockResolvedValue({ id: 'close-1', userId: 'user-1', taxYear: 2025, accountIds: ['acct-1'], workspaceId: 'prop-a', status: 'DRAFT' })
+  mocks.taxCloseFindFirst.mockResolvedValue({ id: 'close-1', userId: 'user-1', taxYear: 2025, accountIds: ['acct-1'], projectId: 'prop-a', status: 'DRAFT' })
   mocks.transactionFindFirst.mockResolvedValue(source)
   mocks.setFindFirst.mockResolvedValue(null)
   mocks.setCreate.mockResolvedValue({ id: 'set-new', transactionId: 'tx-2940', version: 1, currency: 'USD' })
@@ -116,7 +116,7 @@ describe('applyAllocation', () => {
         ? {
             id: 'set-existing', closeId: 'close-1', transactionId: 'tx-2940', version: 1, currency: 'USD',
             sourceAmount: money('2940.00'),
-            lines: [{ amount: money('2940.00'), treatment: 'REFUNDABLE_DEPOSIT', workspaceId: null, filingOwner: null, tenantRef: null, depositRef: 'dep-1', evidenceRef: null }],
+            lines: [{ amount: money('2940.00'), treatment: 'REFUNDABLE_DEPOSIT', projectId: null, filingOwner: null, tenantRef: null, depositRef: 'dep-1', evidenceRef: null }],
           }
         : null)
     const result = await applyAllocation('user-1', {

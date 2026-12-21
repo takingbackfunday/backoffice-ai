@@ -417,7 +417,7 @@ export interface ClientDetail {
  */
 export async function fetchClientDetail(userId: string, clientProfileId: string): Promise<ClientDetail> {
   const profile = await prisma.clientProfile.findFirst({
-    where: { id: clientProfileId, workspace: { userId, type: 'CLIENT', accountingRole: 'STANDARD' } },
+    where: { id: clientProfileId, project: { userId, type: 'CLIENT', accountingRole: 'STANDARD' } },
     include: {
       jobs: { where: { status: 'ACTIVE' }, select: { id: true, name: true }, orderBy: { createdAt: 'desc' } },
     },
@@ -546,10 +546,10 @@ export async function fetchClientDetail(userId: string, clientProfileId: string)
       status: q.status,
     }))
 
-  const workspaceId = profile.workspaceId
+  const projectId = profile.projectId
   const receiptRows = await prisma.receipt.groupBy({
-    by: ['workspaceId'],
-    where: { userId, workspaceId },
+    by: ['projectId'],
+    where: { userId, projectId },
     _count: { id: true },
   })
   const receiptCount = receiptRows[0]?._count.id ?? 0
@@ -1069,7 +1069,7 @@ export interface UnitDetail {
 export async function fetchUnitDetail(userId: string, unitId: string): Promise<UnitDetail> {
   // Verify ownership
   const unit = await prisma.unit.findFirst({
-    where: { id: unitId, propertyProfile: { workspace: { userId, type: 'PROPERTY', accountingRole: 'STANDARD' } } },
+    where: { id: unitId, propertyProfile: { project: { userId, type: 'PROPERTY', accountingRole: 'STANDARD' } } },
   })
   if (!unit) return { maintenanceRequests: [], invoices: [], recentMessages: [] }
 

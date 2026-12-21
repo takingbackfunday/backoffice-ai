@@ -207,14 +207,14 @@ export function createFinancialStatementsService(db: Db) {
 
   function summarizeSet(row: {
     id: string; entityName: string; basis: string; fiscalYear: number; asOfDate: Date; currency: string;
-    accountIds: string[]; personalWorkspaceIds: string[]; comparatives: string[]; includeDepreciation: boolean;
+    accountIds: string[]; personalProjectIds: string[]; comparatives: string[]; includeDepreciation: boolean;
     waivers: Prisma.JsonValue; status: 'DRAFT' | 'ISSUED'; createdAt: Date; updatedAt: Date;
     snapshots?: { revision: number }[];
   }): StatementSetSummary {
     return {
       id: row.id, entityName: row.entityName, basis: row.basis, fiscalYear: row.fiscalYear,
       asOfDate: iso(row.asOfDate), currency: row.currency, accountIds: row.accountIds,
-      personalWorkspaceIds: row.personalWorkspaceIds,
+      personalWorkspaceIds: row.personalProjectIds,
       comparatives: row.comparatives.filter((value): value is ComparativeId => (COMPARATIVE_IDS as string[]).includes(value)),
       includeDepreciation: row.includeDepreciation, waivers: parseWaivers(row.waivers), status: row.status,
       latestRevision: row.snapshots?.[0]?.revision ?? null,
@@ -241,11 +241,11 @@ export function createFinancialStatementsService(db: Db) {
     const currencies = [...new Set(accounts.map(account => account.currency))]
     if (currencies.length !== 1) throw new FinancialStatementsError('All in-scope accounts must share one currency.', 400, 'MULTI_CURRENCY')
     const personalWorkspaceIds = input.personalWorkspaceIds === undefined
-      ? (await db.workspace.findMany({ where: { userId, ...personalWorkspaceWhere }, select: { id: true }, orderBy: { id: 'asc' } })).map(row => row.id)
+      ? (await db.project.findMany({ where: { userId, ...personalWorkspaceWhere }, select: { id: true }, orderBy: { id: 'asc' } })).map(row => row.id)
       : [...new Set(input.personalWorkspaceIds)]
     if (input.personalWorkspaceIds !== undefined && personalWorkspaceIds.length > 0) {
-      const workspaces = await db.workspace.findMany({ where: { userId, id: { in: personalWorkspaceIds } }, select: { id: true } })
-      if (workspaces.length !== personalWorkspaceIds.length) throw new FinancialStatementsError('Record not found.', 404)
+      const projects = await db.project.findMany({ where: { userId, id: { in: personalWorkspaceIds } }, select: { id: true } })
+      if (projects.length !== personalWorkspaceIds.length) throw new FinancialStatementsError('Record not found.', 404)
     }
     const comparatives = [...new Set(input.comparatives ?? [])]
     if (comparatives.some(value => !(COMPARATIVE_IDS as string[]).includes(value))) {
@@ -253,7 +253,7 @@ export function createFinancialStatementsService(db: Db) {
     }
     return {
       entityName, basis, fiscalYear: input.fiscalYear, asOfDate: utc(input.asOfDate),
-      currency: currencies[0], accountIds, personalWorkspaceIds,
+      currency: currencies[0], accountIds, personalProjectIds: personalWorkspaceIds,
       comparatives: comparatives as ComparativeId[],
       includeDepreciation: Boolean(input.includeDepreciation),
     }
@@ -291,7 +291,7 @@ export function createFinancialStatementsService(db: Db) {
       fiscalYear: changes.fiscalYear ?? existing.fiscalYear,
       asOfDate: changes.asOfDate ?? iso(existing.asOfDate),
       accountIds: changes.accountIds ?? existing.accountIds,
-      personalWorkspaceIds: changes.personalWorkspaceIds ?? existing.personalWorkspaceIds,
+      personalWorkspaceIds: changes.personalWorkspaceIds ?? existing.personalProjectIds,
       comparatives: changes.comparatives ?? existing.comparatives,
       includeDepreciation: changes.includeDepreciation ?? existing.includeDepreciation,
     }
@@ -638,8 +638,8 @@ export function createFinancialStatementsService(db: Db) {
 
   async function requireOwnedWorkspace(userId: string, workspaceId: string | null | undefined) {
     if (!workspaceId) return null
-    const workspace = await db.workspace.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
-    if (!workspace) throw new FinancialStatementsError('Record not found.', 404)
+    const project = await db.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+    if (!project) throw new FinancialStatementsError('Record not found.', 404)
     return workspaceId
   }
 
@@ -651,14 +651,14 @@ export function createFinancialStatementsService(db: Db) {
   }
 
   function serializeDebt(debt: {
-    id: string; creditor: string; kind: string; workspaceId: string | null; currency: string;
+    id: string; creditor: string; kind: string; projectId: string | null; currency: string;
     originalAmount: Prisma.Decimal | null; originationDate: Date | null; interestRatePct: Prisma.Decimal | null;
     monthlyPayment: Prisma.Decimal | null; maturityDate: Date | null; collateral: string | null;
     status: string; toBeRefinanced: boolean; createdAt: Date; updatedAt: Date;
     balances?: { id: string; date: Date; balance: Prisma.Decimal; evidence: string | null }[];
   }) {
     return {
-      id: debt.id, creditor: debt.creditor, kind: debt.kind, workspaceId: debt.workspaceId, currency: debt.currency,
+      id: debt.id, creditor: debt.creditor, kind: debt.kind, workspaceId: debt.projectId, currency: debt.currency,
       originalAmountCents: debt.originalAmount === null ? null : centsFromDecimal(debt.originalAmount),
       originationDate: debt.originationDate ? iso(debt.originationDate) : null,
       interestRatePct: debt.interestRatePct === null ? null : Number(debt.interestRatePct),
@@ -681,7 +681,7 @@ export function createFinancialStatementsService(db: Db) {
     await requireOwnedWorkspace(userId, input.workspaceId)
     const debt = await db.debt.create({
       data: {
-        userId, creditor, kind: input.kind, workspaceId: input.workspaceId ?? null,
+        userId, creditor, kind: input.kind, projectId: input.workspaceId ?? null,
         currency: input.currency ?? 'USD',
         originalAmount: input.originalAmountCents !== undefined && input.originalAmountCents !== null ? DECIMAL_2(assertCents(input.originalAmountCents, 'originalAmountCents', { allowNegative: false })) : null,
         originationDate: input.originationDate ? utc(assertDate(input.originationDate, 'originationDate')) : null,
@@ -710,7 +710,7 @@ export function createFinancialStatementsService(db: Db) {
       data.creditor = creditor
     }
     if (changes.kind !== undefined) data.kind = changes.kind
-    if (changes.workspaceId !== undefined) data.workspaceId = changes.workspaceId
+    if (changes.workspaceId !== undefined) data.projectId = changes.workspaceId
     if (changes.currency !== undefined) data.currency = changes.currency
     if (changes.originalAmountCents !== undefined) data.originalAmount = changes.originalAmountCents === null ? null : DECIMAL_2(assertCents(changes.originalAmountCents, 'originalAmountCents', { allowNegative: false }))
     if (changes.originationDate !== undefined) data.originationDate = changes.originationDate === null ? null : utc(assertDate(changes.originationDate, 'originationDate'))
@@ -764,7 +764,7 @@ export function createFinancialStatementsService(db: Db) {
   async function listItems(userId: string) {
     const items = await db.balanceItem.findMany({ where: { userId }, orderBy: [{ date: 'asc' }, { id: 'asc' }] })
     return items.map(item => ({
-      id: item.id, workspaceId: item.workspaceId, kind: item.kind, label: item.label, date: iso(item.date),
+      id: item.id, workspaceId: item.projectId, kind: item.kind, label: item.label, date: iso(item.date),
       amountCents: centsFromDecimal(item.amount), currency: item.currency, evidence: item.evidence,
     }))
   }
@@ -777,11 +777,11 @@ export function createFinancialStatementsService(db: Db) {
     assertCents(input.amountCents, 'amountCents', { allowNegative: false })
     const item = await db.balanceItem.create({
       data: {
-        userId, workspaceId: input.workspaceId ?? null, kind: input.kind, label, date: utc(input.date),
+        userId, projectId: input.workspaceId ?? null, kind: input.kind, label, date: utc(input.date),
         amount: DECIMAL_2(input.amountCents), evidence: assertEvidence(input.evidence),
       },
     })
-    return { id: item.id, workspaceId: item.workspaceId, kind: item.kind, label: item.label, date: iso(item.date), amountCents: input.amountCents, evidence: item.evidence }
+    return { id: item.id, workspaceId: item.projectId, kind: item.kind, label: item.label, date: iso(item.date), amountCents: input.amountCents, evidence: item.evidence }
   }
 
   async function updateItem(userId: string, id: string, changes: Partial<BalanceItemDto>) {
@@ -795,12 +795,12 @@ export function createFinancialStatementsService(db: Db) {
       data.label = label
     }
     if (changes.kind !== undefined) data.kind = changes.kind
-    if (changes.workspaceId !== undefined) data.workspaceId = changes.workspaceId
+    if (changes.workspaceId !== undefined) data.projectId = changes.workspaceId
     if (changes.date !== undefined) data.date = utc(assertDate(changes.date, 'date'))
     if (changes.amountCents !== undefined) data.amount = DECIMAL_2(assertCents(changes.amountCents, 'amountCents', { allowNegative: false }))
     if (changes.evidence !== undefined) data.evidence = assertEvidence(changes.evidence)
     const item = await db.balanceItem.update({ where: { id }, data })
-    return { id: item.id, workspaceId: item.workspaceId, kind: item.kind, label: item.label, date: iso(item.date), amountCents: centsFromDecimal(item.amount), evidence: item.evidence }
+    return { id: item.id, workspaceId: item.projectId, kind: item.kind, label: item.label, date: iso(item.date), amountCents: centsFromDecimal(item.amount), evidence: item.evidence }
   }
 
   async function deleteItem(userId: string, id: string) {

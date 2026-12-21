@@ -24,7 +24,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
     const job = await prisma.job.findFirst({
       where: {
         id: jobId,
-        clientProfile: { workspace: { id, userId } },
+        clientProfile: { project: { id, userId } },
       },
     })
     if (!job) return notFound('Job not found')

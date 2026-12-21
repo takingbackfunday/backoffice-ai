@@ -45,7 +45,7 @@ export async function POST(request: Request) {
         unit: {
           include: {
             propertyProfile: {
-              include: { workspace: true },
+              include: { project: true },
             },
           },
         },

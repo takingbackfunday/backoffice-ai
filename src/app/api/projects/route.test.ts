@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   prefFindUnique: vi.fn(),
-  workspaceCreate: vi.fn(),
+  projectCreate: vi.fn(),
   generateSlug: vi.fn(),
 }))
 
@@ -11,7 +11,7 @@ vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     userPreference: { findUnique: mocks.prefFindUnique },
-    workspace: { create: mocks.workspaceCreate },
+    project: { create: mocks.projectCreate },
   },
 }))
 vi.mock('@/lib/slug', () => ({ generateSlug: mocks.generateSlug }))
@@ -33,7 +33,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth.mockResolvedValue({ userId: 'u1', sessionClaims: { metadata: { role: 'owner' } } })
   mocks.generateSlug.mockResolvedValue('test-project')
-  mocks.workspaceCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'w1', ...data }))
+  mocks.projectCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ id: 'w1', ...data }))
 })
 
 describe('POST /api/projects business type enforcement (T30)', () => {
@@ -51,11 +51,11 @@ describe('POST /api/projects business type enforcement (T30)', () => {
     const res = await POST(request(type))
     if (allowed) {
       expect(res.status).toBe(201)
-      expect(mocks.workspaceCreate).toHaveBeenCalledTimes(1)
+      expect(mocks.projectCreate).toHaveBeenCalledTimes(1)
     } else {
       expect(res.status).toBe(409)
       expect(await res.json()).toMatchObject({ meta: { code: 'PROJECT_TYPE_NOT_ALLOWED' } })
-      expect(mocks.workspaceCreate).not.toHaveBeenCalled()
+      expect(mocks.projectCreate).not.toHaveBeenCalled()
     }
   })
 
@@ -66,6 +66,6 @@ describe('POST /api/projects business type enforcement (T30)', () => {
       expect(res.status).toBe(409)
       expect(await res.json()).toMatchObject({ meta: { code: 'BUSINESS_TYPE_REQUIRED' } })
     }
-    expect(mocks.workspaceCreate).not.toHaveBeenCalled()
+    expect(mocks.projectCreate).not.toHaveBeenCalled()
   })
 })

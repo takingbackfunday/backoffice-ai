@@ -25,7 +25,7 @@ export default async function MaintenanceRequestDetailPage({ params }: PageParam
 
   const { slug, requestId } = await params
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug, type: 'PROPERTY' },
     include: { propertyProfile: { include: { units: { select: { id: true } } } } },
   })

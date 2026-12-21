@@ -19,7 +19,7 @@ const UpdateListingSchema = z.object({
 interface RouteParams { params: Promise<{ id: string; listingId: string }> }
 
 async function getPropertyProject(id: string, userId: string) {
-  return prisma.workspace.findFirst({
+  return prisma.project.findFirst({
     where: { id, userId, type: 'PROPERTY' },
     include: { propertyProfile: { include: { units: { select: { id: true } } } } },
   })

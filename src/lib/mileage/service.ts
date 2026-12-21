@@ -114,7 +114,7 @@ export function serializeMileageTrip(row: MileageTrip): MileageTripRecord {
   const milesHundredths = milesToHundredths(row.miles.toString())
   return {
     id: row.id,
-    workspaceId: row.workspaceId,
+    workspaceId: row.projectId,
     date: isoDay(row.date),
     origin: row.origin,
     destination: row.destination,
@@ -137,8 +137,8 @@ type Tx = Prisma.TransactionClient
 export function createMileageService(db: Db) {
   async function requireOwnedWorkspace(tx: Tx, userId: string, workspaceId: string | null | undefined) {
     if (workspaceId === null || workspaceId === undefined) return
-    const workspace = await tx.workspace.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
-    if (!workspace) throw notFound()
+    const project = await tx.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+    if (!project) throw notFound()
   }
 
   async function requireTrip(tx: Tx, userId: string, tripId: string): Promise<MileageTrip> {
@@ -173,7 +173,7 @@ export function createMileageService(db: Db) {
     const rows = await db.$transaction(tx => tx.mileageTrip.findMany({
       where: {
         userId,
-        ...(filter.workspaceId !== undefined ? { workspaceId: filter.workspaceId } : {}),
+        ...(filter.workspaceId !== undefined ? { projectId: filter.workspaceId } : {}),
         ...(filter.year !== undefined
           ? { date: { gte: utcDay(`${filter.year}-01-01`), lt: utcDay(`${filter.year + 1}-01-01`) } }
           : {}),
@@ -211,7 +211,7 @@ export function createMileageService(db: Db) {
       const row = await tx.mileageTrip.create({
         data: {
           userId,
-          workspaceId: input.workspaceId ?? null,
+          projectId: input.workspaceId ?? null,
           date: utcDay(input.date),
           origin,
           destination,
@@ -257,7 +257,7 @@ export function createMileageService(db: Db) {
       }
 
       const data: Prisma.MileageTripUncheckedUpdateInput = {}
-      if (changes.workspaceId !== undefined) data.workspaceId = changes.workspaceId
+      if (changes.workspaceId !== undefined) data.projectId = changes.workspaceId
       if (changes.date !== undefined) data.date = utcDay(changes.date)
       if (changes.origin !== undefined) data.origin = assertText(changes.origin, 'Origin', 500)
       if (changes.destination !== undefined) data.destination = assertText(changes.destination, 'Destination', 500)

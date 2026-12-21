@@ -21,7 +21,7 @@ export async function POST() {
     // Rules can only assign projects allowed by the owner's typed business type.
     const businessType = await getUserBusinessType(userId)
     const workspaces = businessType
-      ? await prisma.workspace.findMany({ where: { userId }, select: assignmentSelect })
+      ? await prisma.project.findMany({ where: { userId }, select: assignmentSelect })
       : []
     const allowedWorkspaceIds = new Set(
       workspaces
@@ -67,8 +67,8 @@ export async function POST() {
         patch.category = match.categoryName
       }
       if (match.payeeId && match.payeeId !== tx.payeeId) patch.payeeId = match.payeeId
-      if (match.workspaceId && match.workspaceId !== tx.workspaceId && canAssignRuleWorkspace(match.workspaceId)) {
-        patch.workspaceId = match.workspaceId
+      if (match.workspaceId && match.workspaceId !== tx.projectId && canAssignRuleWorkspace(match.workspaceId)) {
+        patch.projectId = match.workspaceId
       }
       if (match.notes && match.notes !== tx.notes) patch.notes = match.notes
       if (match.addTags?.length) {
@@ -82,10 +82,10 @@ export async function POST() {
       if (tx.splits.length > 0) {
         // 409 HAS_SPLITS semantics: rules never rewrite a split parent's
         // category or project; the split editor stays canonical (SDD §3.9).
-        const dropped = 'categoryId' in patch || 'category' in patch || 'workspaceId' in patch
+        const dropped = 'categoryId' in patch || 'category' in patch || 'projectId' in patch
         delete patch.categoryId
         delete patch.category
-        delete patch.workspaceId
+        delete patch.projectId
         if (dropped) splitSkipped++
         if (Object.keys(patch).length === 0) continue
       }

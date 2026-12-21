@@ -30,7 +30,7 @@ function txWithInvoice(description: string) {
     currency: 'USD',
     account: { currency: 'USD' },
     invoicePaymentSuggestions: [],
-    workspace: {
+    project: {
       type: 'CLIENT',
       clientProfile: {
         invoices: [{

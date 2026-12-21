@@ -163,7 +163,7 @@ function definition(row: CategorizationRule) {
     categoryId: row.categoryId,
     categoryName: row.categoryName,
     payeeId: row.payeeId,
-    projectId: row.workspaceId,
+    projectId: row.projectId,
     setNotes: row.setNotes,
     addTags: [...row.addTags],
   }
@@ -273,7 +273,7 @@ function toConflictRule(row: CategorizationRule): UserRuleLike {
     categoryId: row.categoryId,
     categoryName: row.categoryName,
     payeeId: row.payeeId,
-    workspaceId: row.workspaceId,
+    workspaceId: row.projectId,
     setNotes: row.setNotes,
   }
 }
@@ -344,7 +344,7 @@ function ruleWriteData(row: CategorizationRule) {
     categoryName: row.categoryName,
     categoryId: row.categoryId,
     payeeId: row.payeeId,
-    workspaceId: row.workspaceId,
+    projectId: row.projectId,
     setNotes: row.setNotes,
     addTags: [...row.addTags],
     isActive: row.isActive,

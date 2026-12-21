@@ -36,7 +36,7 @@ export default async function StudioPage({ searchParams }: PageProps) {
     prisma.invoicePayment.count({
       where: {
         paidDate: { gte: sevenDaysAgo }, voidedAt: null,
-        invoice: { clientProfile: { workspace: { userId, type: 'CLIENT', accountingRole: 'STANDARD', isActive: true } } },
+        invoice: { clientProfile: { project: { userId, type: 'CLIENT', accountingRole: 'STANDARD', isActive: true } } },
       },
     }),
   ])

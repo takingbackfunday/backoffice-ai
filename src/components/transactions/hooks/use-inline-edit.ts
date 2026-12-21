@@ -3,7 +3,7 @@
 import { useState, useCallback, useRef, useEffect, useEffectEvent } from 'react'
 import type { TransactionWithRelations } from '@/types'
 import type { Payee } from '@/components/rules/rule-editor'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { toDisplay } from '@/lib/money'
 import { mergeSnap, type MakeRuleSnapType } from './make-rule-snap'
 import { useAssignmentConfirmation } from './use-assignment-confirmation'
@@ -18,7 +18,7 @@ export function useInlineEdit(opts: {
   localRows: TransactionWithRelations[]
   setLocalRows: React.Dispatch<React.SetStateAction<TransactionWithRelations[]>>
   setError: React.Dispatch<React.SetStateAction<string | null>>
-  projects: Workspace[]
+  projects: Project[]
   categoryGroups: { id: string; name: string; categories: { id: string; name: string }[] }[]
   payees: Payee[]
   setPayees: React.Dispatch<React.SetStateAction<Payee[]>>
@@ -156,7 +156,7 @@ export function useInlineEdit(opts: {
       try {
         if (!await confirmAssignment(id, rawValue)) return
         const workspace = projects.find(p => p.id === rawValue) ?? null
-        setLocalRows(rows => rows.map(r => r.id === id ? { ...r, workspaceId: rawValue, workspace } : r))
+        setLocalRows(rows => rows.map(r => r.id === id ? { ...r, projectId: rawValue, workspace } : r))
       } catch (err) { setError(err instanceof Error ? err.message : 'Could not load assignment.') }
       return
     }

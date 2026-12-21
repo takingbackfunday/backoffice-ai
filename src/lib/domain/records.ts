@@ -4,13 +4,13 @@ import { scopedRows, type Scope, type Tx } from './scope'
 import { DomainError } from './errors'
 
 const category = { select: { id: true, name: true, userId: true, statementRole: true } }
-const workspace = { select: { ...assignmentSelect, userId: true } }
+const project = { select: { ...assignmentSelect, userId: true } }
 export const rowSelect = {
   id: true, date: true, amount: true, updatedAt: true, splitRevision: true, description: true, payeeId: true, importOverlap: true,
   accountId: true, account: { select: { name: true, currency: true } },
-  category: true, categoryId: true, categoryRef: category, workspaceId: true, workspace,
+  category: true, categoryId: true, categoryRef: category, projectId: true, project,
   splits: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: {
-    id: true, userId: true, amount: true, categoryId: true, category, workspace, workspaceId: true, sortOrder: true,
+    id: true, userId: true, amount: true, categoryId: true, category, project, projectId: true, sortOrder: true,
     debtId: true, // Stage C C4: debt-split principal lines carry the debtId. Additive.
   } },
   invoicePayment: { select: { id: true, voidedAt: true } },
@@ -27,8 +27,8 @@ export async function loadRows(db: Tx, userId: string, scope?: Scope, ids?: stri
     where: { ...scopedRows(userId, scope), ...(ids && { id: { in: ids } }) },
     select: rowSelect, orderBy: [{ date: 'asc' }, { id: 'asc' }], take: 10001,
   })
-  if (rows.some(r => (r.workspace && r.workspace.userId !== userId) || (r.categoryRef && r.categoryRef.userId !== userId) ||
-    r.splits.some(s => s.userId !== userId || (s.workspace && s.workspace.userId !== userId) || (s.category && s.category.userId !== userId)))) {
+  if (rows.some(r => (r.project && r.project.userId !== userId) || (r.categoryRef && r.categoryRef.userId !== userId) ||
+    r.splits.some(s => s.userId !== userId || (s.project && s.project.userId !== userId) || (s.category && s.category.userId !== userId)))) {
     throw new DomainError('A ledger reference could not be verified.', 409, 'INVALID_REFERENCE')
   }
   return { rows: rows.slice(0, 10000), truncated: rows.length > 10000 }

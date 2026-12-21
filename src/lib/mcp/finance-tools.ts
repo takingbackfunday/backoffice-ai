@@ -340,13 +340,13 @@ export function registerFinanceTools(server: McpServer) {
 
   tool('list_projects', 'List your projects (workspaces) with their ID, name, slug, type, active status and accounting role. Read-only discovery; no contacts, addresses or tenant data.',
     z.strictObject({ ...pagination, isActive: z.boolean().optional().describe('Omit to include both active and inactive projects.') }), false, (userId, input) =>
-    paged(input, window => prisma.workspace.findMany({
+    paged(input, window => prisma.project.findMany({
       where: { userId, ...(input.isActive === undefined ? {} : { isActive: input.isActive }) },
       select: projectSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window,
     })))
   tool('get_project', 'Get one of your projects (workspaces) by ID. Returns ID, name, slug, type, active status and accounting role only.',
     z.strictObject({ id }), false, async (userId, input) => {
-      const project = await prisma.workspace.findFirst({ where: { id: input.id, userId }, select: projectSelect })
+      const project = await prisma.project.findFirst({ where: { id: input.id, userId }, select: projectSelect })
       if (!project) throw new FinanceInputError('Record not found.')
       return project
     })
@@ -355,7 +355,7 @@ export function registerFinanceTools(server: McpServer) {
       if (changes.accountingRole !== undefined && !closeVelocityEnabled()) {
         throw new FinanceInputError('Changing accountingRole is not enabled.')
       }
-      return prisma.workspace.update({ where: { id, userId }, data: changes, select: projectSelect })
+      return prisma.project.update({ where: { id, userId }, data: changes, select: projectSelect })
     })
 
   if (closeVelocityEnabled()) {
@@ -620,8 +620,8 @@ export function registerFinanceTools(server: McpServer) {
         const rows = await prisma.transaction.findMany({
           where: { AND: [transactionFilter(userId, rest), ...ledgerLineScopeWhere({ categoryId, projectId })] },
           select: {
-            accountId: true, amount: true, categoryId: true, workspaceId: true,
-            splits: { select: { amount: true, categoryId: true, workspaceId: true } },
+            accountId: true, amount: true, categoryId: true, projectId: true,
+            splits: { select: { amount: true, categoryId: true, projectId: true } },
           },
           take: 50_001,
         })
@@ -630,11 +630,11 @@ export function registerFinanceTools(server: McpServer) {
           const code = currencyByAccount.get(row.accountId)
           if (!code) continue
           const lines = row.splits.length
-            ? row.splits.map(split => ({ amount: split.amount, categoryId: split.categoryId, workspaceId: split.workspaceId }))
-            : [{ amount: row.amount, categoryId: row.categoryId, workspaceId: row.workspaceId }]
+            ? row.splits.map(split => ({ amount: split.amount, categoryId: split.categoryId, projectId: split.projectId }))
+            : [{ amount: row.amount, categoryId: row.categoryId, projectId: row.projectId }]
           const matched = lines.filter(line =>
             (categoryId === undefined || line.categoryId === categoryId) &&
-            (projectId === undefined || line.workspaceId === projectId))
+            (projectId === undefined || line.projectId === projectId))
           if (!matched.length) continue
           for (const line of matched) add(code, money(line.amount))
           totals.get(code)!.count += 1

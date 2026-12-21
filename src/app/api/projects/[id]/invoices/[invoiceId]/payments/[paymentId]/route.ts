@@ -13,10 +13,10 @@ async function getOwnedInvoice(userId: string, projectId: string, invoiceId: str
     where: {
       id: invoiceId,
       OR: [
-        { clientProfile: { workspace: { id: projectId, userId } } },
-        { lease: { unit: { propertyProfile: { workspace: { id: projectId, userId } } } } },
-        { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { id: projectId, userId } } } } } } },
-        { applicant: { propertyProfile: { workspace: { id: projectId, userId } } } },
+        { clientProfile: { project: { id: projectId, userId } } },
+        { lease: { unit: { propertyProfile: { project: { id: projectId, userId } } } } },
+        { tenant: { userId, leases: { some: { unit: { propertyProfile: { project: { id: projectId, userId } } } } } } },
+        { applicant: { propertyProfile: { project: { id: projectId, userId } } } },
       ],
     },
     include: { lineItems: true, payments: true },
@@ -135,10 +135,10 @@ async function handleMove(
       where: {
         id: invoiceId,
         OR: [
-          { clientProfile: { workspace: { id: projectId, userId } } },
-          { lease: { unit: { propertyProfile: { workspace: { id: projectId, userId } } } } },
-          { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { id: projectId, userId } } } } } } },
-          { applicant: { propertyProfile: { workspace: { id: projectId, userId } } } },
+          { clientProfile: { project: { id: projectId, userId } } },
+          { lease: { unit: { propertyProfile: { project: { id: projectId, userId } } } } },
+          { tenant: { userId, leases: { some: { unit: { propertyProfile: { project: { id: projectId, userId } } } } } } },
+          { applicant: { propertyProfile: { project: { id: projectId, userId } } } },
         ],
       },
       include: { lineItems: true, payments: true },
@@ -147,10 +147,10 @@ async function handleMove(
       where: {
         id: targetInvoiceId,
         OR: [
-          { clientProfile: { workspace: { id: projectId, userId } } },
-          { lease: { unit: { propertyProfile: { workspace: { id: projectId, userId } } } } },
-          { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { id: projectId, userId } } } } } } },
-          { applicant: { propertyProfile: { workspace: { id: projectId, userId } } } },
+          { clientProfile: { project: { id: projectId, userId } } },
+          { lease: { unit: { propertyProfile: { project: { id: projectId, userId } } } } },
+          { tenant: { userId, leases: { some: { unit: { propertyProfile: { project: { id: projectId, userId } } } } } } },
+          { applicant: { propertyProfile: { project: { id: projectId, userId } } } },
         ],
       },
       include: { lineItems: true, payments: true },
