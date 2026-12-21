@@ -54,10 +54,10 @@ const row = {
   duplicateHash: 'hash-1', rawData: {},
 }
 
-function request(extra: Record<string, unknown> = {}) {
+function request(extra: Record<string, unknown> = {}, fileExtra: Record<string, unknown> = {}) {
   return new Request('http://localhost/api/transactions/import', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ accountId: 'acct-1', filename: 'statement.csv', rows: [{ ...row, ...extra }] }),
+    body: JSON.stringify({ accountId: 'acct-1', filename: 'statement.csv', ...fileExtra, rows: [{ ...row, ...extra }] }),
   })
 }
 
@@ -161,15 +161,29 @@ describe('POST /api/transactions/import lastImportAt sync (MX-R1.4c)', () => {
     expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBeNull()
   })
 
-  it('accepts a legacy file-default alias when the row omits its assignment', async () => {
-    expect((await POST(filesRequest({ defaultWorkspaceId: 'oak' }))).status).toBe(200)
-    expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBe('oak')
+  describe.each([
+    { shape: 'files', send: filesRequest },
+    { shape: 'filename + rows', send: (file: Record<string, unknown>, entry = {}) => request(entry, file) },
+  ])('$shape', ({ send }) => {
+    it.each([{ defaultProjectId: 'oak' }, { defaultWorkspaceId: 'oak' }])(
+      'validates and persists %j unless the row explicitly clears it', async file => {
+        expect((await POST(send(file))).status).toBe(200)
+        expect(mocks.checkAssignments).toHaveBeenCalledWith('user-1', ['oak'], expect.anything())
+        expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBe('oak')
+        expect((await POST(send(file, { projectId: null }))).status).toBe(200)
+        expect(mocks.createMany.mock.calls[1][0].data[0].projectId).toBeNull()
+      },
+    )
+
+    it.each(['other', null])('rejects conflicting file-default aliases (%s) before storage', async other => {
+      const response = await POST(send({ defaultProjectId: 'oak', defaultWorkspaceId: other }))
+      expect(response.status).toBe(400)
+      expect(mocks.runTransaction).not.toHaveBeenCalled()
+    })
   })
 
-  it('rejects conflicting file-default aliases before touching storage', async () => {
-    const response = await POST(filesRequest({ defaultProjectId: 'oak', defaultWorkspaceId: 'other' }))
-    expect(response.status).toBe(400)
-    expect(mocks.createMany).not.toHaveBeenCalled()
+  it('rejects a misplaced top-level default alongside files', async () => {
+    expect((await POST(request({}, { files: [{ filename: 'a.csv', rows: [row] }], defaultProjectId: 'oak' }))).status).toBe(400)
     expect(mocks.runTransaction).not.toHaveBeenCalled()
   })
 

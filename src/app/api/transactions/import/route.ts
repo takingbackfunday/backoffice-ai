@@ -61,17 +61,21 @@ const ProfileSchema = z.object({
   source: ImportSourceSchema.default('csv'),
 })
 
-const ImportBodySchema = z.object({
+const ImportBodySchema = withProjectAlias(z.object({
   reviewId: z.string().min(1).optional(),
   accountId: z.string().min(1),
   files: z.array(ImportFileSchema).min(1).optional(),
   filename: z.string().min(1).optional(),
+  defaultProjectId: z.string().min(1).nullish(),
   rows: z.array(ImportRowSchema).optional(),
   profile: ProfileSchema.optional(),
 }).refine(
   (d) => d.files || (d.filename && d.rows),
   { message: 'Either files or filename+rows is required' }
-)
+).refine(
+  d => !d.files || d.defaultProjectId === undefined,
+  { message: 'When using files, specify defaults on each file.' },
+), 'canonical')
 
 export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
   bodySchema: ImportBodySchema,
@@ -79,7 +83,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
   try {
     const { accountId, profile, reviewId } = body
     if (reviewId) requireReviewPilot()
-    const files = body.files ?? [{ filename: body.filename!, rows: body.rows!, defaultProjectId: null }]
+    const files = body.files ?? [{ filename: body.filename!, rows: body.rows!, defaultProjectId: body.defaultProjectId }]
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId } })
     if (!account) return notFound('Account not found or does not belong to you')
