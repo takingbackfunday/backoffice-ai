@@ -2,22 +2,22 @@
 
 import { useState } from 'react'
 import type { StatementSetHandle } from './hooks/use-statement-set'
-import type { StatementAccountOption, StatementWorkspaceOption } from './statements-rail'
+import type { StatementAccountOption, StatementProjectOption } from './statements-rail'
 import { BlockerList } from './blocker-list'
-import { ApiError, statementsApi } from './fmt'
+import { ApiError, personalProjectIdsOf, statementsApi } from './fmt'
 
 /** Step 1 — Scope: entity, accounts, personal projects, comparatives. */
-export function ScopeStep({ handle, accounts, workspaces }: {
+export function ScopeStep({ handle, accounts, projects }: {
   handle: StatementSetHandle
   accounts: StatementAccountOption[]
-  workspaces: StatementWorkspaceOption[]
+  projects: StatementProjectOption[]
 }) {
   const { set } = handle
   const [entityName, setEntityName] = useState(set.entityName)
   const [fiscalYear, setFiscalYear] = useState(set.fiscalYear)
   const [asOfDate, setAsOfDate] = useState(set.asOfDate)
   const [accountIds, setAccountIds] = useState(set.accountIds)
-  const [personalWorkspaceIds, setPersonalWorkspaceIds] = useState(set.personalWorkspaceIds)
+  const [personalProjectIds, setPersonalProjectIds] = useState(() => personalProjectIdsOf(set))
   const [comparatives, setComparatives] = useState<string[]>(set.comparatives)
   const [includeDepreciation, setIncludeDepreciation] = useState(set.includeDepreciation)
 
@@ -33,7 +33,7 @@ export function ScopeStep({ handle, accounts, workspaces }: {
           fiscalYear,
           asOfDate,
           accountIds,
-          personalWorkspaceIds,
+          personalProjectIds,
           comparatives,
           includeDepreciation,
         },
@@ -83,11 +83,11 @@ export function ScopeStep({ handle, accounts, workspaces }: {
       <fieldset className="space-y-2">
         <legend className="text-xs font-medium">Projects treated as personal / owner</legend>
         <div className="grid gap-1 sm:grid-cols-2">
-          {workspaces.map(workspace => (
-            <label key={workspace.id} className="flex items-center gap-2 text-xs">
-              <input type="checkbox" checked={personalWorkspaceIds.includes(workspace.id)}
-                onChange={() => toggle(personalWorkspaceIds, workspace.id, setPersonalWorkspaceIds)} />
-              {workspace.name} <span className="text-muted-foreground">({workspace.type.toLowerCase()})</span>
+          {projects.map(project => (
+            <label key={project.id} className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={personalProjectIds.includes(project.id)}
+                onChange={() => toggle(personalProjectIds, project.id, setPersonalProjectIds)} />
+              {project.name} <span className="text-muted-foreground">({project.type.toLowerCase()})</span>
             </label>
           ))}
         </div>

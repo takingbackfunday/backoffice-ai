@@ -1,5 +1,6 @@
 import { auth, clerkClient } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
+import { projectFilter } from '@/lib/project-fields'
 import { canUseFinance, FINANCE_READ } from '@/lib/mcp/finance-access'
 import {
   buildAccountantWorkbook, buildFinanceExport, excelFilename, FinanceExportInputError, XLSX_CONTENT_TYPE,
@@ -8,8 +9,8 @@ import {
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-const allowedParameters = new Set(['dateFrom', 'dateTo', 'accountId', 'projectId', 'unassigned'])
-const scalarParameters = ['dateFrom', 'dateTo', 'projectId', 'unassigned']
+const scalarParameters = ['dateFrom', 'dateTo', 'projectId', 'workspaceId', 'unassigned']
+const allowedParameters = new Set([...scalarParameters, 'accountId'])
 
 function failure(message: string, status: number) {
   return NextResponse.json({ data: null, error: message }, {
@@ -33,9 +34,11 @@ function parseQuery(request: Request) {
   if (!dateFrom || !dateTo) throw new FinanceExportInputError('dateFrom and dateTo are required.', 400)
   if (!accountIds.length) throw new FinanceExportInputError('At least one accountId is required.', 400)
 
-  const projectId = params.get('projectId')
+  const filter = projectFilter(params)
+  if (!filter.ok) throw new FinanceExportInputError(filter.error, 400)
+  const { projectId } = filter
   const unassigned = params.get('unassigned')
-  if (projectId !== null && unassigned !== null) {
+  if (projectId !== undefined && unassigned !== null) {
     throw new FinanceExportInputError('projectId and unassigned cannot be combined.', 400)
   }
   if (unassigned !== null && unassigned !== 'true') {
@@ -44,7 +47,7 @@ function parseQuery(request: Request) {
 
   return {
     dateFrom, dateTo, accountIds,
-    ...(projectId !== null ? { projectId } : unassigned === 'true' ? { projectId: null } : {}),
+    ...(projectId !== undefined ? { projectId } : unassigned === 'true' ? { projectId: null } : {}),
   }
 }
 

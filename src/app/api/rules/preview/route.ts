@@ -79,7 +79,9 @@ export async function POST(request: Request) {
         accountName: tx.account.name,
         category: tx.category,
         payeeName: tx.payee?.name ?? null,
+        // Canonical projectName, with the legacy workspaceName beside it.
         projectName: tx.project ? assignmentName(tx.project) : null,
+        workspaceName: tx.project ? assignmentName(tx.project) : null,
       })),
       { matchCount }
     )

@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest'
 
 const T1 = '2026-12-18T10:00:00.000Z'
 const T2 = '2026-12-18T11:00:00.000Z'
-const T3 = '2026-12-18T12:00:00.000Z'
+const T4 = '2026-12-18T13:00:00.000Z'
+const T5 = '2026-12-18T14:00:00.000Z'
 
 function ruleFixture(value: string, updatedAt: string, isActive = true) {
   return {
@@ -16,6 +17,9 @@ function ruleFixture(value: string, updatedAt: string, isActive = true) {
     categoryRef: { id: 'cat-1', name: 'Software', group: { id: 'g1', name: 'Expenses' } },
     payeeId: null,
     payee: null,
+    // Dual assignment shape: canonical projectId/project beside legacy mirrors.
+    projectId: null,
+    project: null,
     workspaceId: null,
     workspace: null,
     setNotes: null,
@@ -27,7 +31,8 @@ function ruleFixture(value: string, updatedAt: string, isActive = true) {
 
 const v1 = ruleFixture('ACME', T1)
 const v2 = ruleFixture('ACME HOSTING', T2)
-const toggled = ruleFixture('ACME HOSTING', T3, false)
+const saved = ruleFixture('ACME FINAL', T4)
+const toggled = ruleFixture('ACME FINAL', T5, false)
 const categoryGroups = [{ id: 'g1', name: 'Expenses', categories: [{ id: 'cat-1', name: 'Software' }] }]
 
 // RulesManager uses next/navigation + next/link; stub both for the browser bundle.
@@ -46,7 +51,7 @@ const stubNext: Plugin = {
 }
 
 describe('rules manager stale-edit protection in Chrome', () => {
-  it('refreshes on focus, preserves open edits, reloads the latest version, then sends CAS revisions for toggle/delete', { timeout: 30_000 }, async () => {
+  it('refreshes on focus, preserves open edits, reloads the latest version, sends a canonical projectId save, then CAS revisions for toggle/delete', { timeout: 30_000 }, async () => {
     const js = await build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser',
       define: { 'process.env.NODE_ENV': '"production"' },
       banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
@@ -57,7 +62,7 @@ describe('rules manager stale-edit protection in Chrome', () => {
         createRoot(document.getElementById('root')).render(
           <RulesManager
             initialRules={${JSON.stringify([v1])}}
-            initialWorkspaces={[]}
+            initialProjects={[]}
             initialPayees={[]}
             initialAccounts={[]}
             initialCategoryGroups={${JSON.stringify(categoryGroups)}}
@@ -87,8 +92,10 @@ describe('rules manager stale-edit protection in Chrome', () => {
           return route.fulfill({ json: { data: [serverRule] } })
         }
         if (path === '/api/rules/rule-1' && request.method() === 'PATCH') {
-          patches.push(request.postDataJSON() as Record<string, unknown>)
-          return route.fulfill({ json: { data: toggled } })
+          const body = request.postDataJSON() as Record<string, unknown>
+          patches.push(body)
+          // Editor saves carry conditions; toggles only carry isActive.
+          return route.fulfill({ json: { data: 'conditions' in body ? saved : toggled } })
         }
         if (path === '/api/rules/rule-1' && request.method() === 'DELETE') {
           deletes.push(request.url())
@@ -127,19 +134,29 @@ describe('rules manager stale-edit protection in Chrome', () => {
       )
       expect(await page.getByTestId('rule-stale-warning').count()).toBe(0)
 
-      // Close the editor; toggling now submits the reloaded revision (T2) and
-      // adopts the server-returned rule (new revision T3).
-      await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+      // Saving from the reloaded editor submits the canonical projectId
+      // (never the legacy workspaceId) with the reloaded revision (T2), and
+      // adopts the server-returned rule (new revision T4).
+      await conditionInput.fill('ACME FINAL')
+      await page.getByRole('button', { name: 'Update & apply' }).click()
+      await page.getByRole('button', { name: 'Apply to existing transactions', exact: true }).click()
       await page.getByRole('button', { name: 'Edit rule' }).waitFor()
+      expect(patches).toHaveLength(1)
+      expect(patches[0]).toMatchObject({ projectId: null, expectedUpdatedAt: T2 })
+      expect(patches[0]).not.toHaveProperty('workspaceId')
+      expect(JSON.stringify(patches[0].conditions)).toContain('ACME FINAL')
+
+      // Toggling now submits the saved revision (T4) and adopts the
+      // server-returned rule (new revision T5).
       await page.getByRole('button', { name: 'Disable rule' }).click()
       await page.getByRole('button', { name: 'Enable rule' }).waitFor()
-      expect(patches).toEqual([{ isActive: false, expectedUpdatedAt: T2 }])
+      expect(patches[1]).toEqual({ isActive: false, expectedUpdatedAt: T4 })
 
-      // Deleting submits T3, the revision returned by the toggle.
+      // Deleting submits T5, the revision returned by the toggle.
       await page.getByRole('button', { name: 'Delete rule' }).click()
-      await page.waitForFunction(() => !document.body.innerText.includes('ACME HOSTING'))
+      await page.waitForFunction(() => !document.body.innerText.includes('ACME FINAL'))
       expect(deletes).toHaveLength(1)
-      expect(deletes[0]).toContain(`expectedUpdatedAt=${encodeURIComponent(T3)}`)
+      expect(deletes[0]).toContain(`expectedUpdatedAt=${encodeURIComponent(T5)}`)
       expect(errors).toEqual([])
     } finally {
       await browser.close()

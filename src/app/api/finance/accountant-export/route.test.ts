@@ -101,6 +101,10 @@ describe('accountant export route', () => {
     ['duplicate scalar parameter', `dateFrom=2025-01-01&${base}`],
     ['missing account', 'dateFrom=2025-01-01&dateTo=2025-01-31'],
     ['project and unassigned', `${base}&projectId=project-1&unassigned=true`],
+    ['legacy and unassigned', `${base}&workspaceId=p&unassigned=true`],
+    ['conflicting projects', `${base}&workspaceId=p&projectId=q`],
+    ['empty legacy project', `${base}&workspaceId=`],
+    ['duplicate legacy project', `${base}&workspaceId=p&workspaceId=q`],
     ['invalid unassigned value', `${base}&unassigned=false`],
     ['reversed dates', 'dateFrom=2025-02-01&dateTo=2025-01-31&accountId=usd'],
     ['duplicate account IDs', `${base}&accountId=usd`],
@@ -127,6 +131,12 @@ describe('accountant export route', () => {
     expect(missingProject.headers.get('cache-control')).toBe('no-store')
     expect(await missingProject.json()).toEqual({ data: null, error: 'Record not found.' })
     expect(mocks.listTransactions).not.toHaveBeenCalled()
+  })
+
+  it.each(['workspaceId=project-1', 'projectId=project-1&workspaceId=project-1'])('scopes workbook lines by %s', async query => {
+    expect((await request(`${base}&${query}`)).status).toBe(200)
+    expect(mocks.findProject).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'project-1', userId } }))
+    expect(mocks.listTransactions.mock.calls[0][0].where.AND).toEqual(ledgerLineScopeWhere({ projectId: 'project-1' }))
   })
 
   it('accepts the unassigned project filter and preserves it in the scope', async () => {

@@ -18,11 +18,12 @@ import { BulkDeleteBar } from './toolbar/bulk-delete-bar'
 import { NlSearchBar } from './toolbar/nl-search-bar'
 import { DateFilterHeader } from './headers/date-filter-header'
 import { FilterableSortHeader } from './headers/filterable-sort-header'
+import { normalizeTransactionRow } from './transaction-project'
 
 interface Props {
   initialRows?: TransactionWithRelations[]
   initialTotal?: number
-  initialWorkspaces?: Project[]
+  initialProjects?: Project[]
   initialCategoryGroups?: CategoryGroup[]
   initialPayees?: Payee[]
   initialAccounts?: { id: string; name: string }[]
@@ -33,12 +34,12 @@ interface Props {
   initialDateTo?: string
 }
 
-export function TransactionTable({ initialRows, initialTotal, initialWorkspaces, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo }: Props) {
+export function TransactionTable({ initialRows, initialTotal, initialProjects, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo }: Props) {
   const data = useTransactionData({ initialRows, initialTotal, initialFilters, initialDateFrom, initialDateTo })
 
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(initialAccounts ?? [])
-  const [loadedProjects, setWorkspaces] = useState<Project[]>([])
-  const projects = initialWorkspaces ?? loadedProjects
+  const [loadedProjects, setProjects] = useState<Project[]>([])
+  const projects = initialProjects ?? loadedProjects
   const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>(initialCategoryGroups ?? [])
   const [payees, setPayees] = useState<Payee[]>(initialPayees ?? [])
 
@@ -62,6 +63,7 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
 
   // Inline edit
   const edit = useInlineEdit({
+    onAssignmentChanged: data.filters.projectId ? data.refetch : undefined,
     localRows: data.localRows,
     setLocalRows: data.setLocalRows,
     setError: data.setError,
@@ -108,11 +110,11 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
 
   // Load lookups (skip if passed from server)
   useEffect(() => {
-    if (initialWorkspaces && initialCategoryGroups && initialPayees) return
-    if (!initialWorkspaces) fetch('/api/projects').then((r) => r.json()).then((j) => { if (!j.error) setWorkspaces(j.data ?? []) }).catch(() => {})
+    if (initialProjects && initialCategoryGroups && initialPayees) return
+    if (!initialProjects) fetch('/api/projects').then((r) => r.json()).then((j) => { if (!j.error) setProjects(j.data ?? []) }).catch(() => {})
     if (!initialCategoryGroups) fetch('/api/category-groups').then((r) => r.json()).then((j) => { if (!j.error) setCategoryGroups(j.data ?? []) }).catch(() => {})
     if (!initialPayees) fetch('/api/payees').then((r) => r.json()).then((j) => { if (!j.error) setPayees(j.data ?? []) }).catch(() => {})
-  }, [initialWorkspaces, initialCategoryGroups, initialPayees])
+  }, [initialProjects, initialCategoryGroups, initialPayees])
 
   useEffect(() => {
     if (initialAccounts) return
@@ -153,7 +155,7 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
       })
       const json = await res.json()
       if (json.error) { setNewRowError(json.error); setSavingNew(false); return }
-      data.setLocalRows((prev) => [json.data, ...prev])
+      data.setLocalRows((prev) => [normalizeTransactionRow(json.data), ...prev])
       data.setTotal((t) => t + 1)
       setAddingRow(false)
       resetNewRow()

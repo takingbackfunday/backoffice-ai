@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { withProjectAlias } from '@/lib/project-fields'
 
 const id = z.string().min(1).max(200)
 const key = z.string().uuid()
@@ -33,12 +34,13 @@ export const CategoryBatchPreviewBodySchema = z.object({
 export const CategoryBatchCommitBodySchema = CategoryBatchPreviewBodySchema.extend({
   expectedVersions: z.record(RowVersionSchema), previewVersion: id, idempotencyKey: key,
 })
-export const AssignmentBatchPreviewBodySchema = z.object({
+const assignmentBatch = z.object({
   transactionIds: ids.refine(a => a.length <= 500), projectId: id.nullable(),
 }).strict()
-export const AssignmentBatchCommitBodySchema = AssignmentBatchPreviewBodySchema.extend({
+export const AssignmentBatchPreviewBodySchema = withProjectAlias(assignmentBatch, 'canonical')
+export const AssignmentBatchCommitBodySchema = withProjectAlias(assignmentBatch.extend({
   expectedVersions: z.record(RowVersionSchema), previewVersion: id, idempotencyKey: key,
-})
+}), 'canonical')
 const rent = z.object({ purpose: z.literal('RENT'), transactionId: id, invoiceId: id }).strict()
 const deposit = z.object({ purpose: z.literal('REFUNDABLE_DEPOSIT'), transactionId: id, leaseId: id }).strict()
 export const RentDecisionPreviewBodySchema = z.discriminatedUnion('purpose', [rent, deposit])

@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import type { StatementAccountOption, StatementWorkspaceOption } from './statements-rail'
+import type { StatementAccountOption, StatementProjectOption } from './statements-rail'
+import { projectIdOf } from '@/lib/project-display'
 import { ApiError, formatCents, parseMoneyToCents, statementsApi } from './fmt'
 
 type EscrowMode = 'NONE' | 'FIXED_MONTHLY' | 'PER_PAYMENT_OVERRIDE'
@@ -16,7 +17,8 @@ type Rule = {
   escrowMode: EscrowMode
   scheduledEscrowCents: number | null
   escrowCategoryId: string | null
-  workspaceId: string | null
+  projectId?: string | null
+  workspaceId?: string | null
   isActive: boolean
 }
 type CategoryGroupOption = { id: string; name: string; categories: { id: string; name: string }[] }
@@ -52,10 +54,10 @@ function CategorySelect({ label, value, onChange, groups }: {
  * owner-entered fixed amounts — then store a proposal for browser review.
  * Applying a proposal never happens here; the review page decides.
  */
-export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
+export function DebtPaymentRulePanel({ debts, accounts, projects }: {
   debts: { debtId: string; label: string }[]
   accounts: StatementAccountOption[]
-  workspaces: StatementWorkspaceOption[]
+  projects: StatementProjectOption[]
 }) {
   const [debtId, setDebtId] = useState(debts[0]?.debtId ?? '')
   const [groups, setGroups] = useState<CategoryGroupOption[]>([])
@@ -69,7 +71,7 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
   const [escrowMode, setEscrowMode] = useState<EscrowMode>('NONE')
   const [scheduledEscrow, setScheduledEscrow] = useState('')
   const [escrowCategoryId, setEscrowCategoryId] = useState('')
-  const [workspaceId, setWorkspaceId] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [excessAsPrincipal, setExcessAsPrincipal] = useState(true)
   const [mode, setMode] = useState<'ANCHORED' | 'FIXED'>('ANCHORED')
   const [matched, setMatched] = useState<MatchedPayment[]>([])
@@ -111,7 +113,7 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
         setEscrowMode(rule.escrowMode ?? 'NONE')
         setScheduledEscrow(rule.scheduledEscrowCents === null ? '' : (rule.scheduledEscrowCents / 100).toFixed(2))
         setEscrowCategoryId(rule.escrowCategoryId ?? '')
-        setWorkspaceId(rule.workspaceId ?? '')
+        setProjectId(projectIdOf(rule) ?? '')
       })
       .catch(err => { if (!cancelled) setError(err instanceof ApiError ? err.message : 'Could not load the payment rule.') })
     return () => { cancelled = true }
@@ -150,7 +152,7 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
           escrowMode,
           scheduledEscrowCents,
           escrowCategoryId: escrowCategoryId || null,
-          workspaceId: workspaceId || null,
+          projectId: projectId || null,
         },
       })
       setNotice('Payment rule saved. Preview the split, then propose it for review.')
@@ -263,9 +265,9 @@ export function DebtPaymentRulePanel({ debts, accounts, workspaces }: {
         <CategorySelect label="Escrow category" value={escrowCategoryId} onChange={setEscrowCategoryId} groups={groups} />
         <label className="text-xs space-y-1">
           <span className="font-medium">Project (optional)</span>
-          <select value={workspaceId} onChange={event => setWorkspaceId(event.target.value)} className="w-full rounded-md border px-2 py-1.5 text-sm">
+          <select value={projectId} onChange={event => setProjectId(event.target.value)} className="w-full rounded-md border px-2 py-1.5 text-sm">
             <option value="">Unassigned</option>
-            {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+            {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
         </label>
         <label className="flex items-center gap-2 text-xs pt-5">

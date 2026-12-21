@@ -21,7 +21,7 @@ export async function POST(request: Request) {
     const result = body.upgradeOnly === true
       ? await setupBusinessType(prisma, userId, businessType, true)
       : await setupBusinessType(prisma, userId, businessType)
-    return ok(result)
+    return ok({ ...result, overheadProject: result.overheadWorkspace })
   } catch (err) {
     if (err instanceof BusinessTypeConflictError) {
       return Response.json(

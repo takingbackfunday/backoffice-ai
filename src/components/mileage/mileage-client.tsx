@@ -4,6 +4,8 @@ import { useCallback, useState } from 'react'
 import type { MileageTripRecord } from '@/lib/mileage/service'
 import type { MileageSummary } from '@/lib/mileage/calc'
 import { MileageForm, type MileageFormValues } from './mileage-form'
+import { projectIdOf } from '@/lib/project-display'
+import { buildMileageQuery, type ProjectOption } from './project-id'
 
 type SummaryWithCount = MileageSummary & { tripCount: number }
 
@@ -18,14 +20,14 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return body?.data as T
 }
 
-export function MileageClient({ initialTrips, initialSummary, workspaces, initialYear }: {
+export function MileageClient({ initialTrips, initialSummary, projects, initialYear }: {
   initialTrips: MileageTripRecord[]
   initialSummary: SummaryWithCount
-  workspaces: { id: string; name: string }[]
+  projects: ProjectOption[]
   initialYear: number
 }) {
   const [year, setYear] = useState(String(initialYear))
-  const [workspaceId, setWorkspaceId] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [trips, setTrips] = useState(initialTrips)
   const [summary, setSummary] = useState<SummaryWithCount>(initialSummary)
   const [showCreate, setShowCreate] = useState(false)
@@ -33,13 +35,11 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const workspaceName = useCallback((id: string | null) =>
-    id ? workspaces.find(workspace => workspace.id === id)?.name ?? id : 'Unassigned', [workspaces])
+  const projectName = useCallback((id: string | null) =>
+    id ? projects.find(project => project.id === id)?.name ?? id : 'Unassigned', [projects])
 
-  const reload = useCallback(async (nextYear: string, nextWorkspace: string) => {
-    const query = new URLSearchParams()
-    if (nextYear) query.set('year', nextYear)
-    if (nextWorkspace) query.set('workspaceId', nextWorkspace)
+  const reload = useCallback(async (nextYear: string, nextProject: string) => {
+    const query = buildMileageQuery({ year: nextYear, projectId: nextProject })
     const [nextTrips, nextSummary] = await Promise.all([
       apiRequest<MileageTripRecord[]>(`/api/finance/mileage?${query}`),
       apiRequest<SummaryWithCount>(`/api/finance/mileage/summary?${query}`).catch(() => ({ totalCents: 0, periods: [], tripCount: 0 })),
@@ -53,7 +53,7 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
     setError(null)
     try {
       await action()
-      await reload(year, workspaceId)
+      await reload(year, projectId)
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : 'Request failed.')
     } finally {
@@ -77,9 +77,7 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
     await apiRequest(`/api/finance/mileage/${trip.id}`, { method: 'DELETE' })
   })
 
-  const exportQuery = new URLSearchParams()
-  if (year) exportQuery.set('year', year)
-  if (workspaceId) exportQuery.set('workspaceId', workspaceId)
+  const exportQuery = buildMileageQuery({ year, projectId })
 
   return (
     <div className="space-y-6">
@@ -102,18 +100,18 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
           <input id="mileage-year" type="number" className={inputClass} value={year} onChange={event => setYear(event.target.value)} />
         </div>
         <div>
-          <label className={labelClass} htmlFor="mileage-workspace">Assigned to</label>
-          <select id="mileage-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
+          <label className={labelClass} htmlFor="mileage-project">Assigned to</label>
+          <select id="mileage-project" className={inputClass} value={projectId} onChange={event => setProjectId(event.target.value)}>
             <option value="">All assignments</option>
-            {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+            {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
         </div>
         <button type="button" className="rounded border border-black/15 px-3 py-1.5 text-sm" onClick={() => void run(async () => {})}>Apply</button>
       </div>
 
       {error && <p className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}
-      {showCreate && <MileageForm workspaces={workspaces} busy={busy} onSubmit={submitCreate} onCancel={() => setShowCreate(false)} />}
-      {editing && <MileageForm initial={editing} workspaces={workspaces} busy={busy} onSubmit={submitEdit} onCancel={() => setEditing(null)} />}
+      {showCreate && <MileageForm projects={projects} busy={busy} onSubmit={submitCreate} onCancel={() => setShowCreate(false)} />}
+      {editing && <MileageForm initial={editing} projects={projects} busy={busy} onSubmit={submitEdit} onCancel={() => setEditing(null)} />}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-md border border-black/10 p-4">
@@ -141,8 +139,8 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
             </thead>
             <tbody>
               {summary.periods.map(period => (
-                <tr key={`${period.workspaceId ?? ''}:${period.rateFrom}`} className="border-b border-black/5">
-                  <td className="px-3 py-2">{workspaceName(period.workspaceId)}</td>
+                <tr key={`${projectIdOf(period) ?? ''}:${period.rateFrom}`} className="border-b border-black/5">
+                  <td className="px-3 py-2">{projectName(projectIdOf(period))}</td>
                   <td className="px-3 py-2">{period.rateFrom} – {period.rateTo}</td>
                   <td className="px-3 py-2">{(period.rateTenthCents / 10).toFixed(1)}¢/mi</td>
                   <td className="px-3 py-2 text-right">{(period.effectiveMilesHundredths / 100).toFixed(2)}</td>
@@ -171,7 +169,7 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
                 <td className="px-3 py-2">{trip.origin} → {trip.destination}{trip.roundTrip ? ' (round trip)' : ''}</td>
                 <td className="px-3 py-2">{trip.purpose}</td>
                 <td className="px-3 py-2">{trip.vehicleLabel}</td>
-                <td className="px-3 py-2">{workspaceName(trip.workspaceId)}</td>
+                <td className="px-3 py-2">{projectName(projectIdOf(trip))}</td>
                 <td className="px-3 py-2 text-right">{trip.miles}</td>
                 <td className="px-3 py-2">{trip.recordedAs === 'RECONSTRUCTED' ? 'Reconstructed' : 'Contemporaneous'}</td>
                 <td className="px-3 py-2">

@@ -15,9 +15,9 @@ export interface StudioKpis {
 
 export interface ClientCardSummary {
   clientProfileId: string
-  workspaceId: string
-  workspaceName: string
-  workspaceSlug: string
+  projectId: string
+  projectName: string
+  projectSlug: string
   company: string | null
   contactName: string | null
   email: string | null
@@ -229,9 +229,9 @@ export async function fetchClientCardSummaries(userId: string): Promise<ClientCa
 
   return rows.map(r => ({
     clientProfileId: r.client_profile_id,
-    workspaceId: r.workspace_id,
-    workspaceName: r.workspace_name,
-    workspaceSlug: r.workspace_slug,
+    projectId: r.workspace_id,
+    projectName: r.workspace_name,
+    projectSlug: r.workspace_slug,
     company: r.company,
     contactName: r.contact_name,
     email: r.email,

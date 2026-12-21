@@ -20,7 +20,7 @@ const UploadSchema = withProjectAlias(z.object({
   image: z.string().min(100),
   /** Optional: link to an existing transaction */
   transactionId: z.string().optional(),
-  /** Optional: assign to a client workspace at upload time */
+  /** Optional: assign to a project at upload time (legacy alias: workspaceId) */
   workspaceId: z.string().min(1).optional(),
   /** Bypass duplicate-check when user confirms they want to re-upload */
   force: z.boolean().optional().default(false),
@@ -62,13 +62,13 @@ export async function POST(request: Request) {
       if (!txn) return badRequest('Transaction not found or does not belong to you')
     }
 
-    // ── Validate workspace ownership if provided ──────────────────────────
+    // Validate project ownership before creating a receipt.
     if (workspaceId) {
       const ws = await prisma.project.findFirst({
         where: { id: workspaceId, userId },
         select: { id: true },
       })
-      if (!ws) return badRequest('Workspace not found or does not belong to you')
+      if (!ws) return badRequest('Project not found or does not belong to you')
     }
 
     // ── Hash original for integrity ───────────────────────────────────────
@@ -164,9 +164,12 @@ export async function POST(request: Request) {
           extractedData,
           thumbnailUrl,
         },
+        include: {
+          project: { select: { id: true, name: true } },
+        },
       })
 
-      return ok({ ...updated, workspaceId: updated.projectId })
+      return ok({ ...updated, workspace: updated.project ?? null, workspaceId: updated.projectId })
     } catch (pipelineErr) {
       const failure = classifyReceiptPipelineError(stage, pipelineErr)
       logger.error('receipt-upload', 'pipeline error', { receiptId: receipt.id, ...failure, cause: pipelineErr instanceof Error ? pipelineErr.message : String(pipelineErr) })

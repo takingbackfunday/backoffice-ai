@@ -93,7 +93,7 @@ export default async function EditInvoicePage({ params }: PageParams) {
         mode="edit"
         projectId={project.id}
         projectSlug={slug}
-        workspaceName={project.name}
+        projectName={project.name}
         clientName={cp.contactName ?? project.name}
         clientContactName={cp.contactName ?? null}
         clientEmail={cp.email ?? null}

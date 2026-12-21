@@ -61,11 +61,11 @@ export async function GET(request: Request) {
     log(`tx.invoicePaymentSuggestions=${JSON.stringify(tx.invoicePaymentSuggestions)}`)
 
     if (!tx.project || tx.project.type !== 'CLIENT') {
-      log('STOP: workspace is not CLIENT type — matching will be skipped')
+      log('STOP: project is not CLIENT type — matching will be skipped')
       return NextResponse.json({ logs, tx })
     }
     if (tx.project.userId !== userId) {
-      log('STOP: workspace does not belong to this userId')
+      log('STOP: project does not belong to this userId')
       return NextResponse.json({ logs, tx })
     }
     if (money(tx.amount).lte(0)) {

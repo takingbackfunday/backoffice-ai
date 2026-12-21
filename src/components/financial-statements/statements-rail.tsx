@@ -10,7 +10,7 @@ import { AssetsDebtsStep } from './assets-debts-step'
 import { ReviewStep } from './review-step'
 
 export type StatementAccountOption = { id: string; name: string; currency: string; kind: 'CASH' | 'CREDIT_CARD' }
-export type StatementWorkspaceOption = { id: string; name: string; slug: string; type: string }
+export type StatementProjectOption = { id: string; name: string; slug: string; type: string }
 
 const STEPS = [
   { key: 'scope', label: '1. Scope' },
@@ -26,10 +26,10 @@ type StepKey = (typeof STEPS)[number]['key']
  * `/financial-statements/[setId]` — the five-step rail (PRD §3). Each step
  * shows its live blockers; the hook refetches the preview after every write.
  */
-export function StatementsRail({ initial, accounts, workspaces, enableRoleBatch = false }: {
+export function StatementsRail({ initial, accounts, projects, enableRoleBatch = false }: {
   initial: StatementsPreviewData
   accounts: StatementAccountOption[]
-  workspaces: StatementWorkspaceOption[]
+  projects: StatementProjectOption[]
   enableRoleBatch?: boolean
 }) {
   const handle = useStatementSet(initial)
@@ -76,10 +76,10 @@ export function StatementsRail({ initial, accounts, workspaces, enableRoleBatch 
         })}
       </nav>
 
-      {step === 'scope' && <ScopeStep handle={handle} accounts={accounts} workspaces={workspaces} />}
+      {step === 'scope' && <ScopeStep handle={handle} accounts={accounts} projects={projects} />}
       {step === 'books' && <BooksStep handle={handle} accounts={accounts} />}
-      {step === 'classify' && <ClassifyStep handle={handle} workspaces={workspaces} enableRoleBatch={enableRoleBatch} />}
-      {step === 'assets_debts' && <AssetsDebtsStep handle={handle} accounts={accounts} workspaces={workspaces} />}
+      {step === 'classify' && <ClassifyStep handle={handle} projects={projects} enableRoleBatch={enableRoleBatch} />}
+      {step === 'assets_debts' && <AssetsDebtsStep handle={handle} accounts={accounts} projects={projects} />}
       {step === 'review' && <ReviewStep handle={handle} />}
     </div>
   )

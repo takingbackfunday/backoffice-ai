@@ -10,7 +10,7 @@ export default async function TaxClosePage() {
   const { userId } = await auth()
   if (!userId) redirect('/sign-in')
 
-  const [closes, accounts, workspaces] = await Promise.all([
+  const [closes, accounts, projects] = await Promise.all([
     listTaxCloses(userId),
     prisma.account.findMany({
       where: { userId },
@@ -33,7 +33,7 @@ export default async function TaxClosePage() {
           <TaxCloseClient
             initialCloses={closes}
             accounts={accounts}
-            workspaces={workspaces}
+            projects={projects}
           />
         </main>
       </div>

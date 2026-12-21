@@ -9,10 +9,14 @@ import type { TransactionWithRelations } from '@/types'
 import type { CategoryGroup } from '@/components/rules/rule-types'
 import { centsToString, parseCents } from '@/lib/tax-close/types'
 import { SplitLineRow, type SplitLineDraft } from './split-line-row'
+import { pickProjectId } from './transaction-project'
 
 type SplitStateSplit = {
   id: string; lineId: string; amountCents: number
-  categoryId: string | null; workspaceId: string | null; debtId: string | null
+  categoryId: string | null
+  /** Canonical; legacy `workspaceId` mirror may also be present on GET/PUT payloads. */
+  projectId: string | null; workspaceId?: string | null
+  debtId: string | null
   sortOrder: number; notes: string | null
 }
 
@@ -27,7 +31,7 @@ function newLineDraft(state: SplitState, overrides: Partial<SplitLineDraft> = {}
     id: null,
     amount: '',
     categoryId: null,
-    workspaceId: null,
+    projectId: null,
     debtId: null,
     notes: '',
     ...overrides,
@@ -47,7 +51,8 @@ function draftFromState(state: SplitState): SplitLineDraft[] {
     id: split.id,
     amount: centsToString(split.amountCents),
     categoryId: split.categoryId,
-    workspaceId: split.workspaceId,
+    // Canonical present (incl. null) wins; legacy mirror only fills an absent key.
+    projectId: pickProjectId(split) ?? null,
     debtId: split.debtId,
     notes: split.notes ?? '',
   }))
@@ -134,10 +139,11 @@ export function SplitDrawer({
     : null
   const differenceCents = state && totalCents !== null ? state.amountCents - totalCents : null
   const business = isBusiness(useAssignmentType())
-  const portions = { business: 0, personal: 0, unassigned: 0 }
+  const portions = { business: 0, personal: 0, unassigned: 0, unavailable: 0 }
   if (business) lines.forEach((line, i) => {
-    const role = projects.find(p => p.id === line.workspaceId)?.accountingRole
-    const key = role === 'PERSONAL' ? 'personal' : !role || role === 'UNATTRIBUTED' ? 'unassigned' : 'business'
+    const role = projects.find(p => p.id === line.projectId)?.accountingRole
+    const key = line.projectId && !role ? 'unavailable' :
+      role === 'PERSONAL' ? 'personal' : !role || role === 'UNATTRIBUTED' ? 'unassigned' : 'business'
     portions[key] += parsedCents[i] ?? 0
   })
 
@@ -206,7 +212,7 @@ export function SplitDrawer({
           lines: validated.map((line, index) => ({
             amountCents: cents[index],
             categoryId: line.categoryId,
-            workspaceId: line.workspaceId,
+            projectId: line.projectId,
             debtId: line.debtId,
             notes: line.notes.trim() === '' ? null : line.notes.trim(),
           })),
@@ -323,7 +329,10 @@ export function SplitDrawer({
                 + Add line
               </button>
 
-              {business && totalCents !== null && <p className="text-sm">Business {centsToString(portions.business)} · Personal {centsToString(portions.personal)} · Unassigned {centsToString(portions.unassigned)} {state.currency}</p>}
+              {business && totalCents !== null && <p className="text-sm">
+                Business {centsToString(portions.business)} · Personal {centsToString(portions.personal)} · Unassigned {centsToString(portions.unassigned)}
+                {portions.unavailable !== 0 && ` · Unavailable assignment ${centsToString(portions.unavailable)}`} {state.currency}
+              </p>}
               <div className="flex items-center justify-between rounded-md border border-black/10 bg-muted/20 px-3 py-2 text-sm">
                 <span>Lines total: {totalCents !== null ? `${centsToString(totalCents)} ${state.currency}` : '—'}</span>
                 <span className={differenceCents === 0 ? 'text-green-700' : 'text-muted-foreground'}>

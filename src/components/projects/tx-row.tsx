@@ -6,7 +6,7 @@ import {
   formatTxDate,
   displayAmountString,
   matchingSplit,
-  workspaceBadgeLabel,
+  projectBadgeLabel,
   type TxForPicker,
 } from './hooks/from-transactions-helpers'
 
@@ -23,9 +23,9 @@ interface TxRowProps {
 
 export function TxRow({ tx, projectId, selected, tagging, pendingTag, showTagButton, onToggle, onTag }: TxRowProps) {
   const split = matchingSplit(tx, projectId)
-  const isTaggedToProject = !!split || tx.workspace?.id === projectId
-  const isSplitUnassigned = tx.splits.length > 0 && !split && tx.workspace?.id !== projectId
-  const badgeLabel = workspaceBadgeLabel(tx)
+  const isTaggedToProject = !!split || tx.project?.id === projectId
+  const isSplitUnassigned = tx.splits.length > 0 && !split && tx.project?.id !== projectId
+  const badgeLabel = projectBadgeLabel(tx)
   const amount = toDisplay(money(displayAmountString(tx, projectId)))
   const fmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: tx.account.currency ?? 'USD' })
   const categoryName = split?.category?.name ?? tx.categoryRef?.name ?? tx.category
@@ -66,16 +66,16 @@ export function TxRow({ tx, projectId, selected, tagging, pendingTag, showTagBut
         {isTaggedToProject ? (
           <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-green-100 text-green-800 font-medium">
             <Check className="w-3 h-3" />
-            {badgeLabel ?? (split?.workspace?.name ?? 'Project')}
+            {badgeLabel ?? (split?.project?.name ?? 'Project')}
           </span>
         ) : isSplitUnassigned ? (
           <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-medium" title="Split across projects — edit via the split editor">
             Split
           </span>
-        ) : tx.workspace ? (
+        ) : tx.project ? (
           <span className="flex items-center gap-1.5">
-            <span className="text-[10px] text-muted-foreground truncate max-w-[72px]" title={tx.workspace.name}>
-              {tx.workspace.name}
+            <span className="text-[10px] text-muted-foreground truncate max-w-[72px]" title={tx.project.name}>
+              {tx.project.name}
             </span>
             {showTagButton && (
               <button

@@ -36,7 +36,12 @@ export interface ReceiptData {
   ocrMarkdown: string | null
   extractedData: Record<string, unknown> | null
   createdAt: string
-  transaction?: unknown
+  transaction?: { id: string; date: string; amount: string; description: string; category: string | null } | null
+  /** Canonical project assignment (legacy aliases: workspace/workspaceId). */
+  project?: { id: string; name: string } | null
+  workspace?: { id: string; name: string } | null
+  projectId?: string | null
+  workspaceId?: string | null
 }
 
 interface ReviewFields {
@@ -50,6 +55,7 @@ interface ReviewFields {
 }
 
 interface ReceiptUploadProps {
+  projectId?: string
   onSuccess?: (receipt: ReceiptData) => void
 }
 
@@ -75,7 +81,7 @@ function toReviewFields(extracted: Record<string, unknown> | null): ReviewFields
 const inputClass =
   'w-full border border-border rounded px-2 py-1 text-sm bg-background focus:outline-none focus:ring-1 focus:ring-ring'
 
-export function ReceiptUpload({ onSuccess }: ReceiptUploadProps) {
+export function ReceiptUpload({ onSuccess, projectId }: ReceiptUploadProps) {
   const cameraRef = useRef<HTMLInputElement>(null)
   const galleryRef = useRef<HTMLInputElement>(null)
   const pendingFileRef = useRef<File | null>(null)
@@ -107,7 +113,7 @@ export function ReceiptUpload({ onSuccess }: ReceiptUploadProps) {
       const res = await fetch('/api/receipts/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: dataUri, force }),
+        body: JSON.stringify({ image: dataUri, force, projectId }),
       })
 
       setCurrentStep(3)

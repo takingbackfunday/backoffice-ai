@@ -33,7 +33,7 @@ export default async function ListingPage({ params }: { params: Promise<{ slug: 
       ...listing.unit,
       propertyProfile: {
         ...listing.unit.propertyProfile,
-        workspace: listing.unit.propertyProfile.project,
+        project: listing.unit.propertyProfile.project,
       },
       monthlyRent: listing.unit.monthlyRent ? Number(listing.unit.monthlyRent) : null,
       bathrooms: listing.unit.bathrooms ? Number(listing.unit.bathrooms) : null,

@@ -46,6 +46,7 @@ CRITICAL constraints:
 - A pattern needs at least 1 strong edit to be medium confidence; 2+ similar edits = high confidence
 - Never use amount as the only condition — always use description or payeeName
 - categoryName must exactly match one from get_categories
+- Use the canonical projectName field when assigning a project (the legacy workspaceName alias is still accepted if projectName is omitted)
 - reasoning is 1 sentence referencing the edit pattern you observed`
 
 export async function POST(request: Request) {
@@ -80,6 +81,7 @@ export async function POST(request: Request) {
       payeeName: string | null
       payeeId: string | null
       projectId: string | null
+      projectName: string | null
       workspaceName: string | null
       confidence: 'high' | 'medium'
       impact: string
@@ -99,8 +101,11 @@ export async function POST(request: Request) {
             categoryId: event.rule.categoryId,
             payeeName: event.rule.payeeName,
             payeeId: event.rule.payeeId,
-            projectId: event.rule.workspaceId ?? null,
-            workspaceName: event.rule.workspaceName ?? null,
+            // Canonical projectId/projectName preferred; legacy workspace*
+            // values from older tool emissions remain accepted as fallback.
+            projectId: event.rule.projectId ?? event.rule.workspaceId ?? null,
+            projectName: event.rule.projectName ?? event.rule.workspaceName ?? null,
+            workspaceName: event.rule.workspaceName ?? event.rule.projectName ?? null,
             confidence: event.rule.confidence,
             impact: event.rule.impact,
             reasoning: event.rule.reasoning,
@@ -237,7 +242,9 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
             payeeName: s.payeeName ?? null,
             payeeId: s.payeeId ?? null,
             projectId: s.projectId ?? null,
-            workspaceName: s.workspaceName ?? null,
+            // RuleSuggestion.workspaceName is a stored column — preserve it;
+            // projectName is only the canonical live alias beside it.
+            workspaceName: s.projectName ?? s.workspaceName ?? null,
             confidence: s.confidence,
             impact: s.impact,
             reasoning: s.reasoning,
@@ -250,7 +257,9 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
     )
 
     logger.info('suggest-from-edits', 'saved to DB', { count: saved.length })
-    return ok({ count: saved.length, suggestions: saved.map(withWorkspaceId) })
+    // Dual output: workspaceId beside projectId, projectName beside workspaceName.
+    // Stored JSON (conditions/sourceEdits) is persisted and returned untouched.
+    return ok({ count: saved.length, suggestions: saved.map((s) => ({ ...withWorkspaceId(s), projectName: s.workspaceName })) })
   } catch (err) {
     logger.error('suggest-from-edits', 'error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to generate suggestions')

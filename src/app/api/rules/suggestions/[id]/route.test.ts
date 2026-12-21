@@ -97,8 +97,8 @@ it('lists pending suggestions with both assignment keys, including unassigned ro
   mocks.suggestionFindMany.mockResolvedValue([freshSuggestion(), { ...freshSuggestion(), projectId: null }])
   const { data } = await (await GET()).json()
   expect(data).toMatchObject([
-    { projectId: ORIGINAL.id, workspaceId: ORIGINAL.id },
-    { projectId: null, workspaceId: null },
+    { projectId: ORIGINAL.id, workspaceId: ORIGINAL.id, projectName: 'Original Co', workspaceName: 'Original Co' },
+    { projectId: null, workspaceId: null, projectName: 'Original Co', workspaceName: 'Original Co' },
   ])
 })
 
@@ -111,6 +111,8 @@ describe('POST /api/rules/suggestions/[id] assignment on accept', () => {
     const json = await res.json()
     expect(json.data.projectId).toBe('project-original')
     expect(json.data.workspaceId).toBe('project-original')
+    expect(json.data.project).toEqual({ id: 'project-original', name: 'Original Co' })
+    expect(json.data.workspace).toEqual(json.data.project)
     expect(mocks.suggestionUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'ACCEPTED' }) }),
     )
@@ -163,5 +165,21 @@ describe('POST /api/rules/suggestions/[id] assignment on accept', () => {
     const res = await post(body)
     expect(res.status).toBe(200)
     expect(createdData().projectId).toBe('project-new')
+    const json = await res.json()
+    expect(json.data).toMatchObject({
+      projectId: 'project-new',
+      workspaceId: 'project-new',
+      project: { id: 'project-new', name: 'New Co' },
+      workspace: { id: 'project-new', name: 'New Co' },
+    })
+  })
+
+  it('asserts ownership for a canonical projectId override too', async () => {
+    const res = await post({ projectId: 'project-unowned' })
+    expect(res.status).toBe(400)
+    const json = await res.json()
+    expect(json.error).toMatch(/not found|does not belong/i)
+    expect(mocks.ruleCreate).not.toHaveBeenCalled()
+    expect(mocks.suggestionUpdate).not.toHaveBeenCalled()
   })
 })

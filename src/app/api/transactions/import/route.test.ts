@@ -61,6 +61,16 @@ function request(extra: Record<string, unknown> = {}) {
   })
 }
 
+function filesRequest(fileExtra: Record<string, unknown> = {}, rowExtra: Record<string, unknown> = {}) {
+  return new Request('http://localhost/api/transactions/import', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      accountId: 'acct-1',
+      files: [{ filename: 'statement.csv', ...fileExtra, rows: [{ ...row, ...rowExtra }] }],
+    }),
+  })
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth.mockResolvedValue({ userId: 'user-1' })
@@ -122,6 +132,56 @@ describe('POST /api/transactions/import lastImportAt sync (MX-R1.4c)', () => {
 
   it('requires a new preview when a rule destination disappears', async () => {
     expect((await POST(request({ suggestedProjectId: 'oak' }))).status).toBe(409)
+    expect(mocks.createMany).not.toHaveBeenCalled()
+  })
+
+  it.each([{ workspaceId: 'oak' }, { projectId: 'oak', workspaceId: 'oak' }])(
+    'persists the legacy row alias %j as canonical projectId',
+    async extra => {
+      expect((await POST(request(extra))).status).toBe(200)
+      expect(mocks.checkAssignments).toHaveBeenCalledWith('user-1', ['oak'], expect.anything())
+      expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBe('oak')
+    },
+  )
+
+  it('rejects conflicting row aliases before touching storage', async () => {
+    const response = await POST(request({ projectId: 'oak', workspaceId: 'other' }))
+    expect(response.status).toBe(400)
+    expect(mocks.createMany).not.toHaveBeenCalled()
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+  })
+
+  it('keeps an explicit workspaceId clear separate from the file default and rule suggestion', async () => {
+    mocks.loadRules.mockResolvedValue([{ id: 'r', priority: 1, condition: () => true,
+      action: () => ({ ruleId: 'r', workspaceId: 'oak' }) }])
+    expect((await POST(filesRequest(
+      { defaultProjectId: 'oak' },
+      { suggestedProjectId: 'oak', workspaceId: null },
+    ))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBeNull()
+  })
+
+  it('accepts a legacy file-default alias when the row omits its assignment', async () => {
+    expect((await POST(filesRequest({ defaultWorkspaceId: 'oak' }))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBe('oak')
+  })
+
+  it('rejects conflicting file-default aliases before touching storage', async () => {
+    const response = await POST(filesRequest({ defaultProjectId: 'oak', defaultWorkspaceId: 'other' }))
+    expect(response.status).toBe(400)
+    expect(mocks.createMany).not.toHaveBeenCalled()
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+  })
+
+  it('accepts a legacy suggested alias and rejects a conflicting suggested pair', async () => {
+    mocks.loadRules.mockResolvedValue([{ id: 'r', priority: 1, condition: () => true,
+      action: () => ({ ruleId: 'r', workspaceId: 'oak' }) }])
+    expect((await POST(request({ suggestedWorkspaceId: 'oak' }))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBe('oak')
+
+    mocks.createMany.mockClear()
+    const response = await POST(request({ suggestedProjectId: 'oak', suggestedWorkspaceId: 'other' }))
+    expect(response.status).toBe(400)
     expect(mocks.createMany).not.toHaveBeenCalled()
   })
 })

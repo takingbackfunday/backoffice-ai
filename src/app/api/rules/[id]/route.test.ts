@@ -54,7 +54,7 @@ function freshRule() {
     categoryName: 'Software',
     categoryId: 'cat-1',
     payeeId: null,
-    projectId: null,
+    projectId: null as string | null,
     setNotes: null,
     addTags: [] as string[],
     isActive: true,
@@ -161,6 +161,77 @@ describe('PATCH /api/rules/[id] updatedAt CAS', () => {
   it('does not leak the expectedUpdatedAt field into the stored rule', async () => {
     await patch({ isActive: false, expectedUpdatedAt: T1 })
     expect(stored).not.toHaveProperty('expectedUpdatedAt')
+  })
+})
+
+describe('PATCH /api/rules/[id] project assignment aliases', () => {
+  beforeEach(() => {
+    mocks.projectFindFirst.mockImplementation(async ({ where }: { where: { id: string; userId: string } }) =>
+      where.userId === 'owner-1' && where.id === 'proj-1' ? { id: 'proj-1', name: 'Acme' } : null)
+  })
+
+  it('accepts the canonical projectId and emits dual project/workspace output', async () => {
+    const res = await patch({ projectId: 'proj-1' })
+    expect(res.status).toBe(200)
+    expect(stored!.projectId).toBe('proj-1')
+    const json = await res.json()
+    expect(json.data.projectId).toBe('proj-1')
+    expect(json.data.workspaceId).toBe('proj-1')
+    // Stored fixture has project: null; the mock update spreads data onto it,
+    // so both mirrors are present (null here because the fixture is unlinked).
+    expect(json.data.project).toBeNull()
+    expect(json.data.workspace).toBeNull()
+  })
+
+  it('still accepts the legacy workspaceId alias for older clients', async () => {
+    const res = await patch({ workspaceId: 'proj-1' })
+    expect(res.status).toBe(200)
+    expect(stored!.projectId).toBe('proj-1')
+    const json = await res.json()
+    expect(json.data).toMatchObject({ projectId: 'proj-1', workspaceId: 'proj-1' })
+  })
+
+  it('accepts both spellings when they agree', async () => {
+    const res = await patch({ projectId: 'proj-1', workspaceId: 'proj-1' })
+    expect(res.status).toBe(200)
+    expect(stored!.projectId).toBe('proj-1')
+  })
+
+  it('rejects conflicting projectId/workspaceId values without writing', async () => {
+    const res = await patch({ projectId: 'proj-1', workspaceId: 'proj-other' })
+    expect(res.status).toBe(400)
+    const json = await res.json()
+    expect(json.error).toMatch(/conflict/i)
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.updateMany).not.toHaveBeenCalled()
+    expect(stored!.projectId).toBeNull()
+  })
+
+  it('clears the assignment on explicit null projectId', async () => {
+    stored = { ...stored!, projectId: 'proj-1' } as StoredRule
+    const res = await patch({ projectId: null })
+    expect(res.status).toBe(200)
+    expect(stored!.projectId).toBeNull()
+    const json = await res.json()
+    expect(json.data).toMatchObject({ projectId: null, workspaceId: null })
+  })
+
+  it('rejects a project the caller does not own (Phase 3.1 ownership check, canonical field)', async () => {
+    const res = await patch({ projectId: 'proj-unowned' })
+    expect(res.status).toBe(400)
+    const json = await res.json()
+    expect(json.error).toMatch(/not found|does not belong/i)
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.projectFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'proj-unowned', userId: 'owner-1' }),
+    }))
+  })
+
+  it('emits dual project/workspace keys on the 409 stale-rule payload', async () => {
+    const res = await patch({ isActive: false, expectedUpdatedAt: T2 })
+    expect(res.status).toBe(409)
+    const json = await res.json()
+    expect(json.data).toMatchObject({ projectId: null, workspaceId: null, project: null, workspace: null })
   })
 })
 

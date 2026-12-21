@@ -45,7 +45,7 @@ async function buildSnapshot(userId: string): Promise<string> {
   const cached = snapshotCache.get(userId)
   if (cached && Date.now() < cached.expiresAt) return cached.data
 
-  const [txCount, accounts, activeRules, nonDeductibleGroups, dateRange, workspaces] = await Promise.all([
+  const [txCount, accounts, activeRules, nonDeductibleGroups, dateRange, projects] = await Promise.all([
     prisma.transaction.count({ where: { account: { userId } } }),
     prisma.account.findMany({ where: { userId }, select: { name: true, currency: true } }),
     prisma.categorizationRule.count({ where: { userId, isActive: true } }),
@@ -62,12 +62,12 @@ async function buildSnapshot(userId: string): Promise<string> {
   ])
 
   const nonDeductibleCategoryNames = nonDeductibleGroups.flatMap(g => g.categories.map(c => c.name))
-  const workspaceTypes = [...new Set(workspaces.map(w => w.type))]
-  const hasProperty = workspaceTypes.includes('PROPERTY')
-  const hasClient = workspaceTypes.includes('CLIENT')
+  const projectTypes = [...new Set(projects.map(p => p.type))]
+  const hasProperty = projectTypes.includes('PROPERTY')
+  const hasClient = projectTypes.includes('CLIENT')
 
   const data = `Financial database snapshot:
-- Workspace types active: ${workspaceTypes.join(', ') || 'none'}${!hasProperty ? '\n- NOTE: This user has NO property workspaces. Never mention tenants, rent, maintenance requests, or property-related features.' : ''}${!hasClient ? '\n- NOTE: This user has NO freelance/client workspaces. Never mention invoices, clients, or studio features.' : ''}
+- Project types active: ${projectTypes.join(', ') || 'none'}${!hasProperty ? '\n- NOTE: This user has NO property projects. Never mention tenants, rent, maintenance requests, or property-related features.' : ''}${!hasClient ? '\n- NOTE: This user has NO freelance/client projects. Never mention invoices, clients, or studio features.' : ''}
 - Accounts: ${accounts.length ? accounts.map(a => `${a.name} (${a.currency})`).join(', ') : 'none'}
 - Transactions: ${txCount} total
 - Date range: ${dateRange._min.date?.toISOString().slice(0, 10) ?? 'n/a'} → ${dateRange._max.date?.toISOString().slice(0, 10) ?? 'n/a'}

@@ -142,7 +142,7 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-sm font-semibold">Receipts</h2>
           <a
-            href={`/receipts?workspaceId=${project.id}`}
+            href={`/receipts?projectId=${project.id}`}
             className="text-xs text-muted-foreground hover:underline"
           >
             View all →
@@ -151,7 +151,7 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
         {receipts.length === 0 ? (
           <div className="rounded-lg border px-4 py-8 text-center text-sm text-muted-foreground">
             No receipts linked to this project.{' '}
-            <a href={`/receipts?upload=1&workspaceId=${project.id}`} className="underline">
+            <a href={`/receipts?upload=1&projectId=${project.id}`} className="underline">
               Add one
             </a>
           </div>

@@ -7,6 +7,8 @@ import { buildDuplicateHash } from '@/lib/dedup'
 import { parseAmount } from '@/lib/amount'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
+import { projectFilter, withProjectAlias, withProjectRelation } from '@/lib/project-fields'
+import { transactionProjectScope } from '@/lib/transaction-project-scope'
 import type { Prisma } from '@/generated/prisma/client'
 
 const SORT_FIELDS = ['date', 'amount', 'description', 'category'] as const
@@ -15,12 +17,12 @@ type SortField = typeof SORT_FIELDS[number]
 export const GET = authedRoute({
   handler: async ({ userId, request }) => {
     const { searchParams } = new URL(request.url)
-    if (searchParams.has('projectId') && searchParams.has('workspaceId') &&
-        searchParams.get('projectId') !== searchParams.get('workspaceId')) return badRequest('Conflicting assignment fields.')
+    const filter = projectFilter(searchParams)
+    if (!filter.ok) return badRequest(filter.error)
     const page = Math.max(1, parseInt(searchParams.get('page') ?? '1'))
     const pageSize = Math.min(200, Math.max(1, parseInt(searchParams.get('pageSize') ?? '50')))
     const accountId = searchParams.get('accountId') ?? undefined
-    const projectId = searchParams.get('projectId') ?? searchParams.get('workspaceId') ?? undefined
+    const projectId = filter.projectId
     const dateFrom = searchParams.get('dateFrom') ?? undefined
     const dateTo = searchParams.get('dateTo') ?? undefined
 
@@ -46,20 +48,6 @@ export const GET = authedRoute({
       : 'date'
     const sortDir = searchParams.get('sortDir') === 'asc' ? 'asc' : 'desc'
 
-    // Split rows carry the project on their lines (parent workspaceId is
-    // cleared while split), so a project filter must match either an
-    // unsplit parent row or a split line for that project. The workspace
-    // clause and the global-search clause both use OR, so combine them
-    // under AND instead of letting one key overwrite the other.
-    const assignment = projectId === 'unassigned'
-      ? { OR: [{ projectId: null }, { project: { is: { accountingRole: 'UNATTRIBUTED' as const } } }] }
-      : { projectId }
-    const workspaceClause = projectId ? {
-      OR: [
-        { ...assignment, splits: { none: {} } },
-        { splits: { some: assignment } },
-      ],
-    } : null
     const searchClause = search ? {
       OR: [
         { description: { contains: search, mode: 'insensitive' as const } },
@@ -73,7 +61,7 @@ export const GET = authedRoute({
       ],
     } : null
     const andClauses: Prisma.TransactionWhereInput[] = []
-    if (workspaceClause) andClauses.push(workspaceClause)
+    if (projectId) andClauses.push(transactionProjectScope(projectId))
     if (searchClause) andClauses.push(searchClause)
 
     const where = {
@@ -119,10 +107,8 @@ export const GET = authedRoute({
     ])
 
     return ok(transactions.map((tx) => ({
-      ...tx,
-      workspace: tx.project,
-      workspaceId: tx.projectId,
-      splits: tx.splits.map((s) => ({ ...s, workspace: s.project, workspaceId: s.projectId })),
+      ...withProjectRelation(tx),
+      splits: tx.splits.map(withProjectRelation),
     })), {
       page,
       pageSize,
@@ -132,19 +118,16 @@ export const GET = authedRoute({
   },
 })
 
-const manual = z.object({
+const manual = withProjectAlias(z.object({
   accountId: z.string().min(1), date: z.union([z.string().date(), z.string().datetime({ offset: true })]),
   amount: z.union([z.number(), z.string()]), description: z.string().trim().min(1), categoryId: z.string().nullish(),
-  payeeId: z.string().nullish(), notes: z.string().nullish(), projectId: z.string().min(1).nullish(), workspaceId: z.string().min(1).nullish(),
-})
+  payeeId: z.string().nullish(), notes: z.string().nullish(), projectId: z.string().min(1).nullish(),
+}), 'canonical')
 export const POST = authedRoute<void, z.infer<typeof manual>>({
   bodySchema: manual,
   handler: async ({ userId, body }) => {
     const { accountId, date, amount, description, categoryId, payeeId, notes } = body
-    if (body.projectId !== undefined && body.workspaceId !== undefined && body.projectId !== body.workspaceId) {
-      return badRequest('Conflicting assignment fields.')
-    }
-    const projectId = body.projectId !== undefined ? body.projectId : body.workspaceId
+    const projectId = body.projectId
     if (projectId != null && (typeof projectId !== 'string' || !projectId.trim())) return badRequest('Invalid assignment.')
 
     if (!accountId || !date || amount === undefined || amount === '' || !description) {
@@ -195,7 +178,7 @@ export const POST = authedRoute<void, z.infer<typeof manual>>({
         matchInvoicePayments(userId, [transaction.id]),
         matchReceiptTransactions(userId, [transaction.id]),
       ])
-      return created({ ...transaction, workspace: transaction.project, workspaceId: transaction.projectId })
+      return created(withProjectRelation(transaction))
     } catch (e: unknown) {
       if (e && typeof e === 'object' && 'code' in e && (e as { code: string }).code === 'P2002') {
         return badRequest('Duplicate transaction')

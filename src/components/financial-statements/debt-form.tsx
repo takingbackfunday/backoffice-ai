@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import type { StatementAccountOption, StatementWorkspaceOption } from './statements-rail'
+import type { StatementAccountOption, StatementProjectOption } from './statements-rail'
 import { ApiError, parseMoneyToCents, statementsApi } from './fmt'
 
 const KINDS = [
@@ -17,14 +17,14 @@ const KINDS = [
 
 /** One debt-schedule row: the lender's columns plus a dated balance. */
 export function DebtForm({ properties, onSaved, onClose }: {
-  properties: StatementWorkspaceOption[]
+  properties: StatementProjectOption[]
   accounts: StatementAccountOption[]
   onSaved: () => Promise<unknown>
   onClose: () => void
 }) {
   const [creditor, setCreditor] = useState('')
   const [kind, setKind] = useState<(typeof KINDS)[number]['value']>('MORTGAGE')
-  const [workspaceId, setWorkspaceId] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [originalAmount, setOriginalAmount] = useState('')
   const [originationDate, setOriginationDate] = useState('')
   const [interestRatePct, setInterestRatePct] = useState('')
@@ -45,7 +45,7 @@ export function DebtForm({ properties, onSaved, onClose }: {
         body: {
           creditor: creditor.trim(),
           kind,
-          workspaceId: workspaceId || null,
+          projectId: projectId || null,
           originalAmountCents: originalAmount ? parseMoneyToCents(originalAmount) : null,
           originationDate: originationDate || null,
           interestRatePct: interestRatePct ? Number(interestRatePct) : null,
@@ -83,7 +83,7 @@ export function DebtForm({ properties, onSaved, onClose }: {
           </label>
           <label className="text-xs space-y-1">
             <span className="font-medium">Collateral property</span>
-            <select value={workspaceId} onChange={event => setWorkspaceId(event.target.value)} className="w-full rounded-md border px-3 py-1.5 text-sm">
+            <select value={projectId} onChange={event => setProjectId(event.target.value)} className="w-full rounded-md border px-3 py-1.5 text-sm">
               <option value="">None</option>
               {properties.map(property => <option key={property.id} value={property.id}>{property.name}</option>)}
             </select>

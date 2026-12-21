@@ -3,7 +3,7 @@ import type { PageCapability } from '@/lib/agent/site-capabilities-types'
 export const capability: PageCapability = {
   route: '/projects',
   title: 'Projects',
-  purpose: 'List all workspaces — CLIENT (freelance), PROPERTY, and OTHER — with creation shortcuts.',
+  purpose: 'List all projects — CLIENT (freelance), PROPERTY, and OTHER — with creation shortcuts.',
   jobsToBeDone: [
     'See all projects and their type (client, property, other)',
     'Create a new client, property, or other project',

@@ -98,7 +98,7 @@ IMPORTANT RULES:
 - sortBy must be "date", "amount", "description", or "category"; sortDir must be "asc" or "desc"
 
 Return ONLY JSON with this shape:
-{"filters":{"search":"","description":"","accountName":"","payeeName":"","categoryId":"","workspaceId":"","amountMin":"","amountMax":"","dateFrom":"","dateTo":"","sortBy":"date","sortDir":"desc"},"explanation":"One sentence"}`
+{"filters":{"search":"","description":"","accountName":"","payeeName":"","categoryId":"","projectId":"","amountMin":"","amountMax":"","dateFrom":"","dateTo":"","sortBy":"date","sortDir":"desc"},"explanation":"One sentence"}`
       const parsed = object(parseJson(await openrouterChat([
         { role: 'system', content: system },
         { role: 'user', content: 'Show Uber expenses over $50 from Main Checking between 2026-09-01 and 2026-09-30.' },

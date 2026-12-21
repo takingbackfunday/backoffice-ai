@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react'
 import { X, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-interface Workspace { id: string; name: string; type: string; slug: string }
+interface Project { id: string; name: string; type: string; slug: string }
 interface Job { id: string; name: string; status: string }
 interface MaintenanceRequest { id: string; title: string; status: string }
 interface Unit { id: string; unitLabel: string }
@@ -19,16 +19,16 @@ interface Props {
 export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
   const [step, setStep] = useState<1 | 2 | 3>(1)
 
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([])
-  const [loadingWorkspaces, setLoadingWorkspaces] = useState(true)
-  const [selectedWorkspace, setSelectedWorkspace] = useState<Workspace | null>(null)
-  const [selectedWsId, setSelectedWsId] = useState('')
+  const [projects, setProjects] = useState<Project[]>([])
+  const [loadingProjects, setLoadingProjects] = useState(true)
+  const [selectedProject, setSelectedProject] = useState<Project | null>(null)
+  const [selectedProjectId, setSelectedProjectId] = useState('')
 
-  const [creatingWorkspace, setCreatingWorkspace] = useState(false)
-  const [newWsName, setNewWsName] = useState('')
-  const [newWsType, setNewWsType] = useState<'CLIENT' | 'PROPERTY'>(defaultType ?? 'CLIENT')
-  const [newWsAddress, setNewWsAddress] = useState('')
-  const [savingWs, setSavingWs] = useState(false)
+  const [creatingProject, setCreatingProject] = useState(false)
+  const [newProjectName, setNewProjectName] = useState('')
+  const [newProjectType, setNewProjectType] = useState<'CLIENT' | 'PROPERTY'>(defaultType ?? 'CLIENT')
+  const [newProjectAddress, setNewProjectAddress] = useState('')
+  const [savingProject, setSavingProject] = useState(false)
 
   const [jobs, setJobs] = useState<Job[]>([])
   const [maintenanceRequests, setMaintenanceRequests] = useState<MaintenanceRequest[]>([])
@@ -59,18 +59,18 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
     const url = defaultType ? `/api/projects?type=${defaultType}` : '/api/projects'
     fetch(url)
       .then(r => r.json())
-      .then(j => setWorkspaces(j.data ?? []))
-      .finally(() => setLoadingWorkspaces(false))
+      .then(j => setProjects(j.data ?? []))
+      .finally(() => setLoadingProjects(false))
   }, [defaultType])
 
-  async function createWorkspace() {
-    const type = defaultType ?? newWsType
-    if (!newWsName.trim()) return
-    if (type === 'PROPERTY' && !newWsAddress.trim()) return
-    setSavingWs(true)
+  async function createProject() {
+    const type = defaultType ?? newProjectType
+    if (!newProjectName.trim()) return
+    if (type === 'PROPERTY' && !newProjectAddress.trim()) return
+    setSavingProject(true)
     try {
-      const body: Record<string, unknown> = { name: newWsName.trim(), type }
-      if (type === 'PROPERTY') body.property = { address: newWsAddress.trim() }
+      const body: Record<string, unknown> = { name: newProjectName.trim(), type }
+      if (type === 'PROPERTY') body.property = { address: newProjectAddress.trim() }
       const r = await fetch('/api/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -78,32 +78,32 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
       })
       if (r.ok) {
         const j = await r.json()
-        const ws = j.data as Workspace
-        setWorkspaces(prev => [...prev, ws])
-        setCreatingWorkspace(false)
-        setNewWsName('')
-        setNewWsAddress('')
-        setSelectedWsId(ws.id)
-        selectWorkspace(ws)
+        const project = j.data as Project
+        setProjects(prev => [...prev, project])
+        setCreatingProject(false)
+        setNewProjectName('')
+        setNewProjectAddress('')
+        setSelectedProjectId(project.id)
+        selectProject(project)
       }
     } finally {
-      setSavingWs(false)
+      setSavingProject(false)
     }
   }
 
-  async function selectWorkspace(ws: Workspace) {
-    setSelectedWorkspace(ws)
-    setSelectedWsId(ws.id)
+  async function selectProject(project: Project) {
+    setSelectedProject(project)
+    setSelectedProjectId(project.id)
     setLoadingContext(true)
     try {
-      if (ws.type === 'CLIENT') {
-        const r = await fetch(`/api/projects/${ws.id}/jobs`)
+      if (project.type === 'CLIENT') {
+        const r = await fetch(`/api/projects/${project.id}/jobs`)
         const j = await r.json()
         setJobs(j.data ?? [])
-      } else if (ws.type === 'PROPERTY') {
+      } else if (project.type === 'PROPERTY') {
         const [mrRes, unitsRes] = await Promise.all([
-          fetch(`/api/projects/${ws.id}/maintenance`),
-          fetch(`/api/projects/${ws.id}/units`),
+          fetch(`/api/projects/${project.id}/maintenance`),
+          fetch(`/api/projects/${project.id}/units`),
         ])
         const mrJson = await mrRes.json()
         const unitsJson = await unitsRes.json()
@@ -117,10 +117,10 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
   }
 
   async function createJob() {
-    if (!newJobName.trim() || !selectedWorkspace) return
+    if (!newJobName.trim() || !selectedProject) return
     setSavingJob(true)
     try {
-      const r = await fetch(`/api/projects/${selectedWorkspace.id}/jobs`, {
+      const r = await fetch(`/api/projects/${selectedProject.id}/jobs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: newJobName.trim() }),
@@ -169,10 +169,10 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
   }
 
   async function createMaintenanceRequest() {
-    if (!selectedWorkspace || !newMaintenance.unitId || !newMaintenance.title.trim()) return
+    if (!selectedProject || !newMaintenance.unitId || !newMaintenance.title.trim()) return
     setSavingMaintenance(true)
     try {
-      const r = await fetch(`/api/projects/${selectedWorkspace.id}/maintenance`, {
+      const r = await fetch(`/api/projects/${selectedProject.id}/maintenance`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -199,11 +199,11 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
   }
 
   async function submit() {
-    if (!selectedWorkspace || !form.title.trim()) return
+    if (!selectedProject || !form.title.trim()) return
     setSaving(true)
     setError(null)
     try {
-      const r = await fetch(`/api/projects/${selectedWorkspace.id}/work-orders`, {
+      const r = await fetch(`/api/projects/${selectedProject.id}/work-orders`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -212,8 +212,8 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
           vendorId: form.vendorId || undefined,
           agreedCost: form.agreedCost ? Number(form.agreedCost) : undefined,
           scheduledDate: form.scheduledDate || undefined,
-          ...(selectedWorkspace.type === 'CLIENT' && selectedJobId ? { jobId: selectedJobId } : {}),
-          ...(selectedWorkspace.type === 'PROPERTY' && selectedMaintenanceId ? { maintenanceRequestId: selectedMaintenanceId } : {}),
+          ...(selectedProject.type === 'CLIENT' && selectedJobId ? { jobId: selectedJobId } : {}),
+          ...(selectedProject.type === 'PROPERTY' && selectedMaintenanceId ? { maintenanceRequestId: selectedMaintenanceId } : {}),
         }),
       })
       if (r.ok) {
@@ -228,11 +228,11 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
     }
   }
 
-  const stepLabels = selectedWorkspace?.type === 'CLIENT'
+  const stepLabels = selectedProject?.type === 'CLIENT'
     ? ['Project', 'Job', 'Details']
     : ['Property', 'Request', 'Details']
 
-  const needsAddress = (defaultType === 'PROPERTY') || (!defaultType && newWsType === 'PROPERTY')
+  const needsAddress = (defaultType === 'PROPERTY') || (!defaultType && newProjectType === 'PROPERTY')
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
@@ -255,27 +255,27 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
         </div>
 
         <div className="p-5 space-y-4">
-          {/* Step 1: Pick workspace */}
+          {/* Step 1: Pick project */}
           {step === 1 && (
             <div className="space-y-3">
               <p className="text-xs text-muted-foreground">
                 {defaultType === 'CLIENT' ? 'Which client project is this for?' : defaultType === 'PROPERTY' ? 'Which property is this for?' : 'Which project is this for?'}
               </p>
-              {loadingWorkspaces ? (
+              {loadingProjects ? (
                 <p className="text-xs text-muted-foreground">Loading…</p>
-              ) : creatingWorkspace ? (
+              ) : creatingProject ? (
                 <div className="space-y-2">
                   <input
                     autoFocus
-                    value={newWsName}
-                    onChange={e => setNewWsName(e.target.value)}
+                    value={newProjectName}
+                    onChange={e => setNewProjectName(e.target.value)}
                     placeholder={defaultType === 'PROPERTY' ? 'Property name *' : 'Project name *'}
                     className="w-full rounded border px-2 py-1.5 text-sm bg-background"
                   />
                   {!defaultType && (
                     <select
-                      value={newWsType}
-                      onChange={e => setNewWsType(e.target.value as 'CLIENT' | 'PROPERTY')}
+                      value={newProjectType}
+                      onChange={e => setNewProjectType(e.target.value as 'CLIENT' | 'PROPERTY')}
                       className="w-full rounded border px-2 py-1.5 text-sm bg-background"
                     >
                       <option value="CLIENT">Client project</option>
@@ -284,8 +284,8 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
                   )}
                   {needsAddress && (
                     <input
-                      value={newWsAddress}
-                      onChange={e => setNewWsAddress(e.target.value)}
+                      value={newProjectAddress}
+                      onChange={e => setNewProjectAddress(e.target.value)}
                       placeholder="Property address *"
                       className="w-full rounded border px-2 py-1.5 text-sm bg-background"
                     />
@@ -293,15 +293,15 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={createWorkspace}
-                      disabled={savingWs || !newWsName.trim() || (needsAddress && !newWsAddress.trim())}
+                      onClick={createProject}
+                      disabled={savingProject || !newProjectName.trim() || (needsAddress && !newProjectAddress.trim())}
                       className="rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
                     >
-                      {savingWs ? 'Creating…' : 'Create'}
+                      {savingProject ? 'Creating…' : 'Create'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => { setCreatingWorkspace(false); setNewWsName(''); setNewWsAddress('') }}
+                      onClick={() => { setCreatingProject(false); setNewProjectName(''); setNewProjectAddress('') }}
                       className="text-xs text-muted-foreground hover:text-foreground"
                     >
                       Cancel
@@ -310,20 +310,20 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
                 </div>
               ) : (
                 <select
-                  value={selectedWsId}
+                  value={selectedProjectId}
                   onChange={e => {
-                    if (e.target.value === '__new__') { setCreatingWorkspace(true); return }
+                    if (e.target.value === '__new__') { setCreatingProject(true); return }
                     if (e.target.value) {
-                      const ws = workspaces.find(w => w.id === e.target.value)
-                      if (ws) selectWorkspace(ws)
+                      const project = projects.find(w => w.id === e.target.value)
+                      if (project) selectProject(project)
                     }
                   }}
                   className="w-full rounded border px-2 py-1.5 text-sm bg-background"
                 >
                   <option value="" disabled>Select a project…</option>
-                  {workspaces.map(ws => (
-                    <option key={ws.id} value={ws.id}>
-                      {ws.name}{!defaultType ? ` (${ws.type === 'CLIENT' ? 'Client' : 'Property'})` : ''}
+                  {projects.map(project => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}{!defaultType ? ` (${project.type === 'CLIENT' ? 'Client' : 'Property'})` : ''}
                     </option>
                   ))}
                   <option value="__new__">
@@ -335,11 +335,11 @@ export function NewWorkOrderModal({ onClose, onCreated, defaultType }: Props) {
           )}
 
           {/* Step 2: Pick context (job or maintenance request) */}
-          {step === 2 && selectedWorkspace && (
+          {step === 2 && selectedProject && (
             <div className="space-y-3">
               {loadingContext ? (
                 <p className="text-xs text-muted-foreground">Loading…</p>
-              ) : selectedWorkspace.type === 'CLIENT' ? (
+              ) : selectedProject.type === 'CLIENT' ? (
                 <>
                   <p className="text-xs text-muted-foreground">Which job is this for? (optional)</p>
                   {creatingJob ? (

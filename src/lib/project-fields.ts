@@ -1,18 +1,51 @@
 import { z } from 'zod'
+import { assignmentConflict, normalizeProjectFields } from './project-aliases'
 
 /** Normalize before Zod strips unknown keys. Preserve omission vs explicit null. */
-export function withProjectAlias<T extends z.ZodTypeAny>(schema: T) {
+export function withProjectAlias<T extends z.ZodTypeAny>(schema: T, target: 'legacy' | 'canonical' = 'legacy') {
   return z.preprocess((input, ctx) => {
-    if (!input || typeof input !== 'object' || !('projectId' in input)) return input
-    const { projectId, ...rest } = input
-    if ('workspaceId' in rest && rest.workspaceId !== projectId) {
-      ctx.addIssue({ code: 'custom', message: 'Conflicting assignment fields.' })
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return input
+    const normalized = normalizeProjectFields(input, target)
+    if (!normalized) {
+      ctx.addIssue({ code: 'custom', message: assignmentConflict })
       return z.NEVER
     }
-    return { ...rest, workspaceId: projectId }
+    return normalized
   }, schema)
+}
+
+/** Repeated keys and empty filters must never turn into an unfiltered request. */
+export function projectFilter(params: Pick<URLSearchParams, 'getAll'> | { projectId?: string | string[]; workspaceId?: string | string[] }) {
+  const values = (key: 'projectId' | 'workspaceId') => {
+    if ('getAll' in params) return params.getAll(key)
+    const value = params[key]
+    return value === undefined ? [] : Array.isArray(value) ? value : [value]
+  }
+  const current = values('projectId'), legacy = values('workspaceId')
+  if (current.length > 1 || legacy.length > 1 ||
+      (current.length && legacy.length && current[0] !== legacy[0])) {
+    return { ok: false, error: assignmentConflict } as const
+  }
+  const projectId = current[0] ?? legacy[0]
+  if (projectId !== undefined && (!projectId.trim() || projectId.length > 128)) {
+    return { ok: false, error: 'Invalid project filter.' } as const
+  }
+  return { ok: true, projectId } as const
+}
+
+/** Apply only to a live DTO, never to arbitrary stored JSON. */
+export function withProjectId<T extends { workspaceId?: string | null }>(row: T) {
+  return { ...row, projectId: row.workspaceId }
 }
 
 export function withWorkspaceId<T extends { projectId: string | null }>(row: T) {
   return { ...row, workspaceId: row.projectId }
+}
+
+export function withProjectRelation<T extends { projectId: string | null; project: unknown }>(row: T) {
+  return { ...withWorkspaceId(row), workspace: row.project }
+}
+
+export function withPersonalProjectIds<T extends { personalWorkspaceIds: string[] }>(row: T) {
+  return { ...row, personalProjectIds: row.personalWorkspaceIds }
 }

@@ -18,8 +18,10 @@ export default async function VendorDetailPage({ params }: PageParams) {
     include: {
       documents: { orderBy: { createdAt: 'desc' } },
       workOrders: {
+        where: { userId, project: { userId } },
         include: {
           bills: {
+            where: { userId, OR: [{ projectId: null }, { project: { userId } }] },
             include: {
               transaction: { select: { id: true, date: true, amount: true, description: true } },
             },
@@ -43,7 +45,7 @@ export default async function VendorDetailPage({ params }: PageParams) {
         { label: vendor.name },
       ]}
     >
-      <VendorDetail vendor={JSON.parse(JSON.stringify(serializeVendorForApp({ ...vendor, workOrders: vendor.workOrders.map(wo => ({ ...wo, workspace: wo.project })) })))} />
+      <VendorDetail vendor={JSON.parse(JSON.stringify(serializeVendorForApp(vendor)))} />
     </PageShell>
   )
 }

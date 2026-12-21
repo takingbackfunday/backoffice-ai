@@ -70,7 +70,7 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
             root?.unmount();
             root = createRoot(document.getElementById('root'));
             root.render(initial === 'hook' ? <HookFixture /> : <TransactionTable initialRows={initial ? rows : undefined}
-              initialTotal={2} initialWorkspaces={[]} initialCategoryGroups={[]}
+              initialTotal={2} initialProjects={[]} initialCategoryGroups={[]}
               initialPayees={[]} initialAccounts={[]} />);
           };
           window.fixtureMount();

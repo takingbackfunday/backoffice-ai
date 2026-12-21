@@ -8,7 +8,8 @@ import type { Project } from '@/generated/prisma/client'
 import { toDisplay } from '@/lib/money'
 import { categoryPillColor } from '@/lib/category-colors'
 import { TextCell } from '../cells/text-cell'
-import { WorkspaceCell } from '../cells/workspace-cell'
+import { ProjectCell } from '../cells/project-cell'
+import { pickProject, pickProjectId } from '../transaction-project'
 import { CategoryCell } from '../cells/category-cell'
 import { PayeeCell, type PayeeDraftHandle } from '../cells/payee-cell'
 import { PayeeCreatePrompt } from '../cells/payee-create-prompt'
@@ -49,7 +50,10 @@ export function renderEditableCell(
   const hasError = errorIds.has(row.id)
   let displayValue: string
   if (field === 'projectId') {
-    displayValue = row.workspace ? assignmentName(row.workspace) : opts.emptyAssignment ?? 'Unassigned'
+    const id = pickProjectId(row)
+    const relation = pickProject(row)
+    const project = id === undefined || relation?.id === id ? relation : projects.find(p => p.id === id)
+    displayValue = project ? assignmentName(project) : id ? 'Unavailable assignment' : opts.emptyAssignment ?? 'Unassigned'
   } else if (field === 'categoryId') {
     displayValue = row.categoryRef?.name ?? row.category ?? '—'
   } else if (field === 'payeeId') {
@@ -79,8 +83,8 @@ export function renderEditableCell(
     if (field === 'projectId') {
       return (
         <td key={field} className="px-3 py-0.5 min-w-[120px]">
-          <WorkspaceCell
-            value={row.projectId ?? null}
+          <ProjectCell
+            value={pickProjectId(row) ?? null}
             projects={projects}
             autoFocus={isInitialField}
             onCommit={(v) => commitEdit(row.id, 'projectId', v)}

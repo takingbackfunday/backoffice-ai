@@ -2,7 +2,9 @@ import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { describe, expect, it } from 'vitest'
 
-// Exercise the raw Prisma shape, without the compatibility alias.
+// Exercise the raw Prisma shape, without the compatibility alias: the stored
+// RuleSuggestion has projectId plus the legacy workspaceName column (no
+// projectName, no workspaceId).
 const persistedSuggestion = {
   id: 'suggestion-1',
   userId: 'user-1',
@@ -77,7 +79,11 @@ describe('persisted rule suggestion display in Chrome', () => {
       await assignmentSelect.selectOption('proj-2')
       const accepted = page.waitForRequest('**/api/rules/suggestions/suggestion-1')
       await page.getByRole('button', { name: 'Accept', exact: true }).click()
-      expect((await accepted).postDataJSON()).toMatchObject({ workspaceId: 'proj-2' })
+      // Canonical request: projectId only — the legacy workspaceId alias is
+      // no longer sent by the UI (the server still dual-accepts it).
+      const acceptedBody = (await accepted).postDataJSON() as Record<string, unknown>
+      expect(acceptedBody).toMatchObject({ projectId: 'proj-2' })
+      expect(acceptedBody).not.toHaveProperty('workspaceId')
       expect(errors).toEqual([])
     } finally {
       await browser.close()

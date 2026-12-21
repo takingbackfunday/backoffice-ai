@@ -2,21 +2,21 @@
 
 import type { StatementStep } from '@/lib/financial-statements/types'
 import type { StatementSetHandle } from './hooks/use-statement-set'
-import type { StatementWorkspaceOption } from './statements-rail'
+import type { StatementProjectOption } from './statements-rail'
 import { ApiError, blockerLink, statementsApi } from './fmt'
 
 /**
  * Live blockers and warnings for one rail step, with waive / un-waive actions
  * and deep links to the existing screens (SDD §9). Warnings never block.
  */
-export function BlockerList({ handle, step, workspaces = [] }: {
+export function BlockerList({ handle, step, projects = [] }: {
   handle: StatementSetHandle
   step: StatementStep
-  workspaces?: StatementWorkspaceOption[]
+  projects?: StatementProjectOption[]
 }) {
   const { set, preview } = handle
   const state = preview.readiness.steps[step]
-  const propertySlugs = Object.fromEntries(workspaces.map(workspace => [workspace.id, workspace.slug]))
+  const propertySlugs = Object.fromEntries(projects.map(project => [project.id, project.slug]))
   const linkContext = { setId: set.id, fiscalYear: set.fiscalYear, asOfDate: set.asOfDate, propertySlugs }
 
   async function waive(code: string, subjectKey: string) {

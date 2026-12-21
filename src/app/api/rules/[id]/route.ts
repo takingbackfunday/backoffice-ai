@@ -1,6 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
-import { withProjectAlias } from '@/lib/project-fields'
+import { withProjectAlias, withProjectRelation } from '@/lib/project-fields'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, notFound, serverError, businessTypeErrorResponse, conflict } from '@/lib/api-response'
 import { resolveRulePayee, conflictsForSavedRule } from '@/lib/rules/rule-write'
@@ -25,6 +25,8 @@ const ConditionGroupSchema = z.object({
   any: z.array(ConditionDefSchema).optional(),
 }).refine((g) => (g.all ?? g.any ?? []).length > 0, { message: 'conditions must have at least one rule' })
 
+// Canonical `projectId`, with the legacy `workspaceId` alias dual-accepted
+// (conflicting values are rejected by withProjectAlias).
 const UpdateRuleSchema = withProjectAlias(z.object({
   name: z.string().min(1).optional(),
   priority: z.number().int().min(1).max(99).optional(),
@@ -33,7 +35,7 @@ const UpdateRuleSchema = withProjectAlias(z.object({
   categoryId: z.string().nullable().optional(),
   payeeId: z.string().nullable().optional(),
   payeeName: z.string().nullable().optional(),
-  workspaceId: z.string().min(1).nullish(),
+  projectId: z.string().min(1).nullish(),
   setNotes: z.string().nullable().optional(),
   addTags: z.array(z.string()).optional(),
   isActive: z.boolean().optional(),
@@ -41,7 +43,8 @@ const UpdateRuleSchema = withProjectAlias(z.object({
   // opened). Optional for compatibility with non-manager callers; when sent,
   // the write only applies if the stored rule is still at that revision.
   expectedUpdatedAt: z.string().optional(),
-}))
+}), 'canonical')
+
 
 const RULE_INCLUDE = {
   project: { select: { id: true, name: true } },
@@ -59,7 +62,9 @@ function staleRuleResponse<T extends { updatedAt: Date }>(current: T) {
   const row = current as T & { project?: unknown; projectId?: string | null }
   return conflict('This rule was changed elsewhere. Reload the latest version before saving.', {
     meta: { code: 'STALE_RULE', currentUpdatedAt: current.updatedAt.toISOString() },
-    data: { ...row, workspace: row.project ?? null, workspaceId: row.projectId ?? null },
+    // Dual output: project is already on the row; ensure it (and the legacy
+    // workspace mirror) is present even for rows fetched without the include.
+    data: { ...row, project: row.project ?? null, projectId: row.projectId ?? null, workspace: row.project ?? null, workspaceId: row.projectId ?? null },
   })
 }
 
@@ -79,7 +84,7 @@ export async function PATCH(
     const parsed = UpdateRuleSchema.safeParse(body)
     if (!parsed.success) return badRequest(parsed.error.errors.map((e) => e.message).join(', '))
 
-    const { payeeName, payeeId: rawPayeeId, expectedUpdatedAt, workspaceId, ...rest } = parsed.data
+    const { payeeName, payeeId: rawPayeeId, expectedUpdatedAt, projectId, ...rest } = parsed.data
 
     // Stale-editor guard: reject before touching anything when the caller
     // based this edit on an older revision of the rule.
@@ -91,9 +96,9 @@ export async function PATCH(
       if (existing.updatedAt.getTime() !== expectedDate.getTime()) return staleRuleResponse(existing)
     }
 
-    if (workspaceId) {
+    if (projectId) {
       const project = await prisma.project.findFirst({
-        where: { id: workspaceId, userId },
+        where: { id: projectId, userId },
         select: assignmentSelect,
       })
       if (!project) return badRequest('Project not found or does not belong to you')
@@ -110,7 +115,7 @@ export async function PATCH(
       payeeId = resolved.payeeId
     }
 
-    const data = { ...rest, ...(workspaceId !== undefined ? { projectId: workspaceId } : {}), ...(payeeId !== undefined ? { payeeId } : {}) }
+    const data = { ...rest, ...(projectId !== undefined ? { projectId } : {}), ...(payeeId !== undefined ? { payeeId } : {}) }
     let rule
     if (expectedDate) {
       // Atomic compare-and-swap on updatedAt: the update only lands while the
@@ -131,7 +136,7 @@ export async function PATCH(
       rule = await prisma.categorizationRule.update({ where: { id }, data, include: RULE_INCLUDE })
     }
     const conflicts = await conflictsForSavedRule(userId, rule)
-    return ok({ ...rule, workspace: rule.project, workspaceId: rule.projectId }, { conflicts })
+    return ok(withProjectRelation(rule), { conflicts })
   } catch (err) {
     const mapped = businessTypeErrorResponse(err)
     if (mapped) return mapped

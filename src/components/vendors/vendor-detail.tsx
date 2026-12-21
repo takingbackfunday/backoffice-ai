@@ -19,7 +19,7 @@ interface WorkOrder {
   id: string; title: string; status: string; agreedCost: string | number | null
   scheduledDate: string | null
   vendor: { id: string; name: string } | null
-  workspace: { id: string; name: string; slug: string }
+  project: { id: string; name: string; slug: string }
   job: { id: string; name: string } | null
   maintenanceRequest: { id: string; title: string } | null
   bills: Bill[]
@@ -315,8 +315,8 @@ export function VendorDetail({ vendor: initial }: { vendor: Vendor }) {
                   <div>
                     <p className="text-sm font-medium">{wo.title}</p>
                     <p className="text-xs text-muted-foreground">
-                      <Link href={`/projects/${wo.workspace.slug}`} className="hover:underline">{wo.workspace.name}</Link>
-                      {wo.job && <> · <Link href={`/projects/${wo.workspace.slug}/jobs/${wo.job.id}`} className="hover:underline">{wo.job.name}</Link></>}
+                      <Link href={`/projects/${wo.project.slug}`} className="hover:underline">{wo.project.name}</Link>
+                      {wo.job && <> · <Link href={`/projects/${wo.project.slug}/jobs/${wo.job.id}`} className="hover:underline">{wo.job.name}</Link></>}
                     </p>
                   </div>
                   <span className={cn('text-xs px-2 py-0.5 rounded-full shrink-0', WORK_ORDER_STATUS_COLORS[wo.status] ?? 'bg-muted')}>

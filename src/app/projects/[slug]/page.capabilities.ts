@@ -12,7 +12,7 @@ export const capability: PageCapability = {
     'Navigate to units, leases, tenants, maintenance, or financials for a property',
   ],
   deepLinks: {},
-  reads: ['Workspace', 'ClientProfile', 'Job', 'PropertyProfile', 'Unit', 'Lease', 'Tenant', 'Invoice', 'InvoiceLineItem', 'Payment'],
+  reads: ['Project', 'ClientProfile', 'Job', 'PropertyProfile', 'Unit', 'Lease', 'Tenant', 'Invoice', 'InvoiceLineItem', 'Payment'],
   writes: ['ClientProfile'],
   relatedRoutes: [
     '/projects/[slug]/invoices',

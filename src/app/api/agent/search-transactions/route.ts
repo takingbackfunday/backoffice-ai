@@ -5,6 +5,10 @@ import { ok, unauthorized, forbidden, serverError, badRequest } from '@/lib/api-
 import { resolveIsTenantRole } from '@/lib/role-guard'
 import { checkDailyBudget, recordAgentUsage } from '@/lib/agent/usage'
 import { logger } from '@/lib/log'
+import { withProjectAlias, withWorkspaceId } from '@/lib/project-fields'
+import { z } from 'zod'
+
+const searchFilters = withProjectAlias(z.object({ projectId: z.string().optional() }).catchall(z.string()), 'canonical')
 
 export async function POST(request: Request) {
   const { userId, sessionClaims } = await auth()
@@ -66,7 +70,7 @@ ${categoryList}
 Available payees (use the name for payeeName):
 ${payeeList}
 
-Available projects (use the id for workspaceId):
+Available projects (use the id for projectId):
 ${projectList}
 
 Available accounts (use the name for accountName):
@@ -81,7 +85,7 @@ IMPORTANT RULES:
 - Use "search" only when the query is very broad and should match across description, notes, category, payee, and account
 - Use "payeeName" when the user references a known payee by name (case-insensitive substring match)
 - Use "categoryId" when the user references a category — resolve fuzzy names to the best matching category ID from the list above
-- Use "workspaceId" when the user references a project — resolve to the best matching project ID
+- Use "projectId" when the user references a project — resolve to the best matching project ID
 - Use "accountName" when the user references a specific bank account
 - Date formats must be YYYY-MM-DD
 - For relative dates like "last month", "this quarter", "past 90 days", calculate the actual dates based on today's date
@@ -97,7 +101,7 @@ Respond with ONLY a JSON object, no markdown, no explanation outside the JSON:
     "accountName": "",
     "payeeName": "",
     "categoryId": "",
-    "workspaceId": "",
+    "projectId": "",
     "amountMin": "",
     "amountMax": "",
     "dateFrom": "",
@@ -147,7 +151,12 @@ Respond with ONLY a JSON object, no markdown, no explanation outside the JSON:
     const activeFilters = Object.fromEntries(Object.entries(parsed.filters).filter(([, v]) => v !== ''))
     logger.info('search-transactions', 'result', { activeFilters, explanation: parsed.explanation })
 
-    return ok({ filters: parsed.filters, explanation: parsed.explanation ?? '' })
+    const filters = searchFilters.safeParse(parsed.filters)
+    if (!filters.success) return badRequest('Invalid search filters.')
+    // Empty strings are the model's explicit sentinel for unused filters.
+    const projectId = filters.data.projectId ?? ''
+    if (projectId && !projects.some(p => p.id === projectId)) return badRequest('Unknown project filter.')
+    return ok({ filters: withWorkspaceId({ ...filters.data, projectId }), explanation: parsed.explanation ?? '' })
   } catch (err) {
     logger.error('search-transactions', 'error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('AI search failed')

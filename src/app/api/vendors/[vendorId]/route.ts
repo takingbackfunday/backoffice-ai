@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma'
 import { ok } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
 import { requireVendor } from '@/lib/authz'
+import { withWorkspaceId } from '@/lib/project-fields'
 import { serializeVendorForApp, updateVendorTin } from '@/lib/tax-1099/service'
 import { TAX_CLASSIFICATION_VALUES } from '@/lib/tax-1099/compute'
 
@@ -29,18 +30,23 @@ export const GET = authedRoute<{ vendorId: string }>({
   handler: async ({ userId, params }) => {
     await requireVendor(userId, params.vendorId)
     const vendor = await prisma.vendor.findUnique({
-      where: { id: params.vendorId },
+      where: { id: params.vendorId, userId },
       include: {
         documents: { orderBy: { createdAt: 'desc' } },
         workOrders: {
+          where: { userId, project: { userId } },
           include: {
-            bills: { include: { transaction: { select: { id: true, date: true, amount: true, description: true } } } },
+            bills: {
+              where: { userId, OR: [{ projectId: null }, { project: { userId } }] },
+              include: { transaction: { select: { id: true, date: true, amount: true, description: true } } },
+            },
             project: { select: { id: true, name: true, slug: true } },
             job: { select: { id: true, name: true } },
           },
           orderBy: { createdAt: 'desc' },
         },
         bills: {
+          where: { userId, OR: [{ projectId: null }, { project: { userId } }] },
           include: { workOrder: { select: { id: true, title: true } } },
           orderBy: { issueDate: 'desc' },
         },
@@ -50,7 +56,10 @@ export const GET = authedRoute<{ vendorId: string }>({
     const serialized = serializeVendorForApp(vendor)
     return ok({
       ...serialized,
-      workOrders: serialized.workOrders.map((wo) => ({ ...wo, workspace: wo.project, workspaceId: wo.projectId })),
+      bills: serialized.bills.map(withWorkspaceId),
+      workOrders: serialized.workOrders.map(wo => ({
+        ...withWorkspaceId(wo), workspace: wo.project, bills: wo.bills.map(withWorkspaceId),
+      })),
     })
   },
 })

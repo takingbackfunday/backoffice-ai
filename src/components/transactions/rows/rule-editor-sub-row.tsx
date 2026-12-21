@@ -51,7 +51,7 @@ export function RuleEditorSubRow({
             payeeId: makeRuleSnap.payeeId ?? null,
             payee: makeRuleSnap.payeeName ? { id: makeRuleSnap.payeeId ?? '', name: makeRuleSnap.payeeName } : null,
             projectId: null,
-            workspace: null,
+            project: null,
             conditions: { all: [{ field: 'description', operator: 'contains', value: makeRuleSnap.description }] },
             isActive: true,
           }}

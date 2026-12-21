@@ -54,9 +54,9 @@ export default async function StudioPage({ searchParams }: PageProps) {
   const clients = cardSummaries.map(cs => {
     const clientQuotes = flatQuotesByClient.get(cs.clientProfileId) ?? []
     return {
-      id: cs.workspaceId,
-      name: cs.workspaceName,
-      slug: cs.workspaceSlug,
+      id: cs.projectId,
+      name: cs.projectName,
+      slug: cs.projectSlug,
       company: cs.company,
       outstanding: cs.outstanding,
       currency: cs.currency,

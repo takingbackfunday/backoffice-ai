@@ -3,16 +3,15 @@
 import { useState } from 'react'
 import { DEPRECIATION_CONVENTIONS, DEPRECIATION_METHODS, FIXED_ASSET_CLASSES, FIXED_ASSET_CLASS_DEFAULTS } from '@/lib/fixed-assets/macrs-tables'
 import type { FixedAssetRecord } from '@/lib/fixed-assets/service'
-import { centsToDollars, dollarsToCents } from './api'
-
-type WorkspaceOption = { id: string; name: string }
+import { projectIdOf } from '@/lib/project-display'
+import { centsToDollars, dollarsToCents, type ProjectOption } from './api'
 
 const inputClass = 'w-full rounded border border-black/15 px-2 py-1.5 text-sm'
 const labelClass = 'block text-xs font-medium text-muted-foreground'
 
 export type AssetFormValues = {
   name: string
-  workspaceId: string | null
+  projectId: string | null
   assetClass: FixedAssetRecord['assetClass']
   method?: FixedAssetRecord['method']
   convention?: FixedAssetRecord['convention']
@@ -28,16 +27,16 @@ export type AssetFormValues = {
   evidence?: string | null
 }
 
-export function AssetForm({ initial, workspaces, busy, submitLabel, onSubmit, onCancel }: {
+export function AssetForm({ initial, projects, busy, submitLabel, onSubmit, onCancel }: {
   initial?: FixedAssetRecord
-  workspaces: WorkspaceOption[]
+  projects: ProjectOption[]
   busy: boolean
   submitLabel: string
   onSubmit: (values: AssetFormValues) => Promise<void>
   onCancel: () => void
 }) {
   const [name, setName] = useState(initial?.name ?? '')
-  const [workspaceId, setWorkspaceId] = useState(initial?.workspaceId ?? '')
+  const [projectId, setProjectId] = useState(projectIdOf(initial) ?? '')
   const [assetClass, setAssetClass] = useState<FixedAssetRecord['assetClass']>(initial?.assetClass ?? 'RESIDENTIAL_RENTAL_BUILDING')
   const [method, setMethod] = useState(initial?.method ?? '')
   const [convention, setConvention] = useState(initial?.convention ?? '')
@@ -56,7 +55,7 @@ export function AssetForm({ initial, workspaces, busy, submitLabel, onSubmit, on
     event.preventDefault()
     await onSubmit({
       name: name.trim(),
-      workspaceId: workspaceId || null,
+      projectId: projectId || null,
       assetClass,
       ...(method ? { method: method as FixedAssetRecord['method'] } : {}),
       ...(convention ? { convention: convention as FixedAssetRecord['convention'] } : {}),
@@ -80,10 +79,10 @@ export function AssetForm({ initial, workspaces, busy, submitLabel, onSubmit, on
           <input id="asset-name" className={inputClass} value={name} onChange={event => setName(event.target.value)} required maxLength={200} />
         </div>
         <div>
-          <label className={labelClass} htmlFor="asset-workspace">Assigned to</label>
-          <select id="asset-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
+          <label className={labelClass} htmlFor="asset-project">Assigned to</label>
+          <select id="asset-project" className={inputClass} value={projectId} onChange={event => setProjectId(event.target.value)}>
             <option value="">Unassigned (portfolio)</option>
-            {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+            {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
         </div>
         <div>

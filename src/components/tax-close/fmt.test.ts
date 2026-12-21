@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatCents, parseMoneyToCents } from './fmt'
+import { formatCents, parseMoneyToCents, targetProjectIdsOf } from './fmt'
 
 describe('parseMoneyToCents', () => {
   it('parses signed decimals without float drift', () => {
@@ -14,6 +14,19 @@ describe('parseMoneyToCents', () => {
     for (const bad of ['', 'abc', '12.345', '1,234', '10000000000000.00']) {
       expect(() => parseMoneyToCents(bad)).toThrow()
     }
+  })
+})
+
+describe('targetProjectIdsOf', () => {
+  it('reads canonical targetProjectIds first, including an empty list', () => {
+    expect(targetProjectIdsOf({ targetProjectIds: ['p1'], targetWorkspaceIds: ['p1'] })).toEqual(['p1'])
+    expect(targetProjectIdsOf({ targetProjectIds: [], targetWorkspaceIds: ['legacy-1'] })).toEqual([])
+  })
+
+  it('falls back to legacy targetWorkspaceIds and defaults to empty', () => {
+    expect(targetProjectIdsOf({ targetWorkspaceIds: ['legacy-1'] })).toEqual(['legacy-1'])
+    expect(targetProjectIdsOf({})).toEqual([])
+    expect(targetProjectIdsOf(null)).toEqual([])
   })
 })
 

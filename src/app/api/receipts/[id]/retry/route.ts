@@ -24,7 +24,7 @@ export async function POST(_request: Request, { params }: RouteParams) {
     if (!receipt.thumbnailUrl)
       return badRequest('No image available for retry — please re-upload')
 
-    await prisma.receipt.update({ where: { id }, data: { status: 'PROCESSING' } })
+    await prisma.receipt.update({ where: { id, userId }, data: { status: 'PROCESSING' } })
     const stage: ReceiptPipelineStage = 'extract'
     const ocrMarkdown = receipt.ocrMarkdown ?? ''
     let extractedData: Record<string, unknown> = {}
@@ -48,19 +48,22 @@ export async function POST(_request: Request, { params }: RouteParams) {
       }
 
       const updated = await prisma.receipt.update({
-        where: { id },
+        where: { id, userId },
         data: {
           status: 'NEEDS_REVIEW',
           ocrMarkdown: ocrMarkdown || null,
           extractedData: JSON.parse(JSON.stringify(extractedData)) as Prisma.InputJsonValue,
         },
+        include: {
+          project: { select: { id: true, name: true } },
+        },
       })
 
-      return ok({ ...updated, workspaceId: updated.projectId })
+      return ok({ ...updated, workspace: updated.project ?? null, workspaceId: updated.projectId })
     } catch (err) {
       const failure = classifyReceiptPipelineError(stage, err)
       await prisma.receipt.update({
-        where: { id },
+        where: { id, userId },
         data: {
           status: 'FAILED',
           ocrMarkdown: ocrMarkdown || receipt.ocrMarkdown || null,

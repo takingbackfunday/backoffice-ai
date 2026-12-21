@@ -5,7 +5,7 @@ import type { LineItemInput } from './use-invoice-form'
 export interface TxSplitForPicker {
   id: string
   amount: string
-  workspace: { id: string; name: string } | null
+  project: { id: string; name: string } | null
   categoryId: string | null
   category: { name: string } | null
   notes: string | null
@@ -20,7 +20,7 @@ export interface TxForPicker {
   notes: string | null
   category: string | null
   categoryId: string | null
-  workspace: { id: string; name: string } | null
+  project: { id: string; name: string } | null
   categoryRef: { name: string; group: { name: string } } | null
   payee: { name: string } | null
   account: { id: string | null; name: string; currency: string }
@@ -41,10 +41,23 @@ function strOrNull(v: unknown): string | null {
   return v === null || v === undefined || v === '' ? null : String(v)
 }
 
+/**
+ * Canonical `project` relation, falling back to legacy `workspace` only when
+ * the canonical key is absent (`undefined`). An explicit canonical `null`
+ * wins over a legacy value — the tx is unassigned, not tagged to the legacy id.
+ */
+function projectRelation(record: Record<string, unknown>): Record<string, unknown> | null | undefined {
+  return (record.project !== undefined ? record.project : record.workspace) as Record<string, unknown> | null | undefined
+}
+
+function toProjectRef(value: Record<string, unknown> | null | undefined): { id: string; name: string } | null {
+  return value ? { id: String(value.id), name: String(value.name) } : null
+}
+
 export function normalizeTx(raw: unknown): TxForPicker {
   const t = raw as Record<string, unknown>
   const account = t.account as Record<string, unknown> | undefined
-  const workspace = t.workspace as Record<string, unknown> | null | undefined
+  const project = projectRelation(t)
   const categoryRef = t.categoryRef as Record<string, unknown> | null | undefined
   const group = categoryRef?.group as Record<string, unknown> | undefined
   const payee = t.payee as Record<string, unknown> | null | undefined
@@ -59,7 +72,7 @@ export function normalizeTx(raw: unknown): TxForPicker {
     notes: strOrNull(t.notes),
     category: strOrNull(t.category),
     categoryId: strOrNull(t.categoryId),
-    workspace: workspace ? { id: String(workspace.id), name: String(workspace.name) } : null,
+    project: toProjectRef(project),
     categoryRef: categoryRef ? { name: String(categoryRef.name), group: { name: String(group?.name ?? '') } } : null,
     payee: payee ? { name: String(payee.name) } : null,
     account: {
@@ -69,12 +82,12 @@ export function normalizeTx(raw: unknown): TxForPicker {
     },
     receipts: receiptsRaw.map(r => ({ id: String(r.id) })),
     splits: splitsRaw.map(s => {
-      const sw = s.workspace as Record<string, unknown> | null | undefined
+      const sp = projectRelation(s)
       const sc = s.category as Record<string, unknown> | null | undefined
       return {
         id: String(s.id),
         amount: amountString(s.amount),
-        workspace: sw ? { id: String(sw.id), name: String(sw.name) } : null,
+        project: toProjectRef(sp),
         categoryId: strOrNull(s.categoryId),
         category: sc ? { name: String(sc.name) } : null,
         notes: strOrNull(s.notes),
@@ -86,7 +99,7 @@ export function normalizeTx(raw: unknown): TxForPicker {
 /** The split line belonging to `projectId`, if this tx is split toward it. */
 export function matchingSplit(tx: TxForPicker, projectId: string): TxSplitForPicker | null {
   if (!projectId) return null
-  return tx.splits.find(s => s.workspace?.id === projectId) ?? null
+  return tx.splits.find(s => s.project?.id === projectId) ?? null
 }
 
 /** Amount to bill for this project: the matching split portion, else the parent amount. */
@@ -163,9 +176,9 @@ export function checkCurrencies(txs: TxForPicker[], invoiceCurrency?: string | n
   return { currencies, warning: null, blocked: false }
 }
 
-/** Badge label is always the workspace’s own name — never a contact/display name. */
-export function workspaceBadgeLabel(tx: TxForPicker): string | null {
-  return tx.workspace?.name ?? null
+/** Badge label is always the project’s own name — never a contact/display name. */
+export function projectBadgeLabel(tx: TxForPicker): string | null {
+  return tx.project?.name ?? null
 }
 
 /* --- Selection cache (survives tab/search/page changes) --- */

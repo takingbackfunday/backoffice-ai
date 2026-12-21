@@ -1,6 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
-import { ok, unauthorized, serverError } from '@/lib/api-response'
+import { ok, badRequest, unauthorized, serverError } from '@/lib/api-response'
+import { projectFilter } from '@/lib/project-fields'
 import { logger } from '@/lib/log'
 
 export async function GET(request: Request) {
@@ -9,10 +10,12 @@ export async function GET(request: Request) {
     if (!userId) return unauthorized()
 
     const { searchParams } = new URL(request.url)
-    const workspaceId = searchParams.get('workspaceId') ?? undefined
+    const filter = projectFilter(searchParams)
+    if (!filter.ok) return badRequest(filter.error)
+    const projectId = filter.projectId
 
     const receipts = await prisma.receipt.findMany({
-      where: { userId, ...(workspaceId ? { projectId: workspaceId } : {}) },
+      where: { userId, ...(projectId ? { projectId } : {}) },
       include: {
         transaction: {
           select: {
@@ -30,7 +33,7 @@ export async function GET(request: Request) {
       orderBy: { createdAt: 'desc' },
     })
 
-    return ok(receipts.map((r) => ({ ...r, workspace: r.project, workspaceId: r.projectId })))
+    return ok(receipts.map((r) => ({ ...r, workspace: r.project ?? null, workspaceId: r.projectId })))
   } catch (err) {
     logger.error('receipts', 'GET error', { message: err instanceof Error ? err.message : String(err) })
     return serverError()

@@ -1,6 +1,8 @@
 const pairs = [
   ['projectId', 'workspaceId'],
   ['targetProjectId', 'targetWorkspaceId'],
+  ['suggestedProjectId', 'suggestedWorkspaceId'],
+  ['defaultProjectId', 'defaultWorkspaceId'],
   ['personalProjectIds', 'personalWorkspaceIds'],
   ['targetProjectIds', 'targetWorkspaceIds'],
 ] as const

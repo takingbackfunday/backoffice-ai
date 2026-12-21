@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { projectIdOf } from '@/lib/project-display'
 import {
   AllocationLineDto, ApiError, CloseTransaction, formatCents, parseMoneyToCents, taxApi,
 } from './fmt'
@@ -8,7 +9,7 @@ import {
 type LineDraft = {
   amount: string
   treatment: string
-  workspaceId: string
+  projectId: string
   depositRef: string
   filingOwner: string
 }
@@ -30,31 +31,33 @@ type Preview = {
   delta: Effects
 }
 
-function toDrafts(line: AllocationLineDto): LineDraft {
+/** Incoming lines may be canonical, dualized, or stored legacy JSON — read canonical-first. */
+export function toDrafts(line: AllocationLineDto): LineDraft {
   return {
     amount: formatCents(line.amountCents),
     treatment: line.treatment,
-    workspaceId: line.workspaceId ?? '',
+    projectId: projectIdOf(line) ?? '',
     depositRef: line.depositRef ?? '',
     filingOwner: line.filingOwner ?? '',
   }
 }
 
-function toPayload(line: LineDraft): AllocationLineDto {
+/** Outgoing lines always use canonical `projectId`, explicit `null` when cleared. */
+export function toPayload(line: LineDraft): AllocationLineDto {
   return {
     amountCents: parseMoneyToCents(line.amount),
     treatment: line.treatment,
-    workspaceId: line.workspaceId || null,
+    projectId: line.projectId || null,
     depositRef: line.treatment === 'refundable_deposit' ? line.depositRef.trim() || null : null,
     filingOwner: line.filingOwner.trim() || null,
   }
 }
 
 export function SplitSection({
-  closeId, workspaces, onChanged,
+  closeId, projects, onChanged,
 }: {
   closeId: string
-  workspaces: { id: string; name: string }[]
+  projects: { id: string; name: string }[]
   onChanged: () => void
 }) {
   const [transactions, setTransactions] = useState<CloseTransaction[]>([])
@@ -94,7 +97,7 @@ export function SplitSection({
     setError(null)
     setLines(tx.allocation
       ? tx.allocation.lines.map(toDrafts)
-      : [{ amount: formatCents(tx.amountCents), treatment: 'unresolved', workspaceId: '', depositRef: '', filingOwner: '' }])
+      : [{ amount: formatCents(tx.amountCents), treatment: 'unresolved', projectId: '', depositRef: '', filingOwner: '' }])
   }
 
   function patchLine(index: number, field: keyof LineDraft, value: string) {
@@ -120,7 +123,7 @@ export function SplitSection({
     const remainder = draftRemainder()
     if (remainder === null || remainder === 0) return
     setLines(prev => [...prev, {
-      amount: formatCents(remainder), treatment: 'unresolved', workspaceId: '', depositRef: '', filingOwner: '',
+      amount: formatCents(remainder), treatment: 'unresolved', projectId: '', depositRef: '', filingOwner: '',
     }])
     setPreview(null)
   }
@@ -230,9 +233,9 @@ export function SplitSection({
                     </select>
                   </td>
                   <td className="py-1 pr-2">
-                    <select className="border rounded px-1 py-1 max-w-36" value={line.workspaceId} onChange={e => patchLine(i, 'workspaceId', e.target.value)}>
+                    <select className="border rounded px-1 py-1 max-w-36" value={line.projectId} onChange={e => patchLine(i, 'projectId', e.target.value)}>
                       <option value="">—</option>
-                      {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+                      {projects.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
                     </select>
                   </td>
                   <td className="py-1 pr-2">
@@ -255,7 +258,7 @@ export function SplitSection({
             <button type="button" className="underline" disabled={remainder === null || remainder === 0} onClick={addUnresolvedRemainder}>
               Add remainder as unresolved
             </button>
-            <button type="button" className="underline" onClick={() => setLines(prev => [...prev, { amount: '0.00', treatment: 'unresolved', workspaceId: '', depositRef: '', filingOwner: '' }])}>
+            <button type="button" className="underline" onClick={() => setLines(prev => [...prev, { amount: '0.00', treatment: 'unresolved', projectId: '', depositRef: '', filingOwner: '' }])}>
               + Add line
             </button>
           </div>

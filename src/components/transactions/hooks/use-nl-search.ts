@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { resolveFilterProjectId } from '../transaction-project'
 
 type SortField = 'date' | 'amount' | 'description' | 'category'
 type SortDir = 'asc' | 'desc'
@@ -15,6 +16,8 @@ interface ColumnFilters {
   categoryId?: string
   categoryGroupId?: string
   projectId?: string
+  /** Legacy spelling the search server still emits alongside `projectId`. */
+  workspaceId?: string | null
 }
 
 export function useNlSearch(opts: {
@@ -54,26 +57,21 @@ export function useNlSearch(opts: {
       if (json.error) { setError(json.error); return }
 
       const f = json.data.filters
-      setFilters({
+      // Server emits both spellings: canonical `projectId` wins whenever the
+      // key is present (explicit null = no project filter), legacy fills gaps.
+      const projectId = resolveFilterProjectId(f)
+      const nextFilters: ColumnFilters = {
         description: f.description || undefined,
         accountName: f.accountName || undefined,
         payeeName: f.payeeName || undefined,
         categoryId: f.categoryId || undefined,
-        projectId: f.projectId || undefined,
+        projectId,
         amountMin: f.amountMin || undefined,
         amountMax: f.amountMax || undefined,
         notes: undefined,
-      })
-      setDebouncedFilters({
-        description: f.description || undefined,
-        accountName: f.accountName || undefined,
-        payeeName: f.payeeName || undefined,
-        categoryId: f.categoryId || undefined,
-        projectId: f.projectId || undefined,
-        amountMin: f.amountMin || undefined,
-        amountMax: f.amountMax || undefined,
-        notes: undefined,
-      })
+      }
+      setFilters(nextFilters)
+      setDebouncedFilters(nextFilters)
       if (f.search) { setSearch(f.search); setDebouncedSearch(f.search) }
       else { setSearch(''); setDebouncedSearch('') }
       if (f.dateFrom) setDateFrom(f.dateFrom)

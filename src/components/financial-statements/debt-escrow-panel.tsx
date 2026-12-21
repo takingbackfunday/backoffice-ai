@@ -6,7 +6,8 @@ import { ApiError, formatCents, parseMoneyToCents, statementsApi } from './fmt'
 type EscrowEntry = {
   id: string
   debtId: string
-  workspaceId: string | null
+  projectId?: string | null
+  workspaceId?: string | null
   date: string
   kind: string
   amountCents: number

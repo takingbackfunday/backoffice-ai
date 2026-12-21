@@ -23,3 +23,5 @@ export function dollarsToCents(value: string): number {
 }
 
 export const centsToDollars = (cents: number): string => (cents / 100).toFixed(2)
+
+export type ProjectOption = { id: string; name: string }

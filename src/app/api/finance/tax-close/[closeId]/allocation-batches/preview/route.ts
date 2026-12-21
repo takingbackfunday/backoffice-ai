@@ -2,7 +2,7 @@ import { badRequest, ok } from '@/lib/api-response'
 import { allocationDisplayLabels } from '@/lib/tax-close/display-labels'
 import { bulkAllocationPreviewInput, previewBulkAllocation } from '@/lib/tax-close/bulk-allocation-preview'
 import { WarningScanError } from '@/lib/tax-warnings/service'
-import { readJsonBody, taxCloseRoute } from '../../../_lib'
+import { readJsonBody, taxCloseRoute, withProjectRows } from '../../../_lib'
 
 export const GET = taxCloseRoute(async ({ userId, params, request }) => {
   const query = new URL(request.url).searchParams
@@ -46,8 +46,11 @@ async function withDisplayLabels(userId: string, result: Awaited<ReturnType<type
     transactionIds: [...transactionIds],
     categoryIds: result.groups.map(group => group.categoryId),
   })
-  return { ...result, labels: {
-    transactions: Object.fromEntries(labels.transaction),
-    categories: Object.fromEntries(labels.category),
-  } }
+  return { ...result,
+    candidates: withProjectRows(result.candidates),
+    groups: withProjectRows(result.groups),
+    labels: {
+      transactions: Object.fromEntries(labels.transaction),
+      categories: Object.fromEntries(labels.category),
+    } }
 }

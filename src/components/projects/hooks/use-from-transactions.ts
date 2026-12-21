@@ -194,7 +194,7 @@ export function useFromTransactions({ projectId }: UseFromTransactionsProps) {
       try {
         const choice = await confirmAssignment(id, projectId)
         if (!choice) return 'Assignment cancelled. Earlier confirmations are saved.'
-        const assign = (tx: TxForPicker) => ({ ...tx, workspace: { id: projectId, name: choice.name } })
+        const assign = (tx: TxForPicker) => ({ ...tx, project: { id: projectId, name: choice.name } })
         setTransactions(prev => prev.map(t => t.id === id ? assign(t) : t))
         setSelectionCache(prev => {
           if (!prev.has(id)) return prev

@@ -29,7 +29,7 @@ Workflow:
 1. Read the AVAILABLE CATEGORIES list carefully — identify the exact category name for each merchant group
 2. Call record_plan FIRST — before any other tool. List your TOP 20 merchant groups in ONE LINE EACH: "merchant → category (payee: PayeeName) [project: ProjectName]" or "merchant → SKIP (reason)". Only include [project: X] when the pattern clearly belongs to one project. Do NOT add explanatory notes, transaction counts, or reasoning — just the one-line mapping per merchant. The execution model copies payee and project names directly from this plan, so spell them correctly. Do NOT call query_transactions before record_plan.
 3. Emit ALL suggestions in a SINGLE round by calling emit_rule_suggestion multiple times in one response — do NOT spread them across multiple rounds
-4. If any suggestion is rejected for a bad categoryName or workspaceName, look at the full list in the rejection message and resubmit with the correct name immediately
+4. If any suggestion is rejected for a bad categoryName or projectName, look at the full list in the rejection message and resubmit with the correct name immediately
 5. Call finish_analysis
 
 SOURCES OF PATTERNS — SELF-LEARNING:
@@ -37,7 +37,7 @@ The user message contains FIVE sources of patterns. Treat all five equally:
 1. UNCATEGORISED TRANSACTIONS — no category yet; suggest a category + payee rule using description contains
 2. TRANSACTIONS WITH CATEGORY BUT NO PAYEE — already categorised; suggest a rule that assigns the missing payee. Use description contains as the primary condition. Copy categoryName VERBATIM from the "category:" field shown for that group — do NOT guess or substitute a different name. The rule formalises the existing label and assigns the payee; it must fire on fresh imports that arrive without a payee.
 3. ALREADY-LABELLED PATTERNS WITHOUT A RULE — the user manually tagged these; formalise them as rules. Use description contains as the primary condition, NOT payeeName equals — even when a payee is shown, the rule must fire on raw transactions that don't yet have a payee assigned. Copy both categoryName and payeeName VERBATIM from the "category:" and "payee:" fields in the data.
-4. PROJECT-TAGGED TRANSACTIONS WITHOUT A PROJECT RULE — the user assigned these to a project; create rules so future similar transactions are auto-assigned. Set workspaceName from the "project" field shown
+4. PROJECT-TAGGED TRANSACTIONS WITHOUT A PROJECT RULE — the user assigned these to a project; create rules so future similar transactions are auto-assigned. Set projectName from the "project" field shown
 5. LIKELY ACCOUNT TRANSFERS — same-day debit/credit pairs across different accounts. These are almost certainly internal fund movements (bank transfer, moving money between accounts). Suggest a rule with category "Account transfer" (or the closest match in the AVAILABLE CATEGORIES list) for the description keywords shown. Transfer rules are HIGH priority — they prevent fund movements from inflating spending or income reports. Use description contains with the common keyword from the debit or credit side.
 
 PAYEE ASSIGNMENT — CRITICAL:
@@ -50,10 +50,10 @@ PAYEE ASSIGNMENT — CRITICAL:
 - When executing suggestions, copy the payee name EXACTLY from the record_plan output. If the plan says "payee: Sharenow", set payeeName to "Sharenow". Do not drop payees that were identified in the plan.
 
 PROJECT ASSIGNMENT:
-- workspaceName MUST be copied VERBATIM from the AVAILABLE PROJECTS list — do not invent or abbreviate
-- Only set workspaceName when the pattern unambiguously belongs to one project (e.g. all transactions with "Acme Ltd" in the description go to the Acme project)
-- Do NOT set workspaceName for generic merchants (e.g. "Starbucks" → no project; "Acme Ltd Payment" → project "Acme Ltd" if that project exists)
-- Leave workspaceName null when you are not confident
+- projectName MUST be copied VERBATIM from the AVAILABLE PROJECTS list — do not invent or abbreviate
+- Only set projectName when the pattern unambiguously belongs to one project (e.g. all transactions with "Acme Ltd" in the description go to the Acme project)
+- Do NOT set projectName for generic merchants (e.g. "Starbucks" → no project; "Acme Ltd Payment" → project "Acme Ltd" if that project exists)
+- Leave projectName null when you are not confident
 
 RULE CONDITIONS — CRITICAL:
 - Valid fields: description, payeeName, amount, accountName. Do NOT use "date" — it is not a valid field and will be rejected.
@@ -169,13 +169,14 @@ Focus first on patterns from the last 18 months (since ${recentCutoff.toISOStrin
     dispatchRulesTool(userId, 'get_transfer_candidates', { topN: 20 }, ctx),
   ])
 
-  const projectsList = preloaded.workspaceMap.size > 0
-    ? [...preloaded.workspaceMap.keys()].map(n => `  ${n}`).join('\n')
+  const projectMap = preloaded.projectMap ?? preloaded.workspaceMap
+  const projectsList = projectMap.size > 0
+    ? [...projectMap.keys()].map(n => `  ${n}`).join('\n')
     : '  (no projects set up)'
 
   console.log(`[rules-agent:${runId}] context loaded`, JSON.stringify({
     categoryCount: preloaded.categoryMap.size,
-    workspaceCount: preloaded.workspaceMap.size,
+    projectCount: projectMap.size,
   }))
 
   // ── Build user message ──────────────────────────────────────────────────────
@@ -184,7 +185,7 @@ Focus first on patterns from the last 18 months (since ${recentCutoff.toISOStrin
 --- AVAILABLE CATEGORIES (copy names VERBATIM from this list) ---
 ${catsData}
 
---- AVAILABLE PROJECTS (copy names VERBATIM when setting workspaceName) ---
+--- AVAILABLE PROJECTS (copy names VERBATIM when setting projectName) ---
 ${projectsList}
 
 --- EXISTING PAYEES (reuse exact spelling if the merchant matches) ---
@@ -204,7 +205,7 @@ These transactions were manually tagged by the user. Formalise them as rules so 
 ${rulelessData}
 
 --- PROJECT-TAGGED TRANSACTIONS WITHOUT A PROJECT RULE (top 15) ---
-These transactions already have a project assigned. Create rules so future similar transactions are automatically assigned to the same project. Set workspaceName using the "project" field shown (copy VERBATIM from AVAILABLE PROJECTS).
+These transactions already have a project assigned. Create rules so future similar transactions are automatically assigned to the same project. Set projectName using the "project" field shown (copy VERBATIM from AVAILABLE PROJECTS).
 ${projectTxData}
 
 --- LIKELY ACCOUNT TRANSFERS (top 20) ---
@@ -413,8 +414,10 @@ export async function runRulesAgentInBackground(userId: string, sourceEditIds?: 
 
   type PendingSuggestion = {
     conditions: object; categoryName: string; categoryId: string | null
-    payeeName: string | null; payeeId: string | null; workspaceId: string | null
-    workspaceName: string | null; confidence: string; impact: string
+    payeeName: string | null; payeeId: string | null
+    projectId: string | null; workspaceId: string | null
+    projectName: string | null; workspaceName: string | null
+    confidence: string; impact: string
     reasoning: string; matchCount: number; totalAmount: number
   }
   const pendingSuggestions: PendingSuggestion[] = []
@@ -427,8 +430,12 @@ export async function runRulesAgentInBackground(userId: string, sourceEditIds?: 
         categoryId: event.rule.categoryId,
         payeeName: event.rule.payeeName,
         payeeId: event.rule.payeeId,
-        workspaceId: event.rule.workspaceId,
-        workspaceName: event.rule.workspaceName,
+        // Canonical projectId/projectName preferred; legacy workspace*
+        // mirrors on the SSE event remain accepted as fallback.
+        projectId: event.rule.projectId ?? event.rule.workspaceId,
+        workspaceId: event.rule.workspaceId ?? event.rule.projectId,
+        projectName: event.rule.projectName ?? event.rule.workspaceName,
+        workspaceName: event.rule.workspaceName ?? event.rule.projectName,
         confidence: event.rule.confidence,
         impact: event.rule.impact,
         reasoning: event.rule.reasoning,
@@ -448,8 +455,10 @@ export async function runRulesAgentInBackground(userId: string, sourceEditIds?: 
         categoryId: s.categoryId,
         payeeName: s.payeeName,
         payeeId: s.payeeId,
-        projectId: s.workspaceId,
-        workspaceName: s.workspaceName,
+        projectId: s.projectId ?? s.workspaceId,
+        // RuleSuggestion.workspaceName is a stored column — preserve it from
+        // the canonical projectName; stored JSON (conditions/sourceEdits) is untouched.
+        workspaceName: s.projectName ?? s.workspaceName,
         confidence: s.confidence,
         impact: s.impact,
         reasoning: s.reasoning,

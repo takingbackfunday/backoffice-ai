@@ -58,12 +58,12 @@ export function getTerminology(bt: BusinessType | null | undefined): Terminology
   return TERM_MAP[bt] ?? null
 }
 
-export function getEntityLabel(workspaceType: string, bt?: BusinessType | null, role?: string): string {
+export function getEntityLabel(projectType: string, bt?: BusinessType | null, role?: string): string {
   if (role === 'PERSONAL') return 'Personal'
   if (role === 'SHARED_OVERHEAD') return 'Overhead'
   if (role === 'UNATTRIBUTED') return 'Unassigned'
-  if (workspaceType === 'CLIENT') return 'Client'
-  if (workspaceType === 'PROPERTY') return 'Property'
+  if (projectType === 'CLIENT') return 'Client'
+  if (projectType === 'PROPERTY') return 'Property'
   if (bt === 'personal') return 'Project'
   return 'Overhead'
 }
@@ -79,7 +79,7 @@ export function assignmentLabel(
     ? label : 'Assigned to'
 }
 
-export function getVendorLabel(workspaceType: string): string {
-  if (workspaceType === 'CLIENT') return 'Subcontractor'
+export function getVendorLabel(projectType: string): string {
+  if (projectType === 'CLIENT') return 'Subcontractor'
   return 'Vendor'
 }

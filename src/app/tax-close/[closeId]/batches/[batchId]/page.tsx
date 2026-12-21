@@ -6,6 +6,7 @@ import { allocationDisplayLabels } from '@/lib/tax-close/display-labels'
 import { TaxCloseServiceError } from '@/lib/tax-close/service'
 import { centsToString } from '@/lib/tax-close/types'
 import { BatchActions } from './batch-actions'
+import { projectIdOf } from '@/lib/project-display'
 
 export const dynamic = 'force-dynamic'
 
@@ -31,11 +32,13 @@ function referencedIds(review: Review) {
     accountIds.add(accountId)
     if (categoryId) categoryIds.add(categoryId)
     if (projectId) projectIds.add(projectId)
-    if (line.workspaceId) projectIds.add(line.workspaceId)
+    const lineProjectId = projectIdOf(line)
+    if (lineProjectId) projectIds.add(lineProjectId)
   }
   for (const group of review.groups) {
     categoryIds.add(group.categoryId)
-    if (group.workspaceId) projectIds.add(group.workspaceId)
+    const groupProjectId = projectIdOf(group)
+    if (groupProjectId) projectIds.add(groupProjectId)
   }
   for (const item of review.exceptions) transactionIds.add(item.transactionId)
   return { accountIds: [...accountIds], categoryIds: [...categoryIds], projectIds: [...projectIds], transactionIds: [...transactionIds] }
@@ -60,8 +63,8 @@ export default async function AllocationBatchPage({ params }: { params: Promise<
       <p>{review.summary.selectedCount} allocation rows · {review.summary.exceptionCount} excluded from this proposal</p>
       <p className="text-sm">{review.summary.resolvedAt ? `Resolved: ${review.summary.resolvedAt}` : `Expires: ${review.summary.expiresAt}`}{review.summary.revertedAt && ` · Reverted: ${review.summary.revertedAt}`}</p>
       <ul className="list-disc space-y-1 pl-5" aria-label="Batch totals">
-        {review.groups.map(group => <li key={JSON.stringify([group.treatment, group.workspaceId, group.categoryId, group.currency, group.offset])}>
-          {label(group.treatment)}{group.offset ? ' (offset)' : ''} · {group.workspaceId ? names?.project.get(group.workspaceId) ?? '—' : 'Unassigned'} · <span title={group.categoryId}>Category {names?.category.get(group.categoryId) ?? '—'}</span> · {group.count} rows · {group.currency} {centsToString(group.signedCents)}
+        {review.groups.map(group => <li key={JSON.stringify([group.treatment, projectIdOf(group), group.categoryId, group.currency, group.offset])}>
+          {label(group.treatment)}{group.offset ? ' (offset)' : ''} · {projectIdOf(group) ? names?.project.get(projectIdOf(group) as string) ?? '—' : 'Unassigned'} · <span title={group.categoryId}>Category {names?.category.get(group.categoryId) ?? '—'}</span> · {group.count} rows · {group.currency} {centsToString(group.signedCents)}
         </li>)}
       </ul>
       <div className="overflow-x-auto rounded border" tabIndex={0} role="region" aria-label="Reviewed allocation rows">
@@ -77,7 +80,7 @@ export default async function AllocationBatchPage({ params }: { params: Promise<
               <td title={category ?? undefined}>{category ? names?.category.get(category) ?? '—' : '—'}</td>
               <td title={sourceProject ?? undefined}>{sourceProject ? names?.project.get(sourceProject) ?? '—' : '—'}</td>
               <td title={line.depositRef ? `Deposit ${line.depositRef}` : undefined}>{label(line.treatment)}{offset ? ' (offset)' : ''}</td>
-              <td title={line.workspaceId ?? undefined}>{line.workspaceId ? names?.project.get(line.workspaceId) ?? '—' : '—'}</td>
+              <td title={projectIdOf(line) ?? undefined}>{projectIdOf(line) ? names?.project.get(projectIdOf(line) as string) ?? '—' : '—'}</td>
               <td>{line.filingOwner ?? '—'}</td>
               <td>{version === null ? 'None' : `v${version}`}</td>
             </tr>)}</tbody>

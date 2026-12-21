@@ -3,7 +3,7 @@ import type { PageCapability } from '@/lib/agent/site-capabilities-types'
 export const capability: PageCapability = {
   route: '/projects/new',
   title: 'New project',
-  purpose: 'Create a new workspace — choose type (client, property, or other), name it, and set it up.',
+  purpose: 'Create a new project — choose type (client, property, or other), name it, and set it up.',
   jobsToBeDone: [
     'Create a new client project for a freelance client',
     'Create a new property project for a rental property',
@@ -12,7 +12,7 @@ export const capability: PageCapability = {
   ],
   deepLinks: {},
   reads: [],
-  writes: ['Workspace', 'ClientProfile', 'PropertyProfile'],
+  writes: ['Project', 'ClientProfile', 'PropertyProfile'],
   relatedRoutes: [
     '/projects',
     '/projects/[slug]',

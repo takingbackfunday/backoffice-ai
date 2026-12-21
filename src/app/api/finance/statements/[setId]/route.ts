@@ -2,10 +2,11 @@ import { z } from 'zod'
 import { badRequest, ok } from '@/lib/api-response'
 import { financialStatements } from '@/lib/financial-statements/service'
 import { readJsonBody, statementsRoute } from '../_lib'
+import { withPersonalProjectIds, withProjectAlias } from '@/lib/project-fields'
 
 const ParamsSchema = z.object({ setId: z.string().min(1).max(128) })
 
-const PatchBodySchema = z.strictObject({
+const PatchBodySchema = withProjectAlias(z.strictObject({
   entityName: z.string().trim().min(1).max(200).optional(),
   basis: z.enum(['CASH']).optional(),
   fiscalYear: z.number().int().min(2000).max(2100).optional(),
@@ -14,12 +15,12 @@ const PatchBodySchema = z.strictObject({
   personalWorkspaceIds: z.array(z.string().min(1).max(128)).max(200).optional(),
   comparatives: z.array(z.enum(['PRIOR_YTD', 'PRIOR_FY'])).max(2).optional(),
   includeDepreciation: z.boolean().optional(),
-})
+}))
 
 export const GET = statementsRoute(async ({ userId, params }) => {
   const parsed = ParamsSchema.safeParse(params)
   if (!parsed.success) return badRequest('Invalid set ID.')
-  return ok(await financialStatements.getSet(userId, parsed.data.setId))
+  return ok(withPersonalProjectIds(await financialStatements.getSet(userId, parsed.data.setId)))
 })
 
 export const PATCH = statementsRoute(async ({ userId, params, request }) => {
@@ -28,7 +29,7 @@ export const PATCH = statementsRoute(async ({ userId, params, request }) => {
   const parsed = PatchBodySchema.safeParse(await readJsonBody(request))
   if (!parsed.success) return badRequest(parsed.error.issues.map(issue => issue.message).join('; '))
   if (Object.keys(parsed.data).length === 0) return badRequest('Provide at least one change.')
-  return ok(await financialStatements.updateSet(userId, parsedParams.data.setId, parsed.data))
+  return ok(withPersonalProjectIds(await financialStatements.updateSet(userId, parsedParams.data.setId, parsed.data)))
 })
 
 export const DELETE = statementsRoute(async ({ userId, params, request }) => {

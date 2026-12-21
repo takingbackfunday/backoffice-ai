@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { withProjectAlias } from '@/lib/project-fields'
 import { authedRoute } from '@/lib/api-handler'
 import { badRequest, created, notFound } from '@/lib/api-response'
 import { FinanceInputError } from '@/lib/mcp/finance-data'
@@ -8,7 +9,7 @@ import { createDirectBill } from '@/lib/mcp/obligations-data'
 // vendor + project, no work order required. Bills never enter the P&L,
 // tax close or cash flow.
 
-const BodySchema = z.strictObject({
+const BodySchema = withProjectAlias(z.strictObject({
   vendorId: z.string().min(1).max(128),
   projectId: z.string().min(1).max(128),
   billNumber: z.string().trim().min(1).max(100).nullable().optional(),
@@ -16,7 +17,7 @@ const BodySchema = z.strictObject({
   issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   notes: z.string().max(4000).nullable().optional(),
-})
+}), 'canonical')
 
 export const POST = authedRoute<Record<string, never>, z.infer<typeof BodySchema>>({
   bodySchema: BodySchema,

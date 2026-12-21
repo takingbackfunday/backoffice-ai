@@ -25,7 +25,8 @@ export const PUT = statementsRoute(async ({ userId, params, request }) => {
   const parsed = WaiversSchema.safeParse(await readJsonBody(request))
   if (!parsed.success) return badRequest(parsed.error.issues.map(issue => issue.message).join('; '))
   const at = new Date().toISOString()
-  return ok(await financialStatements.setWaivers(userId, parsedParams.data.setId, parsed.data.waivers.map(waiver => ({
+  const set = await financialStatements.setWaivers(userId, parsedParams.data.setId, parsed.data.waivers.map(waiver => ({
     code: waiver.code, subjectKey: waiver.subjectKey, explanation: waiver.explanation, byUserId: userId, at,
-  }))))
+  })))
+  return ok({ ...set, personalProjectIds: set.personalWorkspaceIds })
 })

@@ -135,7 +135,7 @@ export async function upsertPaymentRule(userId: string, debtId: string, input: D
       ? null
       : (input.scheduledEscrowCents / 100).toFixed(2),
     escrowCategoryId: input.escrowCategoryId ?? null,
-    projectId: input.workspaceId ?? null,
+    ...(input.workspaceId !== undefined ? { projectId: input.workspaceId } : {}),
     isActive: input.isActive ?? true,
   }
   const rule = await prisma.debtPaymentRule.upsert({

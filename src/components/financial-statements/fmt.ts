@@ -55,6 +55,15 @@ export function formatCurrency(cents: number, currency: string): string {
   return `${formatCents(cents)} ${currency}`
 }
 
+/** Canonical-first read of a set's personal projects (legacy fallback). */
+export function personalProjectIdsOf(
+  value: { personalProjectIds?: string[]; personalWorkspaceIds?: string[] } | null | undefined,
+): string[] {
+  if (!value) return []
+  if (value.personalProjectIds !== undefined) return value.personalProjectIds
+  return value.personalWorkspaceIds ?? []
+}
+
 export function monthEndLabel(iso: string): string {
   const [year, month, day] = iso.split('-').map(Number)
   const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']

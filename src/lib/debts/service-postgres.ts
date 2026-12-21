@@ -106,6 +106,9 @@ it('upserts, reads and deletes the payment rule with owner isolation', async () 
   const created = await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
   expect(created).toMatchObject({ debtId: f.debt.id, scheduledPayment: '1000.00', isActive: true })
   expect(await getPaymentRule(f.userId, f.debt.id)).toMatchObject({ id: created.id })
+  const omitted = { ...ruleInput(), workspaceId: undefined }
+  expect(await upsertPaymentRule(f.userId, f.debt.id, omitted)).toMatchObject({ workspaceId: f.property.id })
+  expect(await upsertPaymentRule(f.userId, f.debt.id, { ...omitted, workspaceId: null })).toMatchObject({ workspaceId: null })
 
   await expect(getPaymentRule(f.foreign, f.debt.id)).rejects.toMatchObject({ status: 404 })
   await expect(upsertPaymentRule(f.userId, f.debt.id, { ...ruleInput(), principalCategoryId: f.foreignCat.id }))

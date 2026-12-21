@@ -12,7 +12,7 @@ export default async function MileagePage() {
   if (!propertyAccountingEnabled()) notFound()
 
   const year = new Date().getUTCFullYear()
-  const [trips, summary, workspaces] = await Promise.all([
+  const [trips, summary, projects] = await Promise.all([
     mileageService.listMileageTrips(userId, { year }),
     // A year without a published IRS rate yet summarizes to an empty figure
     // rather than failing the page (the service fails closed on demand).
@@ -22,7 +22,7 @@ export default async function MileagePage() {
 
   return (
     <PageShell breadcrumb={[{ label: 'Mileage' }]}>
-      <MileageClient initialTrips={trips} initialSummary={summary} workspaces={workspaces} initialYear={year} />
+      <MileageClient initialTrips={trips} initialSummary={summary} projects={projects} initialYear={year} />
     </PageShell>
   )
 }

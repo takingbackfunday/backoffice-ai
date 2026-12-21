@@ -1,9 +1,10 @@
 import { ok } from '@/lib/api-response'
 import { deleteTaxClose, getCloseStatus } from '@/lib/tax-close/service'
+import { withProjectId } from '@/lib/project-fields'
 import { taxCloseRoute } from '../_lib'
 
 export const GET = taxCloseRoute(async ({ userId, params }) => {
-  return ok(await getCloseStatus(userId, params.closeId))
+  return ok(withProjectId(await getCloseStatus(userId, params.closeId)))
 })
 
 export const DELETE = taxCloseRoute(async ({ userId, params, request }) => {

@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { ScopedTaxWarnings } from '@/components/transactions/scoped-tax-warnings'
+import { projectIdOf } from '@/lib/project-display'
 import {
   ApiError, MovementProposal, SnapshotSummary, TaxCloseReportDto, formatCents, taxApi,
 } from './fmt'
@@ -171,8 +172,8 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
               </thead>
               <tbody>
                 {rows.map(row => (
-                  <tr key={row.workspaceId} className="border-b last:border-0">
-                    <td className="py-1 pr-3">{row.workspaceId}</td>
+                  <tr key={projectIdOf(row) ?? ''} className="border-b last:border-0">
+                    <td className="py-1 pr-3">{projectIdOf(row)}</td>
                     <td className="py-1 pr-3 tabular-nums">{formatCents(row.rentIncomeCents)}</td>
                     <td className="py-1 pr-3 tabular-nums">{formatCents(row.expenseCents)}</td>
                     <td className="py-1 tabular-nums">{formatCents(row.refundableDepositCents)}</td>
@@ -187,7 +188,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
             </p>
           )}
           {report.nonCashAdjustments?.length ? <details><summary className="cursor-pointer font-medium">Non-cash adjustments (not bank activity)</summary>
-            <ul>{report.nonCashAdjustments.map(item => <li key={item.id}>{item.date} · {item.workspaceId} · {item.label} · {item.currency} {formatCents(item.amountCents)}</li>)}</ul>
+            <ul>{report.nonCashAdjustments.map(item => <li key={item.id}>{item.date} · {projectIdOf(item)} · {item.label} · {item.currency} {formatCents(item.amountCents)}</li>)}</ul>
           </details> : null}
           {report.taxWarnings && <ScopedTaxWarnings result={report.taxWarnings} />}
           {report.unresolvedItems.length > 0 && (
@@ -204,7 +205,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
           )}
           <div className="space-y-2 border-t pt-3">
             <h3 className="font-semibold">{report.taxYear} final handoff · Schedule E · Cash basis</h3>
-            <p>{report.workspaceId ? `Property ${report.workspaceId}` : 'Owner-level close'} · {new Set(report.reconciliation.periods.map(period => period.accountId)).size} accounts with statement periods</p>
+            <p>{projectIdOf(report) ? `Property ${projectIdOf(report)}` : 'Owner-level close'} · {new Set(report.reconciliation.periods.map(period => period.accountId)).size} accounts with statement periods</p>
             <p>{report.reconciliation.periods.length} statement periods recorded · {report.finalReview.reconciledCount} bank-checked · {report.finalReview.ownerAttestedCount} owner-stamped · {report.finalReview.unreadyPeriods} not ready</p>
             {report.finalReview.blockers.length > 0 && (
               <ul className="list-disc pl-4 text-muted-foreground">

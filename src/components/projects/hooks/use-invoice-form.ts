@@ -89,7 +89,7 @@ export interface InvoiceEditorProps {
   paymentTermDays: number
   billingType: string
   company: string | null
-  workspaceName?: string
+  projectName?: string
   fromName?: string
   fromAddress?: string | null
   fromEmail?: string | null

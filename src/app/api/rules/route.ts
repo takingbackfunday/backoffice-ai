@@ -1,7 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { withProjectAlias } from '@/lib/project-fields'
+import { withProjectAlias, withProjectRelation } from '@/lib/project-fields'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, serverError, businessTypeErrorResponse, type ApiResponse } from '@/lib/api-response'
 import { resolveRulePayee, conflictsForSavedRule } from '@/lib/rules/rule-write'
@@ -28,6 +28,8 @@ const ConditionGroupSchema = z.object({
   message: 'conditions must have at least one rule in "all" or "any"',
 })
 
+// Canonical `projectId`, with the legacy `workspaceId` alias dual-accepted
+// (conflicting values are rejected by withProjectAlias).
 const CreateRuleSchema = withProjectAlias(z.object({
   name: z.string().min(1),
   priority: z.number().int().min(1).max(99).default(50),
@@ -36,11 +38,12 @@ const CreateRuleSchema = withProjectAlias(z.object({
   categoryId: z.string().nullable().optional(),
   payeeId: z.string().nullable().optional(),
   payeeName: z.string().nullable().optional(),
-  workspaceId: z.string().min(1).nullish(),
+  projectId: z.string().min(1).nullish(),
   setNotes: z.string().nullable().optional(),
   addTags: z.array(z.string()).optional().default([]),
   isActive: z.boolean().optional().default(true),
-}))
+}), 'canonical')
+
 
 export async function GET() {
   try {
@@ -57,7 +60,7 @@ export async function GET() {
       orderBy: { updatedAt: 'desc' },
     })
 
-    return ok(rules.map((r) => ({ ...r, workspace: r.project, workspaceId: r.projectId })), { count: rules.length })
+    return ok(rules.map(withProjectRelation), { count: rules.length })
   } catch {
     return serverError('Failed to fetch rules')
   }
@@ -74,12 +77,12 @@ export async function POST(request: Request) {
       return badRequest(parsed.error.errors.map((e) => e.message).join(', '))
     }
 
-    const { workspaceId, payeeName, payeeId: rawPayeeId, categoryId, setNotes, addTags, ...rest } = parsed.data
+    const { projectId, payeeName, payeeId: rawPayeeId, categoryId, setNotes, addTags, ...rest } = parsed.data
 
     // Verify project belongs to user and is allowed by their business type
-    if (workspaceId) {
+    if (projectId) {
       const project = await prisma.project.findFirst({
-        where: { id: workspaceId, userId },
+        where: { id: projectId, userId },
         select: assignmentSelect,
       })
       if (!project) return badRequest('Project not found or does not belong to you')
@@ -95,7 +98,7 @@ export async function POST(request: Request) {
       data: {
         ...rest,
         payeeId,
-        projectId: workspaceId ?? null,
+        projectId: projectId ?? null,
         categoryId: categoryId ?? null,
         setNotes: setNotes ?? null,
         addTags: addTags ?? [],
@@ -110,7 +113,7 @@ export async function POST(request: Request) {
 
     // Informational conflict warnings (defense in depth — never blocks the write)
     const conflicts = await conflictsForSavedRule(userId, rule)
-    const mappedRule = { ...rule, workspace: rule.project, workspaceId: rule.projectId }
+    const mappedRule = withProjectRelation(rule)
     return NextResponse.json<ApiResponse<typeof mappedRule>>({ data: mappedRule, error: null, meta: { conflicts } }, { status: 201 })
   } catch (err) {
     const mapped = businessTypeErrorResponse(err)

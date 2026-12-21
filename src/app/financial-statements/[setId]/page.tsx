@@ -22,7 +22,7 @@ export default async function FinancialStatementsSetPage({ params }: { params: P
     throw error
   }
 
-  const [accounts, workspaces] = await Promise.all([
+  const [accounts, projects] = await Promise.all([
     prisma.account.findMany({
       where: { userId },
       select: { id: true, name: true, currency: true, type: true },
@@ -47,7 +47,7 @@ export default async function FinancialStatementsSetPage({ params }: { params: P
               id: account.id, name: account.name, currency: account.currency,
               kind: account.type === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'CASH',
             }))}
-            workspaces={workspaces}
+            projects={projects}
             enableRoleBatch={closeVelocityEnabled()}
           />
         </main>

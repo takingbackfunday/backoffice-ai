@@ -16,12 +16,13 @@ import { logger } from '@/lib/log'
 import { verifyRowHashes, scrubForeignRefs, ImportHashMismatchError } from '@/lib/import-rows'
 import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/period-locks/guard'
 import { StatementHeaderInputSchema, headerSourceFromProfile, persistStatementHeader } from '@/lib/domain/statement-header'
+import { withProjectAlias } from '@/lib/project-fields'
 
 const nullableString = z.union([z.string(), z.null()]).transform((v) => v ?? '')
 const optionalNullableString = z.union([z.string(), z.null()]).transform((v) => (v && v.trim()) ? v.trim() : null).optional()
 const MAX_ABS_AMOUNT = 10_000_000_000 // Decimal(12,2) limit
 
-const ImportRowSchema = z.object({
+const ImportRowSchema = withProjectAlias(z.object({
   date: z.string().datetime({ offset: true }),
   amount: z.number().finite().refine((n) => Math.abs(n) < MAX_ABS_AMOUNT, { message: 'Amount out of range' }),
   description: nullableString,
@@ -38,11 +39,11 @@ const ImportRowSchema = z.object({
   duplicateHash: z.string(),
   occurrence: z.number().int().min(0).optional(),
   rawData: z.record(nullableString),
-})
+}), 'canonical')
 
 const ImportSourceSchema = z.enum(['csv', 'pdf', 'excel'])
 
-const ImportFileSchema = z.object({
+const ImportFileSchema = withProjectAlias(z.object({
   filename: z.string().min(1),
   defaultProjectId: z.string().min(1).nullish(),
   rows: z.array(ImportRowSchema),
@@ -52,7 +53,7 @@ const ImportFileSchema = z.object({
   statementHeader: StatementHeaderInputSchema.nullable().optional(),
   // Matching columns can come from different formats in one upload.
   source: ImportSourceSchema.optional(),
-})
+}), 'canonical')
 
 const ProfileSchema = z.object({
   headers: z.array(z.string()),

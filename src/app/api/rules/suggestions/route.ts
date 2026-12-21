@@ -17,7 +17,9 @@ export async function GET() {
       orderBy: { createdAt: 'desc' },
     })
 
-    return ok(suggestions.map(withWorkspaceId))
+    // Dual output: workspaceId beside projectId, and projectName beside the
+    // stored RuleSuggestion.workspaceName (the DB column is preserved as-is).
+    return ok(suggestions.map((s) => ({ ...withWorkspaceId(s), projectName: s.workspaceName })))
   } catch {
     return serverError('Failed to fetch suggestions')
   }

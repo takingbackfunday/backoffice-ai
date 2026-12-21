@@ -320,7 +320,7 @@ export function ClientCard({
                     { label: 'New estimate', action: () => onNavigate(`/projects/${client.slug}/estimates/new`) },
                     { label: 'New quote', action: () => onNavigate(`/projects/${client.slug}/quotes/new`) },
                     { label: 'Log time', action: onLogTime },
-                    { label: 'Add receipt', action: () => onNavigate(`/receipts?upload=1&workspaceId=${client.id}`) },
+                    { label: 'Add receipt', action: () => onNavigate(`/receipts?upload=1&projectId=${client.id}`) },
                     { label: 'View project →', action: () => onNavigate(`/projects/${client.slug}`) },
                   ].map(item => (
                     <button

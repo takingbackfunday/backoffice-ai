@@ -13,7 +13,7 @@ export interface SplitLineDraft {
   /** Signed decimal string exactly as typed; parsed to cents on save. */
   amount: string
   categoryId: string | null
-  workspaceId: string | null
+  projectId: string | null
   debtId: string | null
   notes: string
   error?: string | null
@@ -76,13 +76,13 @@ export function SplitLineRow({
           ))}
         </select>
         <select
-          value={line.workspaceId ?? ''}
-          onChange={(e) => onChange({ workspaceId: e.target.value || null })}
+          value={line.projectId ?? ''}
+          onChange={(e) => onChange({ projectId: e.target.value || null })}
           aria-label={`Split line ${index + 1}: ${assignment}`}
-          title={line.workspaceId ?? undefined}
+          title={line.projectId ?? undefined}
           className={`${inputClass} min-w-0 flex-1`}
         >
-          <AssignmentOptions businessType={businessType} projects={projects} value={line.workspaceId} />
+          <AssignmentOptions businessType={businessType} projects={projects} value={line.projectId} />
         </select>
         <button
           type="button"

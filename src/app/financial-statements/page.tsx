@@ -12,7 +12,7 @@ export default async function FinancialStatementsPage() {
   if (!userId) redirect('/sign-in')
   if (!financialStatementsEnabled(userId)) notFound()
 
-  const [sets, accounts, workspaces] = await Promise.all([
+  const [sets, accounts, projects] = await Promise.all([
     financialStatements.listSets(userId),
     prisma.account.findMany({
       where: { userId },
@@ -32,7 +32,7 @@ export default async function FinancialStatementsPage() {
       <div className="flex flex-1 flex-col min-w-0">
         <Header title="Financial statements" />
         <main className="flex-1 p-6" role="main">
-          <StatementsClient initialSets={sets} accounts={accounts} workspaces={workspaces} />
+          <StatementsClient initialSets={sets} accounts={accounts} projects={projects} />
         </main>
       </div>
     </div>
