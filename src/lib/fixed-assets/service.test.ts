@@ -20,7 +20,7 @@ function assetRow(overrides: Record<string, unknown> = {}) {
 
 function fakeDb(overrides: {
   lockThrough?: string | null
-  workspaces?: string[]
+  projects?: string[]
   asset?: unknown
   entries?: unknown[]
   sources?: unknown[]
@@ -29,11 +29,13 @@ function fakeDb(overrides: {
   matched?: unknown
   balanceItems?: unknown[]
   sameYearAssets?: unknown[]
+  assets?: unknown[]
 } = {}) {
   const state = {
     lockThrough: overrides.lockThrough ?? null,
-    workspaces: new Set(overrides.workspaces ?? ['prop-1']),
+    projects: new Set(overrides.projects ?? ['prop-1']),
     asset: overrides.asset === undefined ? assetRow() : overrides.asset,
+    assets: overrides.assets,
     entries: overrides.entries ?? [] as unknown[],
     sources: overrides.sources ?? [] as unknown[],
     category: overrides.category ?? { id: 'cat-capital', statementRole: 'CAPITAL_PURCHASE' },
@@ -48,8 +50,11 @@ function fakeDb(overrides: {
     },
     project: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
-        state.workspaces.has(where.id) ? { id: where.id, name: 'Maple House' } : null),
-      findMany: vi.fn(async () => [...state.workspaces].map(id => ({ id, name: 'Maple House' }))),
+        state.projects.has(where.id) ? { id: where.id, name: 'Maple House' } : null),
+      findMany: vi.fn(async ({ where }: { where?: { id?: string | { in: string[] } } } = {}) => {
+        const wanted = typeof where?.id === 'string' ? [where.id] : where?.id?.in ?? [...state.projects]
+        return wanted.filter(id => state.projects.has(id)).map(id => ({ id, name: 'Maple House' }))
+      }),
     },
     fixedAsset: {
       findFirst: vi.fn(async ({ where }: { where: { id?: string; userId?: string; projectId?: string | null } }) => {
@@ -59,7 +64,14 @@ function fakeDb(overrides: {
         if (where.projectId !== undefined && row.projectId !== where.projectId) return null
         return row
       }),
-      findMany: vi.fn(async (args: { select?: unknown }) => (args?.select ? state.sameYearAssets : [state.asset])),
+      findMany: vi.fn(async (args: { select?: unknown; where?: { projectId?: string | null; project?: { userId: string } } }) => {
+        if (args?.select) return state.sameYearAssets
+        const rows = (state.assets ?? [state.asset]) as Record<string, unknown>[]
+        const { projectId, project } = args?.where ?? {}
+        return rows.filter(row =>
+          (projectId === undefined || row.projectId === projectId) &&
+          (!project || (typeof row.projectId === 'string' && state.projects.has(row.projectId))))
+      }),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => assetRow({
         id: 'asset-new', name: data.name, projectId: data.projectId ?? null,
         assetClass: data.assetClass, method: data.method, convention: data.convention,
@@ -72,6 +84,7 @@ function fakeDb(overrides: {
       })),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => assetRow({
         ...(state.asset as Record<string, unknown>),
+        ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
         ...(data.placedInServiceDate ? { placedInServiceDate: data.placedInServiceDate } : {}),
         ...(data.name ? { name: data.name } : {}),
         ...(data.disposedDate !== undefined ? { disposedDate: data.disposedDate } : {}),
@@ -389,5 +402,118 @@ describe('previewDepreciationSchedule', () => {
     const preview = await service.previewDepreciationSchedule('owner', 'asset-1')
     expect(preview.schedule.disclaimer).toContain('Form 4562 governs')
     expect(preview.midQuarter).toMatchObject({ required: true, code: 'MID_QUARTER_REQUIRED' })
+  })
+})
+
+describe('live foreign masking and promotion inheritance', () => {
+  const outflowTx = (over: Record<string, unknown> = {}) => ({
+    id: 'tx-1', date: day('2025-03-01'), amount: money('-5000.00'), projectId: 'prop-1',
+    splitRevision: 2, account: { currency: 'USD' }, splits: [], ...over,
+  })
+  const promote = (service: ReturnType<typeof createFixedAssetService>, asset: Record<string, unknown>, lines: unknown[] = [{ transactionId: 'tx-1' }]) =>
+    service.promoteLinesToFixedAsset('owner', {
+      lines: lines as never,
+      capitalPurchaseCategoryId: 'cat-capital',
+      asset: { name: 'Roof', assetClass: 'RESIDENTIAL_RENTAL_BUILDING', ...asset } as never,
+    })
+
+  it('masks foreign project IDs in list/get/preview/update without touching evidence or stored assignment', async () => {
+    const ownedRow = assetRow({ id: 'a-owned', projectId: 'prop-1', evidence: 'owned evidence', _count: { depreciationEntries: 2 } })
+    const foreignRow = assetRow({ id: 'a-foreign', projectId: 'foreign-proj', evidence: 'foreign evidence text', _count: { depreciationEntries: 0 } })
+    const nullRow = assetRow({ id: 'a-null', projectId: null, evidence: null, _count: { depreciationEntries: 1 } })
+    const listed = createFixedAssetService(fakeDb({ assets: [ownedRow, foreignRow, nullRow] }).db)
+    const rows = await listed.listFixedAssets('owner')
+    expect(rows.map(row => row.workspaceId)).toEqual(['prop-1', null, null])
+    expect(rows.map(row => row.evidence)).toEqual(['owned evidence', 'foreign evidence text', null])
+    expect(JSON.stringify(rows)).not.toContain('foreign-proj')
+    // A specific non-null filter is scoped by the project relation's owner, so foreign links cannot match.
+    expect(await listed.listFixedAssets('owner', 'foreign-proj')).toEqual([])
+    expect((await listed.listFixedAssets('owner', 'prop-1')).map(row => row.id)).toEqual(['a-owned'])
+    expect((await listed.listFixedAssets('owner', null)).map(row => row.id)).toEqual(['a-null'])
+
+    const detailed = {
+      ...assetRow({ projectId: 'foreign-proj', evidence: 'keep this evidence' }),
+      sources: [{ id: 's1', lineKey: 'tx-9:split-1', transactionId: 'tx-9', splitId: 'split-1', amount: money('-25.00') }],
+      depreciationEntries: [{ id: 'e1', month: '2025-01', amount: money('10.00'), basis: 'RECOMMENDED', postedAt: day('2025-02-01') }],
+    }
+    const detailService = createFixedAssetService(fakeDb({ asset: detailed }).db)
+    const got = await detailService.getFixedAsset('owner', 'asset-1')
+    expect(got.workspaceId).toBeNull()
+    expect(got.evidence).toBe('keep this evidence')
+    expect(got.sources[0]).toMatchObject({ lineKey: 'tx-9:split-1', amountCents: -2500 })
+    expect(JSON.stringify(got)).not.toContain('foreign-proj')
+
+    const preview = await detailService.previewDepreciationSchedule('owner', 'asset-1')
+    expect(preview.asset.workspaceId).toBeNull()
+    expect(JSON.stringify(preview.asset)).not.toContain('foreign-proj')
+
+    const { db, tx } = fakeDb({ asset: assetRow({ projectId: 'foreign-proj' }) })
+    const updated = await createFixedAssetService(db).updateFixedAsset('owner', 'asset-1', { name: 'Renamed' })
+    expect(updated.workspaceId).toBeNull()
+    expect(JSON.stringify(updated)).not.toContain('foreign-proj')
+    const updateData = (tx.fixedAsset.update.mock.calls[0][0] as unknown as { data: Record<string, unknown> }).data
+    expect(updateData).not.toHaveProperty('projectId')
+  })
+
+  it('rejects promotion inheriting a foreign transaction or split project before creating anything', async () => {
+    const txFake = fakeDb({ transactions: [outflowTx({ projectId: 'foreign-proj' })] })
+    await expect(promote(createFixedAssetService(txFake.db), {})).rejects.toMatchObject({ status: 404 })
+    expect(txFake.tx.fixedAsset.create).not.toHaveBeenCalled()
+
+    const splitFake = fakeDb({
+      transactions: [outflowTx({
+        splits: [
+          { id: 'split-1', amount: money('-3000.00'), projectId: 'foreign-proj' },
+          { id: 'split-2', amount: money('-2000.00'), projectId: 'prop-1' },
+        ],
+      })],
+    })
+    await expect(promote(createFixedAssetService(splitFake.db), {}, [{ transactionId: 'tx-1', splitId: 'split-1' }]))
+      .rejects.toMatchObject({ status: 404 })
+    expect(splitFake.tx.fixedAsset.create).not.toHaveBeenCalled()
+    expect(splitFake.tx.transactionSplit.updateMany).not.toHaveBeenCalled()
+  })
+
+  it('preserves explicit null, explicit owned, mixed-to-null and split-revision conflicts on promotion', async () => {
+    const explicitNull = fakeDb({ transactions: [outflowTx({ projectId: 'foreign-proj' })] })
+    const nullResult = await promote(createFixedAssetService(explicitNull.db), { workspaceId: null })
+    expect(nullResult.asset.workspaceId).toBeNull()
+    expect(JSON.stringify(nullResult.asset)).not.toContain('foreign-proj')
+    expect(explicitNull.tx.fixedAsset.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ projectId: null }),
+    }))
+
+    const explicitOwned = fakeDb({ transactions: [outflowTx({ projectId: 'foreign-proj' })] })
+    const ownedResult = await promote(createFixedAssetService(explicitOwned.db), { workspaceId: 'prop-1' })
+    expect(ownedResult.asset.workspaceId).toBe('prop-1')
+
+    const mixed = fakeDb({
+      projects: ['prop-1', 'prop-2'],
+      transactions: [
+        outflowTx({ id: 'tx-1', projectId: 'prop-1', amount: money('-1000.00') }),
+        outflowTx({ id: 'tx-2', projectId: 'prop-2', amount: money('-2000.00') }),
+      ],
+    })
+    const mixedResult = await promote(createFixedAssetService(mixed.db), {}, [{ transactionId: 'tx-1' }, { transactionId: 'tx-2' }])
+    expect(mixedResult.totalCostCents).toBe(300_000)
+    expect(mixedResult.asset.workspaceId).toBeNull()
+
+    const mixedNull = fakeDb({
+      transactions: [
+        outflowTx({ id: 'tx-1', projectId: 'prop-1', amount: money('-1000.00') }),
+        outflowTx({ id: 'tx-2', projectId: null, amount: money('-2000.00') }),
+      ],
+    })
+    const mixedNullResult = await promote(createFixedAssetService(mixedNull.db), {}, [{ transactionId: 'tx-1' }, { transactionId: 'tx-2' }])
+    expect(mixedNullResult.asset.workspaceId).toBeNull()
+
+    const stale = fakeDb({ transactions: [outflowTx()] })
+    await expect(createFixedAssetService(stale.db).promoteLinesToFixedAsset('owner', {
+      lines: [{ transactionId: 'tx-1' }],
+      capitalPurchaseCategoryId: 'cat-capital',
+      asset: { name: 'Roof', assetClass: 'RESIDENTIAL_RENTAL_BUILDING' },
+      expectedSplitRevisions: { 'tx-1': 1 },
+    })).rejects.toMatchObject({ status: 409, code: 'SPLIT_REVISION_CONFLICT' })
+    expect(stale.tx.fixedAsset.create).not.toHaveBeenCalled()
   })
 })

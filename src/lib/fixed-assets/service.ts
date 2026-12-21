@@ -16,6 +16,7 @@
 import type { FixedAsset, Prisma, PrismaClient } from '@/generated/prisma/client'
 import { isSerializationConflict } from '@/lib/db-conflicts'
 import { ledgerLineId } from '@/lib/ledger/ledger-lines'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { assertDatesUnlocked } from '@/lib/period-locks/guard'
 import { centsFromDecimal, centsToString, type Cents } from '@/lib/tax-close/types'
 import {
@@ -220,10 +221,10 @@ export function depreciationInputFromAsset(row: FixedAsset): DepreciationInput {
   }
 }
 
-export function serializeFixedAsset(row: FixedAsset): FixedAssetRecord {
+export function serializeFixedAsset(row: FixedAsset, ownedProjectIds: ReadonlySet<string>): FixedAssetRecord {
   return {
     id: row.id,
-    workspaceId: row.projectId,
+    workspaceId: row.projectId !== null && ownedProjectIds.has(row.projectId) ? row.projectId : null,
     name: row.name,
     assetClass: row.assetClass as FixedAssetClass,
     method: row.method as DepreciationMethod,
@@ -261,9 +262,9 @@ export function createFixedAssetService(db: Db) {
     }
   }
 
-  async function requireOwnedWorkspace(tx: Tx, userId: string, workspaceId: string | null | undefined) {
-    if (workspaceId === null || workspaceId === undefined) return
-    const project = await tx.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+  async function requireOwnedProject(tx: Tx, userId: string, projectId: string | null | undefined) {
+    if (projectId === null || projectId === undefined) return
+    const project = await tx.project.findFirst({ where: { id: projectId, userId }, select: { id: true } })
     if (!project) throw notFound()
   }
 
@@ -303,13 +304,21 @@ export function createFixedAssetService(db: Db) {
     return { costBasisCents, section179Cents, prior }
   }
 
-  async function listFixedAssets(userId: string, workspaceId?: string | null) {
-    const rows = await db.$transaction(tx => tx.fixedAsset.findMany({
-      where: { userId, ...(workspaceId !== undefined ? { projectId: workspaceId } : {}) },
-      include: { _count: { select: { depreciationEntries: true } } },
-      orderBy: [{ placedInServiceDate: 'asc' }, { id: 'asc' }],
-    }))
-    return rows.map(row => ({ ...serializeFixedAsset(row), depreciationEntryCount: row._count.depreciationEntries }))
+  async function listFixedAssets(userId: string, projectId?: string | null) {
+    return db.$transaction(async tx => {
+      const rows = await tx.fixedAsset.findMany({
+        where: {
+          userId,
+          ...(projectId !== undefined
+            ? { projectId, ...(projectId ? { project: { userId } } : {}) }
+            : {}),
+        },
+        include: { _count: { select: { depreciationEntries: true } } },
+        orderBy: [{ placedInServiceDate: 'asc' }, { id: 'asc' }],
+      })
+      const ownedProjectIds = await ownedProjectIdSet(tx, userId, rows.map(row => row.projectId))
+      return rows.map(row => ({ ...serializeFixedAsset(row, ownedProjectIds), depreciationEntryCount: row._count.depreciationEntries }))
+    })
   }
 
   async function getFixedAsset(userId: string, assetId: string) {
@@ -323,8 +332,9 @@ export function createFixedAssetService(db: Db) {
       })
       if (!asset) throw notFound()
       const { sources, depreciationEntries, ...row } = asset
+      const ownedProjectIds = await ownedProjectIdSet(tx, userId, [row.projectId])
       return {
-        ...serializeFixedAsset(row as FixedAsset),
+        ...serializeFixedAsset(row as FixedAsset, ownedProjectIds),
         sources: sources.map(source => ({
           id: source.id,
           lineKey: source.lineKey,
@@ -362,7 +372,7 @@ export function createFixedAssetService(db: Db) {
     const electionSource = assertElectionSource(input.electionSource)
     const evidence = assertEvidence(input.evidence)
     return db.$transaction(async tx => {
-      await requireOwnedWorkspace(tx, userId, input.workspaceId ?? null)
+      await requireOwnedProject(tx, userId, input.workspaceId ?? null)
       await assertDatesUnlocked(tx, userId, [utcDay(input.placedInServiceDate)])
       const row = await tx.fixedAsset.create({
         data: {
@@ -385,7 +395,7 @@ export function createFixedAssetService(db: Db) {
           evidence,
         },
       })
-      return serializeFixedAsset(row)
+      return serializeFixedAsset(row, await ownedProjectIdSet(tx, userId, [row.projectId]))
     })
   }
 
@@ -404,7 +414,7 @@ export function createFixedAssetService(db: Db) {
             409, 'FIXED_ASSET_HAS_ENTRIES')
         }
       }
-      if (changes.workspaceId !== undefined) await requireOwnedWorkspace(tx, userId, changes.workspaceId)
+      if (changes.workspaceId !== undefined) await requireOwnedProject(tx, userId, changes.workspaceId)
 
       // A class change re-derives method/convention/recovery from the new
       // class defaults unless the caller supplies them explicitly — carrying
@@ -486,7 +496,7 @@ export function createFixedAssetService(db: Db) {
         data.saleProceeds = changes.saleProceedsCents === null ? null : centsToString(changes.saleProceedsCents)
       }
       const row = await tx.fixedAsset.update({ where: { id: assetId }, data })
-      return serializeFixedAsset(row)
+      return serializeFixedAsset(row, await ownedProjectIdSet(tx, userId, [row.projectId]))
     })
   }
 
@@ -532,7 +542,7 @@ export function createFixedAssetService(db: Db) {
       } catch (error) {
         return mapEngineError(error)
       }
-      return { asset: serializeFixedAsset(asset), schedule, midQuarter }
+      return { asset: serializeFixedAsset(asset, await ownedProjectIdSet(tx, userId, [asset.projectId])), schedule, midQuarter }
     })
   }
 
@@ -556,9 +566,9 @@ export function createFixedAssetService(db: Db) {
         if (category.statementRole !== 'CAPITAL_PURCHASE') {
           throw new FixedAssetServiceError('Promotion requires a category with the CAPITAL_PURCHASE statement role.', 400)
         }
-        const workspaceSupplied = Object.prototype.hasOwnProperty.call(input.asset, 'workspaceId')
-        const workspaceId = workspaceSupplied ? (input.asset.workspaceId ?? null) : undefined
-        if (workspaceId) await requireOwnedWorkspace(tx, userId, workspaceId)
+        const projectSupplied = Object.prototype.hasOwnProperty.call(input.asset, 'workspaceId')
+        const explicitProjectId = projectSupplied ? (input.asset.workspaceId ?? null) : undefined
+        if (explicitProjectId) await requireOwnedProject(tx, userId, explicitProjectId)
 
         const txIds = [...new Set(input.lines.map(line => line.transactionId))]
         const transactions = await tx.transaction.findMany({
@@ -581,7 +591,7 @@ export function createFixedAssetService(db: Db) {
             return {
               lineKey, transactionId: line.transactionId, splitId: line.splitId,
               amountCents: centsFromDecimal(split.amount), date: isoDay(record.date),
-              workspaceId: split.projectId, splitRevision: record.splitRevision,
+              projectId: split.projectId, splitRevision: record.splitRevision,
               currency: record.account.currency,
             }
           }
@@ -592,7 +602,7 @@ export function createFixedAssetService(db: Db) {
           return {
             lineKey, transactionId: line.transactionId, splitId: null,
             amountCents: centsFromDecimal(record.amount), date: isoDay(record.date),
-            workspaceId: record.projectId, splitRevision: record.splitRevision,
+            projectId: record.projectId, splitRevision: record.splitRevision,
             currency: record.account.currency,
           }
         })
@@ -659,15 +669,22 @@ export function createFixedAssetService(db: Db) {
           priorAccumulatedDepreciationCents: 0,
           disposedDate: null,
         })
-        const lineWorkspaces = [...new Set(resolved.map(line => line.workspaceId))]
-        const finalWorkspaceId = workspaceSupplied
-          ? workspaceId!
-          : (lineWorkspaces.length === 1 ? lineWorkspaces[0] : null)
+        const lineProjectIds = [...new Set(resolved.map(line => line.projectId))]
+        // Inheritance is validated fail-closed: an explicit assignment (even
+        // null) overrides the lines, but an omitted one may only inherit
+        // owned projects. Mixed owned projects still fall through to null.
+        if (!projectSupplied) {
+          const ownedInherited = await ownedProjectIdSet(tx, userId, lineProjectIds)
+          if (lineProjectIds.some(id => id !== null && !ownedInherited.has(id))) throw notFound()
+        }
+        const finalProjectId = projectSupplied
+          ? explicitProjectId!
+          : (lineProjectIds.length === 1 ? lineProjectIds[0] : null)
 
         const asset = await tx.fixedAsset.create({
           data: {
             userId,
-            projectId: finalWorkspaceId,
+            projectId: finalProjectId,
             name: assetName,
             assetClass: schedule.assetClass,
             method: schedule.method,
@@ -730,7 +747,7 @@ export function createFixedAssetService(db: Db) {
         }
 
         return {
-          asset: serializeFixedAsset(asset),
+          asset: serializeFixedAsset(asset, await ownedProjectIdSet(tx, userId, [finalProjectId])),
           sources: resolved.map(line => ({
             lineKey: line.lineKey,
             transactionId: line.transactionId,
@@ -907,7 +924,7 @@ export function createFixedAssetService(db: Db) {
         where: { id: assetId },
         data: { disposedDate: utcDay(input.disposedDate), saleProceeds: centsToString(saleProceedsCents) },
       })
-      return { asset: serializeFixedAsset(updated), disposal, finalEntries, postedDepreciationCents: postedCents }
+      return { asset: serializeFixedAsset(updated, await ownedProjectIdSet(tx, userId, [updated.projectId])), disposal, finalEntries, postedDepreciationCents: postedCents }
     })
   }
 
@@ -949,7 +966,8 @@ export function createFixedAssetService(db: Db) {
     if (input.landPlacedInServiceDate) assertDay(input.landPlacedInServiceDate, 'landPlacedInServiceDate')
 
     return db.$transaction(async tx => {
-      if (input.workspaceId) await requireOwnedWorkspace(tx, userId, input.workspaceId)
+      if (input.workspaceId) await requireOwnedProject(tx, userId, input.workspaceId)
+      const ownedProjectIds = await ownedProjectIdSet(tx, userId, [input.workspaceId])
       const existingAssets = await tx.fixedAsset.findFirst({
         where: { userId, projectId: input.workspaceId }, select: { id: true },
       })
@@ -1033,7 +1051,7 @@ export function createFixedAssetService(db: Db) {
             provenance: 'CONVERTED', evidence: evidenceText,
           },
         })
-        created.push(serializeFixedAsset(land))
+        created.push(serializeFixedAsset(land, ownedProjectIds))
       }
       if (buildingCents > 0) {
         const schedule = resolveConfig({
@@ -1053,13 +1071,13 @@ export function createFixedAssetService(db: Db) {
             provenance: 'CONVERTED', evidence: evidenceText,
           },
         })
-        created.push(serializeFixedAsset(building))
+        created.push(serializeFixedAsset(building, ownedProjectIds))
       }
       if (!created.length) {
         throw new FixedAssetServiceError('Legacy cost plus improvements is zero; nothing to convert.', 400)
       }
       return {
-        workspaceId: input.workspaceId,
+        workspaceId: input.workspaceId && ownedProjectIds.has(input.workspaceId) ? input.workspaceId : null,
         asOfDate: input.asOfDate,
         legacy: {
           costCents: legacyCostCents,
