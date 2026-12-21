@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import * as XLSX from 'xlsx'
 import { buildStatementsPreview } from './preview'
 import { buildStatementsWorkbook, StatementsSnapshotRow } from './render-xlsx'
-import { generateStatementsPdf } from './render-pdf'
+import { canonicalizePdfStreamOrder, generateStatementsPdf } from './render-pdf'
 import { AccountInfo, CategoryGroupInfo, StatementsPreview, StatementRowInput } from './types'
 import type { StatementsEngineInput } from './preview'
 
@@ -94,6 +94,44 @@ const snapshot = (over: Partial<StatementsSnapshotRow> = {}): StatementsSnapshot
   ...over,
 })
 
+// Rebuilds a PDF with its stream blocks in reverse order (xref rewritten),
+// simulating pdfkit writing compressed streams in a different deflate
+// completion order than the previous render of the same snapshot.
+function permutedPdf(pdf: Buffer): Buffer {
+  const text = pdf.toString('latin1')
+  const xrefOffset = Number(/startxref\s+(\d+)/.exec(text)?.[1])
+  const header = /^xref\n0 (\d+)\n/.exec(text.slice(xrefOffset))
+  if (!header || !Number.isInteger(xrefOffset)) throw new Error('unrecognized PDF')
+  const entries: { id: number; offset: number; lineStart: number }[] = []
+  let cursor = xrefOffset + header[0].length
+  for (let id = 0; id < Number(header[1]); id += 1) {
+    const lineEnd = text.indexOf('\n', cursor)
+    entries.push({ id, offset: Number(text.slice(cursor, cursor + 10)), lineStart: cursor })
+    cursor = lineEnd + 1
+  }
+  const objects = entries.filter(entry => entry.id >= 1).sort((a, b) => a.offset - b.offset)
+  const blocks = objects.map((entry, index) => ({
+    id: entry.id,
+    block: pdf.subarray(entry.offset, index + 1 < objects.length ? objects[index + 1].offset : xrefOffset),
+  }))
+  const isStream = (block: Buffer) => block.toString('latin1').includes('\nstream\n')
+  const streams = blocks.filter(entry => isStream(entry.block)).reverse()
+  let streamCursor = 0
+  const reordered = blocks.map(entry => (isStream(entry.block) ? streams[streamCursor++] : entry))
+  const prefixEnd = objects[0].offset
+  const offsetById = new Map<number, number>()
+  let length = prefixEnd
+  for (const entry of reordered) {
+    offsetById.set(entry.id, length)
+    length += entry.block.length
+  }
+  const suffix = Buffer.from(pdf.subarray(xrefOffset))
+  for (const entry of entries) {
+    if (entry.id >= 1) suffix.write(String(offsetById.get(entry.id)).padStart(10, '0'), entry.lineStart - xrefOffset, 10, 'ascii')
+  }
+  return Buffer.concat([pdf.subarray(0, prefixEnd), ...reordered.map(entry => entry.block), suffix])
+}
+
 const DRAFT_TABS = ['Income Statement', 'Balance Sheet', 'Debt Schedule', 'Notes', 'Roll-forward', 'Bridge', 'Difference Attribution', 'Exceptions', 'Transactions']
 
 describe('buildStatementsWorkbook — gate 11', () => {
@@ -160,6 +198,14 @@ describe('generateStatementsPdf — gate 11', () => {
     const second = await generateStatementsPdf(snapshot())
     expect(first.equals(second)).toBe(true)
     expect(first.subarray(0, 5).toString()).toBe('%PDF-')
+  }, 30_000)
+
+  it('canonicalizes a permuted stream-block order back to the rendered bytes', async () => {
+    const original = await generateStatementsPdf(snapshot())
+    const permuted = permutedPdf(original)
+    expect(permuted.equals(original)).toBe(false)
+    expect(canonicalizePdfStreamOrder(permuted).equals(original)).toBe(true)
+    expect(canonicalizePdfStreamOrder(original).equals(original)).toBe(true)
   }, 30_000)
 
   it('marks drafts differently from issued snapshots', async () => {
