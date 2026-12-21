@@ -51,7 +51,8 @@ const SITES: Readonly<Record<string, readonly Site[]>> = {
   list_tax_closes: [['items[]']],
   create_tax_close: [[]],
   update_tax_close: [[]],
-  list_close_transactions: [['items[]', 'allocation', 'lines[]']],
+  list_close_transactions: [['items[]', 'allocation', 'lines[]'], ['items[]', 'splits[]']],
+  apply_allocation: [['lines[]']],
   triage_tax_close_scope: [['existingCloses[]'], ['workspaceClues[]']],
   get_close_status: [[]],
   preview_allocation: [

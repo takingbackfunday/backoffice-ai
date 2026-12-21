@@ -435,6 +435,8 @@ const allocationInputLine = z.object({
   tenantRef: text.nullable().optional(), depositRef: text.nullable().optional(), evidenceRef: text.nullable().optional(),
 })
 const closeTransactionRow = z.object({
+  splitRevision: z.number().int().optional(),
+  splits: z.array(splitStateLine.omit({ amount: true }).extend({ amountCents: z.number().int() })).optional(),
   id: text, accountId: text, accountName: text, date: day, amountCents: z.number().int(),
   description: text, currency: text,
   allocation: z.object({

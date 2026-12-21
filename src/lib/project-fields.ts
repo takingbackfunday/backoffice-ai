@@ -15,9 +15,9 @@ export function withProjectAlias<T extends z.ZodTypeAny>(schema: T, target: 'leg
 }
 
 /** Repeated keys and empty filters must never turn into an unfiltered request. */
-export function projectFilter(params: Pick<URLSearchParams, 'getAll'> | { projectId?: string | string[]; workspaceId?: string | string[] }) {
+export function projectFilter(params: URLSearchParams | { projectId?: string | string[]; workspaceId?: string | string[] }) {
   const values = (key: 'projectId' | 'workspaceId') => {
-    if ('getAll' in params) return params.getAll(key)
+    if (params instanceof URLSearchParams) return params.getAll(key)
     const value = params[key]
     return value === undefined ? [] : Array.isArray(value) ? value : [value]
   }

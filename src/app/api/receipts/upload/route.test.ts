@@ -109,6 +109,12 @@ describe('POST /api/receipts/upload project assignment', () => {
     })
   })
 
+  it('creates an explicitly unassigned receipt without looking up a project', async () => {
+    expect((await post({ projectId: null })).status).toBe(200)
+    expect(mocks.projectFindFirst).not.toHaveBeenCalled()
+    expect(mocks.receiptCreate.mock.calls[0][0].data.projectId).toBeNull()
+  })
+
   it('still accepts legacy workspaceId', async () => {
     const res = await post({ workspaceId: 'proj-123' })
     expect(res.status).toBe(200)

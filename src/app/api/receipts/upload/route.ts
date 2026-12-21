@@ -21,7 +21,7 @@ const UploadSchema = withProjectAlias(z.object({
   /** Optional: link to an existing transaction */
   transactionId: z.string().optional(),
   /** Optional: assign to a project at upload time (legacy alias: workspaceId) */
-  workspaceId: z.string().min(1).optional(),
+  workspaceId: z.string().min(1).nullish(),
   /** Bypass duplicate-check when user confirms they want to re-upload */
   force: z.boolean().optional().default(false),
 }))

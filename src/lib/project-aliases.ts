@@ -14,7 +14,11 @@ export function normalizeProjectFields(input: object, target: 'canonical' | 'leg
   const result: Record<string, unknown> = { ...input }
   for (const pair of pairs) {
     const [keep, alias] = target === 'canonical' ? pair : [pair[1], pair[0]]
-    if (!Object.hasOwn(result, alias)) continue
+    if (result[keep] === undefined) delete result[keep]
+    if (result[alias] === undefined) {
+      delete result[alias]
+      continue
+    }
     const a = result[keep], b = result[alias]
     if (Object.hasOwn(result, keep) && a !== b &&
       !(Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((id, i) => id === b[i]))) {

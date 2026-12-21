@@ -45,7 +45,7 @@ const allocationLine = z.strictObject({
 
 export const listTaxClosesSchema = z.strictObject({})
 const propertyOwners = z.record(id, z.string().trim().min(1).max(200)).nullable().optional()
-  .describe('Per-property filing-owner defaults keyed by workspace (property) ID, stored on the close. A call-time ownerMap on bulk allocation still overrides these per batch; null clears them.')
+  .describe('Per-property filing-owner defaults keyed by project ID, stored on the close. A call-time ownerMap on bulk allocation still overrides these per batch; null clears them.')
 export const createTaxCloseSchema = z.strictObject({
   taxYear: z.number().int().min(2000).max(2100),
   projectId: id.nullable().optional().describe('Property (project) scope. Omit or pass null for an owner-level close.'),

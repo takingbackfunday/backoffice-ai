@@ -15,15 +15,11 @@ export interface LegacyProjectFields {
  * fills in when the canonical key is absent entirely.
  */
 export function pickProjectId(source: LegacyProjectFields): string | null | undefined {
-  if (Object.hasOwn(source, 'projectId')) return source.projectId ?? null
-  if (Object.hasOwn(source, 'workspaceId')) return source.workspaceId ?? null
-  return undefined
+  return source.projectId !== undefined ? source.projectId : source.workspaceId
 }
 
 export function pickProject(source: LegacyProjectFields): Project | null | undefined {
-  if (Object.hasOwn(source, 'project')) return source.project ?? null
-  if (Object.hasOwn(source, 'workspace')) return source.workspace ?? null
-  return undefined
+  return source.project !== undefined ? source.project : source.workspace
 }
 
 /** Filter value from a payload that may carry both spellings; explicit canonical null = no filter. */

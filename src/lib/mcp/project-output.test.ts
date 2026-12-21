@@ -313,6 +313,15 @@ describe('withProjectOutput', () => {
     expect(mappedPreview.delta.propertyTotals[0].projectId).toBe('prop-1')
   })
 
+  it('mirrors live allocation results and close split lines without changing the source', () => {
+    const lines = [{ workspaceId: 'prop-1' }, { workspaceId: null }]
+    const expected = [{ projectId: 'prop-1' }, { projectId: null }]
+    expect(withProjectOutput('apply_allocation', { lines })).toMatchObject({ lines: expected })
+    expect(withProjectOutput('list_close_transactions', { items: [{ splits: lines }] }))
+      .toMatchObject({ items: [{ splits: expected }] })
+    expect(lines[0]).not.toHaveProperty('projectId')
+  })
+
   it('supports the derived alias pair at declared sites only', () => {
     const input = { ...escrowPayload, derivedWorkspaceId: 'prop-7' }
     const result = asRecord(withProjectOutput('get_escrow_rollforward', input))

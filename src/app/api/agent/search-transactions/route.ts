@@ -8,7 +8,11 @@ import { logger } from '@/lib/log'
 import { withProjectAlias, withWorkspaceId } from '@/lib/project-fields'
 import { z } from 'zod'
 
-const searchFilters = withProjectAlias(z.object({ projectId: z.string().optional() }).catchall(z.string()), 'canonical')
+const searchFilters = withProjectAlias(z.object({
+  projectId: z.string().nullish(),
+  amountMin: z.union([z.string(), z.number()]).transform(String).optional(),
+  amountMax: z.union([z.string(), z.number()]).transform(String).optional(),
+}).catchall(z.string()), 'canonical')
 
 export async function POST(request: Request) {
   const { userId, sessionClaims } = await auth()
@@ -147,11 +151,7 @@ Respond with ONLY a JSON object, no markdown, no explanation outside the JSON:
       return badRequest('Failed to parse AI response')
     }
 
-    // Log the active filters (non-empty values only)
-    const activeFilters = Object.fromEntries(Object.entries(parsed.filters).filter(([, v]) => v !== ''))
-    logger.info('search-transactions', 'result', { activeFilters, explanation: parsed.explanation })
-
-    const filters = searchFilters.safeParse(parsed.filters)
+    const filters = searchFilters.safeParse(parsed?.filters)
     if (!filters.success) return badRequest('Invalid search filters.')
     // Empty strings are the model's explicit sentinel for unused filters.
     const projectId = filters.data.projectId ?? ''
