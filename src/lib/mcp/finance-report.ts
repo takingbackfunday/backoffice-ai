@@ -5,7 +5,8 @@ import { money, toDisplay, type Money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { withAppUrl } from './app-url'
 import {
-  FinanceInputError, financeTransactionWhere, id, resolveLedgerCategory, transactionListSelect,
+  FinanceInputError, financeTransactionWhere, id, ledgerLineScopeWhere, requireOwnedProject,
+  resolveLedgerCategory, transactionListSelect,
 } from './finance-data'
 
 export const ACCOUNTANT_EXPORT_PATH = '/api/finance/accountant-export'
@@ -169,11 +170,14 @@ export function parseFinanceExportScope(input: unknown): FinanceExportScope {
 }
 
 export function financeExportWhere(userId: string, scope: FinanceExportScope): Prisma.TransactionWhereInput {
+  // ledgerLineScopeWhere returns an array of conditions; there is no existing
+  // AND in financeTransactionWhere, so this cannot collide with another AND.
+  // No parent workspace filter: split lines are matched by their own
+  // assignment, and each line's workspace ownership is masked below.
   return {
     ...financeTransactionWhere(userId),
     accountId: { in: scope.accountIds },
-    ...(scope.projectId !== undefined ? { workspaceId: scope.projectId } : {}),
-    ...(typeof scope.projectId === 'string' ? { workspace: { userId } } : {}),
+    ...(scope.projectId !== undefined ? { AND: ledgerLineScopeWhere({ projectId: scope.projectId }) } : {}),
     date: {
       gte: new Date(`${scope.dateFrom}T00:00:00Z`),
       lte: new Date(`${scope.dateTo}T23:59:59.999Z`),
@@ -290,11 +294,12 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
   const orderedAccounts = scope.accountIds.map(accountId => accountsById.get(accountId)!)
 
   if (typeof scope.projectId === 'string') {
-    const project = await prisma.workspace.findFirst({
-      where: { id: scope.projectId, userId },
-      select: { id: true },
-    })
-    if (!project) fail('Record not found.', 404)
+    try {
+      await requireOwnedProject(userId, scope.projectId)
+    } catch (err) {
+      if (err instanceof FinanceInputError) fail('Record not found.', 404)
+      throw err
+    }
   }
 
   const rows = await prisma.transaction.findMany({
@@ -330,7 +335,10 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
           project: split.workspace?.userId === userId ? split.workspace : null,
         }))
       : [{ lineId: row.id, splitId: null, amount: row.amount.toFixed(2), categorySource: row as CategorySource, project }]
-    return lineSources.map(line => {
+    const filteredLines = scope.projectId === undefined
+      ? lineSources
+      : lineSources.filter(line => (line.project?.id ?? null) === scope.projectId)
+    return filteredLines.map(line => {
       const category = categoryFor(line.categorySource, userId)
       const transfer = isCategorizedTransfer(category)
       const settlement = isTransferOrSettlement(category)

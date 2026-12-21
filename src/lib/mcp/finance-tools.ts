@@ -159,7 +159,7 @@ const institutionSelect = { id: true, name: true, country: true, isGlobal: true 
 const filterFields = {
   ...dateFilters, ...amountFilters, accountId: id.optional(), payeeId: id.optional(),
   categoryId: id.nullable().optional().describe('Filter by current category ID. Pass null for no stored category ID (may still have a legacy category label).'),
-  projectId: id.nullable().optional().describe('Filter to one project by ID. Pass null for unassigned transactions or omit to include both assigned and unassigned.'),
+  projectId: id.nullable().optional().describe('Filter to one project by ID. Pass null for unassigned transactions or omit to include both assigned and unassigned. For list_transactions this matches parent-level assignment only; summarize_transactions matches at ledger-line level.'),
 }
 
 function error(text: string) {
@@ -351,8 +351,12 @@ export function registerFinanceTools(server: McpServer) {
       return project
     })
   edit('update_project', 'Update one of your projects (workspaces): rename, activate/archive, or change its accounting role (STANDARD, SHARED_OVERHEAD, PERSONAL, UNATTRIBUTED). Confirm accounting-role changes with the owner first.',
-    projectUpdateFields, (userId, { id, changes }) =>
-      prisma.workspace.update({ where: { id, userId }, data: changes, select: projectSelect }))
+    projectUpdateFields, async (userId, { id, changes }) => {
+      if (changes.accountingRole !== undefined && !closeVelocityEnabled()) {
+        throw new FinanceInputError('Changing accountingRole is not enabled.')
+      }
+      return prisma.workspace.update({ where: { id, userId }, data: changes, select: projectSelect })
+    })
 
   if (closeVelocityEnabled()) {
     tool('suggest_property_attribution', 'Preview likely property assignments for a calendar year from memo and prior payee evidence. Returns bounded suggestions and exceptions with exact total counts. These are unverified; the tool writes nothing.',
@@ -647,7 +651,7 @@ export function registerFinanceTools(server: McpServer) {
   const accountantExportScope = z.strictObject({
     dateFrom: z.iso.date(), dateTo: z.iso.date(),
     accountIds: z.array(id).min(1).max(50).describe('1-50 distinct owned account IDs. There is no implicit all-accounts export.'),
-    projectId: id.nullable().optional().describe('Filter to one owned project by ID. Pass null for physically unassigned transactions or omit to include both.'),
+    projectId: id.nullable().optional().describe('Filter to one owned project by ID. Pass null for unassigned ledger lines (split lines match their own assignment) or omit to include both.'),
   })
 
   tool('preview_finance_export', 'Preview an accountant export for explicit owned accounts and an inclusive UTC date range. Returns scope, per-currency gross and categorized-transfer-excluded totals, account coverage and a relative authenticated download path; it returns no ledger rows or descriptions. The XLSX workbook holds the raw Transactions tab plus computed pivot tabs (Category by Month, Project by Category, Project by Month, one currency block each) and a Summary, Coverage and Exceptions tab. Use the configured Backoffice app origin for the path, do not fetch the file yourself or forward it to third parties. The workbook is recomputed on download and may differ if the books change.',

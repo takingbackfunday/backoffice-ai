@@ -2080,6 +2080,22 @@ describe('finance MCP', () => {
     const empty = await rpcBodyForTool('update_project', { id: project.id, changes: {} })
     expect(empty.result).toMatchObject({ isError: true, content: [{ text: 'Provide at least one change.' }] })
 
+    // CLOSE_VELOCITY_ENABLED is unset by default (stubbed in beforeEach), so accountingRole changes are gated off.
+    const gated = await rpcBodyForTool('update_project', { id: project.id, changes: { accountingRole: 'UNATTRIBUTED' } })
+    expect(gated.result).toMatchObject({ isError: true, content: [{ text: 'Changing accountingRole is not enabled.' }] })
+    expect(mocks.updateProject).not.toHaveBeenCalled()
+
+    // name / isActive updates still succeed with CLOSE_VELOCITY_ENABLED unset.
+    mocks.updateProject.mockResolvedValueOnce(updated)
+    const renamed = await rpcBodyForTool('update_project', { id: project.id, changes: { name: 'Business', isActive: true } })
+    expect(JSON.parse(renamed.result.content[0].text)).toEqual(updated)
+    expect(mocks.updateProject).toHaveBeenCalledWith({
+      where: { id: project.id, userId },
+      data: { name: 'Business', isActive: true },
+      select: { id: true, name: true, slug: true, type: true, isActive: true, accountingRole: true },
+    })
+
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
     mocks.updateProject.mockResolvedValueOnce(updated)
     const ok = await rpcBodyForTool('update_project', { id: project.id, changes: { name: 'Business', isActive: true, accountingRole: 'UNATTRIBUTED' } })
     expect(JSON.parse(ok.result.content[0].text)).toEqual(updated)

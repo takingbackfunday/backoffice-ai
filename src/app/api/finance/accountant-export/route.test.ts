@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as XLSX from 'xlsx'
 import { money } from '@/lib/money'
+import { ledgerLineScopeWhere } from '@/lib/mcp/finance-data'
 import { GET } from './route'
 
 const mocks = vi.hoisted(() => ({
@@ -131,7 +132,9 @@ describe('accountant export route', () => {
   it('accepts the unassigned project filter and preserves it in the scope', async () => {
     const response = await request(`${base}&unassigned=true`)
     expect(response.status).toBe(200)
-    expect(mocks.listTransactions.mock.calls[0][0].where.workspaceId).toBeNull()
+    const where = mocks.listTransactions.mock.calls[0][0].where
+    expect(where.AND).toEqual(ledgerLineScopeWhere({ projectId: null }))
+    expect(where.workspaceId).toBeUndefined()
     expect(mocks.findProject).not.toHaveBeenCalled()
   })
 })
