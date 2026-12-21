@@ -22,7 +22,7 @@ Dec 10  Supplies       Split (3)      Split (3)              -300.00
 | Freelance | Client | Add client → New client | Unassigned |
 | Personal | Project | Add project → New project | No project (optional) |
 
-Use **Assigned to** for mixed lists. Keep accessible names, column filters, rule previews, creation, pivot and explanatory text consistent. `Workspace` is a Prisma implementation detail. Use `Project` / `projectId` in domain code; preserve legacy API aliases, URLs, saved pivot keys, workbook columns and MCP contracts.
+Use **Assigned to** for mixed lists. Keep accessible names, column filters, rule previews, creation, pivot and explanatory text consistent. **Current:** `Workspace` is a Prisma implementation detail — Prisma still uses `Workspace` / `workspaceId` today. **Target:** Use `Project` / `projectId` in domain code; [the project canonicalization SDD](../specs/sdd-project-canonicalization.md) tracks the convergence to `Project` / `projectId`. Preserve legacy API aliases, URLs, saved pivot keys, workbook columns and MCP contracts.
 
 ## One picker
 
