@@ -83,6 +83,31 @@ async function requireCloseTransaction(userId: string, close: { taxYear: number;
   return tx
 }
 
+function uniqueProjectIds(projectIds: readonly (string | null | undefined)[]) {
+  return [...new Set(projectIds.filter((id): id is string => id != null))]
+}
+
+async function findOwnedProjectIds(
+  userId: string,
+  ids: readonly string[],
+  db: Prisma.TransactionClient = prisma,
+) {
+  if (!ids.length) return new Set<string>()
+  const projects = await db.project.findMany({ where: { userId, id: { in: [...ids] } }, select: { id: true } })
+  return new Set(projects.map(project => project.id))
+}
+
+/** Allocation destinations are references, not owner-scoped by the FK alone. */
+async function requireOwnedAllocationProjectIds(
+  userId: string,
+  projectIds: readonly (string | null | undefined)[],
+  db: Prisma.TransactionClient = prisma,
+) {
+  const ids = uniqueProjectIds(projectIds)
+  const owned = await findOwnedProjectIds(userId, ids, db)
+  if (owned.size !== ids.length) throw new TaxCloseServiceError('Record not found.', 404)
+}
+
 /**
  * Reconcile one statement period against the ledger and persist the resulting
  * status. A period with no statement rows stays `unverified`, even when the
@@ -233,6 +258,13 @@ export async function previewAllocation(userId: string, input: AllocationPreview
     where: { closeId: input.closeId, transactionId: tx.id, isActive: true },
     include: { lines: true },
   })
+  // Validate both the proposed destinations and any existing active lines before
+  // computing or returning effects. This also prevents legacy corrupt rows from
+  // being echoed through a preview.
+  await requireOwnedAllocationProjectIds(userId, [
+    ...input.lines.map(line => line.workspaceId),
+    ...(active?.lines.map(line => line.projectId) ?? []),
+  ])
 
   const current = active
     ? allocationEffects(active.lines.map(line => ({
@@ -293,6 +325,10 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
     if (existingKey.closeId !== input.closeId || existingKey.transactionId !== tx.id) {
       throw new TaxCloseServiceError('Idempotency key belongs to another allocation.', 409)
     }
+    // Replay returns the stored set, not the caller's new line payload. Validate
+    // the stored references before echoing them; valid replay semantics and stale
+    // revision tolerance remain unchanged.
+    await requireOwnedAllocationProjectIds(userId, existingKey.lines.map(line => line.projectId))
     return {
       setId: existingKey.id,
       transactionId: existingKey.transactionId,
@@ -311,22 +347,26 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
     }
   }
 
+  // Ownership failures are indistinguishable from missing records and take
+  // precedence over payload/revision errors, matching previewAllocation.
+  const inputProjectIds = input.lines.map(line => line.workspaceId)
+  await requireOwnedAllocationProjectIds(userId, inputProjectIds)
   const validation = validateAllocationSet(source, input.lines)
   if (!validation.ok) throw new TaxCloseServiceError(validation.errors.join('; '), 400)
 
-  const active = await prisma.allocationSet.findFirst({
-    where: { closeId: input.closeId, transactionId: tx.id, isActive: true },
-    select: { id: true, version: true },
-  })
-  const currentRevision = active?.version ?? 0
-  if (input.expectedRevision !== currentRevision) {
-    throw new TaxCloseServiceError(
-      `Stale revision: expected ${input.expectedRevision}, current ${currentRevision}.`,
-      409,
-    )
-  }
-
   const created = await prisma.$transaction(async txn => {
+    await requireOwnedAllocationProjectIds(userId, inputProjectIds, txn)
+    const active = await txn.allocationSet.findFirst({
+      where: { closeId: input.closeId, transactionId: tx.id, isActive: true },
+      select: { id: true, version: true },
+    })
+    const currentRevision = active?.version ?? 0
+    if (input.expectedRevision !== currentRevision) {
+      throw new TaxCloseServiceError(
+        `Stale revision: expected ${input.expectedRevision}, current ${currentRevision}.`,
+        409,
+      )
+    }
     const set = await txn.allocationSet.create({
       data: {
         userId,
@@ -360,6 +400,15 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
       })
     }
     return set
+  }).catch((error: unknown) => {
+    // A competing revision/key or a deleted reference can race the reads above.
+    if (error instanceof Prisma.PrismaClientKnownRequestError) {
+      if (error.code === 'P2003') throw new TaxCloseServiceError('Record not found.', 404)
+      if (['P2002', 'P2025', 'P2034'].includes(error.code)) {
+        throw new TaxCloseServiceError('Allocation changed. Refresh and retry.', 409)
+      }
+    }
+    throw error
   })
 
   return {
@@ -1200,6 +1249,11 @@ export async function listCloseTransactions(userId: string, closeId: string,
     prisma.transaction.count({ where }),
   ])
   const sets = await setsPromise
+  const ownedProjectIds = await findOwnedProjectIds(userId, uniqueProjectIds([
+    ...sets.flatMap(set => set.lines.map(line => line.projectId)),
+    ...transactions.flatMap(tx => tx.splits.map(split => split.projectId)),
+  ]))
+  const visibleProjectId = (projectId: string | null) => projectId !== null && ownedProjectIds.has(projectId) ? projectId : null
   const setByTx = new Map(sets.map(set => [set.transactionId, set]))
   const items = transactions.map(tx => {
     const set = setByTx.get(tx.id)
@@ -1217,7 +1271,7 @@ export async function listCloseTransactions(userId: string, closeId: string,
         lineId: `${tx.id}:${split.id}`,
         amountCents: centsFromDecimal(split.amount),
         categoryId: split.categoryId,
-        workspaceId: split.projectId,
+        workspaceId: visibleProjectId(split.projectId),
         debtId: split.debtId,
         sortOrder: split.sortOrder,
         notes: split.notes,
@@ -1229,7 +1283,7 @@ export async function listCloseTransactions(userId: string, closeId: string,
             lines: set.lines.map(line => ({
               amountCents: centsFromDecimal(line.amount),
               treatment: line.treatment.toLowerCase() as AllocationTreatment,
-              workspaceId: line.projectId,
+              workspaceId: visibleProjectId(line.projectId),
               filingOwner: line.filingOwner,
               tenantRef: line.tenantRef,
               depositRef: line.depositRef,
