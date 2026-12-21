@@ -1,10 +1,13 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
-import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { ok, badRequest, businessTypeErrorResponse, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
+import { withProjectAlias } from '@/lib/project-fields'
+import { z } from 'zod'
 import { resolveRulePayee } from '@/lib/rules/rule-write'
 
 // Accept a suggestion → create the real CategorizationRule
-// Optional body: { conditions, categoryId, categoryName, payeeId, payeeName } to override suggestion data
+const AssignmentOverride = withProjectAlias(z.object({ workspaceId: z.string().min(1).nullish() }))
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -20,17 +23,30 @@ export async function POST(
     if (!suggestion) return notFound('Suggestion not found')
 
     // Allow caller to override any fields (user may have edited the suggestion)
-    let overrides: Record<string, unknown> = {}
+    const raw = await request.text()
+    let overrides: Record<string, unknown>
     try {
-      const body = await request.json()
-      if (body && typeof body === 'object') overrides = body
-    } catch { /* no body is fine */ }
+      overrides = raw.trim() ? JSON.parse(raw) : {}
+    } catch {
+      return badRequest('Invalid suggestion overrides')
+    }
+    const assignment = AssignmentOverride.safeParse(overrides)
+    if (!assignment.success) return badRequest(assignment.error.issues[0].message)
 
     const conditions = (overrides.conditions ?? suggestion.conditions) as object
     const categoryName = (overrides.categoryName as string | undefined) ?? suggestion.categoryName
     const categoryId = (overrides.categoryId as string | null | undefined) ?? suggestion.categoryId ?? null
-    const workspaceId = (overrides.workspaceId as string | null | undefined) ?? suggestion.projectId ?? null
-    const workspaceName = suggestion.workspaceName ?? null
+    const { workspaceId = suggestion.projectId } = assignment.data
+    let workspaceName: string | null = null
+    if (workspaceId) {
+      const project = await prisma.project.findFirst({
+        where: { id: workspaceId, userId },
+        select: assignmentSelect,
+      })
+      if (!project) return badRequest('Project not found or does not belong to you')
+      assertAssignmentAllowed(await getUserBusinessType(userId), project)
+      workspaceName = project.name
+    }
 
     // Payee: explicit overrides resolve-or-reject (never create implicitly);
     // no override → keep the suggestion's own payee (validated when created).
@@ -70,14 +86,14 @@ export async function POST(
         },
       }),
       prisma.ruleSuggestion.update({
-        where: { id },
+        where: { id, userId, status: 'PENDING' },
         data: { status: 'ACCEPTED' },
       }),
     ])
 
     return ok({ ...rule, workspace: rule.project, workspaceId: rule.projectId })
-  } catch {
-    return serverError('Failed to accept suggestion')
+  } catch (err) {
+    return businessTypeErrorResponse(err) ?? serverError('Failed to accept suggestion')
   }
 }
 

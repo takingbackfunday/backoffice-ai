@@ -42,6 +42,7 @@ export function Toast({ message, type = 'success' }: { message: string; type?: '
 // ── RuleEditor ─────────────────────────────────────────────────────────────────
 
 export interface RuleEditorFormData {
+  workspaceId: string | null
   conditions: object
   categoryId: string | null
   categoryName: string
@@ -297,7 +298,7 @@ export function RuleEditor({
       const shouldApply = isEdit || applyAfterSaveRef.current
 
       if (onSaveOverride) {
-        await onSaveOverride(shouldApply, { conditions: conditionsGroup, categoryId, categoryName, payeeId, payeeName })
+        await onSaveOverride(shouldApply, { conditions: conditionsGroup, categoryId, categoryName, payeeId, payeeName, workspaceId })
         return
       }
 

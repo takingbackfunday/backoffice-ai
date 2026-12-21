@@ -1,5 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
+import { withProjectAlias } from '@/lib/project-fields'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, notFound, serverError, businessTypeErrorResponse, conflict } from '@/lib/api-response'
 import { resolveRulePayee, conflictsForSavedRule } from '@/lib/rules/rule-write'
@@ -24,7 +25,7 @@ const ConditionGroupSchema = z.object({
   any: z.array(ConditionDefSchema).optional(),
 }).refine((g) => (g.all ?? g.any ?? []).length > 0, { message: 'conditions must have at least one rule' })
 
-const UpdateRuleSchema = z.object({
+const UpdateRuleSchema = withProjectAlias(z.object({
   name: z.string().min(1).optional(),
   priority: z.number().int().min(1).max(99).optional(),
   conditions: ConditionGroupSchema.optional(),
@@ -32,7 +33,7 @@ const UpdateRuleSchema = z.object({
   categoryId: z.string().nullable().optional(),
   payeeId: z.string().nullable().optional(),
   payeeName: z.string().nullable().optional(),
-  workspaceId: z.string().nullable().optional(),
+  workspaceId: z.string().min(1).nullish(),
   setNotes: z.string().nullable().optional(),
   addTags: z.array(z.string()).optional(),
   isActive: z.boolean().optional(),
@@ -40,7 +41,7 @@ const UpdateRuleSchema = z.object({
   // opened). Optional for compatibility with non-manager callers; when sent,
   // the write only applies if the stored rule is still at that revision.
   expectedUpdatedAt: z.string().optional(),
-})
+}))
 
 const RULE_INCLUDE = {
   project: { select: { id: true, name: true } },

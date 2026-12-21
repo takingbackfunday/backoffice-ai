@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { withProjectAlias } from '@/lib/project-fields'
 import { NextResponse } from 'next/server'
 import { authedRoute } from '@/lib/api-handler'
 import { badRequest, notFound, ok, periodLockResponse } from '@/lib/api-response'
@@ -14,13 +15,13 @@ import { TaxCloseError } from '@/lib/tax-close/types'
 
 const ParamsSchema = z.object({ id: z.string() })
 
-const SplitLineSchema = z.object({
+const SplitLineSchema = withProjectAlias(z.object({
   amountCents: z.number().int(),
   categoryId: z.string().min(1).nullable().optional(),
   workspaceId: z.string().min(1).nullable().optional(),
   debtId: z.string().min(1).nullable().optional(),
   notes: z.string().max(2000).nullable().optional(),
-})
+}))
 
 const PutSchema = z.object({
   expectedSplitRevision: z.number().int().min(0),

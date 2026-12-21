@@ -1,5 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
+import { withWorkspaceId } from '@/lib/project-fields'
 import { ok, unauthorized, serverError } from '@/lib/api-response'
 
 export async function GET() {
@@ -16,7 +17,7 @@ export async function GET() {
       orderBy: { createdAt: 'desc' },
     })
 
-    return ok(suggestions)
+    return ok(suggestions.map(withWorkspaceId))
   } catch {
     return serverError('Failed to fetch suggestions')
   }

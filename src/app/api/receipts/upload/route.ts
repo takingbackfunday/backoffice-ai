@@ -1,5 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
+import { withProjectAlias } from '@/lib/project-fields'
 import { createHash } from 'crypto'
 import { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
@@ -14,16 +15,16 @@ const utapi = new UTApi()
 
 const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024 // 10 MB
 
-const UploadSchema = z.object({
+const UploadSchema = withProjectAlias(z.object({
   /** Full data URI: "data:image/jpeg;base64,/9j/4AAQ..." */
   image: z.string().min(100),
   /** Optional: link to an existing transaction */
   transactionId: z.string().optional(),
   /** Optional: assign to a client workspace at upload time */
-  workspaceId: z.string().optional(),
+  workspaceId: z.string().min(1).optional(),
   /** Bypass duplicate-check when user confirms they want to re-upload */
   force: z.boolean().optional().default(false),
-})
+}))
 
 export async function POST(request: Request) {
   try {

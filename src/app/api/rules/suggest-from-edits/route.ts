@@ -3,6 +3,7 @@ export const maxDuration = 120
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
+import { withWorkspaceId } from '@/lib/project-fields'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
 import { resolveIsTenantRole } from '@/lib/role-guard'
 import { resolveAiSettings } from '@/lib/ai-settings'
@@ -249,7 +250,7 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
     )
 
     logger.info('suggest-from-edits', 'saved to DB', { count: saved.length })
-    return ok({ count: saved.length, suggestions: saved })
+    return ok({ count: saved.length, suggestions: saved.map(withWorkspaceId) })
   } catch (err) {
     logger.error('suggest-from-edits', 'error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to generate suggestions')
