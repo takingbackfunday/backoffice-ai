@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod/v4'
 import { id } from '@/lib/mcp/finance-scope'
+import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
 import { MAX_PAYLOAD_BYTES, QUOTA, QUOTA_WINDOW_MS } from '@/lib/finance/ledger-change-sets/policy'
 
 export const VERSION = 1
@@ -13,8 +14,9 @@ export const actionBody = z.strictObject({ reviewVersion: z.string().regex(/^[0-
 export const previewInput = z.strictObject({
   transactionId: id,
   // Always present: a project ID to set/change, or null to clear.
-  projectId: id.nullable(),
-})
+  projectId: id.nullable().optional().describe('Required project ID, or null to clear.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
+}).transform(toCanonicalProjectFields).pipe(z.strictObject({ transactionId: id, projectId: id.nullable() }))
 export type PreviewInput = z.output<typeof previewInput>
 
 export const applyInput = z.strictObject({

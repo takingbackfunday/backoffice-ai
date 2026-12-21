@@ -19,14 +19,16 @@ import {
   type TransactionSplitsState,
 } from '@/lib/ledger/splits-service'
 import { id, signedAmount } from './finance-data'
+import { toLegacyProjectFields } from '@/lib/project-fields-v4'
 
 export const splitLineInput = z.strictObject({
   amount: signedAmount.describe('Signed decimal string for this line; the lines must sum to the transaction amount exactly.'),
   categoryId: id.nullable().optional(),
-  workspaceId: id.nullable().optional(),
+  projectId: id.nullable().optional().describe('Owned project ID this line belongs to, or null/omit when unassigned.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   debtId: id.nullable().optional(),
   notes: z.string().max(2000).nullable().optional(),
-})
+}).transform(toLegacyProjectFields)
 
 export const getTransactionSplitsSchema = z.strictObject({ transactionId: id })
 

@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { matchesConditions, type ConditionDef } from '@/lib/rules/evaluate-condition'
 import { amountFilters, FinanceInputError, id, resolveLedgerCategory, signedAmount, transactionFilter } from './finance-data'
 import { proposalId } from '@/lib/finance/ledger-change-sets/policy'
+import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
 
 export const RULE_PREVIEW_ROW_LIMIT = 2_000
 const MAX_DAYS = 366
@@ -26,20 +27,28 @@ const condition = z.union([
   }),
 ])
 
-export const rulePreviewSchema = z.strictObject({
+/**
+ * Untransformed preview scope. Consumers that derive shapes from this object
+ * (saved-rule scope/conditions) should apply toCanonicalProjectFields to
+ * their derived schema so alias input canonicalizes before hashing.
+ */
+export const rulePreviewObjectSchema = z.strictObject({
   dateFrom: z.iso.date(), dateTo: z.iso.date(),
   accountIds: z.array(id).min(1).max(50).describe('1–50 distinct owned account IDs.'),
   projectId: id.nullable().optional().describe('One owned project, null for physically unassigned, or omit for all.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   ...amountFilters,
   categoryState: z.enum(['uncategorized', 'current', 'legacy']).optional().describe('Use the same category states as the accountant export; omit for all.'),
   conditions: z.strictObject({ op: z.enum(['and', 'or']), defs: z.array(condition).min(1).max(10) }),
 })
 
+export const rulePreviewSchema = rulePreviewObjectSchema.transform(toCanonicalProjectFields)
+
 /** Same scope + conditions as preview_categorization_rule, plus the target category (MX-R1.3b). */
-export const ruleChangeSetInput = rulePreviewSchema.extend({
+export const ruleChangeSetInput = rulePreviewObjectSchema.extend({
   targetCategoryId: id.describe('Owned category every matched row will be re-categorized to.'),
   requestId: proposalId.describe('Caller-generated UUID. Reuse for retries of this exact request.'),
-})
+}).transform(toCanonicalProjectFields)
 export type RuleChangeSetInput = z.output<typeof ruleChangeSetInput>
 
 const candidateSelect = {

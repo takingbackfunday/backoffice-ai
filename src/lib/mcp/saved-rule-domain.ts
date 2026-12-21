@@ -20,16 +20,17 @@ import { proposalId } from '@/lib/finance/ledger-change-sets/policy'
 import { money, toDisplay } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { FinanceInputError, id, paged, pagination, signedAmount } from './finance-data'
-import { rulePreviewSchema } from './finance-rule-preview'
+import { rulePreviewObjectSchema } from './finance-rule-preview'
+import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
 
 // ── Schemas ───────────────────────────────────────────────────────────────────
 
 /** Scope is the existing preview scope without its predicate (never persisted). */
-const scopeSchema = rulePreviewSchema.omit({ conditions: true })
+const scopeSchema = rulePreviewObjectSchema.omit({ conditions: true }).transform(toCanonicalProjectFields)
 
 // Field/operator pairs are inherited verbatim from `preview_categorization_rule`
 // so a saved rule can never use a predicate the preview tool cannot test.
-const previewCondition = rulePreviewSchema.shape.conditions.shape.defs.element
+const previewCondition = rulePreviewObjectSchema.shape.conditions.shape.defs.element
 
 const savedConditionsSchema = z.strictObject({
   op: z.enum(['and', 'or']),
@@ -74,10 +75,13 @@ const createDefinitionSchema = z.strictObject({
   conditions: savedConditionsSchema,
   categoryId: nullableId.default(null),
   payeeId: nullableId.default(null),
-  projectId: nullableId.default(null),
+  projectId: nullableId.optional(),
+  workspaceId: nullableId.optional().describe('Deprecated alias for projectId.'),
   setNotes: setNotes.default(null),
   addTags: addTags.default([]),
-}).refine(hasAnyAction, 'A saved rule needs at least one action: a category, payee, project, notes, or tags.')
+}).transform(toCanonicalProjectFields)
+  .transform(definition => ({ ...definition, projectId: definition.projectId ?? null }))
+  .refine(hasAnyAction, 'A saved rule needs at least one action: a category, payee, project, notes, or tags.')
 
 /**
  * Update patch: every key optional, no defaults — an omitted key survives and
@@ -92,9 +96,10 @@ const patchDefinitionSchema = z.strictObject({
   categoryId: nullableId.optional(),
   payeeId: nullableId.optional(),
   projectId: nullableId.optional(),
+  workspaceId: nullableId.optional().describe('Deprecated alias for projectId.'),
   setNotes: setNotes.optional(),
   addTags: addTags.optional(),
-}).refine(patch => Object.keys(patch).length > 0, 'Provide at least one change.')
+}).transform(toCanonicalProjectFields).refine(patch => Object.keys(patch).length > 0, 'Provide at least one change.')
 
 const revisionDigest = z.string().regex(/^[0-9a-f]{64}$/)
 

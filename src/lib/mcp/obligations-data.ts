@@ -2,6 +2,7 @@ import type { Prisma } from '@/generated/prisma/client'
 import { computeInvoiceTotals, money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod/v4'
+import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
 import { currencyCode, FinanceInputError, id, paged, pagination, signedAmount } from './finance-data'
 
 /**
@@ -150,8 +151,9 @@ export const invoiceListSchema = z.strictObject({
   dueTo: z.iso.date().optional(),
   currency: currencyCode.optional(),
   projectId: id.optional(),
+  workspaceId: id.optional().describe('Deprecated alias for projectId.'),
   asOf: z.iso.date().optional(),
-})
+}).transform(toCanonicalProjectFields)
 
 export async function listInvoices(userId: string, input: z.infer<typeof invoiceListSchema>) {
   checkRange(input.issueFrom, input.issueTo, 'issue')
@@ -261,15 +263,25 @@ export async function listBills(userId: string, input: z.infer<typeof billListSc
 // Bills are evidence/payables only: they never enter the P&L, tax close or
 // cash flow. A direct bill has no work order and must name an owned project.
 
-export const createDirectBillSchema = z.strictObject({
+const createDirectBillFields = {
   vendorId: id,
-  projectId: id,
   billNumber: z.string().trim().min(1).max(100).nullable().optional(),
   amount: signedAmount,
   issueDate: z.iso.date(),
   dueDate: z.iso.date().nullable().optional(),
   notes: z.string().max(4000).nullable().optional(),
-})
+}
+
+// projectId stays required: either spelling satisfies it, and the pipe below
+// re-validates the canonical shape after the alias transform.
+export const createDirectBillSchema = z.strictObject({
+  ...createDirectBillFields,
+  projectId: id.optional(),
+  workspaceId: id.optional().describe('Deprecated alias for projectId.'),
+}).transform(toCanonicalProjectFields).pipe(z.strictObject({
+  ...createDirectBillFields,
+  projectId: id,
+}))
 
 const billSummarySelect = {
   id: true, billNumber: true, status: true, source: true, amount: true,
@@ -367,12 +379,13 @@ export const workOrderListSchema = z.strictObject({
   ...pagination,
   status: z.array(workOrderStatus).min(1).max(7).optional(),
   projectId: id.optional(),
+  workspaceId: id.optional().describe('Deprecated alias for projectId.'),
   vendorId: id.optional(),
   scheduledFrom: z.iso.date().optional(),
   scheduledTo: z.iso.date().optional(),
   completedFrom: z.iso.date().optional(),
   completedTo: z.iso.date().optional(),
-})
+}).transform(toCanonicalProjectFields)
 
 export async function listWorkOrders(userId: string, input: z.infer<typeof workOrderListSchema>) {
   checkRange(input.scheduledFrom, input.scheduledTo, 'scheduled')

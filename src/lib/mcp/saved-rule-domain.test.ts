@@ -126,11 +126,15 @@ describe('input schemas', () => {
   })
 
   it('patch rejects empty patches and keeps omitted keys omitted (null stays explicit)', () => {
+    expect(createChange({ workspaceId: 'p' })).toEqual(createChange({ projectId: 'p' }))
+    expect(() => createChange({ workspaceId: 'p', projectId: null })).toThrow(/Conflicting/)
     const target = row()
     const withPatch = (patch: object) => previewInput.safeParse({
       change: { op: 'update', ruleId: target.id, expectedRevision: ruleRevision(target), patch },
     })
     expect(withPatch({}).success).toBe(false)
+    expect(withPatch({ workspaceId: null })).toMatchObject({ success: true, data: { change: { patch: { projectId: null } } } })
+    expect(withPatch({ workspaceId: null, projectId: 'p' }).success).toBe(false)
     const parsed = withPatch({ isActive: false })
     expect(parsed.success).toBe(true)
     if (parsed.success && parsed.data.change.op === 'update') {

@@ -948,8 +948,8 @@ describe('finance MCP', () => {
       expect(reply.result.structuredContent).toEqual({
         transactionId: 'tx-split', splitRevision: 2, currency: 'USD', amount: '1600.00',
         splits: [
-          { id: 'sp-1', lineId: 'tx-split:sp-1', amount: '1800.00', categoryId: 'cat-rent', workspaceId: 'ws-property', debtId: null, sortOrder: 0, notes: null },
-          { id: 'sp-2', lineId: 'tx-split:sp-2', amount: '-200.00', categoryId: 'cat-repair', workspaceId: null, debtId: null, sortOrder: 1, notes: null },
+          { id: 'sp-1', lineId: 'tx-split:sp-1', amount: '1800.00', categoryId: 'cat-rent', projectId: 'ws-property', workspaceId: 'ws-property', debtId: null, sortOrder: 0, notes: null },
+          { id: 'sp-2', lineId: 'tx-split:sp-2', amount: '-200.00', categoryId: 'cat-repair', projectId: null, workspaceId: null, debtId: null, sortOrder: 1, notes: null },
         ],
       })
       expect(JSON.parse(reply.result.content[0].text)).toEqual(reply.result.structuredContent)
@@ -1582,6 +1582,23 @@ describe('finance MCP', () => {
     expect(secondPage.items.map((item: { transactionId: string }) => item.transactionId)).toEqual(['tx-c'])
   })
 
+  it.each(['projectId', 'workspaceId'])('blocks direct transaction assignment via %s even with write access', async key => {
+    grant(FINANCE_READ, FINANCE_WRITE)
+    const create = await rpcBodyForTool('create_transaction', {
+      accountId: 'acc', date: '2026-11-26', amount: '-2.10', description: 'Coffee', [key]: 'owned',
+    })
+    const update = await rpcBodyForTool('update_transaction', { id: 'tx', changes: { notes: 'edit', [key]: null } })
+    for (const reply of [create, update]) expect(reply.result?.isError ?? !!reply.error).toBe(true)
+    expect(mocks.createTransaction).not.toHaveBeenCalled()
+    expect(mocks.updateTransaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects conflicting project filters before querying transactions', async () => {
+    const reply = await rpcBodyForTool('list_transactions', { projectId: null, workspaceId: 'owned' })
+    expect(JSON.stringify(reply)).toMatch(/Conflicting assignment fields/)
+    expect(mocks.listTransactions).not.toHaveBeenCalled()
+  })
+
   it('does not create a transaction with a category outside the owner scope', async () => {
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.findAccount.mockResolvedValue({ id: 'acc' })
@@ -1688,6 +1705,7 @@ describe('finance MCP', () => {
     ['account', { accountId: 'foreign' }, () => mocks.findAccount],
     ['payee', { payeeId: 'foreign' }, () => mocks.findPayee],
     ['project', { projectId: 'foreign' }, () => mocks.findProject],
+    ['legacy project', { workspaceId: 'foreign' }, () => mocks.findProject],
     ['category', { categoryId: 'foreign' }, () => mocks.findCategory],
   ] as const)('returns Record not found for a foreign transaction %s filter', async (_label, filter, mock) => {
     mock().mockResolvedValue(null)
@@ -2146,7 +2164,7 @@ describe('finance MCP', () => {
     const batchReview = await rpcBodyForTool('get_bulk_allocation_batch', { closeId: 'close-1', batchId })
     expect(batchReview.result.structuredContent).toEqual({
       summary: batchSummary, reviewVersion: digest, isStale: false,
-      groups: [{ treatment: 'expense', workspaceId: 'p1', categoryId: 'c1', currency: 'USD', offset: false, count: 1, signedAmount: '-100.00', exampleIds: ['tx-1'] }],
+      groups: [{ treatment: 'expense', projectId: 'p1', workspaceId: 'p1', categoryId: 'c1', currency: 'USD', offset: false, count: 1, signedAmount: '-100.00', exampleIds: ['tx-1'] }],
       exceptions: [{ transactionId: 'tx-2', reason: 'ACTIVE_ALLOCATION', currency: 'USD', amount: '-50.00' }],
     })
     expect((await rpc('tools/call', { name: 'resolve_bulk_allocation_batch', arguments: { closeId: 'close-1', batchId, reviewVersion: digest, action: 'apply' } })).status).toBe(403)

@@ -17,6 +17,8 @@ import { deposits } from '@/lib/deposits/server'
 import { lockedDateFromError, PeriodLockError, periodLockedMessage, periodLocksEnabled, requireLockedImpactConfirmation } from '@/lib/period-locks/guard'
 import { periodLockStatus } from '@/lib/period-locks/status'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
+import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
+import { withProjectOutput } from './project-output'
 import { changeSetOrigin } from '@/lib/finance/ledger-change-sets/config'
 import { attributionProposalInput, LedgerChangeSetError, proposalId, proposalInput } from '@/lib/finance/ledger-change-sets/policy'
 import { changeSets } from '@/lib/finance/ledger-change-sets/server'
@@ -157,6 +159,7 @@ const projectUpdateFields = { name, isActive: z.boolean(), accountingRole }
 const reviewVersionDigest = z.string().regex(/^[0-9a-f]{64}$/)
 const institutionSelect = { id: true, name: true, country: true, isGlobal: true } as const
 const filterFields = {
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   ...dateFilters, ...amountFilters, accountId: id.optional(), payeeId: id.optional(),
   categoryId: id.nullable().optional().describe('Filter by current category ID. Pass null for no stored category ID (may still have a legacy category label).'),
   projectId: id.nullable().optional().describe('Filter to one project by ID. Pass null for unassigned transactions or omit to include both assigned and unassigned. For list_transactions this matches parent-level assignment only; summarize_transactions matches at ledger-line level.'),
@@ -276,7 +279,7 @@ export function registerFinanceTools(server: McpServer) {
           clientName: client?.name ?? null, clientVersion: client?.version ?? null,
         })
         // No raw Date may cross the MCP boundary (output schemas are strings).
-        const data = replaceDatesWithIsoStrings(rawData)
+        const data = withProjectOutput(toolName, replaceDatesWithIsoStrings(rawData))
         const structured = output && data && typeof data === 'object' && !Array.isArray(data)
           ? data as Record<string, unknown>
           : undefined
@@ -338,19 +341,19 @@ export function registerFinanceTools(server: McpServer) {
       return { ...result, items: result.items.map(row => ({ ...row, createdAt: row.createdAt.toISOString() })) }
     })
 
-  tool('list_projects', 'List your projects (workspaces) with their ID, name, slug, type, active status and accounting role. Read-only discovery; no contacts, addresses or tenant data.',
+  tool('list_projects', 'List your projects with their ID, name, slug, type, active status and accounting role. Read-only discovery; no contacts, addresses or tenant data.',
     z.strictObject({ ...pagination, isActive: z.boolean().optional().describe('Omit to include both active and inactive projects.') }), false, (userId, input) =>
     paged(input, window => prisma.project.findMany({
       where: { userId, ...(input.isActive === undefined ? {} : { isActive: input.isActive }) },
       select: projectSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window,
     })))
-  tool('get_project', 'Get one of your projects (workspaces) by ID. Returns ID, name, slug, type, active status and accounting role only.',
+  tool('get_project', 'Get one of your projects by ID. Returns ID, name, slug, type, active status and accounting role only.',
     z.strictObject({ id }), false, async (userId, input) => {
       const project = await prisma.project.findFirst({ where: { id: input.id, userId }, select: projectSelect })
       if (!project) throw new FinanceInputError('Record not found.')
       return project
     })
-  edit('update_project', 'Update one of your projects (workspaces): rename, activate/archive, or change its accounting role (STANDARD, SHARED_OVERHEAD, PERSONAL, UNATTRIBUTED). Confirm accounting-role changes with the owner first.',
+  edit('update_project', 'Update one of your projects: rename, activate/archive, or change its accounting role (STANDARD, SHARED_OVERHEAD, PERSONAL, UNATTRIBUTED). Confirm accounting-role changes with the owner first.',
     projectUpdateFields, async (userId, { id, changes }) => {
       if (changes.accountingRole !== undefined && !closeVelocityEnabled()) {
         throw new FinanceInputError('Changing accountingRole is not enabled.')
@@ -444,7 +447,7 @@ export function registerFinanceTools(server: McpServer) {
   }
 
   tool('list_transactions', 'List finance transactions with their project ID and name. Filter by IDs, description substring, inclusive UTC dates, or signed amount in one currency. Split transactions return their split lines as `splits` (the parent row itself is uncategorized while split). Invoice-payment and bill-linked rows are included; linkage flags report visible evidence, not edit eligibility.',
-    z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }), false, async (userId, input) => {
+    z.strictObject({ ...pagination, ...filterFields, search: z.string().trim().min(1).max(200).optional() }).transform(toCanonicalProjectFields), false, async (userId, input) => {
       await requireTransactionFilterOwnership(userId, input)
       const where = transactionFilter(userId, input)
       const result = await paged(input, window => prisma.transaction.findMany({ where, select: transactionListSelect(userId), orderBy: [{ date: 'desc' }, { id: 'asc' }], ...window }))
@@ -582,7 +585,7 @@ export function registerFinanceTools(server: McpServer) {
   }
 
   tool('summarize_transactions', 'Return transaction inflows, outflows (positive magnitude), net and count per currency for an inclusive date range. Optionally filter signed amounts within one currency, or filter by ledger line (split lines are expanded so category and project totals match the other reports). Includes transfers and is not a profit or net-worth report.',
-    z.strictObject({ ...filterFields, dateFrom: z.iso.date(), dateTo: z.iso.date() }), false, async (userId, input) => {
+    z.strictObject({ ...filterFields, dateFrom: z.iso.date(), dateTo: z.iso.date() }).transform(toCanonicalProjectFields), false, async (userId, input) => {
       await requireTransactionFilterOwnership(userId, input)
       const accounts = await prisma.account.findMany({ where: { userId, id: input.accountId }, select: { id: true, currency: true } })
       const currencyByAccount = new Map(accounts.map(a => [a.id, a.currency]))
@@ -652,7 +655,8 @@ export function registerFinanceTools(server: McpServer) {
     dateFrom: z.iso.date(), dateTo: z.iso.date(),
     accountIds: z.array(id).min(1).max(50).describe('1-50 distinct owned account IDs. There is no implicit all-accounts export.'),
     projectId: id.nullable().optional().describe('Filter to one owned project by ID. Pass null for unassigned ledger lines (split lines match their own assignment) or omit to include both.'),
-  })
+    workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
+  }).transform(toCanonicalProjectFields)
 
   tool('preview_finance_export', 'Preview an accountant export for explicit owned accounts and an inclusive UTC date range. Returns scope, per-currency gross and categorized-transfer-excluded totals, account coverage and a relative authenticated download path; it returns no ledger rows or descriptions. The XLSX workbook holds the raw Transactions tab plus computed pivot tabs (Category by Month, Project by Category, Project by Month, one currency block each) and a Summary, Coverage and Exceptions tab. Use the configured Backoffice app origin for the path, do not fetch the file yourself or forward it to third parties. The workbook is recomputed on download and may differ if the books change.',
     accountantExportScope, false, (userId, input) => buildFinanceExport(userId, input).then(previewFinanceExport))
@@ -710,7 +714,7 @@ export function registerFinanceTools(server: McpServer) {
   if (taxCloseEnabled()) {
     tool('list_tax_closes', 'List owned rental closes, newest first. For tax prep, start with get_tax_intake if available. Match the requested year and scope, then get the live tax close workflow without waiting for a separate request; the rental close is not a full return.',
       listTaxClosesSchema, false, listTaxClosesTool)
-    tool('create_tax_close', 'Create one owned rental tax close and seed one unverified statement period per month per selected account. Omit or pass null for workspaceId for an owner-level close. Optionally store per-property filing-owner defaults (propertyOwners keyed by workspace ID) so later bulk allocations need no call-time ownerMap. Does not mutate the ledger.',
+    tool('create_tax_close', 'Create one owned rental tax close and seed one unverified statement period per month per selected account. Omit or pass null for projectId for an owner-level close. Optionally store per-property filing-owner defaults (propertyOwners keyed by project ID) so later bulk allocations need no call-time ownerMap. Does not mutate the ledger.',
       createTaxCloseSchema, true, createTaxCloseTool)
     tool('update_tax_close', 'Owner-stated: edit one owned DRAFT or NEEDS_REVIEW close in place — filing owner, per-property filing-owner defaults (propertyOwners), property scope, and account scope — without deleting it or its frozen snapshots. Requires expectedUpdatedAt from list_tax_closes (stale writes are rejected). Adding accounts seeds unverified periods; removing an account with reconciled periods, active allocations, or movement matches is refused naming the blockers. Changing the property scope is refused while active allocation sets exist. Requires finance:write.',
       updateTaxCloseSchema, true, updateTaxCloseTool)
@@ -728,7 +732,7 @@ export function registerFinanceTools(server: McpServer) {
       previewScheduleESchema, false, previewScheduleETool)
     tool('get_tax_close_workflow', 'One guided view for a rental tax-close handoff: saved checklist progress, live per-stage blockers, readiness (unreconciled counts exclude owner-attested periods, which are reported separately), unresolved counts, and the prioritized next actions. Saved stage completion never suppresses a live blocker. Read-only.',
       getTaxCloseWorkflowSchema, false, getTaxCloseWorkflowTool)
-    tool('triage_tax_close_scope', 'Read-only pre-close scope triage for a tax year: partitions owned accounts into active (at least 5 rows), low-activity (1-4 rows, with sample dates) and zero-activity, recommends the active accounts as the close scope, and flags workspace hygiene clues. Clues only — never auto-excludes an account. Writes nothing.',
+    tool('triage_tax_close_scope', 'Read-only pre-close scope triage for a tax year: partitions owned accounts into active (at least 5 rows), low-activity (1-4 rows, with sample dates) and zero-activity, recommends the active accounts as the close scope, and flags project hygiene clues. Clues only — never auto-excludes an account. Writes nothing.',
       triageTaxCloseScopeSchema, false, triageTaxCloseScopeTool)
     tool('list_close_transactions', 'List in-scope transactions for one owned close with their active allocation split (if any), newest first, fully paginated with offset/limit/totalCount/nextOffset. allocationState filters to allocated rows or rows with no active set and no matched movement.',
       listCloseTransactionsSchema, false, listCloseTransactionsTool)
@@ -759,7 +763,7 @@ export function registerFinanceTools(server: McpServer) {
   }
 
   if (propertyAccountingEnabled()) {
-    tool('preview_overhead_proration', 'Read-only simulation of shared-overhead proration for one owned rental close: preview the saved policy, or pass a method (EQUAL, UNIT_COUNT, SQUARE_FOOTAGE, GROSS_RENT_SHARE, CUSTOM_WEIGHTS) with targetWorkspaceIds to simulate ad hoc. Returns exact cent allocations, weights, days owned and warnings. Writes nothing — saving a policy is app-only in Backoffice.',
+    tool('preview_overhead_proration', 'Read-only simulation of shared-overhead proration for one owned rental close: preview the saved policy, or pass a method (EQUAL, UNIT_COUNT, SQUARE_FOOTAGE, GROSS_RENT_SHARE, CUSTOM_WEIGHTS) with targetProjectIds to simulate ad hoc. Returns exact cent allocations, weights, days owned and warnings. Writes nothing — saving a policy is app-only in Backoffice.',
       previewOverheadProrationSchema, false, previewOverheadProrationTool)
     tool('list_fixed_assets', 'List owned fixed assets (land, buildings, personal property) with basis, elections, prior accumulated depreciation and disposal status, optionally for one property. Read-only. Promotion, posting, disposal and legacy conversion are app-only.',
       listFixedAssetsSchema, false, listFixedAssetsTool)

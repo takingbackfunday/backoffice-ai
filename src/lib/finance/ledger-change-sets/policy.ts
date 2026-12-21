@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod/v4'
 import { id } from '@/lib/mcp/finance-scope'
+import { toCanonicalProjectFields, toLegacyProjectFields } from '@/lib/project-fields-v4'
 
 export const VERSION = 1
 export const ATTRIBUTION_VERSION = 2
@@ -23,14 +24,20 @@ export const proposalInput = z.strictObject({
   changes: z.strictObject({
     categoryId: id.nullable().optional(),
     projectId: id.nullable().optional(),
-  }).refine(patch => patch.categoryId !== undefined || patch.projectId !== undefined, 'Provide at least one change.'),
+    workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
+  }).transform(toCanonicalProjectFields)
+    .refine(patch => patch.categoryId !== undefined || patch.projectId !== undefined, 'Provide at least one change.'),
 })
 export type ProposalInput = z.output<typeof proposalInput>
 
 export const attributionProposalInput = z.strictObject({
   requestId: proposalId.describe('Caller-generated UUID. Reuse for retries of this exact request.'),
   year: z.number().int().min(2000).max(2100),
-  assignments: z.array(z.strictObject({ transactionId: id, targetWorkspaceId: id }))
+  assignments: z.array(z.strictObject({
+    transactionId: id,
+    targetProjectId: id.optional().describe('Required destination project.'),
+    targetWorkspaceId: id.optional().describe('Deprecated alias for targetProjectId.'),
+  }).transform(toLegacyProjectFields).pipe(z.strictObject({ transactionId: id, targetWorkspaceId: id })))
     .min(1).max(MAX_ATTRIBUTION_ROWS)
     .refine(items => new Set(items.map(item => item.transactionId)).size === items.length, 'Provide distinct transaction IDs.'),
 })

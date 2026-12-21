@@ -2,6 +2,7 @@ import { z } from 'zod/v4'
 import { fixedAssets } from '@/lib/fixed-assets/server'
 import { DEPRECIATION_CONVENTIONS, DEPRECIATION_METHODS, FIXED_ASSET_CLASSES } from '@/lib/fixed-assets/macrs-tables'
 import { id } from './finance-data'
+import { toLegacyProjectFields } from '@/lib/project-fields-v4'
 
 /**
  * Fixed-asset MCP tools (R2). Registered only behind
@@ -14,9 +15,11 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD')
 const cents = (min = 0) => z.number().int().min(min).max(1_000_000_000_000_000)
 
 export const listFixedAssetsSchema = z.strictObject({
-  workspaceId: id.nullable().optional()
+  projectId: id.nullable().optional()
     .describe('Property (project) ID. Omit for all assets; pass null for unassigned (portfolio) assets only.'),
-})
+  workspaceId: id.nullable().optional()
+    .describe('Deprecated alias for projectId.'),
+}).transform(toLegacyProjectFields)
 
 export const previewDepreciationScheduleSchema = z.strictObject({
   assetId: id.describe('Fixed asset ID from list_fixed_assets.'),
@@ -24,7 +27,8 @@ export const previewDepreciationScheduleSchema = z.strictObject({
 
 export const createFixedAssetSchema = z.strictObject({
   name: z.string().trim().min(1).max(200),
-  workspaceId: id.nullable().optional().describe('Property (project) ID, or null/omit for a portfolio asset.'),
+  projectId: id.nullable().optional().describe('Property (project) ID, or null/omit for a portfolio asset.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   assetClass: z.enum(FIXED_ASSET_CLASSES),
   method: z.enum(DEPRECIATION_METHODS).optional().describe('Omit for the class default.'),
   convention: z.enum(DEPRECIATION_CONVENTIONS).optional().describe('Omit for the class default.'),
@@ -40,7 +44,7 @@ export const createFixedAssetSchema = z.strictObject({
   priorAsOfDate: day.nullable().optional(),
   evidence: z.string().max(500).nullable().optional()
     .describe('Short non-sensitive evidence note (never account numbers).'),
-})
+}).transform(toLegacyProjectFields)
 
 export async function listFixedAssetsTool(userId: string, input: z.output<typeof listFixedAssetsSchema>) {
   return { items: await fixedAssets.listFixedAssets(userId, input.workspaceId), nextPage: null }
