@@ -39,6 +39,8 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
   let releaseSearch: (() => void) | undefined
   let searchGate: Promise<void> | undefined
   let failPatch: boolean
+  let createBodies: Record<string, unknown>[]
+  let transactionGets: number
   const pageErrors: string[] = []
   const unexpectedRequests: string[] = []
 
@@ -66,12 +68,12 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
             return <output id="hook-date">{localRows[0] ? new Date(localRows[0].date).toISOString() : 'missing'}</output>;
           }
           let root;
-          window.fixtureMount = (initial = true) => {
+          window.fixtureMount = (initial = true, filters = undefined) => {
             root?.unmount();
             root = createRoot(document.getElementById('root'));
             root.render(initial === 'hook' ? <HookFixture /> : <TransactionTable initialRows={initial ? rows : undefined}
               initialTotal={2} initialProjects={[]} initialCategoryGroups={[]}
-              initialPayees={[]} initialAccounts={[]} />);
+              initialPayees={[]} initialAccounts={[{ id: 'synthetic-account', name: 'Synthetic account' }]} initialFilters={filters} />);
           };
           window.fixtureMount();
         `,
@@ -102,6 +104,8 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
     pageErrors.length = 0
     unexpectedRequests.length = 0
     failPatch = false
+    createBodies = []
+    transactionGets = 0
     patchGate = undefined
     releasePatch = undefined
     searchGate = undefined
@@ -161,8 +165,28 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
         await patchGate
         response = await PATCH(new Request(request.url(), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), { params: Promise.resolve({ id }) })
       } else if (url.pathname === '/api/transactions' && request.method() === 'GET') {
+        transactionGets++
         if (url.searchParams.get('search') === 'no-match') await searchGate
         response = await GET(new Request(request.url()))
+      } else if (url.pathname === '/api/transactions' && request.method() === 'POST') {
+        const body = request.postDataJSON()
+        createBodies.push(body)
+        await route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            data: {
+              ...fixtureRow('synthetic-created'),
+              accountId: body.accountId,
+              description: body.description,
+              amount: body.amount,
+              projectId: body.projectId ?? null,
+              project: null,
+            },
+            error: null,
+          }),
+        })
+        return
       } else {
         unexpectedRequests.push(`${request.method()} ${url.pathname}`)
         await route.abort()
@@ -185,6 +209,23 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
     expect(await dateInput().inputValue()).toBe(value)
     expect(patches).toHaveLength(0)
   }
+
+  it('re-reads a filtered view instead of inserting a non-matching new transaction', async () => {
+    await mount()
+    await page.evaluate("window.fixtureMount(true, { projectId: 'project-1' })")
+    await expect.poll(() => transactionGets).toBe(1)
+    await page.getByTestId('new-transaction-btn').click()
+    const newRow = page.getByTestId('new-transaction-row')
+    await newRow.locator('select').first().selectOption('synthetic-account')
+    await newRow.getByPlaceholder('Description').fill('Created outside the filter')
+    await newRow.getByPlaceholder('0.00').fill('1.00')
+    await page.getByTestId('new-row-save-btn').click()
+    await expect.poll(() => createBodies).toHaveLength(1)
+    expect(createBodies[0].projectId).toBeUndefined()
+    await expect.poll(() => transactionGets).toBe(2)
+    expect(await page.locator('[data-row-id="synthetic-created"]').count()).toBe(0)
+    expect(await page.getByText('2 transactions', { exact: true }).count()).toBe(1)
+  }, 15000)
 
   it.each(['UTC', 'America/Los_Angeles', 'Pacific/Auckland'])('Done persists the selected day and reloads correctly in %s', async timezone => {
     await mount(timezone)

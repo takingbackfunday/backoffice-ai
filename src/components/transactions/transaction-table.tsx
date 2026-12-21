@@ -18,7 +18,6 @@ import { BulkDeleteBar } from './toolbar/bulk-delete-bar'
 import { NlSearchBar } from './toolbar/nl-search-bar'
 import { DateFilterHeader } from './headers/date-filter-header'
 import { FilterableSortHeader } from './headers/filterable-sort-header'
-import { normalizeTransactionRow } from './transaction-project'
 
 interface Props {
   initialRows?: TransactionWithRelations[]
@@ -155,8 +154,9 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
       })
       const json = await res.json()
       if (json.error) { setNewRowError(json.error); setSavingNew(false); return }
-      data.setLocalRows((prev) => [normalizeTransactionRow(json.data), ...prev])
-      data.setTotal((t) => t + 1)
+      // The current filters, sort and page determine whether this row belongs
+      // in the view. Re-read instead of optimistically showing a non-match.
+      data.refetch()
       setAddingRow(false)
       resetNewRow()
     } catch {
