@@ -88,7 +88,7 @@ export function transactionPreviewVersions(derived: Awaited<ReturnType<typeof lo
 }
 
 const splitSelect = {
-  id: true, transactionId: true, amount: true, categoryId: true, projectId: true, sortOrder: true,
+  id: true, transactionId: true, userId: true, amount: true, categoryId: true, projectId: true, sortOrder: true,
   category: { select: { id: true, userId: true, name: true, statementRole: true,
     group: { select: { userId: true, name: true, taxType: true } } } },
   project: { select: { id: true, userId: true, type: true, accountingRole: true } },
@@ -116,6 +116,9 @@ export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: s
   // Scan the whole close for cross-row warnings even when only a subset is requested.
   const requested = selection ? rows.filter(row => selection.has(row.transactionId)) : rows
   if (selection && requested.length !== selection.size) throw new TaxCloseServiceError('Record not found.', 404)
+  if (requested.some(row => row.workspaceId !== null && !(row.project && row.project.id === row.workspaceId))) {
+    throw new TaxCloseServiceError('Record not found.', 404)
+  }
   // Split rows derive per split line: load the splits of every requested row.
   const splitsByTransaction = new Map<string, SplitRow[]>()
   for (let from = 0; from < requested.length; from += 4_000) {
@@ -124,6 +127,10 @@ export async function loadBulkAllocation(tx: Prisma.TransactionClient, userId: s
       where: { transactionId: { in: chunk } }, select: splitSelect,
       orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
     })
+    if (splits.some(split => split.userId !== userId ||
+      (split.projectId !== null && !(split.project && split.project.userId === userId && split.project.id === split.projectId)))) {
+      throw new TaxCloseServiceError('Record not found.', 404)
+    }
     for (const split of splits) {
       const list = splitsByTransaction.get(split.transactionId) ?? []
       list.push(split)
