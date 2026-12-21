@@ -19,6 +19,7 @@ export default defineConfig({
     ...base.test,
     include: [
       'src/lib/ledger/splits-postgres.ts',
+      'src/lib/ledger/foreign-project-masking.postgres.ts',
       'src/lib/period-locks/cash-rows-postgres.ts',
       'src/lib/background-jobs.postgres.ts',
       'src/lib/setup/business-type.postgres.ts',

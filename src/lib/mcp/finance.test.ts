@@ -940,8 +940,9 @@ describe('finance MCP', () => {
 
       mocks.findTransaction.mockResolvedValue(splitParent())
       mocks.splitFindMany.mockResolvedValue([
-        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', projectId: null, sortOrder: 1 }),
-        storedLine(),
+        storedLine({ id: 'sp-2', amount: money('-200.00'), categoryId: 'cat-repair', projectId: 'foreign',
+          project: { userId: 'other-owner' }, sortOrder: 1 }),
+        storedLine({ project: { userId } }),
       ])
       const reply = await rpcBodyForTool('get_transaction_splits', { transactionId: 'tx-split' })
       expect(reply.result.isError).not.toBe(true)

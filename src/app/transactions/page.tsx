@@ -9,7 +9,7 @@ import { TransactionTable } from '@/components/transactions/transaction-table'
 import { prisma } from '@/lib/prisma'
 import { parsePreferences } from '@/types/preferences'
 import { resolveAiSettings } from '@/lib/ai-settings'
-import { projectFilter } from '@/lib/project-fields'
+import { projectFilter, redactProjectRelation } from '@/lib/project-fields'
 import { transactionProjectScope } from '@/lib/transaction-project-scope'
 
 const PAGE_SIZE = 200
@@ -111,7 +111,10 @@ export default async function TransactionsPage({
           <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)} businessType={prefRow?.businessType}>
             <TransactionTable
               key={JSON.stringify([initialFilters, params.dateFrom, params.dateTo])}
-              initialRows={transactions}
+              initialRows={transactions.map(tx => ({
+                ...redactProjectRelation(userId, tx),
+                splits: tx.splits.map(split => redactProjectRelation(userId, split)),
+              }))}
               initialTotal={total}
               initialProjects={projects}
               initialCategoryGroups={categoryGroups.map((g) => ({

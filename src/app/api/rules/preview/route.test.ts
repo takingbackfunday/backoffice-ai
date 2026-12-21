@@ -24,7 +24,7 @@ beforeEach(() => {
       account: { currency: 'EUR', name: 'Main' },
       category: 'Software',
       payee: { name: 'Acme' },
-      project: { id: 'proj-1', name: 'Acme', type: 'CLIENT', accountingRole: 'STANDARD', isActive: true },
+      project: { id: 'proj-1', name: 'Acme', type: 'CLIENT', accountingRole: 'STANDARD', isActive: true, userId: 'owner-1' },
       notes: null,
       tags: [],
     },
@@ -61,5 +61,20 @@ describe('POST /api/rules/preview dual project names', () => {
       { id: 'tx-1', projectName: 'Acme', workspaceName: 'Acme' },
       { id: 'tx-2', projectName: null, workspaceName: null },
     ])
+  })
+
+  it('nulls foreign project names in both mirrors without disclosing the relation', async () => {
+    mocks.transactionFindMany.mockResolvedValue([{
+      id: 'tx-foreign', date: new Date('2026-12-18T10:00:00.000Z'), description: 'ACME foreign',
+      amount: '12.50', account: { currency: 'EUR', name: 'Main' }, category: null, payee: null,
+      project: { id: 'proj-foreign', name: 'Victim Secret', type: 'CLIENT', accountingRole: 'STANDARD', isActive: true, userId: 'other-owner' },
+      notes: null, tags: [],
+    }])
+    const res = await post()
+    const json = await res.json()
+    expect(res.status).toBe(200)
+    expect(json.data).toMatchObject([{ id: 'tx-foreign', projectName: null, workspaceName: null }])
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
   })
 })

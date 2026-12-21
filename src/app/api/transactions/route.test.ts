@@ -40,8 +40,8 @@ beforeEach(() => {
   mocks.auth.mockResolvedValue({ userId: 'user-1' })
   mocks.txCount.mockResolvedValue(1)
   mocks.txFindMany.mockResolvedValue([{
-    id: 'tx-1', projectId: 'proj-1', project: { id: 'proj-1', name: 'Client A' },
-    splits: [{ id: 'split-1', projectId: 'proj-2', project: { id: 'proj-2', name: 'Client B' } }],
+    id: 'tx-1', projectId: 'proj-1', project: { id: 'proj-1', name: 'Client A', userId: 'user-1' },
+    splits: [{ id: 'split-1', projectId: 'proj-2', project: { id: 'proj-2', name: 'Client B', userId: 'user-1' } }],
   }])
   mocks.accountFindUnique.mockResolvedValue({ id: 'acct-1', userId: 'user-1' })
   mocks.categoryFindFirst.mockResolvedValue({ id: 'cat-1' })
@@ -55,7 +55,7 @@ beforeEach(() => {
   mocks.txCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
     id: 'tx-new',
     projectId: (data.projectId as string | undefined) ?? null,
-    project: data.projectId ? { id: data.projectId as string } : null,
+    project: data.projectId ? { id: data.projectId as string, userId: 'user-1' } : null,
   }))
 })
 
@@ -94,6 +94,25 @@ describe('GET /api/transactions project filter', () => {
     const where = mocks.txFindMany.mock.calls[0][0].where
     expect(JSON.stringify(where)).toContain('"projectId":null')
     expect(JSON.stringify(where)).toContain('UNATTRIBUTED')
+  })
+
+  it('nulls foreign parent and split relations in canonical and legacy outputs', async () => {
+    mocks.txFindMany.mockResolvedValue([{
+      id: 'tx-foreign', projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-user' },
+      splits: [{ id: 'split-foreign', projectId: 'proj-split-foreign', project: { id: 'proj-split-foreign', name: 'Split Secret', userId: 'other-user' } }],
+    }])
+    const response = await get()
+    const json = await response.json()
+    expect(response.status).toBe(200)
+    expect(json.data[0]).toMatchObject({
+      projectId: null, workspaceId: null, project: null, workspace: null,
+      splits: [{ projectId: null, workspaceId: null, project: null, workspace: null }],
+    })
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('Split Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
+    expect(JSON.stringify(json)).not.toContain('proj-split-foreign')
   })
 })
 

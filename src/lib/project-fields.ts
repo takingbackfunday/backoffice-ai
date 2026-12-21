@@ -46,6 +46,24 @@ export function withProjectRelation<T extends { projectId: string | null; projec
   return { ...withWorkspaceId(row), workspace: row.project }
 }
 
+/** Redact a relation when its owner cannot be verified as the caller. */
+type ProjectRow = {
+  projectId: string | null
+  project: { id: string; userId?: string | null } | null | undefined
+}
+
+export function redactProjectRelation<T extends ProjectRow>(userId: string, row: T) {
+  if (row.project?.userId === userId && row.project.id === row.projectId) return row
+  const sanitized = { ...row }
+  if ('projectId' in sanitized) sanitized.projectId = null
+  if ('project' in sanitized) sanitized.project = null
+  return sanitized
+}
+
+export function withOwnedProjectRelation<T extends ProjectRow>(userId: string, row: T) {
+  return withProjectRelation(redactProjectRelation(userId, row))
+}
+
 export function withPersonalProjectIds<T extends { personalWorkspaceIds: string[] }>(row: T) {
   return { ...row, personalProjectIds: row.personalWorkspaceIds }
 }

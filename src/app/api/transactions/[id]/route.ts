@@ -8,7 +8,7 @@ import { commitAssignment, previewAssignment } from '@/lib/domain/assignment'
 import { AssignmentCommitBodySchema } from '@/lib/domain/review-schemas'
 import { requireReviewPilot } from '@/lib/domain/review-pilot'
 import { DomainError } from '@/lib/domain/errors'
-import { withProjectAlias, withProjectRelation } from '@/lib/project-fields'
+import { withProjectAlias, withOwnedProjectRelation } from '@/lib/project-fields'
 
 const ParamsSchema = z.object({ id: z.string() })
 
@@ -85,7 +85,7 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
     })
     if (!updated) return conflict('This transaction changed or is linked. Refresh before editing.')
 
-    return ok(withProjectRelation(updated))
+    return ok(withOwnedProjectRelation(userId, updated))
   },
 })
 

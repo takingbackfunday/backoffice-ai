@@ -7,7 +7,7 @@ import { buildDuplicateHash } from '@/lib/dedup'
 import { parseAmount } from '@/lib/amount'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
-import { projectFilter, withProjectAlias, withProjectRelation } from '@/lib/project-fields'
+import { projectFilter, withProjectAlias, withOwnedProjectRelation } from '@/lib/project-fields'
 import { transactionProjectScope } from '@/lib/transaction-project-scope'
 import type { Prisma } from '@/generated/prisma/client'
 
@@ -107,8 +107,8 @@ export const GET = authedRoute({
     ])
 
     return ok(transactions.map((tx) => ({
-      ...withProjectRelation(tx),
-      splits: tx.splits.map(withProjectRelation),
+      ...withOwnedProjectRelation(userId, tx),
+      splits: tx.splits.map(split => withOwnedProjectRelation(userId, split)),
     })), {
       page,
       pageSize,
@@ -178,7 +178,7 @@ export const POST = authedRoute<void, z.infer<typeof manual>>({
         matchInvoicePayments(userId, [transaction.id]),
         matchReceiptTransactions(userId, [transaction.id]),
       ])
-      return created(withProjectRelation(transaction))
+      return created(withOwnedProjectRelation(userId, transaction))
     } catch (e: unknown) {
       if (e && typeof e === 'object' && 'code' in e && (e as { code: string }).code === 'P2002') {
         return badRequest('Duplicate transaction')

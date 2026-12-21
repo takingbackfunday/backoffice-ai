@@ -114,12 +114,25 @@ describe('PATCH transaction calendar date with mocked storage', () => {
 
   it('emits dual workspace fields on an ordinary edit', async () => {
     mocks.update.mockResolvedValueOnce({
-      id: 'synthetic-row', date: storedDate, projectId: 'proj-1', project: { id: 'proj-1', name: 'Client A' },
+      id: 'synthetic-row', date: storedDate, projectId: 'proj-1', project: { id: 'proj-1', name: 'Client A', userId: 'synthetic-owner' },
     })
     const response = await patch({ notes: 'Synthetic note' })
     expect(response.status).toBe(200)
     await expect(response.clone().json()).resolves.toMatchObject({
       data: { projectId: 'proj-1', workspaceId: 'proj-1', workspace: { id: 'proj-1' } },
     })
+  })
+
+  it('nulls a foreign relation on an ordinary edit without disclosing it', async () => {
+    mocks.update.mockResolvedValueOnce({
+      id: 'synthetic-row', date: storedDate, projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-owner' },
+    })
+    const response = await patch({ notes: 'Synthetic note' })
+    const json = await response.json()
+    expect(response.status).toBe(200)
+    expect(json.data).toMatchObject({ projectId: null, workspaceId: null, project: null, workspace: null })
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
   })
 })
