@@ -104,7 +104,7 @@ export async function GET(request: Request) {
       LEFT JOIN "Category" c ON c.id = l."categoryId"
       LEFT JOIN "CategoryGroup" cg ON cg.id = c."groupId"
       LEFT JOIN "Payee" p ON p.id = l."payeeId"
-      LEFT JOIN "Project" w ON w.id = l."workspaceId"
+      LEFT JOIN "Project" w ON w.id = l."projectId"
       WHERE l."userId" = ${userId}
       ${dateClause}
       ORDER BY l."date" ASC, l."lineId" ASC
