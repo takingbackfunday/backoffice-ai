@@ -102,9 +102,9 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
           <input id="mileage-year" type="number" className={inputClass} value={year} onChange={event => setYear(event.target.value)} />
         </div>
         <div>
-          <label className={labelClass} htmlFor="mileage-workspace">Property</label>
+          <label className={labelClass} htmlFor="mileage-workspace">Assigned to</label>
           <select id="mileage-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
-            <option value="">All properties</option>
+            <option value="">All assignments</option>
             {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
           </select>
         </div>
@@ -135,7 +135,7 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-black/10 text-left text-xs text-muted-foreground">
-                <th className="px-3 py-2">Property</th><th className="px-3 py-2">Rate period</th><th className="px-3 py-2">Rate</th>
+                <th className="px-3 py-2">Assigned to</th><th className="px-3 py-2">Rate period</th><th className="px-3 py-2">Rate</th>
                 <th className="px-3 py-2 text-right">Effective miles</th><th className="px-3 py-2 text-right">Trips</th><th className="px-3 py-2 text-right">Deduction</th>
               </tr>
             </thead>
@@ -160,7 +160,7 @@ export function MileageClient({ initialTrips, initialSummary, workspaces, initia
           <thead>
             <tr className="border-b border-black/10 text-left text-xs text-muted-foreground">
               <th className="px-3 py-2">Date</th><th className="px-3 py-2">Route</th><th className="px-3 py-2">Purpose</th>
-              <th className="px-3 py-2">Vehicle</th><th className="px-3 py-2">Property</th><th className="px-3 py-2 text-right">Miles</th>
+              <th className="px-3 py-2">Vehicle</th><th className="px-3 py-2">Assigned to</th><th className="px-3 py-2 text-right">Miles</th>
               <th className="px-3 py-2">Recorded as</th><th className="px-3 py-2" />
             </tr>
           </thead>

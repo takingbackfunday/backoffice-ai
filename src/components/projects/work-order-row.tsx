@@ -214,7 +214,7 @@ export function WorkOrderRow({
                         {loadingTxns ? (
                           <p className="text-muted-foreground">Loading transactions…</p>
                         ) : unlinkedTxns.length === 0 ? (
-                          <p className="text-muted-foreground">No unlinked transactions in this workspace.</p>
+                          <p className="text-muted-foreground">No unlinked transactions for this item.</p>
                         ) : (
                           <select
                             onChange={e => e.target.value && onLinkTransaction(bill.id, e.target.value)}

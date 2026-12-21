@@ -80,7 +80,7 @@ export function AssetForm({ initial, workspaces, busy, submitLabel, onSubmit, on
           <input id="asset-name" className={inputClass} value={name} onChange={event => setName(event.target.value)} required maxLength={200} />
         </div>
         <div>
-          <label className={labelClass} htmlFor="asset-workspace">Property</label>
+          <label className={labelClass} htmlFor="asset-workspace">Assigned to</label>
           <select id="asset-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
             <option value="">Unassigned (portfolio)</option>
             {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}

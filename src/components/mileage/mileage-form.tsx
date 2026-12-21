@@ -58,7 +58,7 @@ export function MileageForm({ initial, workspaces, busy, onSubmit, onCancel }: {
           <input id="trip-date" type="date" className={inputClass} value={date} onChange={event => setDate(event.target.value)} required />
         </div>
         <div>
-          <label className={labelClass} htmlFor="trip-workspace">Property</label>
+          <label className={labelClass} htmlFor="trip-workspace">Assigned to</label>
           <select id="trip-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
             <option value="">Unassigned</option>
             {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
