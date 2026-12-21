@@ -223,6 +223,7 @@
   "src/lib/project-aliases.ts": {"workspaceId":1,"targetWorkspaceId":1,"suggestedWorkspaceId":1,"defaultWorkspaceId":1,"personalWorkspaceIds":1,"targetWorkspaceIds":1},
   "src/lib/project-display.test.ts": {"workspaceId":5},
   "src/lib/project-display.ts": {"workspaceId":3},
+  "src/lib/project-fields.test.ts": {"workspaceId":4},
   "src/lib/project-fields.ts": {"workspaceId":6,"withWorkspaceId":2,"workspace":1,"personalWorkspaceIds":2},
   "src/lib/rules/categorization.ts": {"workspaceId":1},
   "src/lib/rules/categorize-batch.ts": {"workspaceId":1},

@@ -8,11 +8,12 @@ import { logger } from '@/lib/log'
 import { withProjectAlias, withWorkspaceId } from '@/lib/project-fields'
 import { z } from 'zod'
 
+const amountFilter = z.union([z.string(), z.number(), z.null()]).transform(value => String(value ?? '')).optional()
 const searchFilters = withProjectAlias(z.object({
   projectId: z.string().nullish(),
-  amountMin: z.union([z.string(), z.number()]).transform(String).optional(),
-  amountMax: z.union([z.string(), z.number()]).transform(String).optional(),
-}).catchall(z.string()), 'canonical')
+  amountMin: amountFilter,
+  amountMax: amountFilter,
+}).catchall(z.string().nullable().transform(value => value ?? '')), 'canonical')
 
 export async function POST(request: Request) {
   const { userId, sessionClaims } = await auth()

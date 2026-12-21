@@ -23,8 +23,10 @@ async function search(filters: object) {
 
 it.each([{ projectId: 'p' }, { workspaceId: 'p' }, { projectId: 'p', workspaceId: 'p' }])(
   'returns both project filters for %j', async filters => {
-    const response = await search({ ...filters, amountMin: 10 })
-    expect((await response.json()).data.filters).toMatchObject({ projectId: 'p', workspaceId: 'p', amountMin: '10' })
+    const response = await search({ ...filters, amountMin: 10, dateFrom: null, amountMax: null })
+    expect((await response.json()).data.filters).toMatchObject({
+      projectId: 'p', workspaceId: 'p', amountMin: '10', dateFrom: '', amountMax: '',
+    })
   })
 
 it.each([{ projectId: 'foreign' }, { projectId: null, workspaceId: 'p' }, { projectId: '', workspaceId: 'p' }])(
