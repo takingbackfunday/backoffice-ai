@@ -22,7 +22,7 @@ Dec 10  Supplies       Split (3)      Split (3)              -300.00
 | Freelance | Client | Add client → New client | Unassigned |
 | Personal | Project | Add project → New project | No project (optional) |
 
-Use **Assigned to** for mixed lists. Keep accessible names, column filters, rule previews, creation, pivot and explanatory text consistent. **Current:** `Workspace` is a Prisma implementation detail — Prisma still uses `Workspace` / `workspaceId` today. **Target:** Use `Project` / `projectId` in domain code; [the project canonicalization SDD](../specs/sdd-project-canonicalization.md) tracks the convergence to `Project` / `projectId`. Preserve legacy API aliases, URLs, saved pivot keys, workbook columns and MCP contracts.
+Use **Assigned to** for mixed lists. Keep accessible names, column filters, rule previews, creation, pivot and explanatory text consistent. **Current:** Prisma/domain canonical is `Project` / `projectId`, with user-facing terms via `src/lib/terminology.ts` (`Client` / `Property` / `Project`). **Phase 4 additive compatibility:** REST/MCP dual-accept deprecated `workspaceId` aliases and reject conflicts; new inputs use `projectId`, and legacy mirrors are preserved where existing contracts require them (e.g. stored `RuleSuggestion.workspaceName`). `node scripts/check-project-naming.mjs` guards canonical naming (SDD 4.3); [the project canonicalization SDD](../specs/sdd-project-canonicalization.md) tracks the phases. Preserve legacy API aliases, URLs, saved pivot keys, workbook columns and MCP contracts.
 
 ## One picker
 
