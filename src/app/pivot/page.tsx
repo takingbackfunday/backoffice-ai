@@ -13,7 +13,7 @@ export default async function PivotPage() {
 
   const [prefRow, projects] = await Promise.all([
     prisma.userPreference.findUnique({ where: { userId }, select: { businessType: true } }),
-    prisma.workspace.findMany({ where: { userId }, select: { type: true, accountingRole: true } }),
+    prisma.project.findMany({ where: { userId }, select: { type: true, accountingRole: true } }),
   ])
 
   return (

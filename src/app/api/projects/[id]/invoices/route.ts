@@ -2,13 +2,13 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, created, badRequest } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
-import { requireWorkspace } from '@/lib/authz'
+import { requireProject } from '@/lib/authz'
 import { parsePreferences } from '@/types/preferences'
 import type { Prisma } from '@/generated/prisma/client'
 
 const ParamsSchema = z.object({ id: z.string() })
 
-type WorkspaceWithProfiles = Prisma.WorkspaceGetPayload<{
+type ProjectWithProfiles = Prisma.ProjectGetPayload<{
   include: {
     clientProfile: true
     propertyProfile: { include: { units: { select: { id: true } } } }
@@ -55,10 +55,10 @@ const propertyInvoiceInclude = {
 export const GET = authedRoute<{ id: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params }) => {
-    const project = await requireWorkspace(userId, params.id, {
+    const project = await requireProject(userId, params.id, {
       clientProfile: true,
       propertyProfile: { include: { units: { select: { id: true } } } },
-    }) as WorkspaceWithProfiles
+    }) as ProjectWithProfiles
 
     if (project.type === 'CLIENT') {
       if (!project.clientProfile) return badRequest('Client project not found')
@@ -94,10 +94,10 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateInvoiceSche
   paramsSchema: ParamsSchema,
   bodySchema: CreateInvoiceSchema,
   handler: async ({ userId, params, body }) => {
-    const project = await requireWorkspace(userId, params.id, {
+    const project = await requireProject(userId, params.id, {
       clientProfile: true,
       propertyProfile: { include: { units: { select: { id: true } } } },
-    }) as WorkspaceWithProfiles
+    }) as ProjectWithProfiles
 
     if (project.type === 'CLIENT') {
       if (!project.clientProfile) return badRequest('Client project not found')
@@ -110,7 +110,7 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateInvoiceSche
       }
 
       const userInvoiceCount = await prisma.invoice.count({
-        where: { clientProfile: { workspace: { userId } } },
+        where: { clientProfile: { project: { userId } } },
       })
       const prefs = await prisma.userPreference.findUnique({ where: { userId } })
       const prefsData = parsePreferences(prefs?.data)

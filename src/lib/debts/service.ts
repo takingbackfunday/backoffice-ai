@@ -53,7 +53,7 @@ export function serializePaymentRule(rule: DebtPaymentRule) {
     scheduledEscrow: rule.scheduledEscrow === null ? null : rule.scheduledEscrow.toFixed(2),
     scheduledEscrowCents: rule.scheduledEscrow === null ? null : centsFromDecimal(rule.scheduledEscrow),
     escrowCategoryId: rule.escrowCategoryId,
-    workspaceId: rule.workspaceId,
+    workspaceId: rule.projectId,
     isActive: rule.isActive,
     createdAt: rule.createdAt.toISOString(),
     updatedAt: rule.updatedAt.toISOString(),
@@ -96,7 +96,7 @@ export async function upsertPaymentRule(userId: string, debtId: string, input: D
   if (escrowMode === 'FIXED_MONTHLY' && !(input.scheduledEscrowCents && input.scheduledEscrowCents > 0)) {
     throw new DebtSplitError(400, 'A fixed monthly escrow requires a positive scheduled escrow amount.')
   }
-  const [account, payee, principalCategory, interestCategory, escrowCategory, workspace] = await Promise.all([
+  const [account, payee, principalCategory, interestCategory, escrowCategory, project] = await Promise.all([
     input.matchAccountId
       ? prisma.account.findFirst({ where: { id: input.matchAccountId, userId }, select: { id: true } })
       : null,
@@ -109,7 +109,7 @@ export async function upsertPaymentRule(userId: string, debtId: string, input: D
       ? prisma.category.findFirst({ where: { id: input.escrowCategoryId, userId }, select: { id: true } })
       : null,
     input.workspaceId
-      ? prisma.workspace.findFirst({ where: { id: input.workspaceId, userId }, select: { id: true } })
+      ? prisma.project.findFirst({ where: { id: input.workspaceId, userId }, select: { id: true } })
       : null,
   ])
   if (
@@ -118,7 +118,7 @@ export async function upsertPaymentRule(userId: string, debtId: string, input: D
     !principalCategory ||
     !interestCategory ||
     (input.escrowCategoryId && !escrowCategory) ||
-    (input.workspaceId && !workspace)
+    (input.workspaceId && !project)
   ) {
     throw debtNotFound()
   }
@@ -135,7 +135,7 @@ export async function upsertPaymentRule(userId: string, debtId: string, input: D
       ? null
       : (input.scheduledEscrowCents / 100).toFixed(2),
     escrowCategoryId: input.escrowCategoryId ?? null,
-    workspaceId: input.workspaceId ?? null,
+    projectId: input.workspaceId ?? null,
     isActive: input.isActive ?? true,
   }
   const rule = await prisma.debtPaymentRule.upsert({

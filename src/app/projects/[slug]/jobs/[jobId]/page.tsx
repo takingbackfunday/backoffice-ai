@@ -79,7 +79,7 @@ export default async function JobDetailPage({ params }: PageParams) {
 
   const { slug, jobId } = await params
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug, type: 'CLIENT' },
     include: { clientProfile: true },
   })

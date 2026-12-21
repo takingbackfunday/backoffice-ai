@@ -19,7 +19,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps) {
 
   const { workspaceId, upload } = await searchParams
 
-  const workspaces = await prisma.workspace.findMany({
+  const workspaces = await prisma.project.findMany({
     where: { userId, type: 'CLIENT', isActive: true },
     select: { id: true, name: true },
     orderBy: { name: 'asc' },

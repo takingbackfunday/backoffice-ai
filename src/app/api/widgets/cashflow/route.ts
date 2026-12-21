@@ -44,10 +44,10 @@ export async function fetchCashflow(
     },
     select: {
       date: true, amount: true, account: { select: { currency: true } },
-      workspace: measureProject, securityDepositEvent: measureDeposit,
+      project: measureProject, securityDepositEvent: measureDeposit,
       categoryRef: { select: { name: true, statementRole: true, group: { select: { taxType: true } } } },
       splits: {
-        select: { amount: true, sortOrder: true, workspace: measureProject, category: { select: { name: true, statementRole: true, group: { select: { taxType: true } } } } },
+        select: { amount: true, sortOrder: true, project: measureProject, category: { select: { name: true, statementRole: true, group: { select: { taxType: true } } } } },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -57,11 +57,11 @@ export async function fetchCashflow(
   const lines: Line[] = rows.flatMap((row) => {
     if (row.securityDepositEvent && !row.securityDepositEvent.reversedAt) return []
     if (row.splits.length === 0) {
-      if (!operatingLine(type, row.workspace?.accountingRole, row.categoryRef?.statementRole)) return []
+      if (!operatingLine(type, row.project?.accountingRole, row.categoryRef?.statementRole)) return []
       return [{ date: row.date, amount: row.amount, currency: row.account.currency,
         categoryName: row.categoryRef?.name ?? null, groupTaxType: row.categoryRef?.group?.taxType ?? null }]
     }
-    return row.splits.filter(s => operatingLine(type, s.workspace?.accountingRole, s.category?.statementRole)).map((split) => ({
+    return row.splits.filter(s => operatingLine(type, s.project?.accountingRole, s.category?.statementRole)).map((split) => ({
       date: row.date, amount: split.amount, currency: row.account.currency,
       categoryName: split.category?.name ?? null, groupTaxType: split.category?.group?.taxType ?? null,
     }))

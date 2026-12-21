@@ -102,14 +102,14 @@ async function buildPayload(
   context: DebtPreviewContext & { matched: MatchedPaymentRow[] },
 ): Promise<DebtSplitPayload> {
   const { debt, rule, preview, matched } = context
-  const [principalCategory, interestCategory, escrowCategory, workspace] = await Promise.all([
+  const [principalCategory, interestCategory, escrowCategory, project] = await Promise.all([
     tx.category.findFirst({ where: { id: rule.principalCategoryId, userId: debt.userId }, select: { name: true } }),
     tx.category.findFirst({ where: { id: rule.interestCategoryId, userId: debt.userId }, select: { name: true } }),
     rule.escrowCategoryId
       ? tx.category.findFirst({ where: { id: rule.escrowCategoryId, userId: debt.userId }, select: { name: true } })
       : null,
-    rule.workspaceId
-      ? tx.workspace.findFirst({ where: { id: rule.workspaceId, userId: debt.userId }, select: { name: true } })
+    rule.projectId
+      ? tx.project.findFirst({ where: { id: rule.projectId, userId: debt.userId }, select: { name: true } })
       : null,
   ])
   if (!principalCategory || !interestCategory) throw staleBatch()
@@ -132,8 +132,8 @@ async function buildPayload(
           amountCents: line.amountCents,
           categoryId: categoryIdFor(line.kind),
           categoryName: categoryFor(line.kind)?.name ?? null,
-          workspaceId: rule.workspaceId,
-          projectName: workspace?.name ?? null,
+          workspaceId: rule.projectId,
+          projectName: project?.name ?? null,
           // Principal and escrow lines both belong to this debt; interest never does.
           debtId: line.kind === 'INTEREST' ? null : debt.id,
         }))

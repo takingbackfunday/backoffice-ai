@@ -8,17 +8,17 @@ import type { Prisma } from '@/generated/prisma/client'
  * or the user doesn't own it.
  */
 
-export async function requireWorkspace(
+export async function requireProject(
   userId: string,
-  workspaceId: string,
-  include?: Prisma.WorkspaceInclude,
+  projectId: string,
+  include?: Prisma.ProjectInclude,
 ) {
-  const workspace = await prisma.workspace.findFirst({
-    where: { id: workspaceId, userId },
+  const project = await prisma.project.findFirst({
+    where: { id: projectId, userId },
     ...(include ? { include } : {}),
   })
-  if (!workspace) throw new NotFoundError('Workspace not found')
-  return workspace
+  if (!project) throw new NotFoundError('Project not found')
+  return project
 }
 
 export async function requireInvoice(userId: string, invoiceId: string, projectId: string) {
@@ -26,10 +26,10 @@ export async function requireInvoice(userId: string, invoiceId: string, projectI
     where: {
       id: invoiceId,
       OR: [
-        { clientProfile: { workspace: { id: projectId, userId } } },
-        { lease: { unit: { propertyProfile: { workspace: { id: projectId, userId } } } } },
-        { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { id: projectId, userId } } } } } } },
-        { applicant: { propertyProfile: { workspace: { id: projectId, userId } } } },
+        { clientProfile: { project: { id: projectId, userId } } },
+        { lease: { unit: { propertyProfile: { project: { id: projectId, userId } } } } },
+        { tenant: { userId, leases: { some: { unit: { propertyProfile: { project: { id: projectId, userId } } } } } } },
+        { applicant: { propertyProfile: { project: { id: projectId, userId } } } },
       ],
     },
   })
@@ -41,7 +41,7 @@ export async function requireQuote(userId: string, quoteId: string, projectId: s
   const quote = await prisma.quote.findFirst({
     where: {
       id: quoteId,
-      clientProfile: { workspace: { id: projectId, userId } },
+      clientProfile: { project: { id: projectId, userId } },
     },
   })
   if (!quote) throw new NotFoundError('Quote not found')

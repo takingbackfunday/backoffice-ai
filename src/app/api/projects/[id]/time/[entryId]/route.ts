@@ -8,7 +8,7 @@ interface RouteParams { params: Promise<{ id: string; entryId: string }> }
 
 async function getEntry(entryId: string, projectId: string, userId: string) {
   return prisma.timeEntry.findFirst({
-    where: { id: entryId, workspaceId: projectId, workspace: { userId } },
+    where: { id: entryId, projectId: projectId, project: { userId } },
   })
 }
 
@@ -44,7 +44,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       include: { job: { select: { id: true, name: true } } },
     })
 
-    return ok(JSON.parse(JSON.stringify(updated)))
+    return ok(JSON.parse(JSON.stringify({ ...updated, workspaceId: updated.projectId })))
   } catch (e) {
     logger.error('time-entry', 'PATCH error', { message: e instanceof Error ? e.message : String(e) })
     return serverError()

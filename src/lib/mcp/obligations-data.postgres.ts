@@ -42,22 +42,22 @@ async function seed() {
     { id: txForeignId, accountId: foreignAccount.id, date: new Date('2026-11-01T12:00:00Z'), amount: '-10.00', description: 'Foreign bank description', tags: [], rawData: { private: true }, duplicateHash: `foreign-${token}` },
   ] })
 
-  const workspace = (userId: string, name: string, type: 'CLIENT' | 'PROPERTY' | 'OTHER', slug: string) =>
-    db.workspace.create({ data: { userId, name, slug, type } })
+  const project = (userId: string, name: string, type: 'CLIENT' | 'PROPERTY' | 'OTHER', slug: string) =>
+    db.project.create({ data: { userId, name, slug, type } })
   const [ownerProject, ownerPropertyProject, foreignProject, foreignPropertyProject] = await Promise.all([
-    workspace(owner, 'Owner project', 'CLIENT', `owner-${token}`),
-    workspace(owner, 'Owner property', 'PROPERTY', `owner-property-${token}`),
-    workspace(foreign, 'Foreign project', 'CLIENT', `foreign-${token}`),
-    workspace(foreign, 'Foreign property', 'PROPERTY', `foreign-property-${token}`),
+    project(owner, 'Owner project', 'CLIENT', `owner-${token}`),
+    project(owner, 'Owner property', 'PROPERTY', `owner-property-${token}`),
+    project(foreign, 'Foreign project', 'CLIENT', `foreign-${token}`),
+    project(foreign, 'Foreign property', 'PROPERTY', `foreign-property-${token}`),
   ])
 
   const [ownerClient, foreignClient] = await Promise.all([
-    db.clientProfile.create({ data: { workspaceId: ownerProject.id, company: 'Acme Ltd', contactName: 'Jane Doe', email: 'jane@example.com' } }),
-    db.clientProfile.create({ data: { workspaceId: foreignProject.id, company: 'Foreign Co' } }),
+    db.clientProfile.create({ data: { projectId: ownerProject.id, company: 'Acme Ltd', contactName: 'Jane Doe', email: 'jane@example.com' } }),
+    db.clientProfile.create({ data: { projectId: foreignProject.id, company: 'Foreign Co' } }),
   ])
   const [ownerProperty, foreignProperty] = await Promise.all([
-    db.propertyProfile.create({ data: { workspaceId: ownerPropertyProject.id, address: '1 Owner St' } }),
-    db.propertyProfile.create({ data: { workspaceId: foreignPropertyProject.id, address: '1 Foreign St' } }),
+    db.propertyProfile.create({ data: { projectId: ownerPropertyProject.id, address: '1 Owner St' } }),
+    db.propertyProfile.create({ data: { projectId: foreignPropertyProject.id, address: '1 Foreign St' } }),
   ])
   const [ownerTenant, foreignTenant] = await Promise.all([
     db.tenant.create({ data: { userId: owner, name: 'Owner Tenant', email: `tenant-${token}@example.com` } }),
@@ -133,20 +133,20 @@ async function seed() {
 
   const vendor = (userId: string, name: string) => db.vendor.create({ data: { userId, name } })
   const [ownerVendor, foreignVendor] = await Promise.all([vendor(owner, 'Owner Vendor'), vendor(foreign, 'Foreign Vendor')])
-  const workOrder = (data: { userId: string; workspaceId: string; vendorId: string | null; title: string }) =>
+  const workOrder = (data: { userId: string; projectId: string; vendorId: string | null; title: string }) =>
     db.workOrder.create({ data: { ...data, description: 'Sensitive description' } })
-  const woOwner = await workOrder({ userId: owner, workspaceId: ownerProject.id, vendorId: ownerVendor.id, title: 'Sensitive title' })
-  const woNoVendor = await workOrder({ userId: owner, workspaceId: ownerProject.id, vendorId: null, title: 'Sensitive title two' })
-  const woForeignVendor = await workOrder({ userId: owner, workspaceId: ownerProject.id, vendorId: foreignVendor.id, title: 'Foreign vendor order' })
-  const woForeignWorkspace = await workOrder({ userId: owner, workspaceId: foreignProject.id, vendorId: ownerVendor.id, title: 'Foreign workspace order' })
-  const woForeign = await workOrder({ userId: foreign, workspaceId: foreignProject.id, vendorId: foreignVendor.id, title: 'Foreign order' })
+  const woOwner = await workOrder({ userId: owner, projectId: ownerProject.id, vendorId: ownerVendor.id, title: 'Sensitive title' })
+  const woNoVendor = await workOrder({ userId: owner, projectId: ownerProject.id, vendorId: null, title: 'Sensitive title two' })
+  const woForeignVendor = await workOrder({ userId: owner, projectId: ownerProject.id, vendorId: foreignVendor.id, title: 'Foreign vendor order' })
+  const woForeignProject = await workOrder({ userId: owner, projectId: foreignProject.id, vendorId: ownerVendor.id, title: 'Foreign workspace order' })
+  const woForeign = await workOrder({ userId: foreign, projectId: foreignProject.id, vendorId: foreignVendor.id, title: 'Foreign order' })
 
   const bill = (data: {
-    userId: string; workOrderId: string | null; workspaceId?: string | null; source?: 'WORK_ORDER' | 'MANUAL' | 'EMAIL'
+    userId: string; workOrderId: string | null; projectId?: string | null; source?: 'WORK_ORDER' | 'MANUAL' | 'EMAIL'
     vendorId: string; number: string; amount: string; issueDate: string
     dueDate: string | null; status?: BillStatusValue; paidDate?: string; transactionId?: string
   }) => db.bill.create({ data: {
-    userId: data.userId, workOrderId: data.workOrderId, workspaceId: data.workspaceId ?? null,
+    userId: data.userId, workOrderId: data.workOrderId, projectId: data.projectId ?? null,
     source: data.source ?? (data.workOrderId ? 'WORK_ORDER' : 'MANUAL'),
     vendorId: data.vendorId, billNumber: data.number, amount: data.amount,
     issueDate: new Date(`${data.issueDate}T00:00:00Z`),
@@ -155,24 +155,24 @@ async function seed() {
     paidDate: data.paidDate ? new Date(`${data.paidDate}T00:00:00Z`) : null,
     transactionId: data.transactionId ?? null,
   } })
-  const billOpen = await bill({ userId: owner, workOrderId: woOwner.id, workspaceId: ownerProject.id, vendorId: ownerVendor.id, number: `B-OPEN-${token}`, amount: '480.00', issueDate: '2026-11-02', dueDate: '2026-11-10', transactionId: txOwnerId })
-  const billPaid = await bill({ userId: owner, workOrderId: woOwner.id, workspaceId: ownerProject.id, vendorId: ownerVendor.id, number: `B-PAID-${token}`, amount: '50.00', issueDate: '2026-11-01', dueDate: '2026-11-01', status: 'PAID', paidDate: '2026-11-02', transactionId: txForeignId })
-  const billNoTx = await bill({ userId: owner, workOrderId: woOwner.id, workspaceId: ownerProject.id, vendorId: ownerVendor.id, number: `B-NOTX-${token}`, amount: '20.00', issueDate: '2026-11-03', dueDate: '2026-12-01', status: 'APPROVED' })
-  const billForeignVendor = await bill({ userId: owner, workOrderId: woForeignVendor.id, workspaceId: ownerProject.id, vendorId: foreignVendor.id, number: `B-FV-${token}`, amount: '10.00', issueDate: '2026-11-01', dueDate: '2026-11-10' })
-  const billForeignWorkspace = await bill({ userId: owner, workOrderId: woForeignWorkspace.id, workspaceId: foreignProject.id, vendorId: ownerVendor.id, number: `B-FW-${token}`, amount: '10.00', issueDate: '2026-11-01', dueDate: '2026-11-10' })
-  const billDirect = await bill({ userId: owner, workOrderId: null, workspaceId: ownerProject.id, vendorId: ownerVendor.id, number: `B-DIRECT-${token}`, amount: '75.00', issueDate: '2026-11-05', dueDate: '2026-11-20' })
-  const billDirectForeignWorkspace = await bill({ userId: owner, workOrderId: null, workspaceId: foreignProject.id, vendorId: ownerVendor.id, number: `B-DIRECT-FW-${token}`, amount: '10.00', issueDate: '2026-11-05', dueDate: '2026-11-20' })
+  const billOpen = await bill({ userId: owner, workOrderId: woOwner.id, projectId: ownerProject.id, vendorId: ownerVendor.id, number: `B-OPEN-${token}`, amount: '480.00', issueDate: '2026-11-02', dueDate: '2026-11-10', transactionId: txOwnerId })
+  const billPaid = await bill({ userId: owner, workOrderId: woOwner.id, projectId: ownerProject.id, vendorId: ownerVendor.id, number: `B-PAID-${token}`, amount: '50.00', issueDate: '2026-11-01', dueDate: '2026-11-01', status: 'PAID', paidDate: '2026-11-02', transactionId: txForeignId })
+  const billNoTx = await bill({ userId: owner, workOrderId: woOwner.id, projectId: ownerProject.id, vendorId: ownerVendor.id, number: `B-NOTX-${token}`, amount: '20.00', issueDate: '2026-11-03', dueDate: '2026-12-01', status: 'APPROVED' })
+  const billForeignVendor = await bill({ userId: owner, workOrderId: woForeignVendor.id, projectId: ownerProject.id, vendorId: foreignVendor.id, number: `B-FV-${token}`, amount: '10.00', issueDate: '2026-11-01', dueDate: '2026-11-10' })
+  const billForeignProject = await bill({ userId: owner, workOrderId: woForeignProject.id, projectId: foreignProject.id, vendorId: ownerVendor.id, number: `B-FW-${token}`, amount: '10.00', issueDate: '2026-11-01', dueDate: '2026-11-10' })
+  const billDirect = await bill({ userId: owner, workOrderId: null, projectId: ownerProject.id, vendorId: ownerVendor.id, number: `B-DIRECT-${token}`, amount: '75.00', issueDate: '2026-11-05', dueDate: '2026-11-20' })
+  const billDirectForeignProject = await bill({ userId: owner, workOrderId: null, projectId: foreignProject.id, vendorId: ownerVendor.id, number: `B-DIRECT-FW-${token}`, amount: '10.00', issueDate: '2026-11-05', dueDate: '2026-11-20' })
 
   const receipt = (data: {
-    userId: string; transactionId: string; workspaceId: string; status: 'PROCESSING' | 'READY'
+    userId: string; transactionId: string; projectId: string; status: 'PROCESSING' | 'READY'
     hash: string; sizeKb: number; mimeType: string; ocr?: string
   }) => db.receipt.create({ data: {
-    userId: data.userId, transactionId: data.transactionId, workspaceId: data.workspaceId, status: data.status,
+    userId: data.userId, transactionId: data.transactionId, projectId: data.projectId, status: data.status,
     originalHash: data.hash, originalSizeKb: data.sizeKb, mimeType: data.mimeType, ocrMarkdown: data.ocr ?? null,
   } })
-  const receiptOwner = await receipt({ userId: owner, transactionId: txOwnerId, workspaceId: ownerProject.id, status: 'READY', hash: `hash-owner-${token}`, sizeKb: 812, mimeType: 'image/jpeg', ocr: 'TOP SECRET OCR' })
-  const receiptRedacted = await receipt({ userId: owner, transactionId: txForeignId, workspaceId: foreignProject.id, status: 'PROCESSING', hash: `hash-redacted-${token}`, sizeKb: 100, mimeType: 'application/pdf' })
-  const receiptForeign = await receipt({ userId: foreign, transactionId: txForeignId, workspaceId: foreignProject.id, status: 'READY', hash: `hash-foreign-${token}`, sizeKb: 50, mimeType: 'image/png' })
+  const receiptOwner = await receipt({ userId: owner, transactionId: txOwnerId, projectId: ownerProject.id, status: 'READY', hash: `hash-owner-${token}`, sizeKb: 812, mimeType: 'image/jpeg', ocr: 'TOP SECRET OCR' })
+  const receiptRedacted = await receipt({ userId: owner, transactionId: txForeignId, projectId: foreignProject.id, status: 'PROCESSING', hash: `hash-redacted-${token}`, sizeKb: 100, mimeType: 'application/pdf' })
+  const receiptForeign = await receipt({ userId: foreign, transactionId: txForeignId, projectId: foreignProject.id, status: 'READY', hash: `hash-foreign-${token}`, sizeKb: 50, mimeType: 'image/png' })
   await db.invoiceLineItem.update({ where: { id: clientInvoice.lineItems[0].id }, data: { receiptId: receiptOwner.id } })
   await db.invoiceLineItem.update({ where: { id: foreignReceiptInvoice.lineItems[0].id }, data: { receiptId: receiptRedacted.id } })
 
@@ -181,8 +181,8 @@ async function seed() {
     ownerClient, foreignClient, ownerTenant, foreignTenant, ownerApplicant, foreignApplicant,
     clientInvoice, leaseInvoice, tenantInvoice, applicantInvoice, voidInvoice, forgivenInvoice,
     conflictTenant, conflictLease, conflictApplicant, foreignInvoice,
-    ownerVendor, foreignVendor, woOwner, woNoVendor, woForeignVendor, woForeignWorkspace, woForeign,
-    billOpen, billPaid, billNoTx, billForeignVendor, billForeignWorkspace, billDirect, billDirectForeignWorkspace,
+    ownerVendor, foreignVendor, woOwner, woNoVendor, woForeignVendor, woForeignProject, woForeign,
+    billOpen, billPaid, billNoTx, billForeignVendor, billForeignProject, billDirect, billDirectForeignProject,
     receiptOwner, receiptRedacted, receiptForeign,
   }
 }
@@ -263,8 +263,8 @@ it('lists only bills whose work order, project and vendor are owned, and applies
     vendorId: f.ownerVendor.id, overdue: true, transaction: { state: 'none', id: null },
   })
   expect(all.items.map(item => item.id)).not.toContain(f.billForeignVendor.id)
-  expect(all.items.map(item => item.id)).not.toContain(f.billForeignWorkspace.id)
-  expect(all.items.map(item => item.id)).not.toContain(f.billDirectForeignWorkspace.id)
+  expect(all.items.map(item => item.id)).not.toContain(f.billForeignProject.id)
+  expect(all.items.map(item => item.id)).not.toContain(f.billDirectForeignProject.id)
   expect(all.warnings).toEqual(['Bill currency is not recorded; amounts are unaggregated.'])
 
   // Real SQL regression: open, past-due bills only. Previously this predicate was inverted.
@@ -313,7 +313,7 @@ it('lists only work orders with an owned project and an owned-or-null vendor, wi
   })
   expect(byId.get(f.woNoVendor.id)).toMatchObject({ vendorId: null, vendorName: null })
   expect(result.items.map(item => item.id)).not.toContain(f.woForeignVendor.id)
-  expect(result.items.map(item => item.id)).not.toContain(f.woForeignWorkspace.id)
+  expect(result.items.map(item => item.id)).not.toContain(f.woForeignProject.id)
   const json = JSON.stringify(result)
   expect(json).not.toContain('Sensitive title')
   expect(json).not.toContain('Sensitive description')

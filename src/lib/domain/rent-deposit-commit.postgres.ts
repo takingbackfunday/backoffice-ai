@@ -71,11 +71,11 @@ it('allows just one of two concurrent competing payment/deposit decisions', asyn
 it('rejects a dependent deposit reversal and a backdated event before the opening balance', async () => {
   const f = await rental()
   const a = await (await prepare(f, false)).commit()
-  const data = { userId: f.userId, workspaceId: f.project.id, leaseId: f.lease.id, date: new Date('2026-12-03'), amount: '10' }
+  const data = { userId: f.userId, projectId: f.project.id, leaseId: f.lease.id, date: new Date('2026-12-03'), amount: '10' }
   await db.securityDepositEvent.create({ data: { ...data, kind: 'APPLIED_TO_RENT' } })
   await expect(previewCorrection(db, f.userId, a.id)).rejects.toMatchObject({ code: 'DEPOSIT_TIMELINE' })
   const other = await rental()
-  await db.securityDepositEvent.create({ data: { ...data, userId: other.userId, workspaceId: other.project.id,
+  await db.securityDepositEvent.create({ data: { ...data, userId: other.userId, projectId: other.project.id,
     leaseId: other.lease.id, kind: 'OPENING_BALANCE' } })
   await expect(prepare(other, false)).rejects.toMatchObject({ code: 'DEPOSIT_TIMELINE' })
 })
@@ -97,7 +97,7 @@ it.each(['currency', 'cent', 'mixed', 'draft', 'split', 'bill', 'payment', 'invo
         vendorId: (await db.vendor.create({ data: { userId, name: 'Repair' } })).id } }); break
       case 'lock': await f.lock(); break
       case 'invoice lock': await f.lock('2026-11-30'); break
-      case 'wrong property': await db.transaction.update({ where, data: { workspaceId: (await property(userId, 'Pine')).project.id } }); break
+      case 'wrong property': await db.transaction.update({ where, data: { projectId: (await property(userId, 'Pine')).project.id } }); break
       case 'date': await db.transaction.update({ where, data: { date: new Date('2026-11-30') } }); break
       case 'scope': await db.financialReview.update({ where: { id: reviewId }, data: { accountIds: [(await f.account('Other')).id] } }); break
       case 'lease': await db.lease.update({ where: { id: lease.id }, data: { startDate: new Date('2026-12-02') } }); break

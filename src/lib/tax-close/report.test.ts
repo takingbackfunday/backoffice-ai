@@ -16,7 +16,7 @@ vi.mock('@/lib/prisma', () => {
   movementMatch: { findMany: mocks.movements }, transaction: { findMany: mocks.ledger },
   statementPeriod: { findMany: mocks.periods },
   closeSnapshot: { findFirst: mocks.lastSnapshot, create: mocks.createSnapshot },
-  account: { findMany: mocks.accounts }, workspace: { findMany: mocks.properties },
+  account: { findMany: mocks.accounts }, project: { findMany: mocks.properties },
   securityDepositEvent: { findMany: mocks.deposits },
   category: { findMany: mocks.categories },
   overheadProrationPolicy: { findUnique: mocks.policy },
@@ -35,7 +35,7 @@ import { buildScheduleE } from './schedule-e'
 describe('rental report safety', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.close.mockResolvedValue({ id: 'close-1', taxYear: 2025, accountIds: ['bank', 'card'], workspaceId: null, status: 'DRAFT' })
+    mocks.close.mockResolvedValue({ id: 'close-1', taxYear: 2025, accountIds: ['bank', 'card'], projectId: null, status: 'DRAFT' })
     mocks.periods.mockResolvedValue([])
     mocks.ledger.mockResolvedValue([
       { id: 'pay', accountId: 'bank', account: { currency: 'USD' }, amount: money('-110.00') },
@@ -70,7 +70,7 @@ describe('rental report safety', () => {
 
   it('reports a stale derived allocation as unresolved with no flag', async () => {
     mocks.allocations.mockResolvedValue([{ transactionId: 'purchase', version: 2, derivedCategoryId: 'prior-category',
-      derivedWorkspaceId: null, lines: [{ treatment: 'EXPENSE', amount: money('-100.00') }] }])
+      derivedProjectId: null, lines: [{ treatment: 'EXPENSE', amount: money('-100.00') }] }])
     const report = await buildTaxCloseReport('owner', 'close-1')
     expect(report.candidateTaxLines.expenseCents).toBe(0)
     expect(report.unresolvedItems).toContainEqual({ transactionId: 'purchase', amountCents: -10_000, reason: 'allocation derived from a category/project that changed' })
@@ -96,7 +96,7 @@ describe('preview-bound final handoff', () => {
   const ledgerRow = { id: 'rent', accountId: 'bank', account: { currency: 'USD' }, amount: money('100.00'),
     date: new Date('2025-01-10T00:00:00Z'), updatedAt }
   const allocation = { id: 'set-1', transactionId: 'rent', version: 1, lines: [
-    { id: 'line-1', treatment: 'RENT_INCOME', amount: money('100.00'), workspaceId: 'prop', filingOwner: 'Owner', evidenceRef: 'rent-roll' },
+    { id: 'line-1', treatment: 'RENT_INCOME', amount: money('100.00'), projectId: 'prop', filingOwner: 'Owner', evidenceRef: 'rent-roll' },
   ] }
   const periods = Array.from({ length: 12 }, (_, i) => ({
     id: `period-${i + 1}`, accountId: 'bank', period: `2025-${String(i + 1).padStart(2, '0')}`, currency: 'USD',
@@ -107,7 +107,7 @@ describe('preview-bound final handoff', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    mocks.close.mockResolvedValue({ id: 'close-1', taxYear: 2025, accountIds: ['bank'], workspaceId: null, filingOwner: null, status: 'DRAFT' })
+    mocks.close.mockResolvedValue({ id: 'close-1', taxYear: 2025, accountIds: ['bank'], projectId: null, filingOwner: null, status: 'DRAFT' })
     mocks.periods.mockResolvedValue(periods)
     mocks.ledger.mockResolvedValue([ledgerRow])
     mocks.movements.mockResolvedValue([])
@@ -119,7 +119,7 @@ describe('preview-bound final handoff', () => {
   })
 
   it('keeps a personal credit on the bank bridge while flagging conflicting rent without changing its allocation', async () => {
-    mocks.ledger.mockResolvedValue([{ ...ledgerRow, workspace: { accountingRole: 'PERSONAL' } }])
+    mocks.ledger.mockResolvedValue([{ ...ledgerRow, project: { accountingRole: 'PERSONAL' } }])
     const { report, finalReview } = await previewFinalTaxClose('owner', 'close-1')
     expect(report.bridge.ties).toBe(true)
     expect(report.candidateTaxLines.rentIncomeCents).toBe(0)
@@ -144,10 +144,10 @@ describe('preview-bound final handoff', () => {
   it('verifies lease-linked refundable deposits and keeps retained income outside the cash bridge', async () => {
     mocks.allocations.mockResolvedValue([{ ...allocation, lines: [{ ...allocation.lines[0], treatment: 'REFUNDABLE_DEPOSIT', depositRef: 'lease:one' }] }])
     expect((await previewFinalTaxClose('owner', 'close-1')).finalReview.blockers.join()).toContain('DEPOSIT_UNSUBSTANTIATED')
-    const lease = { currency: 'USD', monthlyRent: money('150.00'), unit: { propertyProfile: { workspaceId: 'prop' } } }
-    const held = { id: 'held', leaseId: 'one', workspaceId: 'prop', kind: 'HELD', amount: money('100.00'), date: ledgerRow.date,
+    const lease = { currency: 'USD', monthlyRent: money('150.00'), unit: { propertyProfile: { projectId: 'prop' } } }
+    const held = { id: 'held', leaseId: 'one', projectId: 'prop', kind: 'HELD', amount: money('100.00'), date: ledgerRow.date,
       lease, transactionId: 'rent', pairedEventId: null, evidence: null,
-      transaction: { ...ledgerRow, workspaceId: 'prop', description: 'Refundable deposit', account: { userId: 'owner', currency: 'USD' } } }
+      transaction: { ...ledgerRow, projectId: 'prop', description: 'Refundable deposit', account: { userId: 'owner', currency: 'USD' } } }
     mocks.deposits.mockResolvedValue([held, { ...held, id: 'retained', kind: 'RETAINED_AS_INCOME', date: new Date('2025-06-01'),
       amount: money('20.00'), transactionId: null, transaction: null }])
     const { report, finalReview } = await previewFinalTaxClose('owner', 'close-1')
@@ -257,7 +257,7 @@ describe('preview-bound final handoff', () => {
   it('hands off shared overhead separately, without classifying it as a Schedule E property', async () => {
     mocks.allocations.mockResolvedValue([{ ...allocation, lines: [
       { ...allocation.lines[0], amount: money('75.00') },
-      { ...allocation.lines[0], id: 'shared', amount: money('25.00'), treatment: 'EXPENSE', workspaceId: 'overhead' },
+      { ...allocation.lines[0], id: 'shared', amount: money('25.00'), treatment: 'EXPENSE', projectId: 'overhead' },
     ] }])
     mocks.properties.mockResolvedValue([
       { id: 'overhead', type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' },
@@ -278,9 +278,9 @@ describe('preview-bound final handoff', () => {
         date: new Date('2025-03-10T00:00:00Z'), updatedAt, categoryId: 'cat-hoa', categoryRef: { name: 'HOA dues', userId: 'owner' } },
     ])
     mocks.allocations.mockResolvedValue([
-      { ...allocation, lines: [{ ...allocation.lines[0], workspaceId: 'prop' }] },
-      { transactionId: 'tax-tx', version: 1, lines: [{ id: 'l-tax', treatment: 'EXPENSE', amount: money('-40.00'), workspaceId: 'prop', filingOwner: 'Owner' }] },
-      { transactionId: 'hoa-tx', version: 1, lines: [{ id: 'l-hoa', treatment: 'EXPENSE', amount: money('-10.00'), workspaceId: 'prop', filingOwner: 'Owner' }] },
+      { ...allocation, lines: [{ ...allocation.lines[0], projectId: 'prop' }] },
+      { transactionId: 'tax-tx', version: 1, lines: [{ id: 'l-tax', treatment: 'EXPENSE', amount: money('-40.00'), projectId: 'prop', filingOwner: 'Owner' }] },
+      { transactionId: 'hoa-tx', version: 1, lines: [{ id: 'l-hoa', treatment: 'EXPENSE', amount: money('-10.00'), projectId: 'prop', filingOwner: 'Owner' }] },
     ])
     mocks.categories.mockResolvedValue([
       { id: 'cat-rent', name: 'Rents received', scheduleELineOverride: null, group: { name: 'Rental income' } },
@@ -311,7 +311,7 @@ describe('preview-bound final handoff', () => {
   it('applies a saved proration policy into the frozen 2026.1 snapshot', async () => {
     mocks.allocations.mockResolvedValue([{ ...allocation, lines: [
       { ...allocation.lines[0], amount: money('75.00') },
-      { ...allocation.lines[0], id: 'shared', amount: money('25.00'), treatment: 'EXPENSE', workspaceId: 'overhead' },
+      { ...allocation.lines[0], id: 'shared', amount: money('25.00'), treatment: 'EXPENSE', projectId: 'overhead' },
     ] }])
     mocks.properties.mockResolvedValue([
       { id: 'overhead', type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' },
@@ -319,7 +319,7 @@ describe('preview-bound final handoff', () => {
         propertyProfile: { propertyType: 'RESIDENTIAL', squareFootage: 1000, purchaseDate: new Date('2020-01-01T00:00:00Z'), units: [] } },
     ])
     mocks.policy.mockResolvedValue({
-      userId: 'owner', revision: 2, method: 'EQUAL', targetWorkspaceIds: ['prop'],
+      userId: 'owner', revision: 2, method: 'EQUAL', targetProjectIds: ['prop'],
       customWeights: null, timeWeighted: false, includeLand: false,
     })
     const { report, finalReview } = await previewFinalTaxClose('owner', 'close-1')
@@ -346,7 +346,7 @@ describe('preview-bound final handoff', () => {
   })
 
   it('feeds posted depreciation and mileage into Schedule E non-cash lines, outside the cash bridge', async () => {
-    const asset = { id: 'fa-1', workspaceId: 'prop', name: 'Boiler', assetClass: 'RENTAL_PERSONAL_PROPERTY', currency: 'USD',
+    const asset = { id: 'fa-1', projectId: 'prop', name: 'Boiler', assetClass: 'RENTAL_PERSONAL_PROPERTY', currency: 'USD',
       placedInServiceDate: new Date('2025-01-15T00:00:00Z'), costBasis: money('1000.00'),
       priorAccumulatedDepreciation: money('0.00'), disposedDate: null, saleProceeds: null }
     mocks.fixedAssets.mockResolvedValue([asset])
@@ -354,17 +354,17 @@ describe('preview-bound final handoff', () => {
       { month: '2025-03', amount: money('120.00'), basis: 'RECOMMENDED', fixedAsset: asset },
     ])
     mocks.mileageTrips.mockResolvedValue([
-      { id: 'trip-1', workspaceId: 'prop', date: new Date('2025-06-15T00:00:00Z'), createdAt: new Date('2025-06-15T12:00:00Z'),
+      { id: 'trip-1', projectId: 'prop', date: new Date('2025-06-15T00:00:00Z'), createdAt: new Date('2025-06-15T12:00:00Z'),
         origin: 'Office', destination: 'Property', purpose: 'Inspection', miles: '10.00', roundTrip: false, vehicleLabel: 'Truck', recordedAs: 'CONTEMPORANEOUS' },
-      { id: 'trip-2', workspaceId: 'prop', date: new Date('2025-06-16T00:00:00Z'), createdAt: new Date('2025-06-20T12:00:00Z'),
+      { id: 'trip-2', projectId: 'prop', date: new Date('2025-06-16T00:00:00Z'), createdAt: new Date('2025-06-20T12:00:00Z'),
         origin: 'Office', destination: 'Property', purpose: 'Repair pickup', miles: '10.00', roundTrip: true, vehicleLabel: 'Truck', recordedAs: 'CONTEMPORANEOUS' },
     ])
     // Legacy accumulated items: ignored for 'prop' (register exists), and the
     // Δ feeds Line 18 for 'prop-legacy' which has no register assets.
     mocks.balanceItems.mockResolvedValue([
-      { id: 'acc-prop', workspaceId: 'prop', date: new Date('2025-12-31T00:00:00Z'), amount: money('9999.00') },
-      { id: 'acc-legacy-o', workspaceId: 'prop-legacy', date: new Date('2024-12-31T00:00:00Z'), amount: money('100.00') },
-      { id: 'acc-legacy-d', workspaceId: 'prop-legacy', date: new Date('2025-12-31T00:00:00Z'), amount: money('160.00') },
+      { id: 'acc-prop', projectId: 'prop', date: new Date('2025-12-31T00:00:00Z'), amount: money('9999.00') },
+      { id: 'acc-legacy-o', projectId: 'prop-legacy', date: new Date('2024-12-31T00:00:00Z'), amount: money('100.00') },
+      { id: 'acc-legacy-d', projectId: 'prop-legacy', date: new Date('2025-12-31T00:00:00Z'), amount: money('160.00') },
     ])
     mocks.properties.mockResolvedValue([
       { id: 'prop', type: 'PROPERTY', accountingRole: 'STANDARD' },

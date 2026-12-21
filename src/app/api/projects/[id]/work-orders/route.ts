@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, created, badRequest } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
-import { requireWorkspace, requireVendor } from '@/lib/authz'
+import { requireProject, requireVendor } from '@/lib/authz'
 import { NotFoundError } from '@/lib/not-found-error'
 
 const ParamsSchema = z.object({ id: z.string() })
@@ -20,9 +20,9 @@ const CreateWorkOrderSchema = z.object({
 export const GET = authedRoute<{ id: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params }) => {
-    await requireWorkspace(userId, params.id)
+    await requireProject(userId, params.id)
     const workOrders = await prisma.workOrder.findMany({
-      where: { workspaceId: params.id },
+      where: { projectId: params.id },
       include: {
         vendor: { select: { id: true, name: true, specialty: true } },
         job: { select: { id: true, name: true } },
@@ -31,7 +31,7 @@ export const GET = authedRoute<{ id: string }>({
       },
       orderBy: { createdAt: 'desc' },
     })
-    return ok(workOrders, { count: workOrders.length })
+    return ok(workOrders.map((w) => ({ ...w, workspaceId: w.projectId, bills: w.bills.map((b) => ({ ...b, workspaceId: b.projectId })) })), { count: workOrders.length })
   },
 })
 
@@ -39,7 +39,7 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateWorkOrderSc
   paramsSchema: ParamsSchema,
   bodySchema: CreateWorkOrderSchema,
   handler: async ({ userId, params, body }) => {
-    await requireWorkspace(userId, params.id)
+    await requireProject(userId, params.id)
     if (body.jobId && body.maintenanceRequestId) {
       return badRequest('Provide either jobId or maintenanceRequestId, not both.')
     }
@@ -48,14 +48,14 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateWorkOrderSc
     }
     if (body.jobId) {
       const job = await prisma.job.findFirst({
-        where: { id: body.jobId, clientProfile: { workspace: { id: params.id, userId } } },
+        where: { id: body.jobId, clientProfile: { project: { id: params.id, userId } } },
         select: { id: true },
       })
       if (!job) throw new NotFoundError('Job not found')
     }
     if (body.maintenanceRequestId) {
       const req = await prisma.maintenanceRequest.findFirst({
-        where: { id: body.maintenanceRequestId, unit: { propertyProfile: { workspace: { id: params.id, userId } } } },
+        where: { id: body.maintenanceRequestId, unit: { propertyProfile: { project: { id: params.id, userId } } } },
         select: { id: true },
       })
       if (!req) throw new NotFoundError('Maintenance request not found')
@@ -63,7 +63,7 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateWorkOrderSc
     const workOrder = await prisma.workOrder.create({
       data: {
         userId,
-        workspaceId: params.id,
+        projectId: params.id,
         title: body.title,
         description: body.description ?? null,
         vendorId: body.vendorId ?? null,
@@ -80,6 +80,6 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateWorkOrderSc
         bills: true,
       },
     })
-    return created(workOrder)
+    return created({ ...workOrder, workspaceId: workOrder.projectId, bills: (workOrder.bills ?? []).map((b) => ({ ...b, workspaceId: b.projectId })) })
   },
 })

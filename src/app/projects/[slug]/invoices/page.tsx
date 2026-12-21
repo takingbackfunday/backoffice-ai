@@ -13,7 +13,7 @@ export default async function ProjectInvoicesPage({ params }: PageParams) {
 
   const { slug } = await params
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug },
     include: {
       clientProfile: {

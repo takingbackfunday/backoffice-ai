@@ -9,10 +9,10 @@ it('reports Undecided $ for business owners with unassigned or legacy Unattribut
   const { userId, base, scope } = await owner('property')
   expect(await getUndecidedBusinessView(db, userId)).toBeNull()
 
-  const legacy = await db.workspace.create({ data: { userId, name: 'Business', type: 'OTHER', slug: 'business', accountingRole: 'UNATTRIBUTED' } })
+  const legacy = await db.project.create({ data: { userId, name: 'Business', type: 'OTHER', slug: 'business', accountingRole: 'UNATTRIBUTED' } })
   const unassigned = await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], amount: -75,
     date: new Date('2026-12-02'), duplicateHash: randomUUID(), rawData: {} } })
-  await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], amount: -25, workspaceId: legacy.id,
+  await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], amount: -25, projectId: legacy.id,
     date: new Date('2026-12-03'), duplicateHash: randomUUID(), rawData: {} } })
 
   const view = await getUndecidedBusinessView(db, userId)
@@ -21,8 +21,8 @@ it('reports Undecided $ for business owners with unassigned or legacy Unattribut
     undecidedOutflow: '100.00', undecidedLines: 2 })
 
   // Assigning every undecided row retires the notice.
-  const client = await db.workspace.create({ data: { userId, name: 'Oak', type: 'PROPERTY', slug: 'oak' } })
-  await db.transaction.updateMany({ where: { accountId: scope.accountIds[0] }, data: { workspaceId: client.id } })
+  const client = await db.project.create({ data: { userId, name: 'Oak', type: 'PROPERTY', slug: 'oak' } })
+  await db.transaction.updateMany({ where: { accountId: scope.accountIds[0] }, data: { projectId: client.id } })
   expect(await getUndecidedBusinessView(db, userId)).toBeNull()
   expect(unassigned.id).toBeTruthy()
 })

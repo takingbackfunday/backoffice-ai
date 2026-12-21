@@ -38,12 +38,12 @@ export async function fetchWidgetData(
     select: {
       date: true,
       amount: true,
-      workspace: measureProject, securityDepositEvent: measureDeposit,
+      project: measureProject, securityDepositEvent: measureDeposit,
       categoryRef: { select: { name: true, statementRole: true, group: { select: { name: true, taxType: true } } } },
       payee: { select: { name: true } },
       account: { select: { name: true, currency: true } },
       splits: {
-        select: { amount: true, sortOrder: true, workspace: measureProject, category: { select: { statementRole: true, name: true, group: { select: { name: true, taxType: true } } } } },
+        select: { amount: true, sortOrder: true, project: measureProject, category: { select: { statementRole: true, name: true, group: { select: { name: true, taxType: true } } } } },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -69,7 +69,7 @@ export async function fetchWidgetData(
       currency: row.account?.currency ?? 'USD',
     }
     if (row.splits.length === 0) {
-      if (!operatingLine(type, row.workspace?.accountingRole, row.categoryRef?.statementRole)) return []
+      if (!operatingLine(type, row.project?.accountingRole, row.categoryRef?.statementRole)) return []
       return [{
         ...shared, amount: row.amount,
         categoryName: row.categoryRef?.name ?? null,
@@ -77,7 +77,7 @@ export async function fetchWidgetData(
         groupTaxType: row.categoryRef?.group?.taxType ?? null,
       }]
     }
-    return row.splits.filter(s => operatingLine(type, s.workspace?.accountingRole, s.category?.statementRole)).map((split) => ({
+    return row.splits.filter(s => operatingLine(type, s.project?.accountingRole, s.category?.statementRole)).map((split) => ({
       ...shared, amount: split.amount,
       categoryName: split.category?.name ?? null,
       categoryGroup: split.category?.group?.name ?? null,

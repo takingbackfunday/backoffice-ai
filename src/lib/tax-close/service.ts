@@ -178,7 +178,7 @@ export async function getCloseStatus(userId: string, closeId: string, db: Prisma
   return {
     closeId: close.id,
     taxYear: close.taxYear,
-    workspaceId: close.workspaceId,
+    workspaceId: close.projectId,
     status: close.status,
     periods: mapped,
     counts,
@@ -238,7 +238,7 @@ export async function previewAllocation(userId: string, input: AllocationPreview
     ? allocationEffects(active.lines.map(line => ({
         amountCents: centsFromDecimal(line.amount),
         treatment: line.treatment.toLowerCase() as AllocationTreatment,
-        workspaceId: line.workspaceId,
+        workspaceId: line.projectId,
         depositRef: line.depositRef,
       })))
     : EMPTY_EFFECTS
@@ -302,7 +302,7 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
       lines: existingKey.lines.map(line => ({
         amountCents: centsFromDecimal(line.amount),
         treatment: line.treatment.toLowerCase() as AllocationTreatment,
-        workspaceId: line.workspaceId,
+        workspaceId: line.projectId,
         filingOwner: line.filingOwner,
         tenantRef: line.tenantRef,
         depositRef: line.depositRef,
@@ -343,7 +343,7 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
             userId,
             amount: (line.amountCents / 100).toFixed(2),
             treatment: line.treatment.toUpperCase() as Uppercase<AllocationTreatment>,
-            workspaceId: line.workspaceId ?? null,
+            projectId: line.workspaceId ?? null,
             filingOwner: line.filingOwner ?? null,
             tenantRef: line.tenantRef ?? null,
             depositRef: line.depositRef ?? null,
@@ -404,11 +404,11 @@ function normalizePropertyOwners(input: Record<string, string> | null | undefine
 }
 
 function toCloseSummary(close: {
-  id: string; taxYear: number; workspaceId: string | null; filingOwner: string | null
+  id: string; taxYear: number; projectId: string | null; filingOwner: string | null
   propertyOwners?: unknown; accountIds: string[]; status: TaxCloseSummary['status']; createdAt: Date; updatedAt: Date
 }): TaxCloseSummary {
   return {
-    id: close.id, taxYear: close.taxYear, workspaceId: close.workspaceId, filingOwner: close.filingOwner,
+    id: close.id, taxYear: close.taxYear, workspaceId: close.projectId, filingOwner: close.filingOwner,
     propertyOwners: parsePropertyOwners(close.propertyOwners),
     accountIds: close.accountIds, status: close.status,
     createdAt: close.createdAt.toISOString(), updatedAt: close.updatedAt.toISOString(),
@@ -439,16 +439,16 @@ export async function triageTaxCloseScope(userId: string, taxYear: number): Prom
     }),
     prisma.transaction.findMany({
       where: { account: { userId }, date: { gte: from, lt: to } },
-      select: { accountId: true, workspaceId: true, date: true, amount: true },
+      select: { accountId: true, projectId: true, date: true, amount: true },
       orderBy: [{ date: 'asc' }, { id: 'asc' }], take: TRIAGE_ROW_CAP + 1,
     }),
-    prisma.workspace.findMany({
+    prisma.project.findMany({
       where: { userId }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
       select: { id: true, name: true, type: true, isActive: true, accountingRole: true },
     }),
     prisma.taxClose.findMany({
       where: { userId, taxYear }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-      select: { id: true, status: true, workspaceId: true, filingOwner: true, accountIds: true },
+      select: { id: true, status: true, projectId: true, filingOwner: true, accountIds: true },
     }),
   ])
   if (transactions.length > TRIAGE_ROW_CAP) {
@@ -464,7 +464,7 @@ export async function triageTaxCloseScope(userId: string, taxYear: number): Prom
     else agg.outflow += Math.abs(cents)
     agg.dates.push(toIsoDate(tx.date))
     byAccount.set(tx.accountId, agg)
-    if (tx.workspaceId) rowsByWorkspace.set(tx.workspaceId, (rowsByWorkspace.get(tx.workspaceId) ?? 0) + 1)
+    if (tx.projectId) rowsByWorkspace.set(tx.projectId, (rowsByWorkspace.get(tx.projectId) ?? 0) + 1)
   }
   return triageCloseScope(
     accounts.map(account => {
@@ -481,7 +481,7 @@ export async function triageTaxCloseScope(userId: string, taxYear: number): Prom
       accountingRole: workspace.accountingRole, rowCount: rowsByWorkspace.get(workspace.id) ?? 0,
     })),
     closes.map(close => ({
-      closeId: close.id, status: close.status, workspaceId: close.workspaceId,
+      closeId: close.id, status: close.status, workspaceId: close.projectId,
       filingOwner: close.filingOwner, accountIds: close.accountIds,
     })),
     taxYear,
@@ -515,14 +515,14 @@ export async function createTaxClose(userId: string, input: CreateTaxCloseInput)
   if (accounts.length !== accountIds.length) throw new TaxCloseServiceError('Record not found.', 404)
 
   if (input.workspaceId) {
-    const workspace = await prisma.workspace.findFirst({ where: { id: input.workspaceId, userId } })
+    const workspace = await prisma.project.findFirst({ where: { id: input.workspaceId, userId } })
     if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
   }
 
   const propertyOwners = normalizePropertyOwners(input.propertyOwners)
   if (propertyOwners) {
     for (const workspaceId of Object.keys(propertyOwners)) {
-      const workspace = await prisma.workspace.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+      const workspace = await prisma.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
       if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
     }
   }
@@ -532,7 +532,7 @@ export async function createTaxClose(userId: string, input: CreateTaxCloseInput)
       data: {
         userId,
         taxYear: input.taxYear,
-        workspaceId: input.workspaceId ?? null,
+        projectId: input.workspaceId ?? null,
         filingOwner: input.filingOwner?.trim() ? input.filingOwner.trim() : null,
         propertyOwners: propertyOwners ?? undefined,
         accountIds,
@@ -683,9 +683,9 @@ export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput)
       }
     }
 
-    if (input.workspaceId !== undefined && input.workspaceId !== close.workspaceId) {
+    if (input.workspaceId !== undefined && input.workspaceId !== close.projectId) {
       if (input.workspaceId !== null) {
-        const workspace = await txn.workspace.findFirst({ where: { id: input.workspaceId, userId } })
+        const workspace = await txn.project.findFirst({ where: { id: input.workspaceId, userId } })
         if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
       }
       const activeSets = await txn.allocationSet.count({ where: { closeId: input.closeId, userId, isActive: true } })
@@ -701,7 +701,7 @@ export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput)
       normalizedPropertyOwners = normalizePropertyOwners(input.propertyOwners)
       if (normalizedPropertyOwners) {
         for (const workspaceId of Object.keys(normalizedPropertyOwners)) {
-          const workspace = await txn.workspace.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+          const workspace = await txn.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
           if (!workspace) throw new TaxCloseServiceError('Record not found.', 404)
         }
       }
@@ -712,7 +712,7 @@ export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput)
         filingOwner: input.filingOwner?.trim() ? input.filingOwner.trim() : null,
       }),
       ...(input.propertyOwners !== undefined && { propertyOwners: normalizedPropertyOwners ?? Prisma.DbNull }),
-      ...(input.workspaceId !== undefined && { workspaceId: input.workspaceId }),
+      ...(input.workspaceId !== undefined && { projectId: input.workspaceId }),
       ...(input.accountIds !== undefined && { accountIds: nextAccountIds }),
     }
     if (Object.keys(data).length === 0) {
@@ -1191,7 +1191,7 @@ export async function listCloseTransactions(userId: string, closeId: string,
     prisma.transaction.findMany({
       where,
       select: { id: true, accountId: true, date: true, amount: true, description: true, splitRevision: true,
-        splits: { select: { id: true, amount: true, categoryId: true, workspaceId: true, debtId: true, sortOrder: true, notes: true },
+        splits: { select: { id: true, amount: true, categoryId: true, projectId: true, debtId: true, sortOrder: true, notes: true },
           orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
         account: { select: { name: true, currency: true } } },
       orderBy: [{ date: 'desc' }, { id: 'desc' }],
@@ -1217,7 +1217,7 @@ export async function listCloseTransactions(userId: string, closeId: string,
         lineId: `${tx.id}:${split.id}`,
         amountCents: centsFromDecimal(split.amount),
         categoryId: split.categoryId,
-        workspaceId: split.workspaceId,
+        workspaceId: split.projectId,
         debtId: split.debtId,
         sortOrder: split.sortOrder,
         notes: split.notes,
@@ -1229,7 +1229,7 @@ export async function listCloseTransactions(userId: string, closeId: string,
             lines: set.lines.map(line => ({
               amountCents: centsFromDecimal(line.amount),
               treatment: line.treatment.toLowerCase() as AllocationTreatment,
-              workspaceId: line.workspaceId,
+              workspaceId: line.projectId,
               filingOwner: line.filingOwner,
               tenantRef: line.tenantRef,
               depositRef: line.depositRef,

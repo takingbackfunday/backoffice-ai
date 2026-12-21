@@ -20,7 +20,7 @@ vi.mock('./saved-rule-domain', () => ({
   ruleRevision: (row: CategorizationRule) => createHash('sha256')
     .update(JSON.stringify([
       row.id, row.updatedAt.toISOString(), row.name, row.priority, row.conditions,
-      row.categoryId, row.categoryName, row.payeeId, row.workspaceId, row.setNotes, row.addTags, row.isActive,
+      row.categoryId, row.categoryName, row.payeeId, row.projectId, row.setNotes, row.addTags, row.isActive,
     ]))
     .digest('hex'),
 }))
@@ -50,7 +50,7 @@ function rule(overrides: Partial<CategorizationRule> = {}): CategorizationRule {
     categoryName: 'Software',
     categoryId: 'cat-software',
     payeeId: null,
-    workspaceId: null,
+    projectId: null,
     setNotes: null,
     addTags: [],
     isActive: true,
@@ -94,7 +94,7 @@ function fakePrepareChange(_db: unknown, userId: string, change: SavedRuleChange
       categoryName: 'Software',
       categoryId: change.definition.categoryId,
       payeeId: change.definition.payeeId,
-      workspaceId: change.definition.projectId,
+      projectId: change.definition.projectId,
       setNotes: change.definition.setNotes,
       addTags: [...change.definition.addTags],
       isActive: change.definition.isActive,

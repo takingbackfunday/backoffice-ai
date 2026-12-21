@@ -28,7 +28,7 @@ type PolicyRow = {
   taxCloseId: string
   revision: number
   method: string
-  targetWorkspaceIds: string[]
+  targetProjectIds: string[]
   customWeights: unknown
   timeWeighted: boolean
   includeLand: boolean
@@ -36,7 +36,8 @@ type PolicyRow = {
   updatedAt: Date
 }
 
-export type OverheadProrationPolicyRecord = Omit<PolicyRow, 'updatedAt' | 'customWeights'> & {
+export type OverheadProrationPolicyRecord = Omit<PolicyRow, 'updatedAt' | 'customWeights' | 'targetProjectIds'> & {
+  targetWorkspaceIds: string[]
   customWeights: Record<string, number> | null
   updatedAt: string
 }
@@ -57,7 +58,7 @@ export function serializePolicy(row: PolicyRow): OverheadProrationPolicyRecord {
     taxCloseId: row.taxCloseId,
     revision: row.revision,
     method: row.method,
-    targetWorkspaceIds: row.targetWorkspaceIds,
+    targetWorkspaceIds: row.targetProjectIds,
     customWeights: normalizeCustomWeights(row.customWeights),
     timeWeighted: row.timeWeighted,
     includeLand: row.includeLand,
@@ -69,7 +70,7 @@ export function serializePolicy(row: PolicyRow): OverheadProrationPolicyRecord {
 function toPolicyInput(row: PolicyRow): ProrationPolicyInput {
   return {
     method: row.method as ProrationPolicyInput['method'],
-    targetWorkspaceIds: row.targetWorkspaceIds,
+    targetWorkspaceIds: row.targetProjectIds,
     customWeights: normalizeCustomWeights(row.customWeights),
     timeWeighted: row.timeWeighted,
     includeLand: row.includeLand,
@@ -84,9 +85,9 @@ const targetSelect = {
       units: { select: { squareFootage: true } },
     },
   },
-} satisfies Prisma.WorkspaceSelect
+} satisfies Prisma.ProjectSelect
 
-type TargetRow = Prisma.WorkspaceGetPayload<{ select: typeof targetSelect }>
+type TargetRow = Prisma.ProjectGetPayload<{ select: typeof targetSelect }>
 
 function targetInfo(row: TargetRow, grossRentCents: number): ProrationTargetInfo {
   const profile = row.propertyProfile
@@ -114,7 +115,7 @@ export async function loadProrationTargets(
   grossRentById: Map<string, number> = new Map(),
 ): Promise<ProrationTargetInfo[]> {
   if (!workspaceIds.length) throw new TaxCloseServiceError('Select at least one target property for proration.', 400)
-  const rows = await db.workspace.findMany({
+  const rows = await db.project.findMany({
     where: { userId, id: { in: workspaceIds } },
     select: targetSelect,
     orderBy: { id: 'asc' },
@@ -184,7 +185,7 @@ export async function savePolicy(
   const data = {
     userId,
     method: input.method,
-    targetWorkspaceIds: input.targetWorkspaceIds,
+    targetProjectIds: input.targetWorkspaceIds,
     // JsonNull (not null/undefined) so switching method clears stale weights on update.
     customWeights: input.method === 'CUSTOM_WEIGHTS' ? (input.customWeights ?? Prisma.JsonNull) : Prisma.JsonNull,
     timeWeighted: input.timeWeighted ?? true,

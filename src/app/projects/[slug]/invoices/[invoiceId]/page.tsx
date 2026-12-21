@@ -88,7 +88,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: PagePa
   const { slug, invoiceId } = await params
   const { downloaded } = await searchParams
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug },
     include: {
       propertyProfile: { include: { units: { select: { id: true } } } },
@@ -110,7 +110,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: PagePa
             { tenant: { userId, leases: { some: { unitId: { in: unitIds } } } } },
             ...(propertyProfileId ? [{ applicant: { propertyProfileId } }] : []),
           ]
-        : [{ clientProfile: { workspaceId: project.id } }],
+        : [{ clientProfile: { projectId: project.id } }],
     },
     include: {
       job: { select: { id: true, name: true } },

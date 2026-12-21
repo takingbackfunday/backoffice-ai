@@ -17,7 +17,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   transaction: {
     findMany: mocks.listTransactions, create: mocks.createTransaction, update: mocks.updateTransaction,
   },
-  workspace: { findFirst: mocks.findProject },
+  project: { findFirst: mocks.findProject },
 } }))
 
 const userId = 'user_finance_owner'
@@ -44,12 +44,12 @@ const transfer = {
 function row(overrides: Record<string, unknown> = {}) {
   const base = {
     id: 'tx', date: new Date('2025-01-02T00:00:00Z'), amount: money('0.00'), description: 'Entry',
-    categoryId: null, category: null, account: usdMain, workspace: null, workspaceId: null,
+    categoryId: null, category: null, account: usdMain, project: null, projectId: null,
     categoryRef: null, invoicePayment: null, invoicePaymentSuggestions: [], bill: null,
     splits: [], _count: { receipts: 0 },
   }
   const merged = { ...base, ...overrides }
-  return { ...merged, workspaceId: (merged.workspace as { id?: string } | null)?.id ?? null }
+  return { ...merged, projectId: (merged.project as { id?: string } | null)?.id ?? null }
 }
 
 const projA = { id: 'projA', name: 'Project A', userId }
@@ -58,12 +58,12 @@ const projB = { id: 'projB', name: 'Project B', userId }
 function splitLine(
   splitId: string,
   amount: string,
-  workspace: { id: string; name: string; userId: string } | null,
+  project: { id: string; name: string; userId: string } | null,
   sortOrder = 0,
 ) {
   return {
-    id: splitId, amount: money(amount), categoryId: sales.id, workspaceId: workspace?.id ?? null,
-    sortOrder, category: sales, workspace,
+    id: splitId, amount: money(amount), categoryId: sales.id, projectId: project?.id ?? null,
+    sortOrder, category: sales, project,
   }
 }
 
@@ -109,11 +109,11 @@ function mockDatabase() {
     const ids = (where.accountId as { in: string[] }).in
     const from = (where.date as { gte: Date }).gte.getTime()
     const to = (where.date as { lte: Date }).lte.getTime()
-    const projectId = where.workspaceId as string | null | undefined
+    const projectId = where.projectId as string | null | undefined
     return goldenRows.filter(candidate => {
       if (!ids.includes(candidate.account.id) || candidate.account.userId !== userId) return false
       if (candidate.date.getTime() < from || candidate.date.getTime() > to) return false
-      if (projectId !== undefined && candidate.workspaceId !== projectId) return false
+      if (projectId !== undefined && candidate.projectId !== projectId) return false
       return true
     }).slice(0, where.take as number)
   })
@@ -319,13 +319,13 @@ describe('finance report builder', () => {
     expect(rows).toEqual([['Transaction ID', 'Exception code']])
   })
 
-  it('financeExportWhere uses ledgerLineScopeWhere, not parent workspaceId, when projectId is set', () => {
+  it('financeExportWhere uses ledgerLineScopeWhere, not parent projectId, when projectId is set', () => {
     const base = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'] }
     for (const projectId of ['projA', null] as const) {
       const where = financeExportWhere(userId, { ...base, projectId })
       expect(where.AND).toEqual(ledgerLineScopeWhere({ projectId }))
-      expect(where).not.toHaveProperty('workspaceId')
-      expect(where).not.toHaveProperty('workspace')
+      expect(where).not.toHaveProperty('projectId')
+      expect(where).not.toHaveProperty('project')
       expect(where.accountId).toEqual({ in: ['usd-main'] })
       expect(where.account).toEqual({ userId })
       expect(where.date).toEqual({
@@ -334,8 +334,8 @@ describe('finance report builder', () => {
     }
     const omitted = financeExportWhere(userId, base)
     expect(omitted).not.toHaveProperty('AND')
-    expect(omitted).not.toHaveProperty('workspaceId')
-    expect(omitted).not.toHaveProperty('workspace')
+    expect(omitted).not.toHaveProperty('projectId')
+    expect(omitted).not.toHaveProperty('project')
   })
 
   it.each([
@@ -352,15 +352,15 @@ describe('finance report builder', () => {
     const where = mocks.listTransactions.mock.calls[0][0].where
     if (projectId === undefined) {
       expect(where).not.toHaveProperty('AND')
-      expect(where).not.toHaveProperty('workspaceId')
-      expect(where).not.toHaveProperty('workspace')
+      expect(where).not.toHaveProperty('projectId')
+      expect(where).not.toHaveProperty('project')
       expect(dataset.scope).not.toHaveProperty('projectId')
       expect(dataset.downloadPath).not.toContain('projectId')
       expect(dataset.downloadPath).not.toContain('unassigned')
     } else {
       expect(where.AND).toEqual(ledgerLineScopeWhere({ projectId }))
-      expect(where).not.toHaveProperty('workspaceId')
-      expect(where).not.toHaveProperty('workspace')
+      expect(where).not.toHaveProperty('projectId')
+      expect(where).not.toHaveProperty('project')
     }
     if (projectId === null) {
       expect(dataset.scope.projectId).toBeNull()
@@ -379,16 +379,16 @@ describe('finance report builder', () => {
       splitLine('split-b', '-10.00', projB, 1),
     ]
     const splitTx = row({
-      id: 'split-ab', amount: money('20.00'), description: 'Split AB', workspace: null, splits: lines,
+      id: 'split-ab', amount: money('20.00'), description: 'Split AB', project: null, splits: lines,
     })
-    expect(splitTx.workspaceId).toBeNull()
+    expect(splitTx.projectId).toBeNull()
     mocks.listTransactions.mockResolvedValue([splitTx])
     mocks.findProject.mockResolvedValue({ id: 'projA' })
 
     // summarize_transactions semantics (finance-tools.ts): expand split lines,
-    // keep only lines whose workspaceId matches projectId, total those lines.
+    // keep only lines whose projectId matches projectId, total those lines.
     const summarizeTotals = (projectId: string | null | undefined) => {
-      const matched = lines.filter(line => projectId === undefined || line.workspaceId === projectId)
+      const matched = lines.filter(line => projectId === undefined || line.projectId === projectId)
       let inflow = money(0)
       let outflow = money(0)
       for (const line of matched) {
@@ -415,8 +415,8 @@ describe('finance report builder', () => {
     })])
     expect(forA.currencies[0].all).toEqual(summarizeTotals('projA'))
     expect(lastWhere().AND).toEqual(ledgerLineScopeWhere({ projectId: 'projA' }))
-    expect(lastWhere()).not.toHaveProperty('workspaceId')
-    expect(lastWhere()).not.toHaveProperty('workspace')
+    expect(lastWhere()).not.toHaveProperty('projectId')
+    expect(lastWhere()).not.toHaveProperty('project')
 
     const forNull = await buildFinanceExport(userId, { ...base, projectId: null })
     expect(forNull.rows).toEqual([])
@@ -426,8 +426,8 @@ describe('finance report builder', () => {
     })])
     expect(forNull.currencies[0].all).toEqual(summarizeTotals(null))
     expect(lastWhere().AND).toEqual(ledgerLineScopeWhere({ projectId: null }))
-    expect(lastWhere()).not.toHaveProperty('workspaceId')
-    expect(lastWhere()).not.toHaveProperty('workspace')
+    expect(lastWhere()).not.toHaveProperty('projectId')
+    expect(lastWhere()).not.toHaveProperty('project')
 
     const forAll = await buildFinanceExport(userId, base)
     expect(forAll.rows.map(entry => [entry.splitId, entry.amount, entry.projectId])).toEqual([
@@ -440,13 +440,13 @@ describe('finance report builder', () => {
     })
     expect(forAll.currencies[0].all).toEqual(summarizeTotals(undefined))
     expect(lastWhere()).not.toHaveProperty('AND')
-    expect(lastWhere()).not.toHaveProperty('workspaceId')
+    expect(lastWhere()).not.toHaveProperty('projectId')
   })
 
   it('emits an unsplit unassigned transaction for projectId: null', async () => {
     mocks.listTransactions.mockResolvedValue([row({
       id: 'unsplit-null', amount: money('-7.50'), description: 'Unsplit unassigned',
-      categoryId: materials.id, categoryRef: materials, workspace: null,
+      categoryId: materials.id, categoryRef: materials, project: null,
     })])
     const dataset = await buildFinanceExport(userId, {
       dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], projectId: null,
@@ -460,8 +460,8 @@ describe('finance report builder', () => {
     })])
     const where = mocks.listTransactions.mock.calls[0][0].where
     expect(where.AND).toEqual(ledgerLineScopeWhere({ projectId: null }))
-    expect(where).not.toHaveProperty('workspaceId')
-    expect(where).not.toHaveProperty('workspace')
+    expect(where).not.toHaveProperty('projectId')
+    expect(where).not.toHaveProperty('project')
   })
 
   it('emits only the unassigned split line for projectId: null when splits are projA + null', async () => {
@@ -471,7 +471,7 @@ describe('finance report builder', () => {
     ]
     mocks.listTransactions.mockResolvedValue([row({
       id: 'split-a-null', amount: money('26.00'), description: 'Split A plus unassigned',
-      workspace: null, splits: lines,
+      project: null, splits: lines,
     })])
     mocks.findProject.mockResolvedValue({ id: 'projA' })
     const base = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'] }
@@ -551,8 +551,8 @@ describe('finance report builder', () => {
     mocks.listTransactions.mockResolvedValue([row({
       id: 'foreign-category', categoryId: 'foreign-cat', category: 'Legacy label',
       categoryRef: { ...sales, userId: 'other-user', group: { ...sales.group, userId: 'other-user' } },
-      workspace: { id: 'foreign-project', name: 'Foreign project', userId: 'other-user' },
-      workspaceId: 'foreign-project',
+      project: { id: 'foreign-project', name: 'Foreign project', userId: 'other-user' },
+      projectId: 'foreign-project',
     })])
     const dataset = await buildFinanceExport(userId, {
       dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'],

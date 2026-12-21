@@ -14,8 +14,8 @@ function fakeDb({ trips, assets }: { trips: unknown[]; assets: unknown[] }) {
     transaction: {
       findMany: async () => [{
         id: 'tx-ins', accountId: 'bank', date: new Date('2025-03-10T00:00:00Z'), updatedAt: new Date('2025-03-10T00:00:00Z'),
-        amount: money('-50.00'), description: 'Vehicle insurance', workspaceId: null, splitRevision: 0,
-        account: { currency: 'USD' }, workspace: null, payee: null, categoryRef,
+        amount: money('-50.00'), description: 'Vehicle insurance', projectId: null, splitRevision: 0,
+        account: { currency: 'USD' }, project: null, payee: null, categoryRef,
       }],
     },
     movementMatch: { findMany: async () => [] },

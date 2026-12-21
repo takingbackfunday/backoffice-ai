@@ -1,7 +1,7 @@
 'use client'
 
 import React from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import type { CategoryGroup, Payee } from '@/components/rules/rule-types'
 import { RuleEditor } from '@/components/rules/rule-editor'
 import type { MakeRuleSnapType } from '../hooks/make-rule-snap'
@@ -17,7 +17,7 @@ export function RuleEditorSubRow({
   onApplyComplete,
 }: {
   makeRuleSnap: MakeRuleSnapType
-  projects: Workspace[]
+  projects: Project[]
   payees: Payee[]
   accounts: { id: string; name: string }[]
   categoryGroups: CategoryGroup[]

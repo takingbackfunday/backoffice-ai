@@ -13,7 +13,7 @@ it('asks for property and account scope; limits evidence to selected accounts an
   await db.transaction.createMany({ data: [
     { ...base, duplicateHash: randomUUID(), accountId: (await account('Excluded')).id },
     { ...base, duplicateHash: randomUUID(), date: new Date('2026-11-30') },
-    { ...base, duplicateHash: randomUUID(), workspaceId: pine.project.id },
+    { ...base, duplicateHash: randomUUID(), projectId: pine.project.id },
   ] })
   const read = (extra = {}) => getRentStatusAndCandidates(db, userId, { ...month, reviewId, ...extra })
   expect(await read({ unitLabel: 'Apartment 2' })).toMatchObject({ status: 'AMBIGUOUS_UNIT', candidates: [], unitChoices: [{}, {}] })
@@ -33,7 +33,7 @@ it('asks for property and account scope; limits evidence to selected accounts an
 it('checks exact outstanding cents, records without a bank link, duplicates, mixed fees and missing periods', async () => {
   const { userId, reviewId, base, invoice, project, row } = await rental()
   const read = () => getRentStatusAndCandidates(db, userId, { ...month, reviewId })
-  await db.transaction.create({ data: { ...base, duplicateHash: randomUUID(), workspaceId: project.id } })
+  await db.transaction.create({ data: { ...base, duplicateHash: randomUUID(), projectId: project.id } })
   expect((await read()).candidates[0].options[0].charges[0]).toMatchObject({ exactRentMatch: true, eligibleForRent: true,
     conflicts: expect.arrayContaining(['MEMO_SUGGESTS_DEPOSIT', 'MULTIPLE_EQUAL_CREDITS']) })
   await db.invoicePayment.create({ data: { invoiceId: invoice.id, amount: '0.01', paidDate: row.date } })

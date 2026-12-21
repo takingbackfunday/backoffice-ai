@@ -18,7 +18,7 @@ export default async function VendorsPage() {
     orderBy: { name: 'asc' },
   })
 
-  const projects = await prisma.workspace.findMany({
+  const projects = await prisma.project.findMany({
     where: { userId, isActive: true },
     select: { id: true, name: true },
     orderBy: { name: 'asc' },

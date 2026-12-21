@@ -31,13 +31,13 @@ export async function rentBook(db: Tx, userId: string, scope: Pick<Scope, 'perio
       id: filter.leaseId, tenant: { userId }, status: { not: 'DRAFT' },
       startDate: { lt: range({ ...scope, accountIds: [] }).lt }, endDate: { gte: new Date(scope.periodStart) },
       unit: { unitLabel: filter.unitLabel, propertyProfile: {
-        workspace: properties(userId, filter.projectId),
+        project: properties(userId, filter.projectId),
       } },
     },
     select: { id: true, currency: true, status: true, updatedAt: true, monthlyRent: true, securityDeposit: true,
       tenantId: true, startDate: true, endDate: true, tenant: { select: { name: true } },
       unit: { select: { id: true, unitLabel: true, propertyProfile: { select: {
-        requireLastMonth: true, workspace: { select: { id: true, name: true } },
+        requireLastMonth: true, project: { select: { id: true, name: true } },
       } } } },
       invoices: {
         where: { status: { notIn: ['DRAFT', 'VOID'] }, period: { gte: scope.periodStart.slice(0, 7), lte: scope.periodEnd.slice(0, 7) },
@@ -50,7 +50,7 @@ export async function rentBook(db: Tx, userId: string, scope: Pick<Scope, 'perio
     }, orderBy: { id: 'asc' },
   })
   return leases.map(lease => {
-    const project = lease.unit.propertyProfile.workspace
+    const project = lease.unit.propertyProfile.project
     const charges = lease.invoices.flatMap(invoice => {
       if ((invoice.tenantId && invoice.tenantId !== lease.tenantId) || !invoice.period ||
         !/^\d{4}-(0[1-9]|1[0-2])$/.test(invoice.period) || invoice.period < day(lease.startDate).slice(0, 7) ||
@@ -73,16 +73,16 @@ export async function rentBook(db: Tx, userId: string, scope: Pick<Scope, 'perio
 export type RentBook = Awaited<ReturnType<typeof rentBook>>
 export function rentCandidates(rows: BankRecord[], book: RentBook, through: string | null) {
   const credits = rows.filter(r => r.amount.gt(0) && !r.splits.length && !linked(r) &&
-    (!r.workspace || r.workspace.accountingRole === 'UNATTRIBUTED' ||
-      (r.workspace.isActive && r.workspace.type === 'PROPERTY' && r.workspace.accountingRole === 'STANDARD')))
+    (!r.project || r.project.accountingRole === 'UNATTRIBUTED' ||
+      (r.project.isActive && r.project.type === 'PROPERTY' && r.project.accountingRole === 'STANDARD')))
   const counts = new Map<string, number>()
-  const amountKey = (r: BankRecord) => `${r.workspace?.accountingRole === 'STANDARD' ? r.workspaceId : ''}:${r.account.currency}:${r.amount}`
+  const amountKey = (r: BankRecord) => `${r.project?.accountingRole === 'STANDARD' ? r.projectId : ''}:${r.account.currency}:${r.amount}`
   for (const row of credits) counts.set(amountKey(row), (counts.get(amountKey(row)) ?? 0) + 1)
   return credits.flatMap(row => {
-    const assigned = row.workspace?.accountingRole === 'STANDARD'
+    const assigned = row.project?.accountingRole === 'STANDARD'
     const memo = /\b(deposit|security|kaution)\b/i.test(row.description)
     const options = book.flatMap(({ lease, charges, ...unit }) => {
-      if (assigned && row.workspaceId !== unit.projectId) return []
+      if (assigned && row.projectId !== unit.projectId) return []
       const sameCurrency = row.account.currency === unit.currency
       const unlocked = !through || day(row.date) > through
       const withinLease = unit.startDate <= day(row.date) && unit.endDate >= day(row.date)
@@ -136,8 +136,8 @@ export async function getRentStatusAndCandidates(db: Tx, userId: string, query: 
     status: !charges.length ? 'NO_CHARGE_RECORDED' : charges.length === 1 ? charges[0].status : 'MULTIPLE_CHARGES',
   }))
   const matches = !query.leaseId && query.unitLabel ? await db.unit.findMany({
-    where: { unitLabel: query.unitLabel, propertyProfile: { workspace: properties(userId, query.projectId) } },
-    select: { id: true, unitLabel: true, propertyProfile: { select: { workspace: { select: { id: true, name: true } } } } },
+    where: { unitLabel: query.unitLabel, propertyProfile: { project: properties(userId, query.projectId) } },
+    select: { id: true, unitLabel: true, propertyProfile: { select: { project: { select: { id: true, name: true } } } } },
     orderBy: { id: 'asc' },
   }) : []
   const ambiguous = matches.length > 1
@@ -146,7 +146,7 @@ export async function getRentStatusAndCandidates(db: Tx, userId: string, query: 
   const candidates = rentCandidates(rows, book, await lockedThrough(db, userId))
   return { status: ambiguous ? 'AMBIGUOUS_UNIT' : !scope ? 'SELECT_ACCOUNTS' : !units.some(u => u.charges.length) ? 'NO_CHARGE_RECORDED'
     : units.length === 1 ? units[0].status : 'CHECKED',
-    unitChoices: matches.map(u => ({ unitId: u.id, unitLabel: u.unitLabel, projectId: u.propertyProfile.workspace.id,
-      propertyName: u.propertyProfile.workspace.name })),
+    unitChoices: matches.map(u => ({ unitId: u.id, unitLabel: u.unitLabel, projectId: u.propertyProfile.project.id,
+      propertyName: u.propertyProfile.project.name })),
     units: ambiguous ? [] : units, coverage, candidates, truncated, periodMonth: query.periodMonth }
 }

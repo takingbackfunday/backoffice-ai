@@ -79,7 +79,7 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
       data: body,
       include: {
         account: true,
-        workspace: true,
+        project: true,
         categoryRef: { include: { group: true } },
         payee: true,
       },
@@ -89,7 +89,7 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
     })
     if (!updated) return conflict('This transaction changed or is linked. Refresh before editing.')
 
-    return ok(updated)
+    return ok({ ...updated, workspace: updated.project, workspaceId: updated.projectId })
   },
 })
 

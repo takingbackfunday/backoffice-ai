@@ -37,7 +37,7 @@ export const POST = authedRoute<{ id: string; quoteId: string }, z.infer<typeof 
     const { dueDate, notes, includeItemIds, milestoneLabel, milestonePercent } = body
 
     const invoiceCount = await prisma.invoice.count({
-      where: { clientProfile: { workspace: { userId } } },
+      where: { clientProfile: { project: { userId } } },
     })
     const invoiceNumber = `INV-${String(invoiceCount + 1).padStart(4, '0')}`
 

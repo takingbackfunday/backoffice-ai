@@ -6,7 +6,7 @@ import { builtIns, isBusiness, missingBuiltIns } from '@/lib/assignments'
  * overhead for the existing onboarding response; never pick among multiple roles. */
 export async function provisionDestinations(tx: Prisma.TransactionClient, userId: string, bt: BusinessType) {
   if (!isBusiness(bt)) return null
-  const existing = await tx.workspace.findMany({
+  const existing = await tx.project.findMany({
     where: { userId },
     select: { id: true, name: true, slug: true, type: true, isDefault: true, accountingRole: true, isActive: true },
   })
@@ -17,7 +17,7 @@ export async function provisionDestinations(tx: Prisma.TransactionClient, userId
     for (let i = 2; existing.some(p => p.slug === slug + suffix || p.name.toLowerCase() === (name + suffix).toLowerCase()); i++) {
       suffix = `-${i}`
     }
-    const created = await tx.workspace.create({
+    const created = await tx.project.create({
       data: {
         userId, type: 'OTHER', accountingRole: role, name: name + suffix, slug: slug + suffix,
         description: detail, isDefault: role === 'SHARED_OVERHEAD' && !existing.some(p => p.isDefault),

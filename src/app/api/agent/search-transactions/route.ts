@@ -34,7 +34,7 @@ export async function POST(request: Request) {
         orderBy: { name: 'asc' },
       }),
       prisma.payee.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
-      prisma.workspace.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+      prisma.project.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
       prisma.account.findMany({ where: { userId }, select: { name: true }, orderBy: { name: 'asc' } }),
       prisma.transaction.aggregate({
         where: { account: { userId } },

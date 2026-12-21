@@ -5,7 +5,7 @@ import { EscrowServiceError, createEscrowService, recordSplitContributions } fro
 const day = (value: string) => new Date(`${value}T00:00:00Z`)
 
 type FakeEntry = {
-  id: string; userId: string; debtId: string; workspaceId: string | null
+  id: string; userId: string; debtId: string; projectId: string | null
   date: Date; kind: string; amount: string; currency: string
   sourceSplitId: string | null; evidence: string | null; provenance: string
   createdAt: Date; updatedAt: Date
@@ -13,7 +13,7 @@ type FakeEntry = {
 
 function entryRow(overrides: Partial<FakeEntry> = {}): FakeEntry {
   return {
-    id: 'entry-1', userId: 'owner', debtId: 'debt-1', workspaceId: 'prop-1',
+    id: 'entry-1', userId: 'owner', debtId: 'debt-1', projectId: 'prop-1',
     date: day('2026-04-01'), kind: 'TAX_DISBURSEMENT', amount: '600.00', currency: 'USD',
     sourceSplitId: null, evidence: 'Servicer statement', provenance: 'APP',
     createdAt: day('2026-04-02'), updatedAt: day('2026-04-02'),
@@ -57,18 +57,18 @@ function fakeDb(overrides: {
     },
     debt: {
       findFirst: vi.fn(async ({ where }: { where: { id: string; userId: string } }) =>
-        state.debts.has(where.id) ? { id: where.id, creditor: 'Big Bank', workspaceId: 'prop-1', currency: 'USD' } : null),
+        state.debts.has(where.id) ? { id: where.id, creditor: 'Big Bank', projectId: 'prop-1', currency: 'USD' } : null),
     },
-    workspace: {
+    project: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
         state.workspaces.has(where.id) ? { id: where.id } : null),
     },
     escrowEntry: {
-      findMany: vi.fn(async ({ where }: { where: { userId?: string; debtId?: string; workspaceId?: string | null } }) =>
+      findMany: vi.fn(async ({ where }: { where: { userId?: string; debtId?: string; projectId?: string | null } }) =>
         state.entries.filter(row =>
           (!where.userId || row.userId === where.userId) &&
           (!where.debtId || row.debtId === where.debtId) &&
-          (where.workspaceId === undefined || row.workspaceId === where.workspaceId))),
+          (where.projectId === undefined || row.projectId === where.projectId))),
       findFirst: vi.fn(async ({ where }: { where: { id?: string; debtId?: string; userId?: string } }) =>
         state.entries.find(row =>
           (!where.id || row.id === where.id) &&
@@ -80,7 +80,7 @@ function fakeDb(overrides: {
           id: `entry-new-${state.seq}`,
           userId: data.userId as string,
           debtId: data.debtId as string,
-          workspaceId: (data.workspaceId as string | null) ?? null,
+          projectId: (data.projectId as string | null) ?? null,
           date: data.date as Date,
           kind: data.kind as string,
           amount: data.amount as string,

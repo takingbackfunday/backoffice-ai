@@ -35,7 +35,7 @@ export const GET = authedRoute<{ vendorId: string }>({
         workOrders: {
           include: {
             bills: { include: { transaction: { select: { id: true, date: true, amount: true, description: true } } } },
-            workspace: { select: { id: true, name: true, slug: true } },
+            project: { select: { id: true, name: true, slug: true } },
             job: { select: { id: true, name: true } },
           },
           orderBy: { createdAt: 'desc' },
@@ -46,7 +46,12 @@ export const GET = authedRoute<{ vendorId: string }>({
         },
       },
     })
-    return ok(vendor ? serializeVendorForApp(vendor) : vendor)
+    if (!vendor) return ok(vendor)
+    const serialized = serializeVendorForApp(vendor)
+    return ok({
+      ...serialized,
+      workOrders: serialized.workOrders.map((wo) => ({ ...wo, workspace: wo.project, workspaceId: wo.projectId })),
+    })
   },
 })
 

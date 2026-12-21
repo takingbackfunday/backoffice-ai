@@ -17,7 +17,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   transaction: {
     findMany: mocks.listTransactions, create: mocks.createTransaction, update: mocks.updateTransaction,
   },
-  workspace: { findFirst: mocks.findProject },
+  project: { findFirst: mocks.findProject },
 } }))
 
 const userId = 'user_finance_owner'

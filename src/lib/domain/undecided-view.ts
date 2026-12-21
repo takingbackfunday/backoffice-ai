@@ -17,12 +17,12 @@ const undecidedWhere = (userId: string): Prisma.TransactionWhereInput => ({
   account: { userId },
   OR: [
     { splits: { none: {} }, OR: [
-      { workspaceId: null },
-      { workspace: { is: { accountingRole: 'UNATTRIBUTED' } } },
+      { projectId: null },
+      { project: { is: { accountingRole: 'UNATTRIBUTED' } } },
     ] },
     { splits: { some: { OR: [
-      { workspaceId: null },
-      { workspace: { is: { accountingRole: 'UNATTRIBUTED' } } },
+      { projectId: null },
+      { project: { is: { accountingRole: 'UNATTRIBUTED' } } },
     ] } } },
   ],
 })

@@ -12,7 +12,7 @@ export async function POST(_request: Request, { params }: RouteParams) {
     const { id, quoteId } = await params
 
     const quote = await prisma.quote.findFirst({
-      where: { id: quoteId, clientProfile: { workspace: { id, userId } } },
+      where: { id: quoteId, clientProfile: { project: { id, userId } } },
       include: {
         sections: { include: { items: true }, orderBy: { sortOrder: 'asc' } },
       },
@@ -23,7 +23,7 @@ export async function POST(_request: Request, { params }: RouteParams) {
     }
 
     const quoteCount = await prisma.quote.count({
-      where: { clientProfile: { workspace: { userId } } },
+      where: { clientProfile: { project: { userId } } },
     })
     const quoteNumber = `QTE-${String(quoteCount + 1).padStart(4, '0')}`
 

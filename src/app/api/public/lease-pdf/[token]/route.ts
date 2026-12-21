@@ -16,7 +16,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
         unit: {
           include: {
             propertyProfile: {
-              include: { workspace: { select: { id: true, name: true, userId: true } } },
+              include: { project: { select: { id: true, name: true, userId: true } } },
             },
           },
         },
@@ -26,7 +26,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
     if (!lease) return notFound()
 
     const prefs = await prisma.userPreference.findUnique({
-      where: { userId: lease.unit.propertyProfile.workspace.userId },
+      where: { userId: lease.unit.propertyProfile.project.userId },
     })
     const prefsData = parsePreferences(prefs?.data)
     const ownerName = prefsData.displayName ?? 'Property Manager'
@@ -36,7 +36,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
       tenantName: lease.tenant.name,
       tenantEmail: lease.tenant.email,
       tenantPhone: lease.tenant.phone ?? null,
-      propertyName: lease.unit.propertyProfile.workspace.name,
+      propertyName: lease.unit.propertyProfile.project.name,
       propertyAddress: lease.unit.propertyProfile.address ?? null,
       unitLabel: lease.unit.unitLabel,
       startDate: lease.startDate.toISOString(),

@@ -448,7 +448,7 @@ export async function runRulesAgentInBackground(userId: string, sourceEditIds?: 
         categoryId: s.categoryId,
         payeeName: s.payeeName,
         payeeId: s.payeeId,
-        workspaceId: s.workspaceId,
+        projectId: s.workspaceId,
         workspaceName: s.workspaceName,
         confidence: s.confidence,
         impact: s.impact,

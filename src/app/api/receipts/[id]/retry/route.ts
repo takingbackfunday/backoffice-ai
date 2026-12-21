@@ -56,7 +56,7 @@ export async function POST(_request: Request, { params }: RouteParams) {
         },
       })
 
-      return ok(updated)
+      return ok({ ...updated, workspaceId: updated.projectId })
     } catch (err) {
       const failure = classifyReceiptPipelineError(stage, err)
       await prisma.receipt.update({

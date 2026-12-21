@@ -43,7 +43,7 @@ interface RuleRow {
   categoryId: string | null
   categoryName: string
   payeeId: string | null
-  workspaceId: string | null
+  projectId: string | null
   setNotes: string | null
 }
 
@@ -57,7 +57,7 @@ function toRuleLike(r: RuleRow): UserRuleLike {
     categoryId: r.categoryId,
     categoryName: r.categoryName,
     payeeId: r.payeeId,
-    workspaceId: r.workspaceId,
+    workspaceId: r.projectId,
     setNotes: r.setNotes,
   }
 }

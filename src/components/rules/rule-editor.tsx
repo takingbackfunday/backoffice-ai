@@ -2,7 +2,7 @@
 
 import { useAssignmentLabel } from '@/components/assignment-label'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import { detectRuleConflicts, type UserRuleLike } from '@/lib/rules/rule-conflicts'
 import { ConditionRow } from './condition-row'
 import { OutputRow } from './output-row'
@@ -42,6 +42,7 @@ export function Toast({ message, type = 'success' }: { message: string; type?: '
 // ── RuleEditor ─────────────────────────────────────────────────────────────────
 
 export interface RuleEditorFormData {
+  workspaceId: string | null
   conditions: object
   categoryId: string | null
   categoryName: string
@@ -53,7 +54,7 @@ export function RuleEditor({
   projects, payees, accounts, categoryGroups, editingRule, onSave, onCancel, saveLabel, cancelLabel, showSaveAndApply, onApplyComplete,
   cardHeader, onSaveOverride, allRules, onPayeeCreated, onRuleReloaded,
 }: {
-  projects: Workspace[]
+  projects: Project[]
   payees: Payee[]
   accounts?: { id: string; name: string }[]
   categoryGroups: CategoryGroup[]
@@ -297,7 +298,7 @@ export function RuleEditor({
       const shouldApply = isEdit || applyAfterSaveRef.current
 
       if (onSaveOverride) {
-        await onSaveOverride(shouldApply, { conditions: conditionsGroup, categoryId, categoryName, payeeId, payeeName })
+        await onSaveOverride(shouldApply, { conditions: conditionsGroup, categoryId, categoryName, payeeId, payeeName, workspaceId })
         return
       }
 

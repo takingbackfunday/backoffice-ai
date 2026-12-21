@@ -103,7 +103,7 @@ export function serializeEscrowEntry(row: EscrowEntry): EscrowEntryRecord {
   return {
     id: row.id,
     debtId: row.debtId,
-    workspaceId: row.workspaceId,
+    workspaceId: row.projectId,
     date: isoDay(row.date),
     kind: row.kind,
     amountCents,
@@ -158,7 +158,7 @@ export async function recordSplitContributions(
       data: {
         userId,
         debtId: input.debtId,
-        workspaceId: input.workspaceId,
+        projectId: input.workspaceId,
         date: utcDay(input.date),
         kind: 'CONTRIBUTION',
         amount: centsToString(contribution.amountCents),
@@ -177,7 +177,7 @@ export function createEscrowService(db: Db) {
   async function requireOwnedDebt(tx: Tx, userId: string, debtId: string) {
     const debt = await tx.debt.findFirst({
       where: { id: debtId, userId },
-      select: { id: true, creditor: true, workspaceId: true, currency: true },
+      select: { id: true, creditor: true, projectId: true, currency: true },
     })
     if (!debt) throw notFound()
     return debt
@@ -185,8 +185,8 @@ export function createEscrowService(db: Db) {
 
   async function requireOwnedWorkspace(tx: Tx, userId: string, workspaceId: string | null | undefined) {
     if (workspaceId === null || workspaceId === undefined) return
-    const workspace = await tx.workspace.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
-    if (!workspace) throw notFound()
+    const project = await tx.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+    if (!project) throw notFound()
   }
 
   function normalizeEvidence(evidence?: string | null): string | null {
@@ -204,7 +204,7 @@ export function createEscrowService(db: Db) {
       where: {
         userId,
         ...(filter.debtId ? { debtId: filter.debtId } : {}),
-        ...(filter.workspaceId !== undefined ? { workspaceId: filter.workspaceId } : {}),
+        ...(filter.workspaceId !== undefined ? { projectId: filter.workspaceId } : {}),
         ...(filter.from || filter.to
           ? { date: { ...(filter.from ? { gte: utcDay(assertDay(filter.from)) } : {}), ...(filter.to ? { lte: utcDay(assertDay(filter.to)) } : {}) } }
           : {}),
@@ -237,14 +237,14 @@ export function createEscrowService(db: Db) {
     const evidence = normalizeEvidence(input.evidence)
     return db.$transaction(async tx => {
       const debt = await requireOwnedDebt(tx, userId, debtId)
-      const workspaceId = input.workspaceId === undefined ? debt.workspaceId : input.workspaceId
+      const workspaceId = input.workspaceId === undefined ? debt.projectId : input.workspaceId
       await requireOwnedWorkspace(tx, userId, workspaceId)
       await assertDatesUnlocked(tx, userId, [utcDay(input.date)])
       const row = await tx.escrowEntry.create({
         data: {
           userId,
           debtId,
-          workspaceId: workspaceId ?? null,
+          projectId: workspaceId ?? null,
           date: utcDay(input.date),
           kind: input.kind,
           amount: centsToString(input.amountCents),
@@ -364,7 +364,7 @@ export function createEscrowService(db: Db) {
       const entryInputs = rows.map(row => ({
         id: row.id,
         debtId: row.debtId,
-        workspaceId: row.workspaceId,
+        workspaceId: row.projectId,
         date: isoDay(row.date),
         kind: row.kind,
         amountCents: centsFromDecimal(row.amount),
@@ -382,7 +382,7 @@ export function createEscrowService(db: Db) {
         ...rollforward,
         debtId,
         debtLabel: debt.creditor,
-        workspaceId: debt.workspaceId,
+        workspaceId: debt.projectId,
         currency: debt.currency,
         entries: rows.map(serializeEscrowEntry),
         anchors: anchorRows.map(serializeEscrowAnchor),

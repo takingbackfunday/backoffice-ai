@@ -102,7 +102,7 @@ describe('MCP serialization contract', () => {
     const serialized = serializeTransaction('user-1', {
       id: 'tx-1', date: new Date('2026-11-26T00:00:00.000Z'), amount: money('-2.10'),
       description: 'Coffee shop', categoryId: null, category: null, accountId: 'acc-1',
-      payeeId: null, notes: null, tags: [], account: { currency: 'EUR' }, workspace: null,
+      payeeId: null, notes: null, tags: [], account: { currency: 'EUR' }, project: null,
     })
     expect(serialized.date).toBe('2026-11-26')
     expect(findDatePaths(serialized)).toEqual([])

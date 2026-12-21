@@ -121,7 +121,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
         const history = await importHistory(tx, accountId, allRows)
         const rules = await loadUserRules(userId, tx)
         const businessType = await getUserBusinessType(userId, tx)
-        const allowedProjectIds = assignableProjectIds(businessType, await tx.workspace.findMany({
+        const allowedProjectIds = assignableProjectIds(businessType, await tx.project.findMany({
           where: { userId }, select: assignmentSelect,
         }))
         const lockedRows = splitLockedRows(allRows, through, row => new Date(row.date)).lockedRows
@@ -187,7 +187,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
               category: row.category ?? null,
               categoryId: row.categoryId ?? null,
               payeeId: row.payeeId ?? null,
-              workspaceId: row.projectId,
+              projectId: row.projectId,
               duplicateHash: row.duplicateHash,
               rawData: row.rawData,
               tags: [],

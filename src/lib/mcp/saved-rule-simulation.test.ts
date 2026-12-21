@@ -30,7 +30,7 @@ const USER = 'user-1'
 const rule = (over: Partial<CategorizationRule> = {}): CategorizationRule => ({
   id: 'rule-1', userId: USER, name: 'ACME rule', priority: 50,
   conditions: { all: [{ field: 'description', operator: 'contains', value: 'acme' }] },
-  categoryName: 'Misc', categoryId: 'cat-misc', payeeId: 'payee-1', workspaceId: null,
+  categoryName: 'Misc', categoryId: 'cat-misc', payeeId: 'payee-1', projectId: null,
   setNotes: 'old note', addTags: ['old'], isActive: true,
   createdAt: new Date('2026-01-01T00:00:00Z'), updatedAt: new Date('2026-01-01T00:00:00Z'),
   ...over,
@@ -60,7 +60,7 @@ function fakeDb(opts: { accounts?: { id: string }[]; project?: { id: string } | 
   const transactions = opts.transactions ?? []
   return {
     account: { findMany: vi.fn(async () => opts.accounts ?? [{ id: 'acct-1' }]) },
-    workspace: { findFirst: vi.fn(async () => opts.project ?? null) },
+    project: { findFirst: vi.fn(async () => opts.project ?? null) },
     transaction: { findMany: vi.fn(async () => transactions) },
   }
 }
@@ -327,7 +327,7 @@ describe('assertEvaluable guard', () => {
 
 describe('hydrateUserRules (extracted pure hydration)', () => {
   it('keeps only active rules, preserves order, and maps actions', () => {
-    const active = rule({ id: 'a', priority: 10, workspaceId: 'proj-1' })
+    const active = rule({ id: 'a', priority: 10, projectId: 'proj-1' })
     const paused = rule({ id: 'p', priority: 5, isActive: false })
     const hydrated = hydrateUserRules([paused, active])
 

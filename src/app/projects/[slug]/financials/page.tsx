@@ -14,7 +14,7 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
 
   const { slug } = await params
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug },
   })
 
@@ -25,8 +25,8 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
       // Ledger lines, not transactions (SDD §3.9): a split row's lines carry
       // the project, the parent row itself is unassigned while split.
       where: { account: { userId }, OR: [
-        { workspaceId: project.id, splits: { none: {} } },
-        { splits: { some: { workspaceId: project.id } } },
+        { projectId: project.id, splits: { none: {} } },
+        { splits: { some: { projectId: project.id } } },
       ] },
       include: {
         categoryRef: true,
@@ -34,7 +34,7 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
         securityDepositEvent: { select: { reversedAt: true } },
         payee: true,
         splits: {
-          where: { workspaceId: project.id },
+          where: { projectId: project.id },
           include: { category: { select: { name: true, statementRole: true } } },
           orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
         },
@@ -42,7 +42,7 @@ export default async function ProjectFinancialsPage({ params }: PageParams) {
       orderBy: { date: 'desc' },
     }),
     prisma.receipt.findMany({
-      where: { workspaceId: project.id, userId },
+      where: { projectId: project.id, userId },
       orderBy: { createdAt: 'desc' },
     }),
     getUserBusinessType(userId),

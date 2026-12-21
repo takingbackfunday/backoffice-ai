@@ -11,20 +11,20 @@ afterAll(() => db.$disconnect())
 async function batchFixture() {
   const { userId, base, reviewId, scope, checking, lock } = await owner('property')
   const [oak, elm] = await Promise.all(['Oak', 'Elm'].map(name =>
-    db.workspace.create({ data: { userId, type: 'PROPERTY', name, slug: name.toLowerCase() } })))
-  const personal = await db.workspace.create({ data: { userId, type: 'PROPERTY', name: 'Personal', slug: 'personal', accountingRole: 'PERSONAL' } })
-  const legacy = await db.workspace.create({ data: { userId, type: 'PROPERTY', name: 'Business', slug: 'business', accountingRole: 'UNATTRIBUTED' } })
+    db.project.create({ data: { userId, type: 'PROPERTY', name, slug: name.toLowerCase() } })))
+  const personal = await db.project.create({ data: { userId, type: 'PROPERTY', name: 'Personal', slug: 'personal', accountingRole: 'PERSONAL' } })
+  const legacy = await db.project.create({ data: { userId, type: 'PROPERTY', name: 'Business', slug: 'business', accountingRole: 'UNATTRIBUTED' } })
   const row = (amount: number, date: string, extra: Record<string, unknown> = {}) => db.transaction.create({ data: {
     ...base, accountId: checking.id, amount, date: new Date(date), duplicateHash: randomUUID(), ...extra,
   } })
   const unassigned = await row(-60, '2026-12-02', { description: 'Cleaning one', category: 'Cleaning' })
-  const legacyRow = await row(-40, '2026-12-03', { description: 'Cleaning two', category: 'Cleaning', workspaceId: legacy.id })
-  const alreadyOak = await row(-30, '2026-12-04', { description: 'Repairs', category: 'Repairs', workspaceId: oak.id })
+  const legacyRow = await row(-40, '2026-12-03', { description: 'Cleaning two', category: 'Cleaning', projectId: legacy.id })
+  const alreadyOak = await row(-30, '2026-12-04', { description: 'Repairs', category: 'Repairs', projectId: oak.id })
   const split = await row(-30, '2026-12-05', { description: 'Split row', splits: { create: [
-    { userId, workspaceId: oak.id, amount: -20 }, { userId, workspaceId: personal.id, amount: -10, sortOrder: 1 },
+    { userId, projectId: oak.id, amount: -20 }, { userId, projectId: personal.id, amount: -10, sortOrder: 1 },
   ] } })
   const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: scope.accountIds } })
-  const allocated = await row(-25, '2026-12-06', { description: 'Allocated', category: 'Cleaning', workspaceId: legacy.id })
+  const allocated = await row(-25, '2026-12-06', { description: 'Allocated', category: 'Cleaning', projectId: legacy.id })
   await db.allocationSet.create({ data: { userId, transactionId: allocated.id, currency: 'USD', sourceAmount: allocated.amount, closeId: close.id } })
   return { userId, base, reviewId, scope, checking, lock, oak, elm, personal, legacy, unassigned, legacyRow, alreadyOak, split,
     allocated, close }
@@ -52,7 +52,7 @@ it('previews, commits once across retries, reverses through the receipt, and blo
     idempotencyKey: randomUUID() }
 
   await expect(previewAssignmentBatch(db, f.userId, f.reviewId, { ...select, projectId: f.legacy.id })).rejects.toMatchObject({ status: 400 })
-  const foreign = await db.workspace.create({ data: { userId: randomUUID(), type: 'PROPERTY', name: 'Foreign', slug: 'foreign' } })
+  const foreign = await db.project.create({ data: { userId: randomUUID(), type: 'PROPERTY', name: 'Foreign', slug: 'foreign' } })
   await expect(previewAssignmentBatch(db, f.userId, f.reviewId, { ...select, projectId: foreign.id })).rejects.toMatchObject({ status: 404 })
   await expect(previewAssignmentBatch(db, f.userId, f.reviewId, { ...select, transactionIds: [f.unassigned.id, foreign.id] })).rejects.toMatchObject({ status: 404 })
   await expect(commitAssignmentBatch(db, f.userId, f.reviewId, { ...input, previewVersion: 'stale' })).rejects.toMatchObject({ status: 409 })
@@ -62,8 +62,8 @@ it('previews, commits once across retries, reverses through the receipt, and blo
   expect(a.actionType).toBe('ASSIGNMENT_BATCH_APPLY')
   expect(a.summary).toContain('→ Oak')
   expect(await db.reviewReceipt.count({ where: { userId: f.userId } })).toBe(1)
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.unassigned.id } })).workspaceId).toBe(f.oak.id)
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.legacyRow.id } })).workspaceId).toBe(f.oak.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.unassigned.id } })).projectId).toBe(f.oak.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.legacyRow.id } })).projectId).toBe(f.oak.id)
   await expect(commitAssignmentBatch(db, f.userId, f.reviewId, { ...input, projectId: f.elm.id })).rejects.toMatchObject({ status: 409 })
   const detail = await reviewDetail(db, f.userId, f.reviewId)
   expect(detail.queue.undecided.map(item => item.rows[0].id)).toEqual([f.allocated.id])
@@ -71,8 +71,8 @@ it('previews, commits once across retries, reverses through the receipt, and blo
   const { previewVersion } = await previewCorrection(db, f.userId, a.id)
   const reversed = await reverseReviewReceipt(db, f.userId, a.id, { previewVersion, reason: 'Wrong property', idempotencyKey: randomUUID() })
   expect(reversed.actionType).toBe('ASSIGNMENT_BATCH_REVERSE')
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.unassigned.id } })).workspaceId).toBeNull()
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.legacyRow.id } })).workspaceId).toBe(f.legacy.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.unassigned.id } })).projectId).toBeNull()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.legacyRow.id } })).projectId).toBe(f.legacy.id)
   await expect(previewCorrection(db, f.userId, a.id)).rejects.toMatchObject({ status: 409 })
 
   const blocked = AssignmentBatchPreviewSchema.parse(await previewAssignmentBatch(db, f.userId, f.reviewId, {
@@ -88,12 +88,12 @@ it('previews, commits once across retries, reverses through the receipt, and blo
     transactionIds: [f.alreadyOak.id, f.allocated.id], projectId: f.oak.id,
     previewVersion: blocked.previewVersion, expectedVersions: blocked.expectedVersions, idempotencyKey: randomUUID(),
   })).rejects.toMatchObject({ status: 409 })
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.allocated.id } })).workspaceId).toBe(f.legacy.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.allocated.id } })).projectId).toBe(f.legacy.id)
 })
 
 it('blocks rows in an account/year covered by a non-draft tax close', async () => {
   const { userId, base, reviewId, scope, checking } = await owner('property')
-  const oak = await db.workspace.create({ data: { userId, type: 'PROPERTY', name: 'Oak', slug: 'oak' } })
+  const oak = await db.project.create({ data: { userId, type: 'PROPERTY', name: 'Oak', slug: 'oak' } })
   const row = await db.transaction.create({ data: { ...base, accountId: checking.id, amount: -20,
     date: new Date('2026-12-02'), description: 'Repair', duplicateHash: randomUUID() } })
   await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: scope.accountIds, status: 'NEEDS_REVIEW' } })
@@ -117,7 +117,7 @@ it('refuses locked periods, out-of-scope rows and reversal after a later edit or
   await expect(previewAssignmentBatch(db, f.userId, f.reviewId, { transactionIds: [outside.id], projectId: f.oak.id }))
     .rejects.toMatchObject({ status: 409 })
 
-  const elmRow = await db.transaction.create({ data: { ...f.base, accountId: f.checking.id, amount: -18, workspaceId: f.elm.id,
+  const elmRow = await db.transaction.create({ data: { ...f.base, accountId: f.checking.id, amount: -18, projectId: f.elm.id,
     date: new Date('2026-12-08'), description: 'Elm repair', duplicateHash: randomUUID() } })
   const preview = await previewAssignmentBatch(db, f.userId, f.reviewId, { transactionIds: [elmRow.id], projectId: f.oak.id })
   const receipt = await commitAssignmentBatch(db, f.userId, f.reviewId, { transactionIds: [elmRow.id], projectId: f.oak.id,
@@ -125,31 +125,31 @@ it('refuses locked periods, out-of-scope rows and reversal after a later edit or
   await db.transaction.update({ where: { id: elmRow.id }, data: { notes: 'Later edit' } })
   await expect(previewCorrection(db, f.userId, receipt.id)).rejects.toMatchObject({ status: 409 })
 
-  const second = await db.transaction.create({ data: { ...f.base, accountId: f.checking.id, amount: -19, workspaceId: f.elm.id,
+  const second = await db.transaction.create({ data: { ...f.base, accountId: f.checking.id, amount: -19, projectId: f.elm.id,
     date: new Date('2026-12-09'), description: 'Elm second', duplicateHash: randomUUID() } })
   const p2 = await previewAssignmentBatch(db, f.userId, f.reviewId, { transactionIds: [second.id], projectId: f.oak.id })
   const receipt2 = await commitAssignmentBatch(db, f.userId, f.reviewId, { transactionIds: [second.id], projectId: f.oak.id,
     previewVersion: p2.previewVersion, expectedVersions: p2.expectedVersions, idempotencyKey: randomUUID() })
-  await db.workspace.update({ where: { id: f.elm.id }, data: { isActive: false } })
+  await db.project.update({ where: { id: f.elm.id }, data: { isActive: false } })
   await expect(previewCorrection(db, f.userId, receipt2.id)).rejects.toMatchObject({ status: 409 })
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: second.id } })).workspaceId).toBe(f.oak.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: second.id } })).projectId).toBe(f.oak.id)
 })
 
 it('allows an explicit no-project batch only for personal mode and never offers business roles there', async () => {
   const { userId, reviewId, base, scope, checking } = await owner('personal')
-  const project = await db.workspace.create({ data: { userId, type: 'OTHER', name: 'Side', slug: 'side' } })
-  await db.workspace.create({ data: { userId, type: 'PROPERTY', name: 'House', slug: 'house' } })
+  const project = await db.project.create({ data: { userId, type: 'OTHER', name: 'Side', slug: 'side' } })
+  await db.project.create({ data: { userId, type: 'PROPERTY', name: 'House', slug: 'house' } })
   const choices = await assignmentBatchChoices(db, userId, reviewId)
   expect(choices.choices.map(c => c.projectId).sort()).toEqual([project.id, null].sort())
-  const row = await db.transaction.create({ data: { ...base, accountId: checking.id, amount: -12, workspaceId: project.id,
+  const row = await db.transaction.create({ data: { ...base, accountId: checking.id, amount: -12, projectId: project.id,
     date: new Date('2026-12-02'), description: 'Coffee', duplicateHash: randomUUID() } })
   const preview = await previewAssignmentBatch(db, userId, reviewId, { transactionIds: [row.id], projectId: null })
   expect(preview).toMatchObject({ targetProjectId: null, targetName: 'No project', eligibleCount: 1 })
   const receipt = await commitAssignmentBatch(db, userId, reviewId, { transactionIds: [row.id], projectId: null,
     previewVersion: preview.previewVersion, expectedVersions: preview.expectedVersions, idempotencyKey: randomUUID() })
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).workspaceId).toBeNull()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).projectId).toBeNull()
   const { previewVersion } = await previewCorrection(db, userId, receipt.id)
   await reverseReviewReceipt(db, userId, receipt.id, { previewVersion, reason: 'Back to side', idempotencyKey: randomUUID() })
-  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).workspaceId).toBe(project.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).projectId).toBe(project.id)
   expect(scope.accountIds).toEqual([checking.id])
 })

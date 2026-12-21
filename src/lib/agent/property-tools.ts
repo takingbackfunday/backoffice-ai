@@ -349,7 +349,7 @@ const PERIOD_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/
 async function resolvePropertyScope(userId: string, propertyName: unknown) {
   if (typeof propertyName !== 'string' || !propertyName.trim()) return { projectId: undefined as string | undefined }
   const name = propertyName.trim()
-  const matches = await prisma.workspace.findMany({
+  const matches = await prisma.project.findMany({
     where: { userId, type: 'PROPERTY', accountingRole: 'STANDARD', isActive: true, name: { contains: name, mode: 'insensitive' } },
     select: { id: true, name: true }, orderBy: { name: 'asc' },
   })
@@ -374,9 +374,9 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
   switch (toolName) {
     case 'list_properties': {
       const props = await prisma.propertyProfile.findMany({
-        where: { workspace: { userId, type: 'PROPERTY', isActive: true } },
+        where: { project: { userId, type: 'PROPERTY', isActive: true } },
         include: {
-          workspace: { select: { name: true, slug: true } },
+          project: { select: { name: true, slug: true } },
           units: {
             select: {
               id: true,
@@ -402,7 +402,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           const currency = u.leases[0]?.currency ?? 'USD'
           addToCurrencyMap(revenueByCurrency, currency, money(u.monthlyRent))
         }
-        return `${p.workspace.name} | ${p.address}${p.city ? ', ' + p.city : ''} | ${leased}/${total} occupied | ${formatCurrencyMap(revenueByCurrency)}/mo revenue`
+        return `${p.project.name} | ${p.address}${p.city ? ', ' + p.city : ''} | ${leased}/${total} occupied | ${formatCurrencyMap(revenueByCurrency)}/mo revenue`
       })
       return rows.join('\n')
     }
@@ -410,16 +410,16 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
     case 'get_property': {
       const name = String(a.propertyName ?? '')
       const prop = await prisma.propertyProfile.findFirst({
-        where: { workspace: { userId, type: 'PROPERTY', isActive: true, name: { contains: name, mode: 'insensitive' } } },
+        where: { project: { userId, type: 'PROPERTY', isActive: true, name: { contains: name, mode: 'insensitive' } } },
         include: {
-          workspace: { select: { name: true } },
+          project: { select: { name: true } },
           units: { select: { id: true, status: true, monthlyRent: true, unitLabel: true } },
         },
       })
       if (!prop) return `No property found matching "${name}".`
       const leased = prop.units.filter(u => u.status === 'LEASED').length
       return JSON.stringify({
-        name: prop.workspace.name,
+        name: prop.project.name,
         address: prop.address,
         city: prop.city,
         state: prop.state,
@@ -434,14 +434,14 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
     }
 
     case 'list_units': {
-      const propFilter = a.propertyName ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } } : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } }
+      const propFilter = a.propertyName ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } } : { project: { userId, type: 'PROPERTY' as const, isActive: true } }
       const units = await prisma.unit.findMany({
         where: {
           propertyProfile: propFilter,
           ...(a.status ? { status: String(a.status) as never } : {}),
         },
         include: {
-          propertyProfile: { include: { workspace: { select: { name: true } } } },
+          propertyProfile: { include: { project: { select: { name: true } } } },
           leases: {
             where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
             include: { tenant: { select: { name: true } }, },
@@ -449,20 +449,20 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
             take: 1,
           },
         },
-        orderBy: [{ propertyProfile: { workspace: { name: 'asc' } } }, { unitLabel: 'asc' }],
+        orderBy: [{ propertyProfile: { project: { name: 'asc' } } }, { unitLabel: 'asc' }],
       })
       if (!units.length) return 'No units found.'
       return units.map(u => {
         const lease = u.leases[0]
         const currency = lease?.currency ?? 'USD'
-        return `${u.propertyProfile.workspace.name} / ${u.unitLabel} | ${u.status} | ${u.monthlyRent ? toDisplay(u.monthlyRent) : 0} ${currency}/mo | Tenant: ${lease?.tenant.name ?? 'none'} | Lease ends: ${lease?.endDate ? new Date(lease.endDate).toISOString().slice(0, 10) : 'n/a'}`
+        return `${u.propertyProfile.project.name} / ${u.unitLabel} | ${u.status} | ${u.monthlyRent ? toDisplay(u.monthlyRent) : 0} ${currency}/mo | Tenant: ${lease?.tenant.name ?? 'none'} | Lease ends: ${lease?.endDate ? new Date(lease.endDate).toISOString().slice(0, 10) : 'n/a'}`
       }).join('\n')
     }
 
     case 'get_occupancy_summary': {
       const propFilter = a.propertyName
-        ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
-        : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } }
+        ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
+        : { project: { userId, type: 'PROPERTY' as const, isActive: true } }
       const units = await prisma.unit.findMany({
         where: { propertyProfile: propFilter },
         select: {
@@ -495,8 +495,8 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         where: {
           unit: {
             propertyProfile: a.propertyName
-              ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
-              : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } },
+              ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
+              : { project: { userId, type: 'PROPERTY' as const, isActive: true } },
           },
           ...(a.status ? { status: String(a.status) as never } : { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } }),
           ...(cutoff ? { endDate: { lte: cutoff, gte: now } } : {}),
@@ -505,14 +505,14 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           tenant: { select: { name: true, email: true, phone: true } },
           unit: {
             include: {
-              propertyProfile: { include: { workspace: { select: { name: true } } } },
+              propertyProfile: { include: { project: { select: { name: true } } } },
             },
           },
         },
         orderBy: { endDate: 'asc' },
       })
       if (!leases.length) return 'No leases found.'
-      return leases.map(l => `${l.unit.propertyProfile.workspace.name} / ${l.unit.unitLabel} | Tenant: ${l.tenant.name} | Status: ${l.status} | ${toDisplay(l.monthlyRent)} ${l.currency}/mo | Start: ${l.startDate.toISOString().slice(0, 10)} | End: ${l.endDate.toISOString().slice(0, 10)}`).join('\n')
+      return leases.map(l => `${l.unit.propertyProfile.project.name} / ${l.unit.unitLabel} | Tenant: ${l.tenant.name} | Status: ${l.status} | ${toDisplay(l.monthlyRent)} ${l.currency}/mo | Start: ${l.startDate.toISOString().slice(0, 10)} | End: ${l.endDate.toISOString().slice(0, 10)}`).join('\n')
     }
 
     case 'get_tenant': {
@@ -523,7 +523,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           leases: {
             where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
             include: {
-              unit: { include: { propertyProfile: { include: { workspace: { select: { name: true } } } } } },
+              unit: { include: { propertyProfile: { include: { project: { select: { name: true } } } } } },
             },
             orderBy: { startDate: 'desc' },
             take: 1,
@@ -545,7 +545,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         name: tenant.name,
         email: tenant.email,
         phone: tenant.phone,
-        property: lease?.unit.propertyProfile.workspace.name ?? null,
+        property: lease?.unit.propertyProfile.project.name ?? null,
         unit: lease?.unit.unitLabel ?? null,
         leaseStatus: lease?.status ?? 'none',
         monthlyRent: lease ? toDisplay(lease.monthlyRent) : null,
@@ -559,11 +559,11 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       const units = await prisma.unit.findMany({
         where: {
           propertyProfile: a.propertyName
-            ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
-            : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } },
+            ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
+            : { project: { userId, type: 'PROPERTY' as const, isActive: true } },
         },
         include: {
-          propertyProfile: { include: { workspace: { select: { name: true } } } },
+          propertyProfile: { include: { project: { select: { name: true } } } },
           leases: {
             where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
             include: {
@@ -577,7 +577,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
             take: 1,
           },
         },
-        orderBy: [{ propertyProfile: { workspace: { name: 'asc' } } }, { unitLabel: 'asc' }],
+        orderBy: [{ propertyProfile: { project: { name: 'asc' } } }, { unitLabel: 'asc' }],
       })
       if (!units.length) return 'No units found.'
       const now = new Date()
@@ -594,7 +594,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           }
         }
         const rent = l ? `${toDisplay(l.monthlyRent)} ${l.currency}/mo` : '0 USD/mo'
-        return `${u.propertyProfile.workspace.name} / ${u.unitLabel} | ${u.status} | Tenant: ${l?.tenant.name ?? 'vacant'} | Rent: ${rent} | Balance: ${formatCurrencyMap(balancesByCurrency)} | Ends: ${l?.endDate ? l.endDate.toISOString().slice(0, 10) : 'n/a'}`
+        return `${u.propertyProfile.project.name} / ${u.unitLabel} | ${u.status} | Tenant: ${l?.tenant.name ?? 'vacant'} | Rent: ${rent} | Balance: ${formatCurrencyMap(balancesByCurrency)} | Ends: ${l?.endDate ? l.endDate.toISOString().slice(0, 10) : 'n/a'}`
       }).join('\n')
     }
 
@@ -630,7 +630,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           lease: {
             unit: {
               propertyProfile: {
-                workspace: { userId, type: 'PROPERTY', isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' } },
+                project: { userId, type: 'PROPERTY', isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' } },
               },
             },
           },
@@ -747,21 +747,21 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         where: {
           unit: {
             propertyProfile: a.propertyName
-              ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
-              : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } },
+              ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
+              : { project: { userId, type: 'PROPERTY' as const, isActive: true } },
           },
           ...(a.status ? { status: String(a.status) as never } : {}),
           ...(a.priority ? { priority: String(a.priority) as never } : {}),
         },
         include: {
-          unit: { include: { propertyProfile: { include: { workspace: { select: { name: true } } } } } },
+          unit: { include: { propertyProfile: { include: { project: { select: { name: true } } } } } },
           tenant: { select: { name: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 50,
       })
       if (!requests.length) return 'No maintenance requests found.'
-      return requests.map(m => `${m.unit.propertyProfile.workspace.name} / ${m.unit.unitLabel} | ${m.priority} | ${m.status} | ${m.title} | Tenant: ${m.tenant?.name ?? 'n/a'} | ${m.createdAt.toISOString().slice(0, 10)}`).join('\n')
+      return requests.map(m => `${m.unit.propertyProfile.project.name} / ${m.unit.unitLabel} | ${m.priority} | ${m.status} | ${m.title} | Tenant: ${m.tenant?.name ?? 'n/a'} | ${m.createdAt.toISOString().slice(0, 10)}`).join('\n')
     }
 
     case 'get_property_revenue': {
@@ -777,7 +777,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           lease: {
             unit: {
               propertyProfile: {
-                workspace: { userId, type: 'PROPERTY', isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' } },
+                project: { userId, type: 'PROPERTY', isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' } },
               },
             },
           },
@@ -812,11 +812,11 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         where: {
           status: 'VACANT',
           propertyProfile: a.propertyName
-            ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
-            : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } },
+            ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
+            : { project: { userId, type: 'PROPERTY' as const, isActive: true } },
         },
         include: {
-          propertyProfile: { include: { workspace: { select: { name: true } } } },
+          propertyProfile: { include: { project: { select: { name: true } } } },
           leases: {
             where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
             select: { currency: true },
@@ -830,7 +830,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       const rows = units.map(u => {
         const currency = u.leases[0]?.currency ?? 'USD'
         if (u.monthlyRent) addToCurrencyMap(lostByCurrency, currency, money(u.monthlyRent))
-        return `${u.propertyProfile.workspace.name} / ${u.unitLabel} | ${u.monthlyRent ? toDisplay(u.monthlyRent) : 0} ${currency}/mo`
+        return `${u.propertyProfile.project.name} / ${u.unitLabel} | ${u.monthlyRent ? toDisplay(u.monthlyRent) : 0} ${currency}/mo`
       })
       return `${rows.join('\n')}\n\nTotal monthly revenue lost to vacancies: ${formatCurrencyMap(lostByCurrency)}`
     }
@@ -846,14 +846,14 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
           ...(a.propertyName ? {
             unit: {
               propertyProfile: {
-                workspace: { userId, type: 'PROPERTY', isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' } },
+                project: { userId, type: 'PROPERTY', isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' } },
               },
             },
           } : {}),
         },
         include: {
           tenant: { select: { name: true } },
-          unit: { include: { propertyProfile: { include: { workspace: { select: { name: true } } } } } },
+          unit: { include: { propertyProfile: { include: { project: { select: { name: true } } } } } },
         },
         orderBy: { createdAt: 'desc' },
         take: limit,
@@ -868,12 +868,12 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       const applicants = await prisma.applicant.findMany({
         where: {
           propertyProfile: a.propertyName
-            ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
-            : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } },
+            ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
+            : { project: { userId, type: 'PROPERTY' as const, isActive: true } },
           ...(a.status ? { status: String(a.status) as never } : {}),
         },
         include: {
-          propertyProfile: { include: { workspace: { select: { name: true } } } },
+          propertyProfile: { include: { project: { select: { name: true } } } },
           unit: { select: { unitLabel: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -881,7 +881,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       })
       if (!applicants.length) return 'No applicants found.'
       return applicants.map(ap =>
-        `${ap.propertyProfile.workspace.name} | ${ap.name} | ${ap.email}${ap.unit ? ` | Unit: ${ap.unit.unitLabel}` : ''} | Status: ${ap.status} | Added: ${ap.createdAt.toISOString().slice(0, 10)}`
+        `${ap.propertyProfile.project.name} | ${ap.name} | ${ap.email}${ap.unit ? ` | Unit: ${ap.unit.unitLabel}` : ''} | Status: ${ap.status} | Added: ${ap.createdAt.toISOString().slice(0, 10)}`
       ).join('\n')
     }
 
@@ -889,8 +889,8 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       const applicants = await prisma.applicant.findMany({
         where: {
           propertyProfile: a.propertyName
-            ? { workspace: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
-            : { workspace: { userId, type: 'PROPERTY' as const, isActive: true } },
+            ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
+            : { project: { userId, type: 'PROPERTY' as const, isActive: true } },
         },
         select: { status: true },
       })

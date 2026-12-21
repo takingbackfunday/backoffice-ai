@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useEffect, useState, useCallback } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 import type { TransactionWithRelations } from '@/types'
 import type { CategoryGroup, Payee } from '@/components/rules/rule-editor'
 import { TransactionModals } from './toolbar/transaction-modals'
@@ -22,7 +22,7 @@ import { FilterableSortHeader } from './headers/filterable-sort-header'
 interface Props {
   initialRows?: TransactionWithRelations[]
   initialTotal?: number
-  initialWorkspaces?: Workspace[]
+  initialWorkspaces?: Project[]
   initialCategoryGroups?: CategoryGroup[]
   initialPayees?: Payee[]
   initialAccounts?: { id: string; name: string }[]
@@ -37,7 +37,7 @@ export function TransactionTable({ initialRows, initialTotal, initialWorkspaces,
   const data = useTransactionData({ initialRows, initialTotal, initialFilters, initialDateFrom, initialDateTo })
 
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(initialAccounts ?? [])
-  const [loadedProjects, setWorkspaces] = useState<Workspace[]>([])
+  const [loadedProjects, setWorkspaces] = useState<Project[]>([])
   const projects = initialWorkspaces ?? loadedProjects
   const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>(initialCategoryGroups ?? [])
   const [payees, setPayees] = useState<Payee[]>(initialPayees ?? [])

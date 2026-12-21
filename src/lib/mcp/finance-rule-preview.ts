@@ -62,7 +62,7 @@ export async function previewCategorizationRule(userId: string, { conditions, ..
     where: { userId, id: { in: scope.accountIds } }, select: { id: true },
   })
   if (accounts.length !== scope.accountIds.length) throw new FinanceInputError('Record not found.')
-  if (typeof scope.projectId === 'string' && !await prisma.workspace.findFirst({
+  if (typeof scope.projectId === 'string' && !await prisma.project.findFirst({
     where: { id: scope.projectId, userId }, select: { id: true },
   })) throw new FinanceInputError('Record not found.')
 

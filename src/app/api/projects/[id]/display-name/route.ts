@@ -10,7 +10,7 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof bodySchema>>({
   paramsSchema: z.object({ id: z.string().min(1) }), bodySchema,
   handler: async ({ userId, params, body }) => {
     if (!isBusiness(await getUserBusinessType(userId))) return notFound()
-    const updated = await prisma.workspace.updateMany({
+    const updated = await prisma.project.updateMany({
       where: { id: params.id, userId, isActive: true, accountingRole: { in: ['PERSONAL', 'SHARED_OVERHEAD'] }, name: body.previous },
       data: { name: body.name },
     })

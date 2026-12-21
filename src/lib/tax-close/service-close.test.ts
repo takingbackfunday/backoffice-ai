@@ -46,7 +46,7 @@ vi.mock('@/lib/prisma', () => ({
   prisma: {
     taxClose: { findFirst: mocks.taxCloseFindFirst, findMany: mocks.taxCloseFindMany, deleteMany: mocks.taxCloseDeleteMany, updateMany: mocks.taxCloseUpdateMany },
     account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
-    workspace: { findFirst: mocks.workspaceFindFirst },
+    project: { findFirst: mocks.workspaceFindFirst },
     statementPeriod: { findFirst: mocks.periodFindFirst, findMany: mocks.periodFindMany, count: mocks.periodCount, deleteMany: mocks.periodDeleteMany },
     transaction: { findMany: mocks.txFindMany, findFirst: mocks.txFindFirst, count: mocks.txCount },
     transactionSplit: { findMany: mocks.splitFindMany },
@@ -58,7 +58,7 @@ vi.mock('@/lib/prisma', () => ({
   },
 }))
 
-const CLOSE = { id: 'close-1', userId: 'user-1', taxYear: 2025, workspaceId: null, status: 'DRAFT' as const, accountIds: ['acct-1'], filingOwner: null, createdAt: new Date(), updatedAt: new Date() }
+const CLOSE = { id: 'close-1', userId: 'user-1', taxYear: 2025, projectId: null, status: 'DRAFT' as const, accountIds: ['acct-1'], filingOwner: null, createdAt: new Date(), updatedAt: new Date() }
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -97,7 +97,7 @@ beforeEach(() => {
   mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
     taxClose: { create: mocks.taxCloseCreate, findFirst: mocks.taxCloseFindFirst, updateMany: mocks.taxCloseUpdateMany },
     account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
-    workspace: { findFirst: mocks.workspaceFindFirst },
+    project: { findFirst: mocks.workspaceFindFirst },
     statementPeriod: {
       create: mocks.periodCreate, update: mocks.periodUpdate, createMany: mocks.periodCreateMany,
       findFirst: mocks.periodFindFirst, findMany: mocks.periodFindMany,
@@ -270,7 +270,7 @@ describe('updateTaxClose', () => {
     mocks.setCount.mockResolvedValue(0)
     const result = await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), workspaceId: 'ws-1' })
     expect(result).toMatchObject({ id: 'close-1' })
-    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { workspaceId: 'ws-1' } }))
+    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { projectId: 'ws-1' } }))
   })
 })
 
@@ -329,7 +329,7 @@ describe('listCloseTransactions', () => {
     mocks.setFindMany.mockResolvedValue([
       {
         id: 'set-1', transactionId: 'tx-1', version: 2, isActive: true,
-        lines: [{ amount: money('2940.00'), treatment: 'REFUNDABLE_DEPOSIT', workspaceId: null, filingOwner: null, tenantRef: null, depositRef: 'dep-1', evidenceRef: null }],
+        lines: [{ amount: money('2940.00'), treatment: 'REFUNDABLE_DEPOSIT', projectId: null, filingOwner: null, tenantRef: null, depositRef: 'dep-1', evidenceRef: null }],
       },
     ])
     const page = await listCloseTransactions('user-1', 'close-1')

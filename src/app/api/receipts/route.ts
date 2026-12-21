@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     const workspaceId = searchParams.get('workspaceId') ?? undefined
 
     const receipts = await prisma.receipt.findMany({
-      where: { userId, ...(workspaceId ? { workspaceId } : {}) },
+      where: { userId, ...(workspaceId ? { projectId: workspaceId } : {}) },
       include: {
         transaction: {
           select: {
@@ -23,14 +23,14 @@ export async function GET(request: Request) {
             category: true,
           },
         },
-        workspace: {
+        project: {
           select: { id: true, name: true },
         },
       },
       orderBy: { createdAt: 'desc' },
     })
 
-    return ok(receipts)
+    return ok(receipts.map((r) => ({ ...r, workspace: r.project, workspaceId: r.projectId })))
   } catch (err) {
     logger.error('receipts', 'GET error', { message: err instanceof Error ? err.message : String(err) })
     return serverError()

@@ -21,7 +21,7 @@ async function seed() {
     data: { userId: owner, name, currency, type: 'CHECKING', institutionSchemaId: institution.id },
   })
   const [eur, otherAccount] = await Promise.all([account(userId, 'EUR test', 'EUR'), account(foreign, 'Foreign account', 'USD')])
-  const project = (owner: string, name: string, isActive = true) => db.workspace.create({ data: { userId: owner, name, slug: name, type: 'PROPERTY', isActive } })
+  const project = (owner: string, name: string, isActive = true) => db.project.create({ data: { userId: owner, name, slug: name, type: 'PROPERTY', isActive } })
   const [rockbluff, business, inactive, foreignProject] = await Promise.all([
     project(userId, 'Rockbluff'), project(userId, 'Business'), project(userId, 'Old project', false), project(foreign, 'Foreign project'),
   ])
@@ -31,19 +31,19 @@ async function seed() {
     duplicateHash: id, tags: ['test'], rawData: { private: 'Sensitive bank payload' }, ...rest,
   })
   await db.transaction.createMany({ data: [
-    transaction(a, eur.id, { workspaceId: business.id }),
-    transaction(b, eur.id, { workspaceId: rockbluff.id }),
-    transaction(c, eur.id, { workspaceId: null }),
-    transaction(other, otherAccount.id, { workspaceId: foreignProject.id }),
+    transaction(a, eur.id, { projectId: business.id }),
+    transaction(b, eur.id, { projectId: rockbluff.id }),
+    transaction(c, eur.id, { projectId: null }),
+    transaction(other, otherAccount.id, { projectId: foreignProject.id }),
   ] })
   const close = await db.taxClose.create({
-    data: { userId, workspaceId: null, taxYear: 2026, filingOwner: null, accountIds: [eur.id], status: 'DRAFT' },
+    data: { userId, projectId: null, taxYear: 2026, filingOwner: null, accountIds: [eur.id], status: 'DRAFT' },
   })
   const set = await db.allocationSet.create({
     data: {
       userId, closeId: close.id, transactionId: a, version: 1, isActive: true, currency: 'EUR', sourceAmount: '-20.00',
       lines: { create: [{
-        userId, amount: '-20.00', treatment: 'EXPENSE', workspaceId: business.id, sortOrder: 0,
+        userId, amount: '-20.00', treatment: 'EXPENSE', projectId: business.id, sortOrder: 0,
       }] },
     },
   })
@@ -62,7 +62,7 @@ async function pending(args = previewArgs()) { return (await preview(args)).inte
 async function audit(id: string) { return db.propertyChangeIntent.findUniqueOrThrow({ where: { id } }) }
 async function ledger() { return db.transaction.findMany({ where: { account: { userId: f.userId } }, orderBy: { id: 'asc' } }) }
 
-it('stages the exact move, shows no-side-effects and close impact, then applies only workspaceId', async () => {
+it('stages the exact move, shows no-side-effects and close impact, then applies only projectId', async () => {
   const original = await ledger()
   const result = await preview()
   expect(result).toMatchObject({
@@ -90,8 +90,8 @@ it('stages the exact move, shows no-side-effects and close impact, then applies 
     approvalChannel: 'mcp_elicitation', resolvedAt: clock().toISOString(),
   })
   const afterLedger = await ledger()
-  expect(afterLedger[0]).toMatchObject({ id: f.a, workspaceId: f.rockbluff.id })
-  expect({ ...afterLedger[0], workspaceId: original[0].workspaceId, updatedAt: original[0].updatedAt }).toEqual(original[0])
+  expect(afterLedger[0]).toMatchObject({ id: f.a, projectId: f.rockbluff.id })
+  expect({ ...afterLedger[0], projectId: original[0].projectId, updatedAt: original[0].updatedAt }).toEqual(original[0])
   expect(await db.propertyChangeIntent.findUniqueOrThrow({ where: { id: result.intentId } }))
     .toMatchObject({ state: 'APPLIED', approvalChannel: 'mcp_elicitation', elicitationClientName: 'test-client', elicitationClientVersion: '1.2.3' })
   // No invoice side effects, allocation untouched.
@@ -99,7 +99,7 @@ it('stages the exact move, shows no-side-effects and close impact, then applies 
   expect(await db.invoicePaymentSuggestion.count({ where: { transactionId: f.a } })).toBe(0)
   const allocation = await db.allocationSet.findUniqueOrThrow({ where: { id: f.set.id }, include: { lines: true } })
   expect(allocation.lines).toHaveLength(1)
-  expect(allocation.lines[0].workspaceId).toBe(f.business.id)
+  expect(allocation.lines[0].projectId).toBe(f.business.id)
   // Replay returns the stored receipt without rewriting.
   const edited = await db.transaction.update({ where: { id: f.a }, data: { description: 'Later edit' } })
   now += LIFETIME_MS
@@ -111,11 +111,11 @@ it('clears and sets projects, and rejects exact no-ops without storing an intent
   const cleared = await preview(previewArgs(f.b, null))
   expect(cleared.after).toEqual({ projectId: null, projectName: null })
   await changes.applyWithApproval(f.userId, cleared.intentId, { channel: 'browser' })
-  expect((await ledger()).find(row => row.id === f.b)?.workspaceId).toBeNull()
+  expect((await ledger()).find(row => row.id === f.b)?.projectId).toBeNull()
 
   const set = await preview(previewArgs(f.c, f.rockbluff.id))
   await changes.applyWithApproval(f.userId, set.intentId, { channel: 'mcp_elicitation' })
-  expect((await ledger()).find(row => row.id === f.c)?.workspaceId).toBe(f.rockbluff.id)
+  expect((await ledger()).find(row => row.id === f.c)?.projectId).toBe(f.rockbluff.id)
 
   const before = await db.propertyChangeIntent.count({ where: { userId: f.userId } })
   await expect(preview(previewArgs(f.c, f.rockbluff.id))).rejects.toMatchObject({ status: 400 })
@@ -132,7 +132,7 @@ it('rejects missing, foreign and inactive targets and rows uniformly', async () 
   }
   // The other owner may clear their own row, but may not assign it to our project.
   await expect(changes.preview(f.foreign, previewArgs(f.other, f.rockbluff.id))).rejects.toMatchObject(unavailable)
-  await db.transaction.update({ where: { id: f.c }, data: { workspaceId: f.foreignProject.id } })
+  await db.transaction.update({ where: { id: f.c }, data: { projectId: f.foreignProject.id } })
   await expect(preview(previewArgs(f.c, f.rockbluff.id))).rejects.toMatchObject(unavailable)
   expect(await db.propertyChangeIntent.count({ where: { userId: f.userId } })).toBe(0)
 })
@@ -142,8 +142,8 @@ it('rejects a voided invoice payment, a dismissed suggestion, and a void bill', 
   await db.invoicePayment.create({ data: { invoiceId: invoice.id, transactionId: f.a, amount: '20.00', paidDate: date, voidedAt: date } })
   await db.invoicePaymentSuggestion.create({ data: { invoiceId: invoice.id, userId: f.foreign, transactionId: f.b, confidence: 'high', reasoning: 'test', status: 'DISMISSED' } })
   const vendor = await db.vendor.create({ data: { userId: f.userId, name: 'Vendor' } })
-  const workOrder = await db.workOrder.create({ data: { userId: f.userId, workspaceId: f.rockbluff.id, vendorId: vendor.id, title: 'Work order' } })
-  await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, workspaceId: f.rockbluff.id, vendorId: vendor.id, amount: '20.00', issueDate: date, transactionId: f.c, status: 'VOID' } })
+  const workOrder = await db.workOrder.create({ data: { userId: f.userId, projectId: f.rockbluff.id, vendorId: vendor.id, title: 'Work order' } })
+  await db.bill.create({ data: { userId: f.userId, workOrderId: workOrder.id, projectId: f.rockbluff.id, vendorId: vendor.id, amount: '20.00', issueDate: date, transactionId: f.c, status: 'VOID' } })
   for (const id of [f.a, f.b, f.c]) await expect(preview(previewArgs(id, f.rockbluff.id))).rejects.toMatchObject({ status: 404 })
 })
 
@@ -177,8 +177,8 @@ it.each([
 
 it.each(['project rename', 'archive', 'account currency'] as const)('invalidates the review on %s', async operation => {
   const intentId = await pending()
-  if (operation === 'project rename') await db.workspace.update({ where: { id: f.rockbluff.id }, data: { name: 'New name' } })
-  if (operation === 'archive') await db.workspace.update({ where: { id: f.rockbluff.id }, data: { isActive: false } })
+  if (operation === 'project rename') await db.project.update({ where: { id: f.rockbluff.id }, data: { name: 'New name' } })
+  if (operation === 'archive') await db.project.update({ where: { id: f.rockbluff.id }, data: { isActive: false } })
   if (operation === 'account currency') await db.account.update({ where: { id: f.eur.id }, data: { currency: 'GBP' } })
   expect(await changes.review(f.userId, intentId)).toMatchObject({ isStale: true })
   await expect(changes.applyWithApproval(f.userId, intentId, { channel: 'browser' })).rejects.toMatchObject({ status: 409 })
@@ -197,7 +197,7 @@ it('binds ownership, rejects forged IDs, expiry and opposite terminal actions', 
   const applied = await changes.resolveBrowser(f.userId, intentId, stored.reviewVersion, 'apply')
   expect(applied).toMatchObject({ status: 'applied' })
   await expect(changes.resolveBrowser(f.userId, intentId, stored.reviewVersion, 'discard')).rejects.toMatchObject({ status: 409 })
-  expect((await ledger()).find(row => row.id === f.a)?.workspaceId).toBe(f.rockbluff.id)
+  expect((await ledger()).find(row => row.id === f.a)?.projectId).toBe(f.rockbluff.id)
 
   const second = await pending(previewArgs(f.b, null))
   now += LIFETIME_MS
@@ -242,7 +242,7 @@ it('gives up on P2034 after three fresh attempts, without changing ledger or aud
   const intentId = await pending()
   const snapshot = await ledger()
   const reject = vi.fn(() => { throw Object.assign(new Error('fixture conflict'), { code: 'P2034' }) })
-  const conflict = createPropertyChanges({ propertyChangeIntent: db.propertyChangeIntent as never, ledgerChangeSet: db.ledgerChangeSet as never, transaction: db.transaction as never, workspace: db.workspace as never, taxClose: db.taxClose as never, allocationSet: db.allocationSet as never, $transaction: reject as never }, clock)
+  const conflict = createPropertyChanges({ propertyChangeIntent: db.propertyChangeIntent as never, ledgerChangeSet: db.ledgerChangeSet as never, transaction: db.transaction as never, project: db.project as never, taxClose: db.taxClose as never, allocationSet: db.allocationSet as never, $transaction: reject as never }, clock)
   await expect(conflict.applyWithApproval(f.userId, intentId, { channel: 'browser' })).rejects.toMatchObject({ status: 503 })
   expect(reject).toHaveBeenCalledTimes(3)
   expect(await ledger()).toEqual(snapshot)
@@ -256,5 +256,5 @@ it('supports a set then correct-back round trip', async () => {
   expect(back.before).toEqual({ projectId: f.rockbluff.id, projectName: 'Rockbluff' })
   const receipt = await changes.applyWithApproval(f.userId, back.intentId, { channel: 'mcp_elicitation' })
   expect(receipt.after).toEqual({ projectId: f.business.id, projectName: 'Business' })
-  expect((await ledger()).find(row => row.id === f.a)?.workspaceId).toBe(f.business.id)
+  expect((await ledger()).find(row => row.id === f.a)?.projectId).toBe(f.business.id)
 })

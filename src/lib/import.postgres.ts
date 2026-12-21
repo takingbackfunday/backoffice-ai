@@ -70,10 +70,10 @@ beforeEach(async () => {
   await db.userPreference.create({ data: { userId, businessType: 'property' } })
   const bank = await db.institutionSchema.create({ data: { name: userId, csvMapping: {}, country: 'US' } })
   accountId = (await db.account.create({ data: { name: 'Checking', userId, type: 'CHECKING', institutionSchemaId: bank.id } })).id
-  ;[oak, pine] = await Promise.all(['Oak', 'Pine'].map(async name => (await db.workspace.create({
+  ;[oak, pine] = await Promise.all(['Oak', 'Pine'].map(async name => (await db.project.create({
     data: { userId, name, slug: name, type: 'PROPERTY' },
   })).id))
-  await db.categorizationRule.create({ data: { userId, name: 'Cleaning', categoryName: 'Fee', workspaceId: pine,
+  await db.categorizationRule.create({ data: { userId, name: 'Cleaning', categoryName: 'Fee', projectId: pine,
     conditions: { all: [{ field: 'description', operator: 'contains', value: 'Cleaning' }] } } })
 })
 afterEach(() => vi.unstubAllEnvs())
@@ -84,8 +84,8 @@ it('skips a rule assignment that is unavailable for personal mode and warns inst
   await db.userPreference.create({ data: { userId, businessType: 'personal' } })
   const bank = await db.institutionSchema.create({ data: { name: userId, csvMapping: {}, country: 'US' } })
   accountId = (await db.account.create({ data: { name: 'Personal Checking', userId, type: 'CHECKING', institutionSchemaId: bank.id } })).id
-  const legacyProperty = await db.workspace.create({ data: { userId, name: 'Talco', slug: 'talco', type: 'PROPERTY' } })
-  await db.categorizationRule.create({ data: { userId, name: 'Cleaning legacy', categoryName: 'Fee', workspaceId: legacyProperty.id,
+  const legacyProperty = await db.project.create({ data: { userId, name: 'Talco', slug: 'talco', type: 'PROPERTY' } })
+  await db.categorizationRule.create({ data: { userId, name: 'Cleaning legacy', categoryName: 'Fee', projectId: legacyProperty.id,
     conditions: { all: [{ field: 'description', operator: 'contains', value: 'Cleaning' }] } } })
   const res = await preview(request([file('Cleaning')]))
   const { data: rows, meta } = await res.json()
@@ -96,7 +96,7 @@ it('skips a rule assignment that is unavailable for personal mode and warns inst
   expect(saved.error).toBeNull()
   expect(saved.data).toMatchObject({ imported: 1, skippedAssignmentRuleCount: 1 })
   const stored = await db.transaction.findFirstOrThrow({ where: { accountId } })
-  expect(stored.workspaceId).toBeNull()
+  expect(stored.projectId).toBeNull()
 })
 
 it('serializes competing imports; a moved and edited duplicate keeps the original assignment', async () => {
@@ -107,7 +107,7 @@ it('serializes competing imports; a moved and edited duplicate keeps the origina
   await db.transaction.updateMany({ where: { accountId }, data: { date: new Date('2024-01-01'), description: 'Edited' } })
   expect((await read(description, description)).every((r: { isDuplicate: boolean }) => r.isDuplicate)).toBe(true)
   expect((await (await write(rows.map((r: object) => ({ ...r, projectId: oak })))).json()).data.imported).toBe(0)
-  expect(await db.transaction.count({ where: { accountId, workspaceId: pine } })).toBe(2)
+  expect(await db.transaction.count({ where: { accountId, projectId: pine } })).toBe(2)
 })
 
 it('rejects new ambiguity and stale suggestions; skips locked rows independently', async () => {
@@ -143,10 +143,10 @@ it('replays identical filenames, owner overrides, clear, rule, file defaults and
     expect((await response.json()).data).toMatchObject({ imported: 6, duplicates: 3, excluded: 1 })
     const rows = await db.transaction.findMany({ where: { accountId } })
     expect(rows).toHaveLength(7)
-    expect(rows.find(r => r.description === 'Cleaning 2')?.workspaceId).toBeNull()
-    expect(rows.find(r => r.description === 'Cleaning 3')?.workspaceId).toBe(oak)
-    expect(rows.find(r => r.description === 'Other')?.workspaceId).toBe(oak)
-    expect(rows.find(r => r.description === 'Another')?.workspaceId).toBe(pine)
+    expect(rows.find(r => r.description === 'Cleaning 2')?.projectId).toBeNull()
+    expect(rows.find(r => r.description === 'Cleaning 3')?.projectId).toBe(oak)
+    expect(rows.find(r => r.description === 'Other')?.projectId).toBe(oak)
+    expect(rows.find(r => r.description === 'Another')?.projectId).toBe(pine)
     expect(rows.filter(r => r.description === description).map(r => r.duplicateHash).sort()).toEqual(
       [0, 1].map(occurrence => buildDuplicateHash({ date, amount, description, accountId, occurrence })).sort())
     const again = await read(description, description, description)

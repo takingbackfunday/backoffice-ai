@@ -54,7 +54,7 @@ async function main() {
   ] })
 
   const workspace = (userId: string, name: string, type: 'CLIENT' | 'PROPERTY', slug: string) =>
-    db.workspace.create({ data: { userId, name, slug, type } })
+    db.project.create({ data: { userId, name, slug, type } })
   const [ownerClientProject, ownerPropertyProject, foreignClientProject] = await Promise.all([
     workspace(owner, 'Owner client', 'CLIENT', `owner-client-${token}`),
     workspace(owner, 'Owner property', 'PROPERTY', `owner-property-${token}`),
@@ -62,13 +62,13 @@ async function main() {
   ])
   const [ownerClientProfile, foreignClientProfile] = await Promise.all([
     db.clientProfile.create({ data: {
-      workspaceId: ownerClientProject.id, company: 'Owner Client Ltd', contactName: 'Private Contact',
+      projectId: ownerClientProject.id, company: 'Owner Client Ltd', contactName: 'Private Contact',
       email: `owner-${token}@example.com`, phone: '555-0100',
     } }),
-    db.clientProfile.create({ data: { workspaceId: foreignClientProject.id, company: 'Foreign Client Ltd' } }),
+    db.clientProfile.create({ data: { projectId: foreignClientProject.id, company: 'Foreign Client Ltd' } }),
   ])
   const ownerPropertyProfile = await db.propertyProfile.create({
-    data: { workspaceId: ownerPropertyProject.id, address: '1 Owner Street' },
+    data: { projectId: ownerPropertyProject.id, address: '1 Owner Street' },
   })
   const ownerTenant = await db.tenant.create({ data: { userId: owner, name: 'Owner Tenant', email: `tenant-${token}@example.com` } })
   const ownerUnit = await db.unit.create({ data: { propertyProfileId: ownerPropertyProfile.id, unitLabel: 'A' } })
@@ -79,12 +79,12 @@ async function main() {
 
   const ownerVendor = await db.vendor.create({ data: { userId: owner, name: 'Owner Vendor' } })
   const ownerWorkOrder = await db.workOrder.create({ data: {
-    userId: owner, workspaceId: ownerPropertyProject.id, vendorId: ownerVendor.id,
+    userId: owner, projectId: ownerPropertyProject.id, vendorId: ownerVendor.id,
     title: 'Owner work order', description: 'Private scope', agreedCost: '300.00',
     status: 'ASSIGNED', scheduledDate: day('2026-11-10'),
   } })
   const ownerBill = await db.bill.create({ data: {
-    userId: owner, workOrderId: ownerWorkOrder.id, workspaceId: ownerPropertyProject.id,
+    userId: owner, workOrderId: ownerWorkOrder.id, projectId: ownerPropertyProject.id,
     vendorId: ownerVendor.id, billNumber: `BILL-${token}`,
     amount: '300.00', issueDate: day('2026-11-11'), dueDate: day('2026-11-25'), status: 'RECEIVED',
   } })
@@ -104,7 +104,7 @@ async function main() {
     invoiceId: leaseInvoice.id, description: 'November rent', quantity: '1.000', unitPrice: '1200.00',
   } })
   await db.receipt.create({ data: {
-    userId: owner, transactionId: `tx-owner-${token}`, workspaceId: ownerClientProject.id,
+    userId: owner, transactionId: `tx-owner-${token}`, projectId: ownerClientProject.id,
     status: 'READY', originalHash: `hash-${token}`, originalSizeKb: 640, mimeType: 'image/jpeg',
     ocrMarkdown: 'PRIVATE OCR TEXT',
   } })
@@ -116,11 +116,11 @@ async function main() {
   } })
   await db.timeEntry.createMany({ data: [
     {
-      userId: owner, workspaceId: ownerClientProject.id, jobId: ownerJob.id, date: day('2026-11-20'),
+      userId: owner, projectId: ownerClientProject.id, jobId: ownerJob.id, date: day('2026-11-20'),
       minutes: 90, description: 'Owner design review', billable: true, rate: '95.00',
     },
     {
-      userId: owner, workspaceId: ownerClientProject.id, jobId: null, date: day('2026-11-21'),
+      userId: owner, projectId: ownerClientProject.id, jobId: null, date: day('2026-11-21'),
       minutes: 30, description: 'Owner admin', billable: false, rate: null,
     },
   ] })
@@ -142,7 +142,7 @@ async function main() {
     clientProfileId: foreignClientProfile.id, name: 'Foreign job', description: 'Foreign secret',
   } })
   await db.timeEntry.create({ data: {
-    userId: foreign, workspaceId: foreignClientProject.id, jobId: foreignJob.id, date: day('2026-11-20'),
+    userId: foreign, projectId: foreignClientProject.id, jobId: foreignJob.id, date: day('2026-11-20'),
     minutes: 60, description: 'Foreign time', billable: true, rate: '150.00',
   } })
   await db.quote.create({ data: {

@@ -17,7 +17,7 @@ export default async function TaxClosePage() {
       select: { id: true, name: true, currency: true },
       orderBy: { name: 'asc' },
     }),
-    prisma.workspace.findMany({
+    prisma.project.findMany({
       where: { userId, type: 'PROPERTY' },
       select: { id: true, name: true },
       orderBy: { name: 'asc' },

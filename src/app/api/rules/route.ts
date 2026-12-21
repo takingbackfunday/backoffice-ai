@@ -1,6 +1,7 @@
 import { auth } from '@clerk/nextjs/server'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { withProjectAlias } from '@/lib/project-fields'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, serverError, businessTypeErrorResponse, type ApiResponse } from '@/lib/api-response'
 import { resolveRulePayee, conflictsForSavedRule } from '@/lib/rules/rule-write'
@@ -27,7 +28,7 @@ const ConditionGroupSchema = z.object({
   message: 'conditions must have at least one rule in "all" or "any"',
 })
 
-const CreateRuleSchema = z.object({
+const CreateRuleSchema = withProjectAlias(z.object({
   name: z.string().min(1),
   priority: z.number().int().min(1).max(99).default(50),
   conditions: ConditionGroupSchema,
@@ -35,11 +36,11 @@ const CreateRuleSchema = z.object({
   categoryId: z.string().nullable().optional(),
   payeeId: z.string().nullable().optional(),
   payeeName: z.string().nullable().optional(),
-  workspaceId: z.string().nullable().optional(),
+  workspaceId: z.string().min(1).nullish(),
   setNotes: z.string().nullable().optional(),
   addTags: z.array(z.string()).optional().default([]),
   isActive: z.boolean().optional().default(true),
-})
+}))
 
 export async function GET() {
   try {
@@ -49,14 +50,14 @@ export async function GET() {
     const rules = await prisma.categorizationRule.findMany({
       where: { userId },
       include: {
-        workspace: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true } },
         categoryRef: { include: { group: true } },
         payee: true,
       },
       orderBy: { updatedAt: 'desc' },
     })
 
-    return ok(rules, { count: rules.length })
+    return ok(rules.map((r) => ({ ...r, workspace: r.project, workspaceId: r.projectId })), { count: rules.length })
   } catch {
     return serverError('Failed to fetch rules')
   }
@@ -77,7 +78,7 @@ export async function POST(request: Request) {
 
     // Verify project belongs to user and is allowed by their business type
     if (workspaceId) {
-      const project = await prisma.workspace.findFirst({
+      const project = await prisma.project.findFirst({
         where: { id: workspaceId, userId },
         select: assignmentSelect,
       })
@@ -94,14 +95,14 @@ export async function POST(request: Request) {
       data: {
         ...rest,
         payeeId,
-        workspaceId: workspaceId ?? null,
+        projectId: workspaceId ?? null,
         categoryId: categoryId ?? null,
         setNotes: setNotes ?? null,
         addTags: addTags ?? [],
         userId,
       },
       include: {
-        workspace: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true } },
         categoryRef: { include: { group: true } },
         payee: true,
       },
@@ -109,7 +110,8 @@ export async function POST(request: Request) {
 
     // Informational conflict warnings (defense in depth — never blocks the write)
     const conflicts = await conflictsForSavedRule(userId, rule)
-    return NextResponse.json<ApiResponse<typeof rule>>({ data: rule, error: null, meta: { conflicts } }, { status: 201 })
+    const mappedRule = { ...rule, workspace: rule.project, workspaceId: rule.projectId }
+    return NextResponse.json<ApiResponse<typeof mappedRule>>({ data: mappedRule, error: null, meta: { conflicts } }, { status: 201 })
   } catch (err) {
     const mapped = businessTypeErrorResponse(err)
     if (mapped) return mapped

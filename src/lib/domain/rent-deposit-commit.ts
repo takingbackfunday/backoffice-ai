@@ -36,7 +36,7 @@ async function rentalRow(db: Tx, userId: string, reviewId: string, transactionId
   const through = await lockedThrough(db, userId)
   if (through && day(row.date) <= through) throw new DomainError('The bank date is locked.', 409, 'PERIOD_LOCKED')
   if (!row.amount.gt(0) || row.splits.length) throw conflict('Choose a positive, unsplit bank credit.')
-  if (row.workspace?.accountingRole !== 'STANDARD' || row.workspace.type !== 'PROPERTY' || !row.workspace.isActive) {
+  if (row.project?.accountingRole !== 'STANDARD' || row.project.type !== 'PROPERTY' || !row.project.isActive) {
     throw conflict('Assign this credit to an active property first.')
   }
   return { row, scope, through }
@@ -54,7 +54,7 @@ export async function previewRentDecision(db: Tx, userId: string, reviewId: stri
   })
   if (!target) throw missing()
   if (target.status === 'DRAFT') throw conflict('This lease is still a draft.')
-  const book = await rentBook(db, userId, scope, { projectId: row.workspaceId! })
+  const book = await rentBook(db, userId, scope, { projectId: row.projectId! })
   const unit = book.find(u => u.leaseId === target.id)
   if (!unit) throw conflict('Check the property assignment and lease dates.')
   const { rows, truncated } = await loadRows(db, userId, scope)
@@ -121,7 +121,7 @@ export function commitRentDecision(db: PrismaClient, userId: string, reviewId: s
     const rent = input.purpose === 'RENT'
     const record = rent
       ? await tx.invoicePayment.create({ data: { transactionId, amount, paidDate: date, paymentMethod: 'BANK_TRANSFER', invoiceId: input.invoiceId } })
-      : await tx.securityDepositEvent.create({ data: { transactionId, amount, date, kind: 'HELD', userId, leaseId: p.leaseId, workspaceId: p.projectId } })
+      : await tx.securityDepositEvent.create({ data: { transactionId, amount, date, kind: 'HELD', userId, leaseId: p.leaseId, projectId: p.projectId } })
     if (rent) await recalcInvoiceStatus(tx, input.invoiceId)
     await markRentItem(tx, reviewId, transactionId, 'RESOLVED')
     return { reviewId, actionType: rent ? 'RENT_PAYMENT_RECORD' : 'DEPOSIT_HELD_RECORD', targetIds: [transactionId, record.id],
@@ -139,7 +139,7 @@ export async function reverseRental(tx: Tx, userId: string, receipt: Receipt, re
   const { row, scope, through } = await rentalRow(tx, userId, reviewId, transactionId)
   checkVersion(row, p.expectedVersion)
   const [unit] = await rentBook(tx, userId, scope, { projectId: p.projectId, leaseId: p.leaseId })
-  if (!unit || row.workspaceId !== p.projectId || unit.unitId !== p.unitId || row.bill ||
+  if (!unit || row.projectId !== p.projectId || unit.unitId !== p.unitId || row.bill ||
     unit.currency !== p.currency || row.account.currency !== p.currency || day(row.date) !== p.date || !row.amount.eq(p.amount)) throw stale()
   const unlink = { transactionId: null, reversedTransactionId: transactionId }
   let before: string, after: string

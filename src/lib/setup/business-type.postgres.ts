@@ -17,23 +17,23 @@ describe('business-type setup on disposable Postgres (T30)', () => {
   it('reuses renamed and legacy destinations by role without reclassifying history', async () => {
     const user = userId()
     await db.userPreference.create({ data: { userId: user, businessType: 'property', data: {} } })
-    await db.workspace.createMany({ data: [
+    await db.project.createMany({ data: [
       { userId: user, slug: 'business', name: 'Business', type: 'PROPERTY', accountingRole: 'UNATTRIBUTED', isDefault: true },
       { userId: user, slug: 'private', name: 'Family', type: 'PROPERTY', accountingRole: 'PERSONAL' },
       { userId: user, slug: 'shared', name: 'General costs', type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' },
     ] })
-    const legacy = await db.workspace.findFirstOrThrow({ where: { userId: user, slug: 'business' } })
+    const legacy = await db.project.findFirstOrThrow({ where: { userId: user, slug: 'business' } })
     const bank = await db.institutionSchema.create({ data: { name: user, country: 'US', csvMapping: {} } })
     const account = await db.account.create({ data: { userId: user, institutionSchemaId: bank.id, type: 'CHECKING', name: 'Checking' } })
-    const rule = await db.categorizationRule.create({ data: { userId: user, name: 'Original', categoryName: 'Fees', workspaceId: legacy.id, conditions: [] } })
+    const rule = await db.categorizationRule.create({ data: { userId: user, name: 'Original', categoryName: 'Fees', projectId: legacy.id, conditions: [] } })
     await db.transaction.createMany({ data: Array.from({ length: 2460 }, (_, i) => ({
-      accountId: account.id, workspaceId: legacy.id, amount: -1, date: new Date('2025-01-01'),
+      accountId: account.id, projectId: legacy.id, amount: -1, date: new Date('2025-01-01'),
       duplicateHash: `${user}-${i}`, description: 'Original', rawData: {},
     })) })
     await setupBusinessType(db, user, 'property', true)
-    expect(await db.transaction.count({ where: { accountId: account.id, workspaceId: legacy.id } })).toBe(2460)
+    expect(await db.transaction.count({ where: { accountId: account.id, projectId: legacy.id } })).toBe(2460)
     expect(await db.categorizationRule.findUnique({ where: { id: rule.id } })).toEqual(rule)
-    const projects = await db.workspace.findMany({ where: { userId: user } })
+    const projects = await db.project.findMany({ where: { userId: user } })
     expect(projects).toHaveLength(3)
     expect(projects.find(p => p.name === 'Business')?.accountingRole).toBe('UNATTRIBUTED')
   })
@@ -42,13 +42,13 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     const user = userId()
     await expect(setupBusinessType(db, user, 'property', true)).rejects.toThrow()
     await db.userPreference.create({ data: { userId: user, businessType: 'property' } })
-    await db.workspace.createMany({ data: [
+    await db.project.createMany({ data: [
       { userId: user, slug: 'personal', name: 'Personal', type: 'OTHER', accountingRole: 'PERSONAL', isActive: false },
       ...['old', 'new'].map(slug => ({ userId: user, slug, name: slug, type: 'PROPERTY' as const, accountingRole: 'SHARED_OVERHEAD' as const })),
     ] })
     const result = await setupBusinessType(db, user, 'property', true)
     expect(result.overheadWorkspace).toBeNull()
-    const rows = await db.workspace.findMany({ where: { userId: user } })
+    const rows = await db.project.findMany({ where: { userId: user } })
     expect(rows).toHaveLength(4)
     expect(rows.filter(p => p.accountingRole === 'PERSONAL' && p.isActive)).toHaveLength(1)
     expect(await db.categoryGroup.count({ where: { userId: user } })).toBe(0)
@@ -57,9 +57,9 @@ describe('business-type setup on disposable Postgres (T30)', () => {
   it('adds only missing roles under concurrent same-choice upgrades', async () => {
     const user = userId()
     await db.userPreference.create({ data: { userId: user, businessType: 'freelance', data: {} } })
-    await db.workspace.create({ data: { userId: user, name: 'Personal', type: 'CLIENT', slug: 'personal' } })
+    await db.project.create({ data: { userId: user, name: 'Personal', type: 'CLIENT', slug: 'personal' } })
     await Promise.all([setupBusinessType(db, user, 'freelance'), setupBusinessType(db, user, 'freelance')])
-    const rows = await db.workspace.findMany({ where: { userId: user } })
+    const rows = await db.project.findMany({ where: { userId: user } })
     expect(rows.map(p => p.accountingRole).sort()).toEqual(['PERSONAL', 'SHARED_OVERHEAD', 'STANDARD'])
     expect(rows.find(p => p.slug === 'personal')?.accountingRole).toBe('STANDARD')
   })
@@ -73,7 +73,7 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     expect(f).toMatchObject({ businessType: 'freelance', redirectTo: '/setup/work-profile', resolvedWithoutSeeding: false })
     expect(f.overheadWorkspace).toMatchObject({ name: 'Business overhead' })
     expect(await db.categoryGroup.count({ where: { userId: freelance } })).toBeGreaterThan(0)
-    const fOverhead = await db.workspace.findFirst({ where: { userId: freelance, isDefault: true } })
+    const fOverhead = await db.project.findFirst({ where: { userId: freelance, isDefault: true } })
     expect(fOverhead).toMatchObject({ type: 'OTHER', accountingRole: 'SHARED_OVERHEAD' })
 
     const p = await setupBusinessType(db, property, 'property')
@@ -84,7 +84,7 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     const pe = await setupBusinessType(db, personal, 'personal')
     expect(pe).toMatchObject({ businessType: 'personal', redirectTo: '/bank-accounts?onboarding=1' })
     expect(pe.overheadWorkspace).toBeNull()
-    expect(await db.workspace.count({ where: { userId: personal } })).toBe(0)
+    expect(await db.project.count({ where: { userId: personal } })).toBe(0)
     const personalGroups = await db.categoryGroup.findMany({ where: { userId: personal }, select: { scheduleRef: true } })
     expect(personalGroups.length).toBeGreaterThan(0)
     expect(personalGroups.every(g => g.scheduleRef === 'none')).toBe(true)
@@ -100,13 +100,13 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     const user = userId()
     await setupBusinessType(db, user, 'property')
     const groups = await db.categoryGroup.count({ where: { userId: user } })
-    const workspaces = await db.workspace.count({ where: { userId: user } })
+    const workspaces = await db.project.count({ where: { userId: user } })
 
     const retry = await setupBusinessType(db, user, 'property')
     expect(retry).toMatchObject({ businessType: 'property', resolvedWithoutSeeding: false })
     expect(retry.overheadWorkspace).toBeNull()
     expect(await db.categoryGroup.count({ where: { userId: user } })).toBe(groups)
-    expect(await db.workspace.count({ where: { userId: user } })).toBe(workspaces)
+    expect(await db.project.count({ where: { userId: user } })).toBe(workspaces)
   })
 
   it('concurrent different choices produce exactly one winner and a 409 conflict', async () => {
@@ -125,7 +125,7 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     const winner = (fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof setupBusinessType>>>).value.businessType
     const pref = await db.userPreference.findUniqueOrThrow({ where: { userId: user } })
     expect(pref.businessType).toBe(winner)
-    expect(await db.workspace.count({ where: { userId: user } })).toBe(2)
+    expect(await db.project.count({ where: { userId: user } })).toBe(2)
     const groups = await db.categoryGroup.findMany({ where: { userId: user }, select: { scheduleRef: true } })
     expect(groups.length).toBeGreaterThan(0)
     if (winner === 'property') expect(groups.some(g => g.scheduleRef?.includes('E'))).toBe(true)
@@ -137,10 +137,10 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     const account = await db.account.create({ data: { userId: user, institutionSchemaId: institution.id, name: 'Checking', type: 'CHECKING' } })
     const group = await db.categoryGroup.create({ data: { userId: user, name: 'Legacy group', taxType: 'expense' } })
     await db.category.create({ data: { userId: user, groupId: group.id, name: 'Legacy category' } })
-    const project = await db.workspace.create({ data: { userId: user, name: 'Legacy client', slug: `legacy-${user}`, type: 'CLIENT' } })
+    const project = await db.project.create({ data: { userId: user, name: 'Legacy client', slug: `legacy-${user}`, type: 'CLIENT' } })
     await db.transaction.create({
       data: {
-        accountId: account.id, workspaceId: project.id, date: new Date('2025-01-05T00:00:00Z'),
+        accountId: account.id, projectId: project.id, date: new Date('2025-01-05T00:00:00Z'),
         amount: '10.00', description: 'Legacy row', duplicateHash: `dup-${user}`, rawData: {},
       },
     })
@@ -158,7 +158,7 @@ describe('business-type setup on disposable Postgres (T30)', () => {
     // History preserved: single legacy category group, project and transaction intact.
     expect(await db.categoryGroup.findMany({ where: { userId: user }, select: { name: true } })).toEqual([{ name: 'Legacy group' }])
     expect(await db.category.count({ where: { userId: user } })).toBe(1)
-    expect(await db.workspace.findUniqueOrThrow({ where: { id: project.id } })).toMatchObject({ name: 'Legacy client', type: 'CLIENT' })
+    expect(await db.project.findUniqueOrThrow({ where: { id: project.id } })).toMatchObject({ name: 'Legacy client', type: 'CLIENT' })
     expect(await db.transaction.count({ where: { account: { userId: user } } })).toBe(1)
   })
 })

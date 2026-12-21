@@ -16,7 +16,7 @@ export async function allocationDisplayLabels(userId: string, ids: AllocationDis
   const [accounts, categories, projects, transactions] = await Promise.all([
     prisma.account.findMany({ where: { userId, id: { in: [...(ids.accountIds ?? [])] } }, select: { id: true, name: true } }),
     prisma.category.findMany({ where: { userId, id: { in: [...(ids.categoryIds ?? [])] } }, select: { id: true, name: true } }),
-    prisma.workspace.findMany({ where: { userId, id: { in: [...(ids.projectIds ?? [])] } }, select: { id: true, name: true } }),
+    prisma.project.findMany({ where: { userId, id: { in: [...(ids.projectIds ?? [])] } }, select: { id: true, name: true } }),
     prisma.transaction.findMany({ where: { id: { in: [...(ids.transactionIds ?? [])] }, account: { userId } }, select: { id: true, description: true } }),
   ])
   return {

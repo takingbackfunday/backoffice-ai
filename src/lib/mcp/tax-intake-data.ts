@@ -29,7 +29,7 @@ export async function getTaxIntake(userId: string, { taxYear }: z.output<typeof 
       where: { userId }, take: SAMPLE_LIMIT + 1, orderBy: [{ name: 'asc' }, { id: 'asc' }],
       select: { id: true, name: true, type: true, currency: true, _count: { select: { transactions: { where: { date } } } } },
     }),
-    prisma.workspace.findMany({
+    prisma.project.findMany({
       where: { userId }, take: SAMPLE_LIMIT + 1, orderBy: [{ isActive: 'desc' }, { name: 'asc' }, { id: 'asc' }],
       select: {
         id: true, name: true, type: true, isActive: true, accountingRole: true,

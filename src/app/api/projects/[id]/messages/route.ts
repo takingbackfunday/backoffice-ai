@@ -23,7 +23,7 @@ export async function GET(request: Request, { params }: RouteParams) {
     const tenantId = searchParams.get('tenantId')
     const unitId = searchParams.get('unitId')
 
-    const project = await prisma.workspace.findFirst({
+    const project = await prisma.project.findFirst({
       where: { id, userId, type: 'PROPERTY' },
       include: { propertyProfile: { include: { units: { select: { id: true } } } } },
     })
@@ -55,7 +55,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     if (!userId) return unauthorized()
     const { id } = await params
 
-    const project = await prisma.workspace.findFirst({
+    const project = await prisma.project.findFirst({
       where: { id, userId, type: 'PROPERTY' },
       include: { propertyProfile: { include: { units: { select: { id: true } } } } },
     })
@@ -75,7 +75,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     const tenant = await prisma.tenant.findFirst({
       where: {
         id: parsed.data.tenantId,
-        leases: { some: { unit: { propertyProfile: { workspaceId: project.id } } } },
+        leases: { some: { unit: { propertyProfile: { projectId: project.id } } } },
       },
       select: { id: true, email: true, name: true },
     })

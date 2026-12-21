@@ -21,7 +21,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
     const { userId } = await auth()
     if (!userId) return unauthorized()
     const { id, woId, billId } = await params
-    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, workspaceId: id, userId } })
+    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, projectId: id, userId } })
     if (!workOrder) return notFound('Work order not found')
     const bill = await prisma.bill.findFirst({ where: { id: billId, workOrderId: woId } })
     if (!bill) return notFound('Bill not found')
@@ -34,7 +34,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       if (parsed.data.transactionId && parsed.data.transactionId !== bill.transactionId) {
         await lockRows(tx, userId, [parsed.data.transactionId])
         if (!await tx.transaction.findFirst({ where: { id: parsed.data.transactionId, account: { userId }, splits: { none: {} },
-          OR: [{ workspaceId: null }, { workspace: { id, userId, isActive: true, accountingRole: 'STANDARD' } }] } })) {
+          OR: [{ projectId: null }, { project: { id, userId, isActive: true, accountingRole: 'STANDARD' } }] } })) {
           throw new CashRowConflictError('Check the assignment and split lines before linking this bill.')
         }
         await assertCashRowUnlinked(tx, parsed.data.transactionId)
@@ -68,7 +68,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         await prisma.workOrder.update({ where: { id: woId }, data: { status: 'PAID' } })
       }
     }
-    return ok(updated)
+    return ok({ ...updated, workspaceId: updated.projectId })
   } catch (err) {
     return periodLockResponse(err) ?? cashRowConflictResponse(err) ?? serverError('Failed to update bill')
   }
@@ -79,7 +79,7 @@ export async function DELETE(_request: Request, { params }: RouteParams) {
     const { userId } = await auth()
     if (!userId) return unauthorized()
     const { id, woId, billId } = await params
-    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, workspaceId: id, userId } })
+    const workOrder = await prisma.workOrder.findFirst({ where: { id: woId, projectId: id, userId } })
     if (!workOrder) return notFound('Work order not found')
     const bill = await prisma.bill.findFirst({ where: { id: billId, workOrderId: woId } })
     if (!bill) return notFound('Bill not found')

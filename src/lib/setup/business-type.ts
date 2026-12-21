@@ -68,7 +68,7 @@ export async function setupBusinessType(
         if (upgradeOnly) throw new BusinessTypeConflictError(requested)
         const [categoryCount, projectCount, accountCount] = await Promise.all([
           tx.categoryGroup.count({ where: { userId } }),
-          tx.workspace.count({ where: { userId } }),
+          tx.project.count({ where: { userId } }),
           tx.account.count({ where: { userId } }),
         ])
         const hasExistingHistory = categoryCount > 0 || projectCount > 0 || accountCount > 0

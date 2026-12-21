@@ -16,12 +16,12 @@ export function summarize(rows: BankRecord[], businessType: BusinessType | null,
     t.count++
     const splitMap = new Map(row.splits.map(s => [s.id, s]))
     const lines = expandLedgerLine({
-      ...row, transactionId: row.id, date: day(row.date), amountCents: centsFromDecimal(row.amount),
-      splits: row.splits.map(s => ({ ...s, amountCents: centsFromDecimal(s.amount) })),
+      ...row, workspaceId: row.projectId, transactionId: row.id, date: day(row.date), amountCents: centsFromDecimal(row.amount),
+      splits: row.splits.map(s => ({ ...s, workspaceId: s.projectId, amountCents: centsFromDecimal(s.amount) })),
     })
     for (const line of lines) {
       const split = line.splitId ? splitMap.get(line.splitId) : undefined
-      const role = (split ?? row).workspace?.accountingRole
+      const role = (split ?? row).project?.accountingRole
       const amount = line.amountCents
       if (amount > 0) t.inflow += amount
       else t.outflow -= amount

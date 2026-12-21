@@ -54,7 +54,7 @@ export const assignmentSelect = { id: true, name: true, type: true, accountingRo
 export async function assignmentContext(userId: string) {
   const [businessType, projects] = await Promise.all([
     getUserBusinessType(userId),
-    prisma.workspace.findMany({ where: { userId }, select: assignmentSelect, orderBy: { name: 'asc' } }),
+    prisma.project.findMany({ where: { userId }, select: assignmentSelect, orderBy: { name: 'asc' } }),
   ])
   return { businessType, projects }
 }
@@ -69,12 +69,12 @@ export function assertAssignmentAllowed(businessType: BusinessType | null, proje
 }
 
 export async function assertAssignmentsAllowed(
-  userId: string, ids: string[], db: Pick<PrismaClient, 'userPreference' | 'workspace'> = prisma,
+  userId: string, ids: string[], db: Pick<PrismaClient, 'userPreference' | 'project'> = prisma,
 ) {
   if (!ids.length) return
   const [bt, projects] = await Promise.all([
     getUserBusinessType(userId, db),
-    db.workspace.findMany({ where: { userId, id: { in: ids } }, select: assignmentSelect }),
+    db.project.findMany({ where: { userId, id: { in: ids } }, select: assignmentSelect }),
   ])
   const byId = new Map(projects.map(p => [p.id, p]))
   for (const id of ids) assertAssignmentAllowed(bt, byId.get(id))

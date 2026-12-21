@@ -47,7 +47,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
 
     // Validate workspace ownership if linking
     if (workspaceId) {
-      const ws = await prisma.workspace.findFirst({
+      const ws = await prisma.project.findFirst({
         where: { id: workspaceId, userId },
         select: { id: true },
       })
@@ -58,17 +58,17 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       where: { id },
       data: {
         ...(transactionId !== undefined ? { transactionId } : {}),
-        ...(workspaceId !== undefined ? { workspaceId } : {}),
+        ...(workspaceId !== undefined ? { projectId: workspaceId } : {}),
         ...(extractedData !== undefined ? { extractedData: extractedData as Prisma.InputJsonValue } : {}),
         ...(confirmed ? { status: 'READY' } : {}),
       },
       include: {
-        workspace: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true } },
         transaction: { select: { id: true, date: true, amount: true, description: true, category: true } },
       },
     })
 
-    return ok(updated)
+    return ok({ ...updated, workspace: updated.project, workspaceId: updated.projectId })
   } catch (err) {
     logger.error('receipts-id', 'PATCH error', { message: err instanceof Error ? err.message : String(err) })
     return serverError()

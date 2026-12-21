@@ -58,7 +58,7 @@ async function buildSnapshot(userId: string): Promise<string> {
       _min: { date: true },
       _max: { date: true },
     }),
-    prisma.workspace.findMany({ where: { userId }, select: { type: true } }),
+    prisma.project.findMany({ where: { userId }, select: { type: true } }),
   ])
 
   const nonDeductibleCategoryNames = nonDeductibleGroups.flatMap(g => g.categories.map(c => c.name))

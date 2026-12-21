@@ -168,7 +168,7 @@ const isoOf = (value: Date | string) => (value instanceof Date ? value.toISOStri
  */
 export function ruleRevision(row: CategorizationRule): string {
   return digestOf([1, row.id, row.name, row.priority, row.isActive, row.conditions,
-    row.categoryId, row.categoryName, row.payeeId, row.workspaceId, row.setNotes,
+    row.categoryId, row.categoryName, row.payeeId, row.projectId, row.setNotes,
     row.addTags ?? [], isoOf(row.updatedAt)])
 }
 
@@ -310,8 +310,8 @@ function isEditableRule(row: CategorizationRule): boolean {
 
 // ── Listing ───────────────────────────────────────────────────────────────────
 
-export type ListedRule = Omit<CategorizationRule, 'userId' | 'workspaceId'> & {
-  /** MCP name for the Prisma `workspaceId` column. */
+export type ListedRule = Omit<CategorizationRule, 'userId' | 'projectId'> & {
+  /** MCP name for the Prisma `projectId` column. */
   projectId: string | null
   revision: string
   editable: boolean
@@ -346,7 +346,7 @@ export async function listRules(
       conditions: row.conditions, categoryId: row.categoryId, categoryName: row.categoryName,
       payeeId: row.payeeId, setNotes: row.setNotes, addTags: row.addTags,
       createdAt: row.createdAt, updatedAt: row.updatedAt,
-      projectId: row.workspaceId,
+      projectId: row.projectId,
       revision: ruleRevision(row),
       editable: isEditableRule(row),
     })),
@@ -385,14 +385,14 @@ const EPOCH = () => new Date(0)
 function hasStoredAction(row: CategorizationRule): boolean {
   return row.categoryId !== null
     || (typeof row.categoryName === 'string' && row.categoryName.trim() !== '')
-    || row.payeeId !== null || row.workspaceId !== null
+    || row.payeeId !== null || row.projectId !== null
     || (typeof row.setNotes === 'string' && row.setNotes.trim() !== '')
     || (row.addTags?.length ?? 0) > 0
 }
 
 function definitionEquals(left: CategorizationRule, right: CategorizationRule): boolean {
   const project = (row: CategorizationRule) => [row.name, row.priority, row.isActive, row.conditions,
-    row.categoryId, row.categoryName, row.payeeId, row.workspaceId, row.setNotes, row.addTags ?? []]
+    row.categoryId, row.categoryName, row.payeeId, row.projectId, row.setNotes, row.addTags ?? []]
   return JSON.stringify(canonicalJson(project(left))) === JSON.stringify(canonicalJson(project(right)))
 }
 
@@ -420,7 +420,7 @@ async function resolveTargets(
   const [category, payee, project] = await Promise.all([
     categoryId ? db.category.findFirst({ where: { id: categoryId, userId }, select: { id: true, name: true } }) : null,
     payeeId ? db.payee.findFirst({ where: { id: payeeId, userId }, select: { id: true, name: true } }) : null,
-    projectId ? db.workspace.findFirst({ where: { id: projectId, userId }, select: assignmentSelect }) : null,
+    projectId ? db.project.findFirst({ where: { id: projectId, userId }, select: assignmentSelect }) : null,
   ])
   if (pauseLabel === undefined) {
     if ((categoryId && !category) || (payeeId && !payee) || (projectId && !project)) {
@@ -484,7 +484,7 @@ export async function prepareChange(
       categoryName,
       categoryId: definition.categoryId,
       payeeId: definition.payeeId,
-      workspaceId: definition.projectId,
+      projectId: definition.projectId,
       setNotes: definition.setNotes,
       addTags: [...definition.addTags],
       isActive: definition.isActive,
@@ -517,7 +517,7 @@ export async function prepareChange(
   }
   const categoryId = patch.categoryId !== undefined ? patch.categoryId : before.categoryId
   const payeeId = patch.payeeId !== undefined ? patch.payeeId : before.payeeId
-  const projectId = patch.projectId !== undefined ? patch.projectId : before.workspaceId
+  const projectId = patch.projectId !== undefined ? patch.projectId : before.projectId
   const { categoryName, targets } = await resolveTargets(db, userId, {
     categoryId,
     payeeId,
@@ -533,7 +533,7 @@ export async function prepareChange(
     categoryId,
     categoryName,
     payeeId,
-    workspaceId: projectId,
+    projectId: projectId,
     setNotes: patch.setNotes !== undefined ? patch.setNotes : before.setNotes,
     addTags: patch.addTags ? [...patch.addTags] : [...(before.addTags ?? [])],
   }

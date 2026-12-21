@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findMany: mocks.account },
   category: { findMany: mocks.category },
-  workspace: { findMany: mocks.workspace },
+  project: { findMany: mocks.workspace },
   transaction: { findMany: mocks.transaction },
 } }))
 

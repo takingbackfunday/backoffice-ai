@@ -4,7 +4,7 @@ import { useAssignmentLabel, useAssignmentType } from '@/components/assignment-l
 import { AssignmentOptions } from '@/components/assignment-options'
 import { getTerminology } from '@/lib/terminology'
 import { useEffect, useRef } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
+import type { Project } from '@/generated/prisma/client'
 
 export function WorkspaceCell({
   value,
@@ -14,7 +14,7 @@ export function WorkspaceCell({
   autoFocus = false,
 }: {
   value: string | null
-  projects: Workspace[]
+  projects: Project[]
   onCommit: (v: string | null) => void
   onCancel: () => void
   autoFocus?: boolean

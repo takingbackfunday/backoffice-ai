@@ -25,7 +25,7 @@ export default async function VendorDetailPage({ params }: PageParams) {
             },
             orderBy: { issueDate: 'desc' },
           },
-          workspace: { select: { id: true, name: true, slug: true } },
+          project: { select: { id: true, name: true, slug: true } },
           job: { select: { id: true, name: true } },
           maintenanceRequest: { select: { id: true, title: true } },
         },
@@ -43,7 +43,7 @@ export default async function VendorDetailPage({ params }: PageParams) {
         { label: vendor.name },
       ]}
     >
-      <VendorDetail vendor={JSON.parse(JSON.stringify(serializeVendorForApp(vendor)))} />
+      <VendorDetail vendor={JSON.parse(JSON.stringify(serializeVendorForApp({ ...vendor, workOrders: vendor.workOrders.map(wo => ({ ...wo, workspace: wo.project })) })))} />
     </PageShell>
   )
 }

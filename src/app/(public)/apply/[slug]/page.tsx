@@ -11,7 +11,7 @@ export default async function ListingPage({ params }: { params: Promise<{ slug: 
       unit: {
         include: {
           propertyProfile: {
-            include: { workspace: { select: { name: true } } },
+            include: { project: { select: { name: true } } },
           },
         },
       },
@@ -31,6 +31,10 @@ export default async function ListingPage({ params }: { params: Promise<{ slug: 
     updatedAt: listing.updatedAt.toISOString(),
     unit: {
       ...listing.unit,
+      propertyProfile: {
+        ...listing.unit.propertyProfile,
+        workspace: listing.unit.propertyProfile.project,
+      },
       monthlyRent: listing.unit.monthlyRent ? Number(listing.unit.monthlyRent) : null,
       bathrooms: listing.unit.bathrooms ? Number(listing.unit.bathrooms) : null,
       createdAt: listing.unit.createdAt.toISOString(),

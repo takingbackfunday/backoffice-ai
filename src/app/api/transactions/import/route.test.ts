@@ -86,7 +86,7 @@ beforeEach(() => {
         input.where.accountId ? mocks.existingFindMany(input) : mocks.importedFindMany(input),
     },
     account: { update: mocks.accountUpdate },
-    workspace: { findMany: vi.fn(async () => [{ id: 'oak', name: 'Oak', type: 'PROPERTY', accountingRole: 'STANDARD', isActive: true }]) },
+    project: { findMany: vi.fn(async () => [{ id: 'oak', name: 'Oak', type: 'PROPERTY', accountingRole: 'STANDARD', isActive: true }]) },
   }
   mocks.runTransaction.mockImplementation(async (cb: (db: typeof tx) => unknown) => cb(tx))
 })
@@ -114,10 +114,10 @@ describe('POST /api/transactions/import lastImportAt sync (MX-R1.4c)', () => {
     mocks.loadRules.mockResolvedValue([{ id: 'r', priority: 1, condition: () => true,
       action: () => ({ ruleId: 'r', workspaceId: 'oak' }) }])
     expect((await POST(request({ suggestedProjectId: 'oak', projectId: null }))).status).toBe(200)
-    expect(mocks.createMany.mock.calls[0][0].data[0].workspaceId).toBeNull()
+    expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBeNull()
     expect((await POST(request({ suggestedProjectId: 'oak' }))).status).toBe(200)
     expect(mocks.checkAssignments).toHaveBeenCalledWith('user-1', ['oak'], expect.anything())
-    expect(mocks.createMany.mock.calls[1][0].data[0].workspaceId).toBe('oak')
+    expect(mocks.createMany.mock.calls[1][0].data[0].projectId).toBe('oak')
   })
 
   it('requires a new preview when a rule destination disappears', async () => {

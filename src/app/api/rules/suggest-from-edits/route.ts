@@ -3,6 +3,7 @@ export const maxDuration = 120
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
+import { withWorkspaceId } from '@/lib/project-fields'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
 import { resolveIsTenantRole } from '@/lib/role-guard'
 import { resolveAiSettings } from '@/lib/ai-settings'
@@ -78,7 +79,7 @@ export async function POST(request: Request) {
       categoryId: string | null
       payeeName: string | null
       payeeId: string | null
-      workspaceId: string | null
+      projectId: string | null
       workspaceName: string | null
       confidence: 'high' | 'medium'
       impact: string
@@ -98,7 +99,7 @@ export async function POST(request: Request) {
             categoryId: event.rule.categoryId,
             payeeName: event.rule.payeeName,
             payeeId: event.rule.payeeId,
-            workspaceId: event.rule.workspaceId ?? null,
+            projectId: event.rule.workspaceId ?? null,
             workspaceName: event.rule.workspaceName ?? null,
             confidence: event.rule.confidence,
             impact: event.rule.impact,
@@ -235,7 +236,7 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
             categoryId: s.categoryId ?? null,
             payeeName: s.payeeName ?? null,
             payeeId: s.payeeId ?? null,
-            workspaceId: s.workspaceId ?? null,
+            projectId: s.projectId ?? null,
             workspaceName: s.workspaceName ?? null,
             confidence: s.confidence,
             impact: s.impact,
@@ -249,7 +250,7 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
     )
 
     logger.info('suggest-from-edits', 'saved to DB', { count: saved.length })
-    return ok({ count: saved.length, suggestions: saved })
+    return ok({ count: saved.length, suggestions: saved.map(withWorkspaceId) })
   } catch (err) {
     logger.error('suggest-from-edits', 'error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to generate suggestions')

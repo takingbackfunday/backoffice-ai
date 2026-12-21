@@ -30,7 +30,7 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),
-    prisma.workspace.findMany({
+    prisma.project.findMany({
       where: { userId },
       select: { id: true, name: true },
       orderBy: { name: 'asc' },

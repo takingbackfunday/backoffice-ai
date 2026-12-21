@@ -505,7 +505,7 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
         amount: true,
         description: true,
         categoryId: true,
-        workspaceId: true,
+        projectId: true,
         tags: true,
         payee: { select: { name: true } },
         account: { select: { name: true, currency: true } },
@@ -513,7 +513,7 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
     }),
     prisma.category.findMany({ where: { userId }, select: { id: true, name: true } }),
     prisma.payee.findMany({ where: { userId }, select: { id: true, name: true } }),
-    prisma.workspace.findMany({ where: { userId }, select: { id: true, name: true } }),
+    prisma.project.findMany({ where: { userId }, select: { id: true, name: true } }),
     prisma.categorizationRule.findMany({
       where: { userId, isActive: true },
       select: { conditions: true },
@@ -529,7 +529,7 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
     categoryId: t.categoryId,
     accountName: t.account?.name ?? null,
     currency: t.account?.currency ?? undefined,
-    workspaceId: t.workspaceId ?? null,
+    workspaceId: t.projectId ?? null,
     tags: t.tags ?? [],
   }))
 

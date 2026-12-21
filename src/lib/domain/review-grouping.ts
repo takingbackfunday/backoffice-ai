@@ -19,26 +19,26 @@ export function normalizeGroupKey(row: Pick<BankRecord, 'payeeId' | 'description
 /** Business rows need an accounting destination. Null or legacy UNATTRIBUTED
  * lines are undecided even when a category is already set. Personal rows never
  * need a destination. */
-export function assignmentUndecided(row: Pick<BankRecord, 'splits' | 'workspace'>, businessType: BusinessType | null): boolean {
+export function assignmentUndecided(row: Pick<BankRecord, 'splits' | 'project'>, businessType: BusinessType | null): boolean {
   if (!isBusiness(businessType)) return false
   const lines = row.splits.length ? row.splits : [row]
   return lines.some(line => {
-    const role = line.workspace?.accountingRole
+    const role = line.project?.accountingRole
     return !role || role === 'UNATTRIBUTED'
   })
 }
 
 function displayRow(row: BankRecord, businessType: BusinessType, through: string | null) {
   const lines = row.splits.length ? row.splits : [row]
-  const personalLines = isBusiness(businessType) ? lines.filter(l => l.workspace?.accountingRole === 'PERSONAL').length : 0
+  const personalLines = isBusiness(businessType) ? lines.filter(l => l.project?.accountingRole === 'PERSONAL').length : 0
   const legacy = !row.splits.length && !row.categoryId && !!row.category?.trim()
   return { id: row.id, date: day(row.date), account: row.account.name, description: row.description,
     amount: row.amount.toFixed(2), currency: row.account.currency, version: version(row), personalLines,
-    assignment: row.splits.length ? `Split (${row.splits.length})` : row.workspace ? assignmentName(row.workspace)
+    assignment: row.splits.length ? `Split (${row.splits.length})` : row.project ? assignmentName(row.project)
       : businessType === 'personal' ? 'No project' : 'Unassigned',
     category: row.splits.length ? 'Split' : row.categoryRef?.name ?? row.category, legacy,
     split: !!row.splits.length, linked: linked(row), locked: !!through && day(row.date) <= through,
-    projectId: row.splits.length ? null : row.workspaceId }
+    projectId: row.splits.length ? null : row.projectId }
 }
 type Candidate = ReturnType<typeof rentCandidates>[number]
 type DisplayRow = ReturnType<typeof displayRow>
@@ -71,7 +71,7 @@ export function partitionReview(rows: BankRecord[], businessType: BusinessType, 
       exceptions.push(makeItem('OVERLAP_AMBIGUOUS', `overlap:${row.id}`, [view], 'Possible repeated bank entry.', states))
     } else if (view.personalLines === (row.splits.length || 1)) personal.push(view)
     else if (row.splits.length) {
-      if (row.splits.some(s => !s.categoryId && !(isBusiness(businessType) && s.workspace?.accountingRole === 'PERSONAL'))) {
+      if (row.splits.some(s => !s.categoryId && !(isBusiness(businessType) && s.project?.accountingRole === 'PERSONAL'))) {
         outlier('Check uncategorized split lines in Transactions.')
       } else if (assignmentUndecided(row, businessType)) {
         undecided.push(makeItem('UNDECIDED_ASSIGNMENT', `undecided:${row.id}`, [view],

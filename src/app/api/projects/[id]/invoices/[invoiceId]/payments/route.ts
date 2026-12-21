@@ -26,10 +26,10 @@ export const POST = authedRoute<{ id: string; invoiceId: string }, z.infer<typeo
       where: {
         id: params.invoiceId,
         OR: [
-          { clientProfile: { workspace: { id: params.id, userId } } },
-          { lease: { unit: { propertyProfile: { workspace: { id: params.id, userId } } } } },
-          { tenant: { userId, leases: { some: { unit: { propertyProfile: { workspace: { id: params.id, userId } } } } } } },
-          { applicant: { propertyProfile: { workspace: { id: params.id, userId } } } },
+          { clientProfile: { project: { id: params.id, userId } } },
+          { lease: { unit: { propertyProfile: { project: { id: params.id, userId } } } } },
+          { tenant: { userId, leases: { some: { unit: { propertyProfile: { project: { id: params.id, userId } } } } } } },
+          { applicant: { propertyProfile: { project: { id: params.id, userId } } } },
         ],
       },
       include: { lineItems: true, payments: true },

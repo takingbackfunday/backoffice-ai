@@ -12,7 +12,7 @@ export default async function ProjectTimePage({ params }: PageParams) {
 
   const { slug } = await params
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug },
     include: {
       clientProfile: {
@@ -28,7 +28,7 @@ export default async function ProjectTimePage({ params }: PageParams) {
   if (!project.clientProfile) notFound()
 
   const entries = await prisma.timeEntry.findMany({
-    where: { workspaceId: project.id },
+    where: { projectId: project.id },
     include: { job: { select: { id: true, name: true } } },
     orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
   })

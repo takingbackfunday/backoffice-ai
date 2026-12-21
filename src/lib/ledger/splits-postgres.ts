@@ -70,10 +70,10 @@ async function seed() {
   const account = await db.account.create({ data: { userId, institutionSchemaId: institution.id, name: 'Checking', type: 'CHECKING', currency: 'USD' } })
   const foreignAccount = await db.account.create({ data: { userId: foreign, institutionSchemaId: institution.id, name: 'Foreign', type: 'CHECKING', currency: 'USD' } })
   const [propertyA, propertyB] = await Promise.all([
-    db.workspace.create({ data: { userId, name: 'Maple', slug: `maple-${token}`, type: 'PROPERTY' } }),
-    db.workspace.create({ data: { userId, name: 'Oakview', slug: `oakview-${token}`, type: 'PROPERTY' } }),
+    db.project.create({ data: { userId, name: 'Maple', slug: `maple-${token}`, type: 'PROPERTY' } }),
+    db.project.create({ data: { userId, name: 'Oakview', slug: `oakview-${token}`, type: 'PROPERTY' } }),
   ])
-  const foreignWorkspace = await db.workspace.create({ data: { userId: foreign, name: 'Foreign property', slug: `foreign-${token}`, type: 'PROPERTY' } })
+  const foreignWorkspace = await db.project.create({ data: { userId: foreign, name: 'Foreign property', slug: `foreign-${token}`, type: 'PROPERTY' } })
   const incomeGroup = await db.categoryGroup.create({ data: { userId, name: 'Rental income', taxType: 'income', scheduleRef: 'E' } })
   const expenseGroup = await db.categoryGroup.create({ data: { userId, name: 'Repairs', taxType: 'expense', scheduleRef: 'E' } })
   const rent = await db.category.create({ data: { userId, groupId: incomeGroup.id, name: 'Rents received' } })
@@ -81,15 +81,15 @@ async function seed() {
   const foreignGroup = await db.categoryGroup.create({ data: { userId: foreign, name: 'Foreign', taxType: 'expense' } })
   const foreignCategory = await db.category.create({ data: { userId: foreign, groupId: foreignGroup.id, name: 'Foreign category' } })
   const foreignDebt = await db.debt.create({ data: { userId: foreign, creditor: 'Foreign debt', kind: 'TERM_LOAN' } })
-  const transaction = (suffix: string, input: { date: string; amount: string; description?: string; categoryId?: string | null; workspaceId?: string | null }) =>
+  const transaction = (suffix: string, input: { date: string; amount: string; description?: string; categoryId?: string | null; projectId?: string | null }) =>
     db.transaction.create({ data: {
       accountId: account.id, date: day(input.date), amount: input.amount, description: input.description ?? `Row ${suffix}`,
-      categoryId: input.categoryId ?? null, workspaceId: input.workspaceId ?? null,
+      categoryId: input.categoryId ?? null, projectId: input.projectId ?? null,
       duplicateHash: `dup-${token}-${suffix}`, rawData: {},
     } })
-  const tx1 = await transaction('rent', { date: '2026-01-05', amount: '1000.00', categoryId: rent.id, workspaceId: propertyA.id })
-  const tx2 = await transaction('split', { date: '2026-01-10', amount: '1600.00', categoryId: rent.id, workspaceId: propertyA.id })
-  const tx3 = await transaction('repair', { date: '2026-01-15', amount: '-50.00', categoryId: repair.id, workspaceId: propertyA.id })
+  const tx1 = await transaction('rent', { date: '2026-01-05', amount: '1000.00', categoryId: rent.id, projectId: propertyA.id })
+  const tx2 = await transaction('split', { date: '2026-01-10', amount: '1600.00', categoryId: rent.id, projectId: propertyA.id })
+  const tx3 = await transaction('repair', { date: '2026-01-15', amount: '-50.00', categoryId: repair.id, projectId: propertyA.id })
   await db.accountBalanceAnchor.createMany({ data: [
     { userId, accountId: account.id, date: day('2025-12-31'), balance: '0.00', source: 'STATEMENT', evidence: 'Dec 2025 statement', createdByUserId: userId },
     { userId, accountId: account.id, date: day('2026-01-31'), balance: '2550.00', source: 'STATEMENT', evidence: 'Jan 2026 statement', createdByUserId: userId },
@@ -172,7 +172,7 @@ it('unsplits by promoting the surviving line to the parent and restoring its cat
   expect(unsplit.splits).toEqual([])
   expect(unsplit.splitRevision).toBe(survivor.splitRevision + 1)
   const parent = await db.transaction.findUniqueOrThrow({ where: { id: f.tx2.id } })
-  expect(parent).toMatchObject({ categoryId: f.rent.id, workspaceId: f.propertyA.id, category: null })
+  expect(parent).toMatchObject({ categoryId: f.rent.id, projectId: f.propertyA.id, category: null })
   expect(await storedSplits(f.tx2.id)).toEqual([])
 })
 
@@ -205,7 +205,7 @@ it('blocks split writes in a locked period at the service guard and the database
   } })
   const unlocked = await db.transaction.create({ data: {
     accountId: f.account.id, date: day('2026-02-15'), amount: '100.00', description: 'February rent',
-    categoryId: f.rent.id, workspaceId: f.propertyA.id, duplicateHash: `dup-${f.token}-feb`, rawData: {},
+    categoryId: f.rent.id, projectId: f.propertyA.id, duplicateHash: `dup-${f.token}-feb`, rawData: {},
   } })
 
   await expect(setTransactionSplits(f.userId, f.tx1.id, {
@@ -251,17 +251,17 @@ it('keeps loadLedgerLines() byte-identical to the "LedgerLine" view', async () =
   const rows = await db.transaction.findMany({
     where: { accountId: f.account.id },
     select: {
-      id: true, accountId: true, date: true, amount: true, categoryId: true, workspaceId: true, payeeId: true, description: true,
-      splits: { select: { id: true, amount: true, categoryId: true, workspaceId: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+      id: true, accountId: true, date: true, amount: true, categoryId: true, projectId: true, payeeId: true, description: true,
+      splits: { select: { id: true, amount: true, categoryId: true, projectId: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
     },
     orderBy: { id: 'asc' },
   })
   const tsLines = loadLedgerLines(rows.map(row => ({
     transactionId: row.id, accountId: row.accountId, date: row.date.toISOString().slice(0, 10),
-    amountCents: centsFromDecimal(row.amount), categoryId: row.categoryId, workspaceId: row.workspaceId,
+    amountCents: centsFromDecimal(row.amount), categoryId: row.categoryId, workspaceId: row.projectId,
     payeeId: row.payeeId, description: row.description,
     splits: row.splits.map(split => ({
-      id: split.id, amountCents: centsFromDecimal(split.amount), categoryId: split.categoryId, workspaceId: split.workspaceId,
+      id: split.id, amountCents: centsFromDecimal(split.amount), categoryId: split.categoryId, workspaceId: split.projectId,
     })),
   })))
 
@@ -380,14 +380,14 @@ it('agrees on category and project totals across every ledger-line surface', asy
     const { categoryId, projectId, ...rest } = filter
     const rows = await db.transaction.findMany({
       where: { AND: [transactionFilter(f.userId, rest), ...ledgerLineScopeWhere({ categoryId, projectId })] },
-      select: { amount: true, categoryId: true, workspaceId: true,
-        splits: { select: { amount: true, categoryId: true, workspaceId: true } } },
+      select: { amount: true, categoryId: true, projectId: true,
+        splits: { select: { amount: true, categoryId: true, projectId: true } } },
     })
     let net: Cents = 0
     for (const row of rows) {
       const lines = row.splits.length
-        ? row.splits.map(split => ({ amount: split.amount, categoryId: split.categoryId, workspaceId: split.workspaceId }))
-        : [{ amount: row.amount, categoryId: row.categoryId, workspaceId: row.workspaceId }]
+        ? row.splits.map(split => ({ amount: split.amount, categoryId: split.categoryId, workspaceId: split.projectId }))
+        : [{ amount: row.amount, categoryId: row.categoryId, workspaceId: row.projectId }]
       for (const line of lines) {
         if (categoryId !== undefined && line.categoryId !== categoryId) continue
         if (projectId !== undefined && line.workspaceId !== projectId) continue

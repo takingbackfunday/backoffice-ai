@@ -60,7 +60,7 @@ export async function GET(request: Request) {
       where.type = type
     }
 
-    const projects = await prisma.workspace.findMany({
+    const projects = await prisma.project.findMany({
       where,
       include: {
         _count: { select: { transactions: true } },
@@ -70,7 +70,11 @@ export async function GET(request: Request) {
       orderBy: { createdAt: 'desc' },
     })
 
-    return ok(projects, { count: projects.length })
+    return ok(projects.map((p) => ({
+        ...p,
+        clientProfile: p.clientProfile ? { ...p.clientProfile, workspaceId: p.clientProfile.projectId } : null,
+        propertyProfile: p.propertyProfile ? { ...p.propertyProfile, workspaceId: p.propertyProfile.projectId } : null,
+      })), { count: projects.length })
   } catch {
     return serverError('Failed to fetch projects')
   }
@@ -99,7 +103,7 @@ export async function POST(request: Request) {
 
     const slug = await generateSlug(userId, name)
 
-    const project = await prisma.workspace.create({
+    const project = await prisma.project.create({
       data: {
         userId,
         name,
@@ -157,7 +161,11 @@ export async function POST(request: Request) {
       },
     })
 
-    return created(project)
+    return created({
+        ...project,
+        clientProfile: project.clientProfile ? { ...project.clientProfile, workspaceId: project.clientProfile.projectId } : null,
+        propertyProfile: project.propertyProfile ? { ...project.propertyProfile, workspaceId: project.propertyProfile.projectId } : null,
+      })
   } catch (err) {
     const mapped = businessTypeErrorResponse(err)
     if (mapped) return mapped

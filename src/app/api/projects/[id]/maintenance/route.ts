@@ -2,12 +2,12 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, created, badRequest } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
-import { requireWorkspace } from '@/lib/authz'
+import { requireProject } from '@/lib/authz'
 import type { Prisma } from '@/generated/prisma/client'
 
 const ParamsSchema = z.object({ id: z.string() })
 
-type PropertyWorkspace = Prisma.WorkspaceGetPayload<{
+type PropertyProject = Prisma.ProjectGetPayload<{
   include: { propertyProfile: { include: { units: { select: { id: true } } } } }
 }>
 
@@ -22,9 +22,9 @@ const CreateMaintenanceSchema = z.object({
 export const GET = authedRoute<{ id: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params }) => {
-    const project = await requireWorkspace(userId, params.id, {
+    const project = await requireProject(userId, params.id, {
       propertyProfile: { include: { units: { select: { id: true } } } },
-    }) as PropertyWorkspace
+    }) as PropertyProject
     if (!project.propertyProfile) return badRequest('Property project not found')
 
     const unitIds = project.propertyProfile.units.map(u => u.id)
@@ -41,9 +41,9 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateMaintenance
   paramsSchema: ParamsSchema,
   bodySchema: CreateMaintenanceSchema,
   handler: async ({ userId, params, body }) => {
-    const project = await requireWorkspace(userId, params.id, {
+    const project = await requireProject(userId, params.id, {
       propertyProfile: { include: { units: { select: { id: true } } } },
-    }) as PropertyWorkspace
+    }) as PropertyProject
     if (!project.propertyProfile) return badRequest('Property project not found')
 
     const unitIds = project.propertyProfile.units.map(u => u.id)

@@ -2,14 +2,14 @@ import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, created, badRequest } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
-import { requireWorkspace } from '@/lib/authz'
+import { requireProject } from '@/lib/authz'
 import { parsePreferences } from '@/types/preferences'
 import { autoPrice, quoteTotals } from '@/lib/quote-pricing'
 import type { Prisma } from '@/generated/prisma/client'
 
 const ParamsSchema = z.object({ id: z.string() })
 
-type ClientWorkspace = Prisma.WorkspaceGetPayload<{
+type ClientProject = Prisma.ProjectGetPayload<{
   include: { clientProfile: true }
 }>
 
@@ -22,7 +22,7 @@ const CreateQuoteSchema = z.object({
 export const GET = authedRoute<{ id: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params }) => {
-    const project = await requireWorkspace(userId, params.id, { clientProfile: true }) as ClientWorkspace
+    const project = await requireProject(userId, params.id, { clientProfile: true }) as ClientProject
     if (!project.clientProfile) return badRequest('Client project not found')
 
     const quotes = await prisma.quote.findMany({
@@ -42,13 +42,13 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateQuoteSchema
   paramsSchema: ParamsSchema,
   bodySchema: CreateQuoteSchema,
   handler: async ({ userId, params, body }) => {
-    const project = await requireWorkspace(userId, params.id, { clientProfile: true }) as ClientWorkspace
+    const project = await requireProject(userId, params.id, { clientProfile: true }) as ClientProject
     if (!project.clientProfile) return badRequest('Client project not found')
 
     const { jobId, title, templateId } = body
 
     const job = await prisma.job.findFirst({
-      where: { id: jobId, clientProfile: { workspace: { id: params.id, userId } } },
+      where: { id: jobId, clientProfile: { project: { id: params.id, userId } } },
     })
     if (!job) return badRequest('Job not found')
 
@@ -61,7 +61,7 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof CreateQuoteSchema
     const defaultTerms = prefData.quoteTerms ?? null
 
     const quoteCount = await prisma.quote.count({
-      where: { clientProfile: { workspace: { userId } } },
+      where: { clientProfile: { project: { userId } } },
     })
     const quoteNumber = `QTE-${String(quoteCount + 1).padStart(4, '0')}`
 

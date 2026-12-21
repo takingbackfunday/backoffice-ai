@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     const transactions = await prisma.transaction.findMany({
       where: { account: { userId } },
       orderBy: { date: 'desc' },
-      include: { account: true, payee: true, workspace: true },
+      include: { account: true, payee: true, project: true },
     })
 
     const allMatches = transactions.filter((tx) => {
@@ -79,7 +79,7 @@ export async function POST(request: Request) {
         accountName: tx.account.name,
         category: tx.category,
         payeeName: tx.payee?.name ?? null,
-        projectName: tx.workspace ? assignmentName(tx.workspace) : null,
+        projectName: tx.project ? assignmentName(tx.project) : null,
       })),
       { matchCount }
     )

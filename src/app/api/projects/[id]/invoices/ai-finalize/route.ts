@@ -35,7 +35,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     if (await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
     const { id } = await params
 
-    const project = await prisma.workspace.findFirst({
+    const project = await prisma.project.findFirst({
       where: { id, userId },
       select: { id: true },
     })

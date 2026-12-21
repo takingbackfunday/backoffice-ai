@@ -87,6 +87,40 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
    including the unique owner/request key. Checksum
    `9ddb1e71e42ca82f978c91b95046b45847f402b0dd58c931b05bb4374ab72ad6`.
    Enabled `MCP_SAVED_RULES_ENABLED=1` on Fly v388 after verification.
+9. `20261221000100_add_project_fks` — Task 2.2 of
+   `docs/specs/sdd-project-canonicalization.md`. Adds 10 FKs on loose scalar
+   tables referencing `"Project"("id")` using `NOT VALID` →
+   `VALIDATE CONSTRAINT`, plus 5 missing indexes. A read-only production
+   orphan audit (Neon MCP on `steep-frost-95906057` /
+   `br-lingering-tooth-aln5sbf3`) found 0 orphans across all 13 checks
+   (`RuleSuggestion.workspaceId`: 4/160 non-null,
+   `AllocationSet.derivedWorkspaceId`: 1/1 non-null, `TaxClose`: 0/1,
+   `AllocationLine`: 0/1, remaining tables/arrays: 0 rows). **Applied to
+   production on 2026-12-21** (owner-approved) with item 10 below; checksum
+   `658da0a55add2a00bf71a67d7f9e0666fc0b4ed76d7e0a7af3dfb5406f003619`.
+10. `20261221000200_rename_workspace_columns` — Task 2.3 Option A of
+    `docs/specs/sdd-project-canonicalization.md`. Renames 4 scalar
+    `"workspaceId"` columns (`TimeEntry`, `Receipt`, `WorkOrder`,
+    `RuleSuggestion`) to `"projectId"` (retaining `RuleSuggestion.workspaceName`),
+    3 array/derived columns (`OverheadProrationPolicy.targetProjectIds`,
+    `AllocationSet.derivedProjectId`, `FinancialStatementSet.personalProjectIds`),
+    4 FK constraints, and 4 indexes; pairs with updated
+    `docs/sql/ledger-line-view.sql` exposing `"projectId"`. Rehearsed locally
+    on PostgreSQL 17 (10/10 migrations, `db:guards`, `validate:sql` 26/26,
+    zero Prisma diff, 11/11 Postgres integration suites 266/266). Fly machine
+    `781e457b557e38` was suspended. Rehearsed both migrations + `"LedgerLine"`
+    view swap + `_prisma_migrations` checksum rows on Neon temp branch
+    `br-broad-dream-al0fcp8s`, then **applied to production on 2026-12-21**
+    (owner-approved) via `complete_database_migration(apply_changes=true)`
+    (temp branch auto-deleted); checksum
+    `0caafb85e40c39f168759d63f3ff26acc2780fa73c7a7adc19542fe92e831fa7`.
+    Post-apply checks: `_prisma_migrations` has 10 finished rows;
+    `"LedgerLine"` exposes `projectId` (16,287 rows); 0 remaining
+    `%workspaceId%` / `%workspaceIds%` columns in `public`
+    (`RuleSuggestion.workspaceName` retained); 25 public triggers intact; all
+    13 `*_projectId_fkey` constraints have `convalidated = true`. Merged to
+    `main` (`2b74c70`) and deployed via GitHub Actions (`CI` run
+    `50850311606` and `Deploy to Fly.io` run `50850311911` both succeeded).
 
 ## Drift check & existing databases
 

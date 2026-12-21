@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
-  workspaceFindFirst: vi.fn(),
+  projectFindFirst: vi.fn(),
   vendorFindFirst: vi.fn(),
   jobFindFirst: vi.fn(),
   maintenanceRequestFindFirst: vi.fn(),
@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    workspace: { findFirst: mocks.workspaceFindFirst },
+    project: { findFirst: mocks.projectFindFirst },
     vendor: { findFirst: mocks.vendorFindFirst },
     job: { findFirst: mocks.jobFindFirst },
     maintenanceRequest: { findFirst: mocks.maintenanceRequestFindFirst },
@@ -36,7 +36,7 @@ function post(body: unknown) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth.mockResolvedValue({ userId: 'owner-1', sessionClaims: { metadata: { role: 'owner' } } })
-  mocks.workspaceFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'owner-1' })
+  mocks.projectFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'owner-1' })
   mocks.vendorFindFirst.mockResolvedValue({ id: 'vendor-1', userId: 'owner-1' })
   mocks.jobFindFirst.mockResolvedValue({ id: 'job-1' })
   mocks.maintenanceRequestFindFirst.mockResolvedValue({ id: 'mr-1' })
@@ -58,7 +58,7 @@ describe('POST /api/projects/[id]/work-orders ownership checks', () => {
     expect(res.status).toBe(404)
     expect(mocks.jobFindFirst.mock.calls[0][0].where).toEqual({
       id: 'foreign-job',
-      clientProfile: { workspace: { id: 'proj-1', userId: 'owner-1' } },
+      clientProfile: { project: { id: 'proj-1', userId: 'owner-1' } },
     })
     expect(mocks.workOrderCreate).not.toHaveBeenCalled()
   })
@@ -69,7 +69,7 @@ describe('POST /api/projects/[id]/work-orders ownership checks', () => {
     expect(res.status).toBe(404)
     expect(mocks.maintenanceRequestFindFirst.mock.calls[0][0].where).toEqual({
       id: 'foreign-mr',
-      unit: { propertyProfile: { workspace: { id: 'proj-1', userId: 'owner-1' } } },
+      unit: { propertyProfile: { project: { id: 'proj-1', userId: 'owner-1' } } },
     })
     expect(mocks.workOrderCreate).not.toHaveBeenCalled()
   })

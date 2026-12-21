@@ -82,7 +82,7 @@ export async function dispatchStudioTool(userId: string, name: string, args: unk
 
     case 'list_clients': {
       const search = (a.searchName as string | undefined)?.toLowerCase()
-      const projects = await prisma.workspace.findMany({
+      const projects = await prisma.project.findMany({
         where: { userId, type: 'CLIENT', isActive: true },
         include: {
           clientProfile: {
@@ -132,7 +132,7 @@ export async function dispatchStudioTool(userId: string, name: string, args: unk
 
     case 'find_client': {
       const name = ((a.name as string) ?? '').toLowerCase()
-      const projects = await prisma.workspace.findMany({
+      const projects = await prisma.project.findMany({
         where: { userId, type: 'CLIENT', isActive: true },
         include: { clientProfile: true },
       })
@@ -170,7 +170,7 @@ export async function dispatchStudioTool(userId: string, name: string, args: unk
       const invoices = await prisma.invoice.findMany({
         where: {
           clientProfile: {
-            workspace: {
+            project: {
               userId,
               ...(clientId ? { id: clientId } : {}),
             },
@@ -180,7 +180,7 @@ export async function dispatchStudioTool(userId: string, name: string, args: unk
           job: { select: { id: true, name: true } },
           lineItems: true,
           payments: true,
-          clientProfile: { include: { workspace: { select: { id: true, name: true, slug: true } } } },
+          clientProfile: { include: { project: { select: { id: true, name: true, slug: true } } } },
         },
         orderBy: { createdAt: 'desc' },
         take: limit,
@@ -197,9 +197,9 @@ export async function dispatchStudioTool(userId: string, name: string, args: unk
           paid: toDisplay(paid),
           balance: toDisplay(balance),
           dueDate: inv.dueDate.toISOString().slice(0, 10),
-          clientName: inv.clientProfile?.workspace.name ?? null,
-          clientId: inv.clientProfile?.workspace.id ?? null,
-          projectSlug: inv.clientProfile?.workspace.slug ?? null,
+          clientName: inv.clientProfile?.project.name ?? null,
+          clientId: inv.clientProfile?.project.id ?? null,
+          projectSlug: inv.clientProfile?.project.slug ?? null,
           jobName: inv.job?.name ?? null,
           currency: inv.currency,
         }
@@ -211,7 +211,7 @@ export async function dispatchStudioTool(userId: string, name: string, args: unk
 
     case 'get_outstanding_summary': {
       const now = new Date()
-      const projects = await prisma.workspace.findMany({
+      const projects = await prisma.project.findMany({
         where: { userId, type: 'CLIENT' },
         include: {
           clientProfile: {

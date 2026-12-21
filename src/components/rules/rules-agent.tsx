@@ -1,8 +1,8 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
-import type { Workspace } from '@/generated/prisma/client'
-import { RuleEditor, type UserRule, type CategoryGroup, type Payee } from './rule-editor'
+import type { Project } from '@/generated/prisma/client'
+import { RuleEditor, type RuleEditorFormData, type UserRule, type CategoryGroup, type Payee } from './rule-editor'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -15,7 +15,8 @@ export interface AgentSuggestion {
   categoryId: string | null
   payeeName: string | null
   payeeId: string | null
-  workspaceId: string | null
+  workspaceId?: string | null
+  projectId?: string | null
   workspaceName: string | null
   confidence: 'high' | 'medium'
   impact: 'low' | 'medium' | 'high'
@@ -35,7 +36,7 @@ export interface PersistedSuggestion extends Omit<AgentSuggestion, 'autoAccepted
 interface RulesAgentProps {
   categoryGroups: CategoryGroup[]
   payees: Payee[]
-  projects: Workspace[]
+  projects: Project[]
   accounts?: { id: string; name: string }[]
   onRuleAccepted: (rule: unknown) => void
   onClose: (summary?: { uncategorised: number; noPayee: number }) => void
@@ -46,6 +47,7 @@ interface RulesAgentProps {
 // ── Suggestion → UserRule shape ───────────────────────────────────────────────
 
 function suggestionToRule(s: AgentSuggestion, categoryGroups: CategoryGroup[]): UserRule {
+  const projectId = s.projectId !== undefined ? s.projectId : s.workspaceId ?? null
   // Resolve categoryId from groups if the agent didn't supply one
   const allCats = categoryGroups.flatMap((g) => g.categories)
   const resolvedCat = s.categoryId
@@ -60,9 +62,9 @@ function suggestionToRule(s: AgentSuggestion, categoryGroups: CategoryGroup[]): 
     categoryRef: null,
     payeeId: s.payeeId,
     payee: s.payeeName ? { id: s.payeeId ?? '', name: s.payeeName } : null,
-    projectId: s.workspaceId ?? null,
-    workspaceId: s.workspaceId ?? null,
-    workspace: s.workspaceId && s.workspaceName ? { id: s.workspaceId, name: s.workspaceName } : null,
+    projectId,
+    workspaceId: projectId,
+    workspace: projectId && s.workspaceName ? { id: projectId, name: s.workspaceName } : null,
     conditions: s.conditions,
     isActive: true,
   }
@@ -88,7 +90,7 @@ export function SuggestionCard({
   total: number
   categoryGroups: CategoryGroup[]
   payees: Payee[]
-  projects: Workspace[]
+  projects: Project[]
   accounts?: { id: string; name: string }[]
   onAccepted: (rule: UserRule, index: number) => void
   onDecline: () => void
@@ -137,7 +139,7 @@ export function SuggestionCard({
 
   async function handleSaveOverride(
     shouldApply: boolean,
-    formData: { conditions: object; categoryId: string | null; categoryName: string; payeeId: string | null; payeeName: string | null }
+    formData: RuleEditorFormData
   ) {
     // For persisted suggestions: POST to accept API with user-edited form data
     const res = await fetch(`/api/rules/suggestions/${(suggestion as PersistedSuggestion).id}`, {

@@ -49,7 +49,7 @@ function buildTransactionWhere(userId: string, p: {
       ],
     } : {}),
     ...(p.payeeNames?.length ? { payee: { name: { in: p.payeeNames } } } : {}),
-    ...(p.projectNames?.length ? { workspace: { name: { in: p.projectNames } } } : {}),
+    ...(p.projectNames?.length ? { project: { name: { in: p.projectNames } } } : {}),
     ...(p.tags?.length ? { tags: { hasSome: p.tags } } : {}),
     ...(p.descriptionContains ? { description: { contains: p.descriptionContains, mode: 'insensitive' as const } } : {}),
     ...(p.minAmount !== undefined || p.maxAmount !== undefined || p.incomeOnly || p.expensesOnly ? {
@@ -94,8 +94,8 @@ type AgentLedgerSource = {
   categoryRef: { name: string; group?: { name: string } | null } | null
   payee?: { name: string } | null
   account?: { name: string; currency?: string | null } | null
-  workspace?: { name: string } | null
-  splits: { amount: Decimal.Value; category: { name: string; group?: { name: string } | null } | null; workspace?: { name: string } | null }[]
+  project?: { name: string } | null
+  splits: { amount: Decimal.Value; category: { name: string; group?: { name: string } | null } | null; project?: { name: string } | null }[]
 }
 
 type AgentLedgerLine = {
@@ -124,14 +124,14 @@ function agentLedgerLines(rows: AgentLedgerSource[]): AgentLedgerLine[] {
       return [{
         ...shared, amount: toDisplay(row.amount),
         categoryName: row.categoryRef?.name ?? null, categoryLabel: row.category ?? null,
-        categoryGroup: row.categoryRef?.group?.name ?? null, projectName: row.workspace?.name ?? null,
+        categoryGroup: row.categoryRef?.group?.name ?? null, projectName: row.project?.name ?? null,
       }]
     }
     return row.splits.map(split => ({
       ...shared, amount: toDisplay(split.amount),
       categoryName: split.category?.name ?? null, categoryLabel: null,
       categoryGroup: split.category?.group?.name ?? null,
-      projectName: split.workspace?.name ?? row.workspace?.name ?? null,
+      projectName: split.project?.name ?? row.project?.name ?? null,
     }))
   })
 }
@@ -170,9 +170,9 @@ export async function query_transactions(userId: string, args: {
       category: true,
       payee: { select: { name: true } },
       account: ACCOUNT_SELECT,
-      workspace: { select: { name: true } },
+      project: { select: { name: true } },
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, workspace: { select: { name: true } } },
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: { select: { name: true } } },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -223,9 +223,9 @@ export async function aggregate_transactions(userId: string, args: {
       category: true,
       payee: { select: { name: true } },
       account: ACCOUNT_SELECT,
-      workspace: { select: { name: true } },
+      project: { select: { name: true } },
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, workspace: { select: { name: true } } },
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: { select: { name: true } } },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -443,7 +443,7 @@ export async function get_projects(userId: string, args: {
   dateFrom?: string
   dateTo?: string
 }): Promise<string> {
-  const projects = await prisma.workspace.findMany({
+  const projects = await prisma.project.findMany({
     where: { userId },
     select: { name: true, type: true, isActive: true, description: true },
   })
@@ -457,9 +457,9 @@ export async function get_projects(userId: string, args: {
       category: true,
       categoryRef: { select: { name: true, group: { select: { name: true } } } },
       account: ACCOUNT_SELECT,
-      workspace: { select: { name: true } },
+      project: { select: { name: true } },
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, workspace: { select: { name: true } } },
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: { select: { name: true } } },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -513,7 +513,7 @@ export async function get_rules(userId: string): Promise<string> {
       conditions: true,
       categoryRef: { select: { name: true } },
       payee: { select: { name: true } },
-      workspace: { select: { name: true } },
+      project: { select: { name: true } },
     },
     orderBy: { priority: 'desc' },
   })
@@ -524,7 +524,7 @@ export async function get_rules(userId: string): Promise<string> {
     const actions = [
       r.categoryRef ? `category→${r.categoryRef.name}` : null,
       r.payee ? `payee→${r.payee.name}` : null,
-      r.workspace ? `project→${r.workspace.name}` : null,
+      r.project ? `project→${r.project.name}` : null,
     ].filter(Boolean).join(', ')
     return `  [${r.isActive ? 'active' : 'inactive'}] ${r.name} (priority ${r.priority}) | ${actions}`
   })
@@ -590,9 +590,9 @@ export async function search_transactions(userId: string, args: {
       category: true,
       payee: { select: { name: true } },
       account: ACCOUNT_SELECT,
-      workspace: { select: { name: true } },
+      project: { select: { name: true } },
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, workspace: { select: { name: true } } },
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: { select: { name: true } } },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },

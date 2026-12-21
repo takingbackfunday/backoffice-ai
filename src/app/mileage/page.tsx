@@ -17,7 +17,7 @@ export default async function MileagePage() {
     // A year without a published IRS rate yet summarizes to an empty figure
     // rather than failing the page (the service fails closed on demand).
     mileageService.getMileageSummary(userId, { year }).catch(() => ({ totalCents: 0, periods: [], tripCount: 0 })),
-    prisma.workspace.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.project.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
   ])
 
   return (

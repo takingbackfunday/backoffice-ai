@@ -7,6 +7,7 @@ import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { RulesManager } from '@/components/rules/rules-manager'
 import { prisma } from '@/lib/prisma'
+import { withWorkspaceId } from '@/lib/project-fields'
 import { seedDefaultCategories } from '@/lib/seed-categories'
 import { parsePreferences } from '@/types/preferences'
 import { resolveAiSettings } from '@/lib/ai-settings'
@@ -23,13 +24,13 @@ export default async function RulesPage() {
     prisma.categorizationRule.findMany({
       where: { userId },
       include: {
-        workspace: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true } },
         categoryRef: { include: { group: true } },
         payee: true,
       },
       orderBy: { updatedAt: 'desc' },
     }),
-    prisma.workspace.findMany({
+    prisma.project.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
     }),
@@ -83,11 +84,11 @@ export default async function RulesPage() {
             </div>
             <Suspense>
               <RulesManager
-                initialRules={rules as never}
+                initialRules={rules.map(r => ({ ...r, workspace: r.project })) as never}
                 initialWorkspaces={projects}
                 initialPayees={payees}
                 initialAccounts={accounts}
-                initialPendingSuggestions={pendingSuggestions as never}
+                initialPendingSuggestions={pendingSuggestions.map(withWorkspaceId) as never}
                 initialCategoryGroups={categoryGroups.map((g) => ({
                   id: g.id,
                   name: g.name,

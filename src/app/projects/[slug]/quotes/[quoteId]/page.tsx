@@ -20,7 +20,7 @@ export default async function QuoteDetailPage({ params, searchParams }: PagePara
   const { slug, quoteId } = await params
   const { downloaded } = await searchParams
 
-  const project = await prisma.workspace.findFirst({
+  const project = await prisma.project.findFirst({
     where: { userId, slug, type: 'CLIENT' },
     include: { clientProfile: true },
   })
