@@ -12,17 +12,17 @@ export default async function MileagePage() {
   if (!propertyAccountingEnabled()) notFound()
 
   const year = new Date().getUTCFullYear()
-  const [trips, summary, projects] = await Promise.all([
-    mileageService.listMileageTrips(userId, { year }),
-    // A year without a published IRS rate yet summarizes to an empty figure
-    // rather than failing the page (the service fails closed on demand).
-    mileageService.getMileageSummary(userId, { year }).catch(() => ({ totalCents: 0, periods: [], tripCount: 0 })),
+  const [{ trips, summary }, projects] = await Promise.all([
+    // One shared trip fetch for the list + summary. A null summary (no
+    // published IRS rate for the year yet) falls back to an empty figure
+    // below; shared fetch errors propagate.
+    mileageService.listMileageTripsWithSummary(userId, { year }),
     prisma.project.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
   ])
 
   return (
     <PageShell breadcrumb={[{ label: 'Mileage' }]}>
-      <MileageClient initialTrips={trips} initialSummary={summary} projects={projects} initialYear={year} />
+      <MileageClient initialTrips={trips} initialSummary={summary ?? { totalCents: 0, periods: [], tripCount: 0 }} projects={projects} initialYear={year} />
     </PageShell>
   )
 }
