@@ -159,11 +159,18 @@ export async function deletePaymentRule(userId: string, debtId: string) {
   return { deleted: true }
 }
 
-const matchedInclude = {
-  include: { account: { select: { name: true, currency: true } } },
-} satisfies Prisma.TransactionFindManyArgs
+const matchedSelect = {
+  id: true,
+  date: true,
+  amount: true,
+  description: true,
+  accountId: true,
+  splitRevision: true,
+  updatedAt: true,
+  account: { select: { name: true, currency: true } },
+} satisfies Prisma.TransactionSelect
 
-export type MatchedPaymentRow = Prisma.TransactionGetPayload<typeof matchedInclude>
+export type MatchedPaymentRow = Prisma.TransactionGetPayload<{ select: typeof matchedSelect }>
 
 export type DebtPreviewContext = {
   debt: Debt
@@ -203,7 +210,7 @@ async function matchPayments(db: Db, userId: string, rule: DebtPaymentRule): Pro
         ? { description: { contains: rule.matchDescription, mode: 'insensitive' as const } }
         : {}),
     },
-    ...matchedInclude,
+    select: matchedSelect,
     orderBy: [{ date: 'asc' }, { id: 'asc' }],
   })
 
