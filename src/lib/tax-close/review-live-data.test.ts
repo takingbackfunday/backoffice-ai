@@ -1,8 +1,20 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/lib/prisma', () => ({ prisma: {} }))
+const mocks = vi.hoisted(() => ({
+  taxCloseFindFirst: vi.fn(),
+  closeSnapshotCount: vi.fn(),
+  assessTaxClose: vi.fn(),
+}))
 
-import { assertStageHasNoLiveBlockers, liveReviewInput } from './review-live-data'
+vi.mock('@/lib/prisma', () => ({
+  prisma: {
+    taxClose: { findFirst: mocks.taxCloseFindFirst },
+    closeSnapshot: { count: mocks.closeSnapshotCount },
+  },
+}))
+vi.mock('./report', () => ({ assessTaxClose: mocks.assessTaxClose }))
+
+import { assertStageHasNoLiveBlockers, liveReviewInput, loadLiveReview } from './review-live-data'
 import type { LiveReview } from './review-live'
 
 const live = (pending: number, blockers: string[] = []): LiveReview => ({
@@ -30,6 +42,32 @@ describe('liveReviewInput', () => {
       depositCount: 0,
       snapshotCount: 2,
     })
+  })
+})
+
+describe('loadLiveReview', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.taxCloseFindFirst.mockResolvedValue({ id: 'close-1', userId: 'user-1' })
+    mocks.assessTaxClose.mockResolvedValue({
+      nextActions: [],
+      report: { unresolvedItems: [], reconciliation: { periods: [] } },
+      movementReview: { proposedCount: 0 },
+    })
+  })
+
+  it.each([0, 2])('checks handoff readiness with %i owned snapshots', async count => {
+    mocks.closeSnapshotCount.mockResolvedValue(count)
+    const result = await loadLiveReview('user-1', 'close-1')
+    expect(mocks.taxCloseFindFirst).toHaveBeenCalledWith({ where: { id: 'close-1', userId: 'user-1' } })
+    expect(mocks.closeSnapshotCount).toHaveBeenCalledWith({ where: { closeId: 'close-1', userId: 'user-1' } })
+    expect(result.readyForHandoff).toBe(count > 0)
+  })
+
+  it('rejects a missing close with 404 before counting', async () => {
+    mocks.taxCloseFindFirst.mockResolvedValue(null)
+    await expect(loadLiveReview('user-1', 'missing')).rejects.toMatchObject({ status: 404, message: 'Record not found.' })
+    expect(mocks.closeSnapshotCount).not.toHaveBeenCalled()
   })
 })
 

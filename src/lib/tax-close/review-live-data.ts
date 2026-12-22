@@ -1,5 +1,5 @@
 import { assessTaxClose } from './report'
-import { listCloseSnapshots, TaxCloseServiceError } from './service'
+import { countCloseSnapshots, TaxCloseServiceError } from './service'
 import { deriveLiveReview, type LiveReview, type LiveReviewInput } from './review-live'
 import type { ReviewStage } from './review-progress'
 
@@ -28,11 +28,11 @@ export function liveReviewInput(assessment: TaxCloseAssessment, snapshotCount: n
 
 /** Derive the live per-stage blockers for one owned close from the current books. */
 export async function loadLiveReview(userId: string, closeId: string): Promise<LiveReview> {
-  const [assessment, snapshots] = await Promise.all([
+  const [assessment, snapshotCount] = await Promise.all([
     assessTaxClose(userId, closeId),
-    listCloseSnapshots(userId, closeId),
+    countCloseSnapshots(userId, closeId),
   ])
-  return deriveLiveReview(liveReviewInput(assessment, snapshots.length))
+  return deriveLiveReview(liveReviewInput(assessment, snapshotCount))
 }
 
 /**
