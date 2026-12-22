@@ -10,54 +10,24 @@ interface Project {
   name: string
 }
 
-interface Transaction {
-  id: string
-  date: string
-  amount: string
-  description: string
-  category: string | null
-}
-
-interface Receipt {
-  id: string
-  status: string
-  thumbnailUrl: string | null
-  ocrMarkdown: string | null
-  extractedData: Record<string, unknown> | null
-  createdAt: string
-  transaction: Transaction | null
-  /** Canonical nested project (legacy alias: workspace). */
-  project: Project | null
-  workspace?: Project | null
-  /** Canonical project id (legacy alias: workspaceId). */
-  projectId: string | null
-  workspaceId?: string | null
-}
+type Receipt = Required<Omit<ReceiptData, 'workspace' | 'workspaceId'>>
 
 /**
- * Merge a server receipt payload into the list row, preferring canonical
- * `project`/`projectId` and falling back to the legacy `workspace`/
- * `workspaceId` aliases when only those are present. Fields the payload
+ * Prefer canonical fields and discard legacy mirrors. Fields the payload
  * omits (e.g. the retry response's nested relations) are preserved from the
  * previous row; fields it explicitly nulls stay null.
  */
 function normalizeReceipt(data: ReceiptData, prev?: Receipt): Receipt {
-  const relation = data.project !== undefined ? data.project : data.workspace
-  const id = data.projectId !== undefined ? data.projectId : data.workspaceId
+  const { workspace, workspaceId, project: relation = workspace, projectId: id = workspaceId, ...receipt } = data
   const projectId = id !== undefined ? id : relation !== undefined ? relation?.id ?? null : prev?.projectId ?? null
   const candidate = relation !== undefined ? relation : prev?.project
   const project = candidate && candidate.id === projectId ? candidate : null
   return {
     ...(prev ?? {}),
-    ...data,
+    ...receipt,
     project,
-    workspace: project,
     projectId,
-    workspaceId: projectId,
-    transaction:
-      'transaction' in data && data.transaction !== undefined
-        ? data.transaction
-        : prev?.transaction ?? null,
+    transaction: receipt.transaction !== undefined ? receipt.transaction : prev?.transaction ?? null,
   }
 }
 
@@ -172,7 +142,7 @@ export function ReceiptsPageClient({
       const res = await fetch(url, { signal })
       const json = await res.json()
       if (signal?.aborted) return
-      if (res.ok) setReceipts((json.data ?? []).map((r: Receipt) => normalizeReceipt(r)))
+      if (res.ok) setReceipts((json.data ?? []).map((r: ReceiptData) => normalizeReceipt(r)))
       else setLoadError(json.error ?? 'Failed to load receipts')
     } catch {
       if (signal?.aborted) return
