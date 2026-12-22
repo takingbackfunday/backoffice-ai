@@ -15,6 +15,7 @@
 
 import { prisma } from '@/lib/prisma'
 import { Prisma } from '@/generated/prisma/client'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSourceInput, AllocationTreatment, validateAllocationSet } from './allocate'
 import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
@@ -83,29 +84,14 @@ async function requireCloseTransaction(userId: string, close: { taxYear: number;
   return tx
 }
 
-function uniqueProjectIds(projectIds: readonly (string | null | undefined)[]) {
-  return [...new Set(projectIds.filter((id): id is string => id != null))]
-}
-
-async function findOwnedProjectIds(
-  userId: string,
-  ids: readonly string[],
-  db: Prisma.TransactionClient = prisma,
-) {
-  if (!ids.length) return new Set<string>()
-  const projects = await db.project.findMany({ where: { userId, id: { in: [...ids] } }, select: { id: true } })
-  return new Set(projects.map(project => project.id))
-}
-
 /** Allocation destinations are references, not owner-scoped by the FK alone. */
 async function requireOwnedAllocationProjectIds(
   userId: string,
   projectIds: readonly (string | null | undefined)[],
   db: Prisma.TransactionClient = prisma,
 ) {
-  const ids = uniqueProjectIds(projectIds)
-  const owned = await findOwnedProjectIds(userId, ids, db)
-  if (owned.size !== ids.length) throw new TaxCloseServiceError('Record not found.', 404)
+  const owned = await ownedProjectIdSet(db, userId, projectIds)
+  if (projectIds.some(id => id != null && !owned.has(id))) throw new TaxCloseServiceError('Record not found.', 404)
 }
 
 /**
@@ -1249,10 +1235,10 @@ export async function listCloseTransactions(userId: string, closeId: string,
     prisma.transaction.count({ where }),
   ])
   const sets = await setsPromise
-  const ownedProjectIds = await findOwnedProjectIds(userId, uniqueProjectIds([
+  const ownedProjectIds = await ownedProjectIdSet(prisma, userId, [
     ...sets.flatMap(set => set.lines.map(line => line.projectId)),
     ...transactions.flatMap(tx => tx.splits.map(split => split.projectId)),
-  ]))
+  ])
   const visibleProjectId = (projectId: string | null) => projectId !== null && ownedProjectIds.has(projectId) ? projectId : null
   const setByTx = new Map(sets.map(set => [set.transactionId, set]))
   const items = transactions.map(tx => {
@@ -1495,6 +1481,11 @@ export type CloseSnapshotSummary = {
   isDraft: boolean
   taxMapVersion: string
   createdAt: string
+}
+
+export async function countCloseSnapshots(userId: string, closeId: string) {
+  await requireClose(userId, closeId)
+  return prisma.closeSnapshot.count({ where: { closeId, userId } })
 }
 
 export async function listCloseSnapshots(userId: string, closeId: string): Promise<CloseSnapshotSummary[]> {

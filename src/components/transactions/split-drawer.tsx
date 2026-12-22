@@ -9,13 +9,11 @@ import type { TransactionWithRelations } from '@/types'
 import type { CategoryGroup } from '@/components/rules/rule-types'
 import { centsToString, parseCents } from '@/lib/tax-close/types'
 import { SplitLineRow, type SplitLineDraft } from './split-line-row'
-import { pickProjectId } from './transaction-project'
 
 type SplitStateSplit = {
   id: string; lineId: string; amountCents: number
   categoryId: string | null
-  /** Canonical; legacy `workspaceId` mirror may also be present on GET/PUT payloads. */
-  projectId: string | null; workspaceId?: string | null
+  projectId: string | null
   debtId: string | null
   sortOrder: number; notes: string | null
 }
@@ -51,8 +49,7 @@ function draftFromState(state: SplitState): SplitLineDraft[] {
     id: split.id,
     amount: centsToString(split.amountCents),
     categoryId: split.categoryId,
-    // Canonical present (incl. null) wins; legacy mirror only fills an absent key.
-    projectId: pickProjectId(split) ?? null,
+    projectId: split.projectId,
     debtId: split.debtId,
     notes: split.notes ?? '',
   }))

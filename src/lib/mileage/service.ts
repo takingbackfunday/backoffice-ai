@@ -65,6 +65,8 @@ export type MileageTripRecord = {
   updatedAt: string
 }
 
+type TripFilter = { workspaceId?: string | null; year?: number; vehicleLabel?: string }
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const isoDay = (date: Date): string => date.toISOString().slice(0, 10)
 const utcDay = (day: string): Date => new Date(`${day}T00:00:00Z`)
@@ -164,11 +166,7 @@ export function createMileageService(db: Db) {
     }
   }
 
-  /** Raw stored rows for internal grouping; live outputs mask project IDs afterwards. */
-  async function fetchMileageTripRows(
-    userId: string,
-    filter: { workspaceId?: string | null; year?: number; vehicleLabel?: string } = {},
-  ): Promise<MileageTrip[]> {
+  async function loadMileageTrips(userId: string, filter: TripFilter) {
     if (filter.year !== undefined && (!Number.isSafeInteger(filter.year) || filter.year < 1900 || filter.year > 2100)) {
       throw new MileageServiceError('Year must be a four-digit year.', 400)
     }
@@ -190,16 +188,53 @@ export function createMileageService(db: Db) {
     if (rows.length > 5000) {
       throw new MileageServiceError('Too many mileage trips to list; narrow the filter by year or property.', 400)
     }
-    return rows
+    const ownedProjectIds = await db.$transaction(tx => ownedProjectIdSet(tx, userId, rows.map(row => row.projectId)))
+    return { rows, ownedProjectIds }
+  }
+
+  /** Group and round on raw project IDs, then mask period labels in place. */
+  function summarizeRows(
+    rows: MileageTrip[],
+    ownedProjectIds: ReadonlySet<string>,
+  ): MileageSummary & { tripCount: number } {
+    let summary: MileageSummary
+    try {
+      summary = summarizeMileage(rows.map(row => ({
+        date: isoDay(row.date),
+        milesHundredths: milesToHundredths(row.miles.toString()),
+        roundTrip: row.roundTrip,
+        workspaceId: row.projectId,
+      })))
+    } catch (error) {
+      return mapRateError(error)
+    }
+    return {
+      ...summary,
+      periods: summary.periods.map(period => ({
+        ...period,
+        workspaceId: period.workspaceId && ownedProjectIds.has(period.workspaceId) ? period.workspaceId : null,
+      })),
+      tripCount: rows.length,
+    }
   }
 
   async function listMileageTrips(
     userId: string,
-    filter: { workspaceId?: string | null; year?: number; vehicleLabel?: string } = {},
+    filter: TripFilter = {},
   ): Promise<MileageTripRecord[]> {
-    const rows = await fetchMileageTripRows(userId, filter)
-    const ownedProjectIds = await db.$transaction(tx => ownedProjectIdSet(tx, userId, rows.map(row => row.projectId)))
+    const { rows, ownedProjectIds } = await loadMileageTrips(userId, filter)
     return rows.map(row => serializeMileageTrip(row, ownedProjectIds))
+  }
+
+  /** The page can still show trips for years without a published rate. */
+  async function listMileageTripsWithSummary(userId: string, filter: TripFilter = {}) {
+    const { rows, ownedProjectIds } = await loadMileageTrips(userId, filter)
+    const trips = rows.map(row => serializeMileageTrip(row, ownedProjectIds))
+    try {
+      return { trips, summary: summarizeRows(rows, ownedProjectIds) }
+    } catch {
+      return { trips, summary: null }
+    }
   }
 
   async function createMileageTrip(userId: string, input: MileageTripInput): Promise<MileageTripRecord> {
@@ -302,42 +337,14 @@ export function createMileageService(db: Db) {
     })
   }
 
-  /**
-   * IRS-rate summary for one owner (the Schedule E Line 6 figure source):
-   * trips in `filter.year` (all years when omitted), bucketed per
-   * (workspace, rate period) by the pure engine. `Decimal` miles cross the
-   * boundary via `milesToHundredths(decimal.toString())`.
-   */
+  /** Schedule E Line 6 figure; unlike the page, fail closed on missing rates. */
   async function getMileageSummary(
     userId: string,
-    filter: { year?: number; workspaceId?: string | null } = {},
+    filter: Omit<TripFilter, 'vehicleLabel'> = {},
   ): Promise<MileageSummary & { tripCount: number }> {
-    // Group and round on the raw stored project IDs first (distinct foreign
-    // projects stay distinct buckets with unchanged amounts), then mask the
-    // live period labels without merging or reordering periods.
-    const rows = await fetchMileageTripRows(userId, filter)
-    const trips = rows.map(row => serializeMileageTrip(row))
-    let summary: MileageSummary
-    try {
-      summary = summarizeMileage(trips.map(trip => ({
-        date: trip.date,
-        milesHundredths: trip.milesHundredths,
-        roundTrip: trip.roundTrip,
-        workspaceId: trip.workspaceId,
-      })))
-    } catch (error) {
-      return mapRateError(error)
-    }
-    const ownedProjectIds = await db.$transaction(tx => ownedProjectIdSet(tx, userId, summary.periods.map(period => period.workspaceId)))
-    return {
-      ...summary,
-      periods: summary.periods.map(period => ({
-        ...period,
-        workspaceId: period.workspaceId && ownedProjectIds.has(period.workspaceId) ? period.workspaceId : null,
-      })),
-      tripCount: rows.length,
-    }
+    const { rows, ownedProjectIds } = await loadMileageTrips(userId, filter)
+    return summarizeRows(rows, ownedProjectIds)
   }
 
-  return { listMileageTrips, createMileageTrip, updateMileageTrip, deleteMileageTrip, getMileageSummary }
+  return { listMileageTrips, createMileageTrip, updateMileageTrip, deleteMileageTrip, getMileageSummary, listMileageTripsWithSummary }
 }

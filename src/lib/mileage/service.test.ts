@@ -147,6 +147,46 @@ describe('getMileageSummary', () => {
   })
 })
 
+describe('listMileageTripsWithSummary', () => {
+  it('fetches trips once with one ownership lookup, preserving per-project rounding before masking', async () => {
+    const trips = [
+      tripRow({ id: 'owned', miles: money('0.01'), projectId: 'prop-1' }),
+      tripRow({ id: 'f1', miles: money('0.01'), projectId: 'foreign-1' }),
+      tripRow({ id: 'f2', miles: money('0.01'), projectId: 'foreign-2' }),
+      tripRow({ id: 'unassigned', miles: money('0.01'), projectId: null }),
+    ]
+    const { db, tx } = fakeDb({ trips })
+    const result = await createMileageService(db).listMileageTripsWithSummary('owner', { year: 2026 })
+
+    expect(tx.mileageTrip.findMany).toHaveBeenCalledTimes(1)
+    expect(tx.project.findMany).toHaveBeenCalledTimes(1)
+    expect(tx.mileageTrip.findMany.mock.calls[0][0]).toMatchObject({
+      where: { userId: 'owner', date: { gte: day('2026-01-01'), lt: day('2027-01-01') } },
+    })
+
+    expect(result.trips).toHaveLength(4)
+    expect(JSON.stringify(result)).not.toContain('foreign-')
+    expect(JSON.stringify(result.trips)).toContain('prop-1')
+    // Raw buckets first: each 0.01 mi at 72.5c rounds half-up to 1c. Masking
+    // first would merge the three null-labelled buckets into one 2c bucket.
+    expect(result.summary?.totalCents).toBe(4)
+    expect(result.summary?.tripCount).toBe(4)
+    expect(result.summary?.periods).toHaveLength(4)
+    expect(result.summary?.periods.map(period => period.deductionCents)).toEqual([1, 1, 1, 1])
+  })
+
+  it('returns trips with a null summary when no rate is published, while shared filter errors propagate', async () => {
+    const trips = [tripRow({ id: 'future', date: day('2027-01-10') })]
+    const { db, tx } = fakeDb({ trips })
+    const service = createMileageService(db)
+    const result = await service.listMileageTripsWithSummary('owner', { year: 2027 })
+    expect(result.trips.map(trip => trip.id)).toEqual(['future'])
+    expect(result.summary).toBeNull()
+    await expect(service.listMileageTripsWithSummary('owner', { year: 1800 })).rejects.toMatchObject({ status: 400 })
+    expect(tx.mileageTrip.findMany).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('live foreign masking (trips, summary, CSV)', () => {
   it('masks foreign project IDs in the trip list and CSV while preserving owned, null and notes', async () => {
     const trips = [

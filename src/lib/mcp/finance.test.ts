@@ -30,7 +30,7 @@ const mocks = vi.hoisted(() => ({
   intakeFindUnique: vi.fn(), intakeFindFirst: vi.fn(), intakeCreate: vi.fn(), intakeUpdate: vi.fn(), intakeDelete: vi.fn(),
   reviewCreateMany: vi.fn(), reviewUpdateMany: vi.fn(),
   statementPeriodFindFirst: vi.fn(), statementPeriodFindMany: vi.fn(),
-  allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(),
+  allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(), closeSnapshotCount: vi.fn(),
   movementMatchFindMany: vi.fn(),
   readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), reviewAllocationBatch: vi.fn(), resolveAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(), applyRoleBatch: vi.fn(),
   splitFindMany: vi.fn(), splitCount: vi.fn(), splitCreateMany: vi.fn(), splitDeleteMany: vi.fn(),
@@ -102,7 +102,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   allocationSet: { findMany: mocks.allocationSetFindMany },
   securityDepositEvent: { findMany: async () => [] },
   movementMatch: { findMany: mocks.movementMatchFindMany, findFirst: mocks.findMatchedMovement },
-  closeSnapshot: { findMany: mocks.closeSnapshotFindMany },
+  closeSnapshot: { findMany: mocks.closeSnapshotFindMany, count: mocks.closeSnapshotCount },
   financialReview: { findMany: mocks.financialReviewFindMany, findFirst: mocks.financialReviewFindFirst },
   reviewReceipt: { findMany: mocks.reviewReceiptFindMany },
 } }))
@@ -1389,7 +1389,7 @@ describe('finance MCP', () => {
     mocks.allocationSetFindMany.mockResolvedValue([])
     mocks.movementMatchFindMany.mockResolvedValue([])
     mocks.listTransactions.mockResolvedValue([])
-    mocks.closeSnapshotFindMany.mockResolvedValue([])
+    mocks.closeSnapshotCount.mockResolvedValue(0)
     mocks.reviewUpdateMany.mockResolvedValue({ count: 1 })
     const staged = await rpcBodyForTool('set_close_review_stage', { closeId: 'close-1', stage: 'scope', reviewed: true, revision: 1 })
     expect(staged.result.isError).not.toBe(true)
@@ -1421,7 +1421,7 @@ describe('finance MCP', () => {
       id: 'tx-1', accountId: 'acc', date: new Date('2025-01-15'), amount: money('1200.00'), category: 'Rents received',
       categoryId: null, categoryRef: null, account: { currency: 'USD', type: 'CHECKING' },
     }])
-    mocks.closeSnapshotFindMany.mockResolvedValue([])
+    mocks.closeSnapshotCount.mockResolvedValue(0)
     mocks.reviewUpdateMany.mockResolvedValue({ count: 1 })
 
     const blocked = await rpcBodyForTool('set_close_review_stage', { closeId: 'close-1', stage: 'scope', reviewed: true, revision: 1 })
