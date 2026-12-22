@@ -6,7 +6,7 @@ import { getTerminology } from '@/lib/terminology'
 import { useEffect, useRef } from 'react'
 import type { Project } from '@/generated/prisma/client'
 
-export function WorkspaceCell({
+export function ProjectCell({
   value,
   projects,
   onCommit,

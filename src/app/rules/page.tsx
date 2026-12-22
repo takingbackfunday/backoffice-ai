@@ -6,8 +6,9 @@ import { redirect } from 'next/navigation'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { RulesManager } from '@/components/rules/rules-manager'
+import type { UserRule } from '@/components/rules/rule-types'
+import type { PersistedSuggestion } from '@/components/rules/rules-agent'
 import { prisma } from '@/lib/prisma'
-import { withWorkspaceId } from '@/lib/project-fields'
 import { seedDefaultCategories } from '@/lib/seed-categories'
 import { parsePreferences } from '@/types/preferences'
 import { resolveAiSettings } from '@/lib/ai-settings'
@@ -84,11 +85,29 @@ export default async function RulesPage() {
             </div>
             <Suspense>
               <RulesManager
-                initialRules={rules.map(r => ({ ...r, workspace: r.project })) as never}
-                initialWorkspaces={projects}
+                initialRules={rules.map((r): UserRule => ({
+                  ...r,
+                  // DB Json conditions are trusted shape-wise at this boundary.
+                  conditions: r.conditions as UserRule['conditions'],
+                  // Dual assignment shapes: canonical project/projectId (already
+                  // on the Prisma row) beside the legacy workspace mirror.
+                  project: r.project,
+                  workspace: r.project,
+                }))}
+                initialProjects={projects}
                 initialPayees={payees}
                 initialAccounts={accounts}
-                initialPendingSuggestions={pendingSuggestions.map(withWorkspaceId) as never}
+                initialPendingSuggestions={pendingSuggestions.map((s): PersistedSuggestion => ({
+                  ...s,
+                  conditions: s.conditions as PersistedSuggestion['conditions'],
+                  confidence: s.confidence as PersistedSuggestion['confidence'],
+                  impact: s.impact as PersistedSuggestion['impact'],
+                  totalAmount: Number(s.totalAmount),
+                  // Canonical projectName beside the stored workspaceName column,
+                  // and the legacy workspaceId mirror beside projectId.
+                  projectName: s.workspaceName,
+                  workspaceId: s.projectId,
+                }))}
                 initialCategoryGroups={categoryGroups.map((g) => ({
                   id: g.id,
                   name: g.name,

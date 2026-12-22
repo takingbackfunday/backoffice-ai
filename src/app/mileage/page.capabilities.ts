@@ -13,7 +13,7 @@ export const capability: PageCapability = {
   deepLinks: {
     'trip-summary': 'Deduction summary cards and per-(property, rate period) totals above the trip table',
   },
-  reads: ['MileageTrip', 'Workspace'],
+  reads: ['MileageTrip', 'Project'],
   writes: ['MileageTrip'],
   relatedRoutes: ['/tax', '/fixed-assets', '/tax-close'],
 }

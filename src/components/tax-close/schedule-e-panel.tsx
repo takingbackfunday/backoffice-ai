@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button'
 import type { PropertyScheduleE, ScheduleEWorkpaper } from '@/lib/tax-close/schedule-e'
 import type { ProrationResult } from '@/lib/tax-close/proration'
 import type { OverheadProrationPolicyRecord } from '@/lib/tax-close/proration-service'
+import { projectIdOf } from '@/lib/project-display'
+import { targetProjectIdsOf } from './fmt'
 
 const METHODS = ['EQUAL', 'UNIT_COUNT', 'SQUARE_FOOTAGE', 'GROSS_RENT_SHARE', 'CUSTOM_WEIGHTS'] as const
 type Method = (typeof METHODS)[number]
@@ -132,12 +134,12 @@ export function ScheduleEPanel({ closeId }: { closeId: string }) {
           const saved = pJson.data.policy
           if (saved) {
             setMethod(saved.method as Method)
-            setTargets(saved.targetWorkspaceIds)
+            setTargets(targetProjectIdsOf(saved))
             setWeights(Object.fromEntries(Object.entries(saved.customWeights ?? {}).map(([k, v]) => [k, String(v)])))
             setTimeWeighted(saved.timeWeighted)
             setIncludeLand(saved.includeLand)
           } else if (!targets.length) {
-            setTargets(data.scheduleE.properties.map(property => property.workspaceId))
+            setTargets(data.scheduleE.properties.map(property => projectIdOf(property)).filter((id): id is string => id !== null))
           }
         }
       }
@@ -158,7 +160,7 @@ export function ScheduleEPanel({ closeId }: { closeId: string }) {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          method, targetWorkspaceIds: targets, customWeights, timeWeighted, includeLand,
+          method, targetProjectIds: targets, customWeights, timeWeighted, includeLand,
           expectedRevision: policy?.revision ?? 0,
         }),
       })
@@ -185,7 +187,7 @@ export function ScheduleEPanel({ closeId }: { closeId: string }) {
     } finally { setPending(false) }
   }
 
-  const propertyIds = scheduleE?.properties.map(property => property.workspaceId) ?? []
+  const propertyIds = scheduleE?.properties.map(property => projectIdOf(property)).filter((id): id is string => id !== null) ?? []
 
   return (
     <section className="mt-4 space-y-6 rounded-lg border p-4 text-sm" aria-label="Schedule E workpaper">
@@ -201,7 +203,7 @@ export function ScheduleEPanel({ closeId }: { closeId: string }) {
         <p>No allocated rent or expenses yet — Schedule E lines appear once candidate lines are assigned to properties.</p>
       )}
       {scheduleE?.properties.map(property => (
-        <PropertyTable key={property.workspaceId} property={property} title={`Property ${property.workspaceId}`} />
+        <PropertyTable key={projectIdOf(property) ?? ''} property={property} title={`Property ${projectIdOf(property) ?? ''}`} />
       ))}
       {scheduleE?.sharedOverhead && (
         <PropertyTable property={scheduleE.sharedOverhead} title="Shared overhead — preparer allocates" />
@@ -262,8 +264,8 @@ export function ScheduleEPanel({ closeId }: { closeId: string }) {
               <p className="font-medium">Current preview allocations</p>
               <ul className="mt-1 space-y-0.5">
                 {preview.allocations.filter(a => a.amountCents !== 0).slice(0, 20).map((a, i) => (
-                  <li key={`${a.workspaceId}-${a.lineCode}-${a.description ?? ''}-${i}`}>
-                    {a.workspaceId} · {a.lineCode}{a.description ? ` · ${a.description}` : ''}: {fmt(a.amountCents)}
+                  <li key={`${projectIdOf(a) ?? ''}-${a.lineCode}-${a.description ?? ''}-${i}`}>
+                    {projectIdOf(a) ?? ''} · {a.lineCode}{a.description ? ` · ${a.description}` : ''}: {fmt(a.amountCents)}
                   </li>
                 ))}
               </ul>

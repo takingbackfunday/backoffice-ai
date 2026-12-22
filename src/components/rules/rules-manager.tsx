@@ -14,21 +14,27 @@ import { detectRuleConflicts, groupConflictsByRule } from '@/lib/rules/rule-conf
 import { updatedAtIso, userRuleToLike } from './rule-types'
 
 export function RulesManager({
-  initialRules, initialWorkspaces, initialPayees, initialAccounts, initialCategoryGroups,
+  initialRules, initialProjects, initialWorkspaces, initialPayees, initialAccounts, initialCategoryGroups,
   initialPendingSuggestions, initialPaymentSuggestions, aiSuggestionsEnabled, aiNudgeDismissed,
 }: {
-  initialRules?: UserRule[]; initialWorkspaces?: Project[]; initialPayees?: Payee[]
+  initialRules?: UserRule[]
+  /** Canonical projects prop (preferred). */
+  initialProjects?: Project[]
+  /** @deprecated Legacy alias of initialProjects. */
+  initialWorkspaces?: Project[]
+  initialPayees?: Payee[]
   initialAccounts?: { id: string; name: string }[]; initialCategoryGroups?: CategoryGroup[]
   initialPendingSuggestions?: PersistedSuggestion[]; initialPaymentSuggestions?: PaymentSuggestion[]
   aiSuggestionsEnabled?: boolean; aiNudgeDismissed?: boolean
 } = {}) {
+  const initialProjectsProp = initialProjects ?? initialWorkspaces
   const searchParams = useSearchParams()
   const autoAgent = searchParams.get('agent') === '1'
   const autoNew = searchParams.get('new') === '1'
   const aiEnabled = aiSuggestionsEnabled ?? false
 
   const [rules, setRules] = useState<UserRule[]>(initialRules ?? [])
-  const [projects, setWorkspaces] = useState<Project[]>(initialWorkspaces ?? [])
+  const [projects, setProjects] = useState<Project[]>(initialProjectsProp ?? [])
   const [payees, setPayees] = useState<Payee[]>(initialPayees ?? [])
   const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(initialAccounts ?? [])
   const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>(initialCategoryGroups ?? [])
@@ -85,7 +91,7 @@ export function RulesManager({
       fetch('/api/invoice-payment-suggestions').then((r) => r.json()),
     ]).then(([rulesJson, projectsJson, groupsJson, payeesJson, accountsJson, suggestionsJson, paymentSuggestionsJson]) => {
       if (!rulesJson.error) setRules(rulesJson.data ?? [])
-      if (!projectsJson.error) setWorkspaces(projectsJson.data ?? [])
+      if (!projectsJson.error) setProjects(projectsJson.data ?? [])
       if (!groupsJson.error) setCategoryGroups(groupsJson.data ?? [])
       if (!payeesJson.error) setPayees(payeesJson.data ?? [])
       if (!accountsJson.error) setAccounts(accountsJson.data ?? [])
@@ -106,9 +112,18 @@ export function RulesManager({
     if (refreshingRef.current) return
     refreshingRef.current = true
     try {
-      const res = await fetch('/api/rules')
-      const json = await res.json().catch(() => null)
-      if (res.ok && !json?.error) setRules(json.data ?? [])
+      // A rule saved elsewhere can reference a project created in that tab.
+      // Refresh independently so a transient failure keeps the last good list.
+      await Promise.allSettled([
+        fetch('/api/rules').then(async res => {
+          const json = await res.json()
+          if (res.ok && Array.isArray(json?.data)) setRules(json.data)
+        }),
+        fetch('/api/projects').then(async res => {
+          const json = await res.json()
+          if (res.ok && Array.isArray(json?.data)) setProjects(json.data)
+        }),
+      ])
     } catch {
       // Keep the current list on a transient failure.
     } finally {
@@ -234,7 +249,8 @@ export function RulesManager({
         const outputMatch =
           (rule.categoryRef?.name ?? rule.categoryName ?? '').toLowerCase().includes(q) ||
           (rule.payee?.name ?? '').toLowerCase().includes(q) ||
-          (rule.workspace?.name ?? '').toLowerCase().includes(q)
+          // Canonical project preferred; legacy workspace is the fallback.
+          ((rule.project !== undefined ? rule.project : rule.workspace)?.name ?? '').toLowerCase().includes(q)
         return inputMatch || outputMatch
       })
     : rules

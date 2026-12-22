@@ -15,14 +15,14 @@ const KINDS = [
  * Point-in-time balance item: carried forward until superseded. One current
  * value per property for the three property kinds; per label for other items.
  */
-export function BalanceItemForm({ workspaces, onSaved, onClose }: {
-  workspaces: { id: string; name: string }[]
+export function BalanceItemForm({ projects, onSaved, onClose }: {
+  projects: { id: string; name: string }[]
   onSaved: () => Promise<unknown>
   onClose: () => void
 }) {
   const [kind, setKind] = useState<(typeof KINDS)[number]['value']>('FIXED_ASSET_COST')
   const [label, setLabel] = useState('')
-  const [workspaceId, setWorkspaceId] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [date, setDate] = useState('')
   const [amount, setAmount] = useState('')
   const [evidence, setEvidence] = useState('')
@@ -30,7 +30,7 @@ export function BalanceItemForm({ workspaces, onSaved, onClose }: {
   const [error, setError] = useState<string | null>(null)
 
   const propertyKind = kind === 'FIXED_ASSET_COST' || kind === 'IMPROVEMENTS' || kind === 'ACCUMULATED_DEPRECIATION'
-  const sortedWorkspaces = [...workspaces].sort((a, b) => a.name.localeCompare(b.name))
+  const sortedProjects = [...projects].sort((a, b) => a.name.localeCompare(b.name))
 
   async function save() {
     setSaving(true)
@@ -41,7 +41,7 @@ export function BalanceItemForm({ workspaces, onSaved, onClose }: {
         body: {
           kind,
           label: label.trim(),
-          workspaceId: workspaceId || null,
+          projectId: projectId || null,
           date,
           amountCents: parseMoneyToCents(amount),
           evidence: evidence.trim() || null,
@@ -73,9 +73,9 @@ export function BalanceItemForm({ workspaces, onSaved, onClose }: {
           </label>
           <label className="text-xs space-y-1">
             <span className="font-medium">{propertyKind ? 'Assigned to' : 'Assigned to (optional)'}</span>
-            <select value={workspaceId} onChange={event => setWorkspaceId(event.target.value)} className="w-full rounded-md border px-3 py-1.5 text-sm">
+            <select value={projectId} onChange={event => setProjectId(event.target.value)} className="w-full rounded-md border px-3 py-1.5 text-sm">
               <option value="">{propertyKind ? 'Select…' : 'None'}</option>
-              {sortedWorkspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+              {sortedProjects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
             </select>
           </label>
           <label className="text-xs space-y-1 col-span-2">
@@ -97,7 +97,7 @@ export function BalanceItemForm({ workspaces, onSaved, onClose }: {
         </div>
         <div className="flex justify-end gap-2 pt-1">
           <button type="button" onClick={onClose} className="rounded-md border px-3 py-1.5 text-xs">Cancel</button>
-          <button type="button" onClick={() => void save()} disabled={saving || !label.trim() || !date || !amount || (propertyKind && !workspaceId)}
+          <button type="button" onClick={() => void save()} disabled={saving || !label.trim() || !date || !amount || (propertyKind && !projectId)}
             className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50">
             {saving ? 'Saving…' : 'Save item'}
           </button>

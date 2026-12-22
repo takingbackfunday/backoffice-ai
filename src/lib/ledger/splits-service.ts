@@ -84,6 +84,7 @@ type OwnedTransaction = Prisma.TransactionGetPayload<{ select: typeof txSelect }
 
 const lineSelect = {
   id: true, amount: true, categoryId: true, projectId: true, debtId: true, sortOrder: true, notes: true,
+  project: { select: { userId: true } },
 } satisfies Prisma.TransactionSplitSelect
 
 type StoredLine = Prisma.TransactionSplitGetPayload<{ select: typeof lineSelect }>
@@ -92,7 +93,7 @@ async function loadStoredLines(tx: Prisma.TransactionClient, transactionId: stri
   return orderSplitLines(await tx.transactionSplit.findMany({ where: { transactionId }, select: lineSelect }))
 }
 
-async function buildState(tx: Prisma.TransactionClient, record: OwnedTransaction, revision: number): Promise<TransactionSplitsState> {
+async function buildState(tx: Prisma.TransactionClient, userId: string, record: OwnedTransaction, revision: number): Promise<TransactionSplitsState> {
   const rows = await loadStoredLines(tx, record.id)
   return {
     transactionId: record.id,
@@ -104,7 +105,7 @@ async function buildState(tx: Prisma.TransactionClient, record: OwnedTransaction
       lineId: ledgerLineId(record.id, row.id),
       amountCents: centsFromDecimal(row.amount),
       categoryId: row.categoryId,
-      workspaceId: row.projectId,
+      workspaceId: row.project?.userId === userId ? row.projectId : null,
       debtId: row.debtId,
       sortOrder: row.sortOrder,
       notes: row.notes,
@@ -122,7 +123,7 @@ async function loadOwnedTransaction(tx: Prisma.TransactionClient, userId: string
 export async function getTransactionSplits(userId: string, transactionId: string): Promise<TransactionSplitsState> {
   return prisma.$transaction(async tx => {
     const record = await loadOwnedTransaction(tx, userId, transactionId)
-    return buildState(tx, record, record.splitRevision)
+    return buildState(tx, userId, record, record.splitRevision)
   })
 }
 
@@ -211,7 +212,7 @@ async function writeSplits(
   // that advanced the revision, or a conflict.
   if (expected !== record.splitRevision) {
     if (record.splitRevision === expected + 1 && await isIdempotentReplay(tx, record, input.lines)) {
-      return buildState(tx, record, record.splitRevision)
+      return buildState(tx, userId, record, record.splitRevision)
     }
     const refusal = splitRevisionRefusal(expected, record.splitRevision)!
     throw new SplitServiceError(refusal.message, 409, refusal.code)
@@ -266,7 +267,7 @@ async function writeSplits(
       })),
     })
   }
-  return buildState(tx, record, expected + 1)
+  return buildState(tx, userId, record, expected + 1)
 }
 
 function mapWriteError(error: unknown): never {
@@ -326,13 +327,13 @@ export async function unsplitTransaction(
         const rows = await loadStoredLines(tx, transactionId)
         // An unsplit retry: the revision advanced once and the promotion holds.
         if (record.splitRevision === input.expectedSplitRevision + 1 && rows.length === 0) {
-          return buildState(tx, record, record.splitRevision)
+          return buildState(tx, userId, record, record.splitRevision)
         }
         const refusal = splitRevisionRefusal(input.expectedSplitRevision, record.splitRevision)!
         throw new SplitServiceError(refusal.message, 409, refusal.code)
       }
       const rows = await loadStoredLines(tx, transactionId)
-      if (rows.length === 0) return buildState(tx, record, record.splitRevision)
+      if (rows.length === 0) return buildState(tx, userId, record, record.splitRevision)
       let survivor: StoredLine | undefined
       if (input.keepLineId) {
         survivor = rows.find(row => row.id === input.keepLineId)

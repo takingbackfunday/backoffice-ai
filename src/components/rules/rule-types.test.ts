@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { updatedAtIso } from './rule-types'
+import { updatedAtIso, userRuleToLike, type UserRule } from './rule-types'
 
 describe('updatedAtIso', () => {
   it('normalizes a Date to ISO', () => {
@@ -17,5 +17,42 @@ describe('updatedAtIso', () => {
     expect(updatedAtIso('')).toBeUndefined()
     expect(updatedAtIso('not-a-date')).toBeUndefined()
     expect(updatedAtIso(new Date('junk'))).toBeUndefined()
+  })
+})
+
+function ruleFixture(overrides: Partial<UserRule> = {}): UserRule {
+  return {
+    id: 'rule-1',
+    name: 'ACME → Software',
+    priority: 50,
+    categoryName: 'Software',
+    categoryId: 'cat-1',
+    categoryRef: null,
+    payeeId: null,
+    payee: null,
+    workspace: null,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'ACME' }] },
+    isActive: true,
+    ...overrides,
+  }
+}
+
+describe('userRuleToLike project assignment', () => {
+  it('prefers the canonical projectId over the legacy workspaceId', () => {
+    const like = userRuleToLike(ruleFixture({
+      projectId: 'proj-canonical',
+      workspaceId: 'proj-legacy',
+      project: { id: 'proj-canonical', name: 'Acme' },
+    }))
+    expect(like.workspaceId).toBe('proj-canonical')
+  })
+
+  it('falls back to workspaceId for legacy-only shapes', () => {
+    const like = userRuleToLike(ruleFixture({ workspaceId: 'proj-legacy' }))
+    expect(like.workspaceId).toBe('proj-legacy')
+  })
+
+  it('maps an unassigned rule to null', () => {
+    expect(userRuleToLike(ruleFixture()).workspaceId).toBeNull()
   })
 })

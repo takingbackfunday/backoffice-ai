@@ -88,11 +88,11 @@ export function SendInvoiceModal({
     }
   }, [projectId, invoiceId])
 
-  // Fetch READY receipts for this project/workspace
+  // Fetch READY receipts for this project
   useEffect(() => {
     async function loadReceipts() {
       try {
-        const res = await fetch(`/api/receipts?workspaceId=${projectId}`)
+        const res = await fetch(`/api/receipts?projectId=${encodeURIComponent(projectId)}`)
         if (!res.ok) return
         const json = await res.json()
         const data: Array<{ id: string; status: string; extractedData: Record<string, unknown> | null; thumbnailUrl: string | null }> = json.data ?? []

@@ -1,6 +1,7 @@
 // Shared types + constants for the rules UI (editor, manager, agent, cells).
 
 import type { UserRuleLike } from '@/lib/rules/rule-conflicts'
+import { projectIdOf } from '@/lib/project-display'
 
 export type ConditionOp = 'and' | 'or'
 export type ConditionField =
@@ -20,7 +21,7 @@ export interface ConditionDef {
 export type OutputActionType = 'category' | 'payee' | 'project' | 'notes'
 export interface OutputAction {
   type: OutputActionType
-  /** category → category id · payee → payee id · project → workspace id · notes → text */
+  /** category → category id · payee → payee id · project → project id · notes → text */
   value: string
   /** Display text for an unmatched payee draft (explicit-create flow). */
   label?: string
@@ -43,10 +44,14 @@ export interface UserRule {
   categoryRef: { id: string; name: string; group: { id: string; name: string } } | null
   payeeId: string | null
   payee: { id: string; name: string } | null
-  /** @deprecated Prisma field is `workspaceId` — kept for legacy client shapes. */
+  /** Canonical Prisma/client field. Prefer this (and `project`) everywhere. */
   projectId?: string | null
+  /** @deprecated Legacy alias of projectId, kept for older client shapes. */
   workspaceId?: string | null
-  workspace: { id: string; name: string } | null
+  /** Canonical assigned project; may be absent on legacy-only shapes. */
+  project?: { id: string; name: string } | null
+  /** @deprecated Legacy mirror of `project`. */
+  workspace?: { id: string; name: string } | null
   setNotes?: string | null
   conditions: {
     all?: { field: string; operator: string; value: string | number | string[] }[]
@@ -127,7 +132,7 @@ export function userRuleToLike(r: UserRule): UserRuleLike {
     categoryId: r.categoryId ?? null,
     categoryName: r.categoryName ?? null,
     payeeId: r.payeeId ?? null,
-    workspaceId: r.workspaceId ?? r.projectId ?? null,
+    workspaceId: projectIdOf(r),
     setNotes: r.setNotes ?? null,
   }
 }

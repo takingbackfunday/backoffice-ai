@@ -54,7 +54,7 @@ function freshRule() {
     categoryName: 'Software',
     categoryId: 'cat-1',
     payeeId: null,
-    projectId: null,
+    projectId: null as string | null,
     setNotes: null,
     addTags: [] as string[],
     isActive: true,
@@ -80,12 +80,18 @@ beforeEach(() => {
   mocks.auth.mockResolvedValue({ userId: 'owner-1' })
   mocks.findFirst.mockImplementation(async () => stored)
   mocks.update.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
-    stored = { ...stored!, ...data, updatedAt: new Date(T2) } as StoredRule
+    const project = data.projectId === null
+      ? null
+      : data.projectId ? { id: data.projectId as string, name: 'Acme', userId: 'owner-1' } : stored!.project
+    stored = { ...stored!, ...data, project, updatedAt: new Date(T2) } as unknown as StoredRule
     return stored
   })
   mocks.updateMany.mockImplementation(async ({ where, data }: { where: { updatedAt: Date }; data: Record<string, unknown> }) => {
     if (!stored || where.updatedAt.getTime() !== stored.updatedAt.getTime()) return { count: 0 }
-    stored = { ...stored, ...data, updatedAt: new Date(T2) } as StoredRule
+    const project = data.projectId === null
+      ? null
+      : data.projectId ? { id: data.projectId as string, name: 'Acme', userId: 'owner-1' } : stored.project
+    stored = { ...stored, ...data, project, updatedAt: new Date(T2) } as unknown as StoredRule
     return { count: 1 }
   })
   mocks.deleteOne.mockImplementation(async () => { stored = null; return freshRule() })
@@ -161,6 +167,109 @@ describe('PATCH /api/rules/[id] updatedAt CAS', () => {
   it('does not leak the expectedUpdatedAt field into the stored rule', async () => {
     await patch({ isActive: false, expectedUpdatedAt: T1 })
     expect(stored).not.toHaveProperty('expectedUpdatedAt')
+  })
+})
+
+describe('PATCH /api/rules/[id] project assignment aliases', () => {
+  beforeEach(() => {
+    mocks.projectFindFirst.mockImplementation(async ({ where }: { where: { id: string; userId: string } }) =>
+      where.userId === 'owner-1' && where.id === 'proj-1' ? { id: 'proj-1', name: 'Acme' } : null)
+  })
+
+  it('accepts the canonical projectId and emits dual project/workspace output', async () => {
+    const res = await patch({ projectId: 'proj-1' })
+    expect(res.status).toBe(200)
+    expect(stored!.projectId).toBe('proj-1')
+    const json = await res.json()
+    expect(json.data.projectId).toBe('proj-1')
+    expect(json.data.workspaceId).toBe('proj-1')
+    expect(json.data.project).toEqual({ id: 'proj-1', name: 'Acme' })
+    expect(json.data.workspace).toEqual({ id: 'proj-1', name: 'Acme' })
+    expect(json.data.project).not.toHaveProperty('userId')
+  })
+
+  it('masks a foreign assignment on pause without rewriting it', async () => {
+    stored = {
+      ...stored!,
+      projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-owner' },
+    } as unknown as StoredRule
+    const res = await patch({ isActive: false })
+    expect(res.status).toBe(200)
+    const json = await res.json()
+    expect(json.data.isActive).toBe(false)
+    expect(json.data.projectId).toBeNull()
+    expect(json.data.project).toBeNull()
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
+    expect(stored!.projectId).toBe('proj-foreign')
+  })
+
+  it('masks a foreign assignment in the 409 stale payload', async () => {
+    stored = {
+      ...stored!,
+      projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-owner' },
+    } as unknown as StoredRule
+    const res = await patch({ isActive: false, expectedUpdatedAt: T2 })
+    expect(res.status).toBe(409)
+    expect(mocks.update).not.toHaveBeenCalled()
+    const json = await res.json()
+    expect(json.data.projectId).toBeNull()
+    expect(json.data.project).toBeNull()
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
+  })
+
+  it('still accepts the legacy workspaceId alias for older clients', async () => {
+    const res = await patch({ workspaceId: 'proj-1' })
+    expect(res.status).toBe(200)
+    expect(stored!.projectId).toBe('proj-1')
+    const json = await res.json()
+    expect(json.data).toMatchObject({ projectId: 'proj-1', workspaceId: 'proj-1' })
+  })
+
+  it('accepts both spellings when they agree', async () => {
+    const res = await patch({ projectId: 'proj-1', workspaceId: 'proj-1' })
+    expect(res.status).toBe(200)
+    expect(stored!.projectId).toBe('proj-1')
+  })
+
+  it('rejects conflicting projectId/workspaceId values without writing', async () => {
+    const res = await patch({ projectId: 'proj-1', workspaceId: 'proj-other' })
+    expect(res.status).toBe(400)
+    const json = await res.json()
+    expect(json.error).toMatch(/conflict/i)
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.updateMany).not.toHaveBeenCalled()
+    expect(stored!.projectId).toBeNull()
+  })
+
+  it('clears the assignment on explicit null projectId', async () => {
+    stored = { ...stored!, projectId: 'proj-1' } as StoredRule
+    const res = await patch({ projectId: null })
+    expect(res.status).toBe(200)
+    expect(stored!.projectId).toBeNull()
+    const json = await res.json()
+    expect(json.data).toMatchObject({ projectId: null, workspaceId: null })
+  })
+
+  it('rejects a project the caller does not own (Phase 3.1 ownership check, canonical field)', async () => {
+    const res = await patch({ projectId: 'proj-unowned' })
+    expect(res.status).toBe(400)
+    const json = await res.json()
+    expect(json.error).toMatch(/not found|does not belong/i)
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.projectFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'proj-unowned', userId: 'owner-1' }),
+    }))
+  })
+
+  it('emits dual project/workspace keys on the 409 stale-rule payload', async () => {
+    const res = await patch({ isActive: false, expectedUpdatedAt: T2 })
+    expect(res.status).toBe(409)
+    const json = await res.json()
+    expect(json.data).toMatchObject({ projectId: null, workspaceId: null, project: null, workspace: null })
   })
 })
 

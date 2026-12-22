@@ -8,6 +8,7 @@ import { commitAssignment, previewAssignment } from '@/lib/domain/assignment'
 import { AssignmentCommitBodySchema } from '@/lib/domain/review-schemas'
 import { requireReviewPilot } from '@/lib/domain/review-pilot'
 import { DomainError } from '@/lib/domain/errors'
+import { withProjectAlias, withOwnedProjectRelation } from '@/lib/project-fields'
 
 const ParamsSchema = z.object({ id: z.string() })
 
@@ -33,12 +34,7 @@ const ordinaryEdit = z.object({
   notes: z.string().nullable().optional(),
   tags: z.array(z.string()).optional(),
 }).strict()
-const UpdateTransactionSchema = z.preprocess(value => {
-  if (!value || typeof value !== 'object' || !('workspaceId' in value)) return value
-  const { workspaceId, ...rest } = value
-  if ('projectId' in rest && rest.projectId !== workspaceId) return value
-  return { ...rest, projectId: workspaceId }
-}, z.union([AssignmentCommitBodySchema, ordinaryEdit]))
+const UpdateTransactionSchema = withProjectAlias(z.union([AssignmentCommitBodySchema, ordinaryEdit]), 'canonical')
 
 export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactionSchema>>({
   paramsSchema: ParamsSchema,
@@ -89,7 +85,7 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
     })
     if (!updated) return conflict('This transaction changed or is linked. Refresh before editing.')
 
-    return ok({ ...updated, workspace: updated.project, workspaceId: updated.projectId })
+    return ok(withOwnedProjectRelation(userId, updated))
   },
 })
 

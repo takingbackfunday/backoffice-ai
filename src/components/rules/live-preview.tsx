@@ -4,6 +4,7 @@ import { useAssignmentLabel } from '@/components/assignment-label'
 import { useRef, useState, useEffect, useCallback } from 'react'
 import type { Project } from '@/generated/prisma/client'
 import { assignmentName } from '@/lib/assignments'
+import { projectNameOf } from '@/lib/project-display'
 import type { CategoryGroup, ConditionDef, ConditionOp, OutputAction, Payee } from './rule-types'
 
 interface PreviewTx {
@@ -15,7 +16,10 @@ interface PreviewTx {
   accountName: string | null
   category: string | null
   payeeName: string | null
+  /** Canonical project name (preferred). */
   projectName: string | null
+  /** @deprecated Legacy alias of projectName from older preview responses. */
+  workspaceName?: string | null
 }
 
 function DeltaCell({ current, next }: { current: string | null; next: string | null }) {
@@ -119,9 +123,9 @@ export function LivePreview({ conditions, op, outputs, categoryGroups, projects,
   const newPayee = payeeOutput
     ? (payees.find((p) => p.id === payeeOutput.value)?.name ?? payeeOutput.label?.trim() ?? null)
     : null
-  const newWorkspaceId = outputs.find((o) => o.type === 'project')?.value || null
-  const selectedProject = projects.find(p => p.id === newWorkspaceId)
-  const newWorkspaceName = selectedProject ? assignmentName(selectedProject) : null
+  const newProjectId = outputs.find((o) => o.type === 'project')?.value || null
+  const selectedProject = projects.find(p => p.id === newProjectId)
+  const newProjectName = selectedProject ? assignmentName(selectedProject) : null
 
   const PREVIEW_ROWS = 2
   const visible = results.slice(0, showAll ? undefined : PREVIEW_ROWS)
@@ -162,7 +166,7 @@ export function LivePreview({ conditions, op, outputs, categoryGroups, projects,
                     <td className="px-1.5 py-1 text-[#888] whitespace-nowrap max-w-[100px]"><span className="block truncate">{tx.accountName ?? '—'}</span></td>
                     <DeltaCell current={tx.category} next={newCategory} />
                     <DeltaCell current={tx.payeeName} next={newPayee} />
-                    <DeltaCell current={tx.projectName} next={newWorkspaceName} />
+                    <DeltaCell current={projectNameOf(tx)} next={newProjectName} />
                   </tr>
                 ))}
               </tbody>

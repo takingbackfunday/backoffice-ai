@@ -11,6 +11,7 @@
 
 import type { PrismaClient, Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { hashCanonical } from '@/lib/tax-close/snapshot'
 import { personalWorkspaceWhere } from '@/lib/workspaces/accounting-role'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
@@ -205,22 +206,41 @@ export function createFinancialStatementsService(db: Db) {
     return set
   }
 
+  /**
+   * Raw summary: the stored scope verbatim. Snapshot payload building
+   * (freeze/issue) calls this with no owned-project argument so stored
+   * hashes stay stable, and no internal path consumes a filtered summary
+   * as input. Live read paths pass `ownedPersonalProjectIds` to drop
+   * personal-project IDs that no longer resolve as owned by the caller
+   * (corrupt or transferred links); `accountIds` always pass through raw.
+   * The stored row is never rewritten by a read.
+   */
   function summarizeSet(row: {
     id: string; entityName: string; basis: string; fiscalYear: number; asOfDate: Date; currency: string;
     accountIds: string[]; personalProjectIds: string[]; comparatives: string[]; includeDepreciation: boolean;
     waivers: Prisma.JsonValue; status: 'DRAFT' | 'ISSUED'; createdAt: Date; updatedAt: Date;
     snapshots?: { revision: number }[];
-  }): StatementSetSummary {
+  }, ownedPersonalProjectIds?: ReadonlySet<string>): StatementSetSummary {
     return {
       id: row.id, entityName: row.entityName, basis: row.basis, fiscalYear: row.fiscalYear,
       asOfDate: iso(row.asOfDate), currency: row.currency, accountIds: row.accountIds,
-      personalWorkspaceIds: row.personalProjectIds,
+      personalWorkspaceIds: ownedPersonalProjectIds
+        ? row.personalProjectIds.filter(id => ownedPersonalProjectIds.has(id))
+        : row.personalProjectIds,
       comparatives: row.comparatives.filter((value): value is ComparativeId => (COMPARATIVE_IDS as string[]).includes(value)),
       includeDepreciation: row.includeDepreciation, waivers: parseWaivers(row.waivers), status: row.status,
       latestRevision: row.snapshots?.[0]?.revision ?? null,
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
     }
   }
+
+  /** Owned subset of the personal-project IDs stored on the given sets, for live summaries only. */
+  async function ownedPersonalProjectIdSet(userId: string, rows: readonly { personalProjectIds: string[] }[]) {
+    return ownedProjectIdSet(db, userId, rows.flatMap(row => row.personalProjectIds))
+  }
+
+  const liveProjectId = (projectId: string | null, ownedProjectIds: ReadonlySet<string>) =>
+    projectId !== null && ownedProjectIds.has(projectId) ? projectId : null
 
   async function validateSetInput(userId: string, input: StatementSetInput) {
     const entityName = input.entityName?.trim()
@@ -267,7 +287,8 @@ export function createFinancialStatementsService(db: Db) {
       include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
       orderBy: [{ fiscalYear: 'desc' }, { createdAt: 'desc' }],
     })
-    return sets.map(summarizeSet)
+    const ownedPersonalProjectIds = await ownedPersonalProjectIdSet(userId, sets)
+    return sets.map(set => summarizeSet(set, ownedPersonalProjectIds))
   }
 
   async function createSet(userId: string, input: StatementSetInput): Promise<StatementSetSummary> {
@@ -276,11 +297,13 @@ export function createFinancialStatementsService(db: Db) {
       data: { userId, ...validated, waivers: [] },
       include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
     })
-    return summarizeSet(set)
+    // validateSetInput has just verified every personal project is owned by the caller.
+    return summarizeSet(set, new Set(validated.personalProjectIds))
   }
 
   async function getSet(userId: string, setId: string): Promise<StatementSetSummary> {
-    return summarizeSet(await requireSet(userId, setId))
+    const set = await requireSet(userId, setId)
+    return summarizeSet(set, await ownedPersonalProjectIdSet(userId, [set]))
   }
 
   async function updateSet(userId: string, setId: string, changes: Partial<StatementSetInput>): Promise<StatementSetSummary> {
@@ -301,7 +324,7 @@ export function createFinancialStatementsService(db: Db) {
       data: { ...validated, status: 'DRAFT' },
       include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
     })
-    return summarizeSet(set)
+    return summarizeSet(set, new Set(validated.personalProjectIds))
   }
 
   async function deleteSet(userId: string, setId: string, options: { force?: boolean } = {}): Promise<{ id: string; deleted: true }> {
@@ -321,7 +344,18 @@ export function createFinancialStatementsService(db: Db) {
 
   // ── Preview, freeze, issue ────────────────────────────────────────────────
 
-  async function previewWithPriorIssue(tx: Prisma.TransactionClient, userId: string, loaded: LoadedStatements) {
+  async function previewWithPriorIssue(tx: Prisma.TransactionClient, userId: string, loaded: LoadedStatements, personalProjectIds: string[]) {
+    // Opaque previews and new snapshots must describe the exact groups used
+    // in the calculation. Reject invalid inputs instead of relabeling groups.
+    const { engine } = loaded
+    const ids = new Set([...personalProjectIds, ...engine.scope.personalWorkspaceIds])
+    for (const rows of [engine.rows, engine.comparativeRows, engine.debts, engine.balanceItems,
+      engine.fixedAssets, engine.escrowEntries, engine.leases]) {
+      for (const row of rows ?? []) if (row.workspaceId != null) ids.add(row.workspaceId)
+    }
+    if ((await ownedProjectIdSet(tx, userId, ids)).size !== ids.size) {
+      throw new FinancialStatementsError('A project assignment is unavailable. Review the statement scope and source assignments.', 409)
+    }
     const preview = buildStatementsPreview(loaded.engine)
     const fullYear = preview.comparatives?.columns.find(column => column.id === 'PRIOR_FY')
     if (!fullYear || !preview.comparatives) return preview
@@ -362,7 +396,7 @@ export function createFinancialStatementsService(db: Db) {
   async function previewStatements(userId: string, setId: string): Promise<PreviewResult> {
     const set = await requireSet(userId, setId)
     const loaded = await loadStatementInputs(db, userId, set)
-    const preview = await previewWithPriorIssue(db, userId, loaded)
+    const preview = await previewWithPriorIssue(db, userId, loaded, set.personalProjectIds)
     const roleSuggestions = suggestStatementRoles(
       loaded.categories,
       loaded.engine.rows.map(row => ({ categoryId: row.category?.id ?? null, amountCents: row.amountCents })),
@@ -446,7 +480,7 @@ export function createFinancialStatementsService(db: Db) {
         if (!set) throw new FinancialStatementsError('Record not found.', 404)
         const loaded = await loadStatementInputs(txn, userId, set)
         const summary = summarizeSet({ ...set, snapshots: [] })
-        const preview = await previewWithPriorIssue(txn, userId, loaded)
+        const preview = await previewWithPriorIssue(txn, userId, loaded, set.personalProjectIds)
         const payload = buildSnapshotPayload(summary, loaded, preview, readVarianceNotes(set.varianceNotes))
         const contentHash = hashCanonical(payload)
         const latest = await txn.financialStatementSnapshot.findFirst({ where: { setId, userId }, orderBy: { revision: 'desc' }, select: { revision: true } })
@@ -481,7 +515,7 @@ export function createFinancialStatementsService(db: Db) {
       if (!set) throw new FinancialStatementsError('Record not found.', 404)
       const loaded = await loadStatementInputs(txn, userId, set)
       const summary = summarizeSet({ ...set, snapshots: [] })
-      const preview = await previewWithPriorIssue(txn, userId, loaded)
+      const preview = await previewWithPriorIssue(txn, userId, loaded, set.personalProjectIds)
       const blockers = openBlockers(preview)
       const previewHash = blockers.length === 0 ? hashCanonical(buildSnapshotPayload(summary, loaded, preview, readVarianceNotes(set.varianceNotes))) : null
       return { previewHash, blockers, ready: blockers.length === 0 }
@@ -507,7 +541,7 @@ export function createFinancialStatementsService(db: Db) {
         if (!set) throw new FinancialStatementsError('Record not found.', 404)
         const loaded = await loadStatementInputs(txn, userId, set)
         const summary = summarizeSet({ ...set, snapshots: [] })
-        const preview = await previewWithPriorIssue(txn, userId, loaded)
+        const preview = await previewWithPriorIssue(txn, userId, loaded, set.personalProjectIds)
         const blockers = openBlockers(preview)
         if (blockers.length > 0) {
           throw new FinancialStatementsError(`Statement issue is blocked. ${blockers.map(blocker => blocker.message).join(' ')}`, 409)
@@ -636,18 +670,19 @@ export function createFinancialStatementsService(db: Db) {
   const DEBT_KIND_VALUES = new Set(['MORTGAGE', 'HELOC', 'TERM_LOAN', 'LINE_OF_CREDIT', 'VEHICLE', 'EQUIPMENT', 'OWNER_LOAN', 'OTHER'])
   const DEBT_STATUS_VALUES = new Set(['CURRENT', 'PAST_DUE', 'PAID_OFF'])
 
-  async function requireOwnedWorkspace(userId: string, workspaceId: string | null | undefined) {
-    if (!workspaceId) return null
-    const project = await db.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+  async function requireOwnedProject(userId: string, projectId: string | null | undefined) {
+    if (projectId == null) return null
+    const project = await db.project.findFirst({ where: { id: projectId, userId }, select: { id: true } })
     if (!project) throw new FinancialStatementsError('Record not found.', 404)
-    return workspaceId
+    return projectId
   }
 
   async function listDebts(userId: string) {
     const debts = await db.debt.findMany({
       where: { userId }, include: { balances: { orderBy: { date: 'asc' } } }, orderBy: { id: 'asc' },
     })
-    return debts.map(serializeDebt)
+    const ownedProjectIds = await ownedProjectIdSet(db, userId, debts.map(debt => debt.projectId))
+    return debts.map(debt => serializeDebt(debt, ownedProjectIds))
   }
 
   function serializeDebt(debt: {
@@ -656,9 +691,11 @@ export function createFinancialStatementsService(db: Db) {
     monthlyPayment: Prisma.Decimal | null; maturityDate: Date | null; collateral: string | null;
     status: string; toBeRefinanced: boolean; createdAt: Date; updatedAt: Date;
     balances?: { id: string; date: Date; balance: Prisma.Decimal; evidence: string | null }[];
-  }) {
+  }, ownedProjectIds: ReadonlySet<string>) {
     return {
-      id: debt.id, creditor: debt.creditor, kind: debt.kind, workspaceId: debt.projectId, currency: debt.currency,
+      id: debt.id, creditor: debt.creditor, kind: debt.kind,
+      workspaceId: liveProjectId(debt.projectId, ownedProjectIds),
+      currency: debt.currency,
       originalAmountCents: debt.originalAmount === null ? null : centsFromDecimal(debt.originalAmount),
       originationDate: debt.originationDate ? iso(debt.originationDate) : null,
       interestRatePct: debt.interestRatePct === null ? null : Number(debt.interestRatePct),
@@ -678,7 +715,7 @@ export function createFinancialStatementsService(db: Db) {
     if (!DEBT_KIND_VALUES.has(input.kind)) throw new FinancialStatementsError('kind is invalid.', 400)
     if (input.status !== undefined && !DEBT_STATUS_VALUES.has(input.status)) throw new FinancialStatementsError('status is invalid.', 400)
     if (input.currency !== undefined && !/^[A-Z]{3}$/.test(input.currency)) throw new FinancialStatementsError('currency must be a three-letter code.', 400)
-    await requireOwnedWorkspace(userId, input.workspaceId)
+    const projectId = await requireOwnedProject(userId, input.workspaceId)
     const debt = await db.debt.create({
       data: {
         userId, creditor, kind: input.kind, projectId: input.workspaceId ?? null,
@@ -693,7 +730,7 @@ export function createFinancialStatementsService(db: Db) {
         toBeRefinanced: Boolean(input.toBeRefinanced),
       },
     })
-    return serializeDebt(debt)
+    return serializeDebt(debt, projectId ? new Set([projectId]) : new Set())
   }
 
   async function updateDebt(userId: string, debtId: string, changes: Partial<DebtInputDto>) {
@@ -702,7 +739,7 @@ export function createFinancialStatementsService(db: Db) {
     if (changes.kind !== undefined && !DEBT_KIND_VALUES.has(changes.kind)) throw new FinancialStatementsError('kind is invalid.', 400)
     if (changes.status !== undefined && !DEBT_STATUS_VALUES.has(changes.status)) throw new FinancialStatementsError('status is invalid.', 400)
     if (changes.currency !== undefined && !/^[A-Z]{3}$/.test(changes.currency)) throw new FinancialStatementsError('currency must be a three-letter code.', 400)
-    if (changes.workspaceId !== undefined) await requireOwnedWorkspace(userId, changes.workspaceId)
+    if (changes.workspaceId !== undefined) await requireOwnedProject(userId, changes.workspaceId)
     const data: Prisma.DebtUncheckedUpdateInput = {}
     if (changes.creditor !== undefined) {
       const creditor = changes.creditor.trim()
@@ -721,7 +758,7 @@ export function createFinancialStatementsService(db: Db) {
     if (changes.status !== undefined) data.status = changes.status
     if (changes.toBeRefinanced !== undefined) data.toBeRefinanced = changes.toBeRefinanced
     const debt = await db.debt.update({ where: { id: debtId }, data })
-    return serializeDebt(debt)
+    return serializeDebt(debt, await ownedProjectIdSet(db, userId, [debt.projectId]))
   }
 
   async function deleteDebt(userId: string, debtId: string) {
@@ -761,18 +798,28 @@ export function createFinancialStatementsService(db: Db) {
 
   // ── Balance items ─────────────────────────────────────────────────────────
 
+  function serializeItem(item: {
+    id: string; projectId: string | null; kind: string; label: string; date: Date;
+    amount: Prisma.Decimal; currency?: string; evidence: string | null;
+  }, ownedProjectIds: ReadonlySet<string>) {
+    return {
+      id: item.id,
+      workspaceId: liveProjectId(item.projectId, ownedProjectIds),
+      kind: item.kind, label: item.label, date: iso(item.date),
+      amountCents: centsFromDecimal(item.amount), currency: item.currency, evidence: item.evidence,
+    }
+  }
+
   async function listItems(userId: string) {
     const items = await db.balanceItem.findMany({ where: { userId }, orderBy: [{ date: 'asc' }, { id: 'asc' }] })
-    return items.map(item => ({
-      id: item.id, workspaceId: item.projectId, kind: item.kind, label: item.label, date: iso(item.date),
-      amountCents: centsFromDecimal(item.amount), currency: item.currency, evidence: item.evidence,
-    }))
+    const ownedProjectIds = await ownedProjectIdSet(db, userId, items.map(item => item.projectId))
+    return items.map(item => serializeItem(item, ownedProjectIds))
   }
 
   async function createItem(userId: string, input: BalanceItemDto) {
     const label = input.label?.trim()
     if (!label || label.length > 200) throw new FinancialStatementsError('Label is required.', 400)
-    await requireOwnedWorkspace(userId, input.workspaceId)
+    await requireOwnedProject(userId, input.workspaceId)
     assertDate(input.date, 'date')
     assertCents(input.amountCents, 'amountCents', { allowNegative: false })
     const item = await db.balanceItem.create({
@@ -787,7 +834,7 @@ export function createFinancialStatementsService(db: Db) {
   async function updateItem(userId: string, id: string, changes: Partial<BalanceItemDto>) {
     const existing = await db.balanceItem.findFirst({ where: { id, userId } })
     if (!existing) throw new FinancialStatementsError('Record not found.', 404)
-    if (changes.workspaceId !== undefined) await requireOwnedWorkspace(userId, changes.workspaceId)
+    if (changes.workspaceId !== undefined) await requireOwnedProject(userId, changes.workspaceId)
     const data: Prisma.BalanceItemUncheckedUpdateInput = {}
     if (changes.label !== undefined) {
       const label = changes.label.trim()
@@ -800,7 +847,7 @@ export function createFinancialStatementsService(db: Db) {
     if (changes.amountCents !== undefined) data.amount = DECIMAL_2(assertCents(changes.amountCents, 'amountCents', { allowNegative: false }))
     if (changes.evidence !== undefined) data.evidence = assertEvidence(changes.evidence)
     const item = await db.balanceItem.update({ where: { id }, data })
-    return { id: item.id, workspaceId: item.projectId, kind: item.kind, label: item.label, date: iso(item.date), amountCents: centsFromDecimal(item.amount), evidence: item.evidence }
+    return { id: item.id, workspaceId: liveProjectId(item.projectId, await ownedProjectIdSet(db, userId, [item.projectId])), kind: item.kind, label: item.label, date: iso(item.date), amountCents: centsFromDecimal(item.amount), evidence: item.evidence }
   }
 
   async function deleteItem(userId: string, id: string) {
@@ -823,7 +870,7 @@ export function createFinancialStatementsService(db: Db) {
       data: { waivers: waivers as unknown as Prisma.InputJsonValue, status: 'DRAFT' },
       include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
     })
-    return summarizeSet(updated)
+    return summarizeSet(updated, await ownedPersonalProjectIdSet(userId, [updated]))
   }
 
   return {

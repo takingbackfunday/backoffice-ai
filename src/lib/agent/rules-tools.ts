@@ -17,6 +17,9 @@ export interface TxSnapshot {
   categoryId: string | null
   accountName: string | null
   currency?: string
+  /** Canonical project id (preferred internally). */
+  projectId: string | null
+  /** Legacy alias of projectId, kept equal for older snapshots/consumers. */
   workspaceId: string | null
   tags: string[]
 }
@@ -26,6 +29,9 @@ export interface RulesContext {
   transactions: TxSnapshot[]
   categoryMap: Map<string, string>    // name.toLowerCase() → id
   payeeMap: Map<string, string>       // name.toLowerCase() → id
+  /** Canonical project lookup (name.toLowerCase() → id); same map as workspaceMap. */
+  projectMap?: Map<string, string>
+  /** Legacy alias of projectMap. */
   workspaceMap: Map<string, string>   // name.toLowerCase() → id
   coveredByExisting: Set<string>
   coveredThisRun: Set<string>
@@ -55,7 +61,11 @@ export interface RulesSseEvent {
     categoryId: string | null
     payeeName: string | null
     payeeId: string | null
+    /** Canonical project id; workspaceId is its legacy mirror (always emitted equal). */
+    projectId: string | null
     workspaceId: string | null
+    /** Canonical project name; workspaceName is its legacy mirror (always emitted equal). */
+    projectName: string | null
     workspaceName: string | null
     confidence: 'high' | 'medium'
     impact: RuleImpact
@@ -68,6 +78,16 @@ export interface RulesSseEvent {
   error?: string
   uncategorised?: number
   noPayee?: number
+}
+
+/** Canonical project lookup, falling back to the legacy workspaceMap. */
+function projectMapOf(ctx: RulesContext): Map<string, string> {
+  return ctx.projectMap ?? ctx.workspaceMap
+}
+
+/** Canonical project id for a snapshot, falling back to the legacy workspaceId. */
+function txProjectId(t: TxSnapshot): string | null {
+  return t.projectId !== undefined ? t.projectId : t.workspaceId ?? null
 }
 
 // ── Match helper ──────────────────────────────────────────────────────────────
@@ -247,6 +267,9 @@ export async function emit_rule_suggestion(
     conditions: { all?: ConditionDef[]; any?: ConditionDef[] }
     categoryName: string
     payeeName: string | null
+    /** Canonical project name to assign (preferred). */
+    projectName?: string | null
+    /** Legacy alias for projectName; accepted when projectName is omitted. */
     workspaceName?: string | null
     confidence: 'high' | 'medium'
     reasoning: string
@@ -278,8 +301,8 @@ export async function emit_rule_suggestion(
     return true
   })
   // Write deduplicated list back so downstream logic uses it
-  if (args.conditions.all) args.conditions.all = defs as never
-  else if (args.conditions.any) args.conditions.any = defs as never
+  if (args.conditions.all) args.conditions.all = defs
+  else if (args.conditions.any) args.conditions.any = defs
 
   if (!defs.length) return 'Rejected: conditions array is empty. Add at least one condition (description contains / payeeName equals) and resubmit.'
 
@@ -294,7 +317,7 @@ export async function emit_rule_suggestion(
   // Reject any rule where every meaningful condition uses the payeeName field.
   // Payee conditions only fire on transactions that already have the payee assigned — they
   // never match raw bank imports (which arrive with description only, payeeName = null).
-  // This is true regardless of what actions the rule sets (category, payee, workspace).
+  // This is true regardless of what actions the rule sets (category, payee, project).
   // Always anchor on description contains; payeeName equals is valid only as a secondary narrower.
   {
     const allPayeeOrAmount = defs.every((d) => d.field === 'payeeName' || d.field === 'amount')
@@ -340,15 +363,27 @@ export async function emit_rule_suggestion(
     ? (ctx.payeeMap.get(args.payeeName.toLowerCase()) ?? null)
     : null
 
-  // Validate workspace if provided
+  // Validate project if provided. Canonical arg is projectName; the legacy
+  // workspaceName alias is accepted as a fallback. Both set + differing
+  // (case-insensitively) is a conflict the LLM must resolve.
+  const projects = projectMapOf(ctx)
+  const rawProjectName = args.projectName ?? null
+  const rawWorkspaceName = args.workspaceName ?? null
+  if (args.projectName !== undefined && args.workspaceName !== undefined &&
+      rawProjectName?.trim().toLowerCase() !== rawWorkspaceName?.trim().toLowerCase()) {
+    return `Rejected: conflicting projectName "${rawProjectName}" and workspaceName "${rawWorkspaceName}". Resubmit with only the canonical projectName (drop workspaceName) set to the exact project name.`
+  }
+  const projectName: string | null = rawProjectName ?? rawWorkspaceName
+  const workspaceName: string | null = projectName
+  let projectId: string | null = null
   let workspaceId: string | null = null
-  const workspaceName: string | null = args.workspaceName ?? null
-  if (workspaceName) {
-    workspaceId = ctx.workspaceMap.get(workspaceName.toLowerCase()) ?? null
-    if (!workspaceId) {
-      const available = [...ctx.workspaceMap.keys()].join(', ')
-      return `Rejected: workspace/project "${workspaceName}" not found. Use an exact name from: ${available}. Copy the name verbatim from the AVAILABLE PROJECTS list and resubmit.`
+  if (projectName) {
+    projectId = projects.get(projectName.toLowerCase()) ?? null
+    if (!projectId) {
+      const available = [...projects.keys()].join(', ')
+      return `Rejected: projectName/workspaceName "${projectName}" not found. Use an exact name from: ${available}. Copy the name verbatim from the AVAILABLE PROJECTS list and resubmit with projectName.`
     }
+    workspaceId = projectId
   }
 
   // Reject conditions that use payment processor names as keywords — they appear in
@@ -368,21 +403,24 @@ export async function emit_rule_suggestion(
 
   // For project-assignment rules: reject if the matched transactions span multiple distinct
   // projects — the condition is too broad to safely assign one project.
-  if (workspaceId) {
+  if (projectId) {
     const projectsHit = new Set(
       [...matchedIds]
-        .map(id => ctx.transactions.find(t => t.id === id)?.workspaceId)
-        .filter((wid): wid is string => wid != null)
+        .map(id => {
+          const t = ctx.transactions.find(tx => tx.id === id)
+          return t ? txProjectId(t) : null
+        })
+        .filter((pid): pid is string => pid != null)
     )
-    projectsHit.delete(workspaceId) // remove the intended project
+    projectsHit.delete(projectId) // remove the intended project
     if (projectsHit.size > 0) {
       const otherNames = [...projectsHit]
-        .map(wid => {
-          for (const [name, id] of ctx.workspaceMap) if (id === wid) return name
+        .map(pid => {
+          for (const [name, id] of projects) if (id === pid) return name
           return '(unnamed project)'
         })
         .join(', ')
-      return `Rejected: the condition matches transactions already assigned to other projects (${otherNames}) in addition to "${workspaceName}" — it is too broad to safely assign just this project. Use a more specific condition (e.g. payeeName equals, or a description keyword that only appears in "${workspaceName}" transactions) and resubmit.`
+      return `Rejected: the condition matches transactions already assigned to other projects (${otherNames}) in addition to "${projectName}" — it is too broad to safely assign just this project. Use a more specific condition (e.g. payeeName equals, or a description keyword that only appears in "${projectName}" transactions) and resubmit.`
     }
   }
 
@@ -397,10 +435,10 @@ export async function emit_rule_suggestion(
   //   1. Transactions from triggering edits — the user just set those deliberately.
   //   2. Rules based on payeeName conditions — precise selectors, not generic keywords.
   //   3. Self-learning rules that assign the SAME category as already on the transactions (formalising, not reclassifying).
-  //   4. Project-assignment rules (workspaceName set) — additive, never a reclassification.
+  //   4. Project-assignment rules (projectName set) — additive, never a reclassification.
   // Project-assignment rules are always additive (they never change a category), so skip the
   // reclassification check for them. All other rules — including payee-only rules — are checked.
-  const isProjectAssignment = !!args.workspaceName
+  const isProjectAssignment = !!projectName
   if (!isProjectAssignment) {
     const alreadyCategorised = [...matchedIds]
       .map(id => ctx.transactions.find(t => t.id === id))
@@ -467,7 +505,11 @@ export async function emit_rule_suggestion(
       categoryId,
       payeeName: args.payeeName ?? null,
       payeeId,
+      // Dual SSE output: canonical projectId/projectName beside the legacy
+      // workspaceId/workspaceName mirrors (always equal).
+      projectId,
       workspaceId,
+      projectName,
       workspaceName,
       confidence: args.confidence,
       impact,
@@ -488,6 +530,7 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
   transactions: TxSnapshot[]
   categoryMap: Map<string, string>
   payeeMap: Map<string, string>
+  projectMap: Map<string, string>
   workspaceMap: Map<string, string>
   coveredByExisting: Set<string>
 }> {
@@ -497,7 +540,7 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
   txCutoff.setMonth(txCutoff.getMonth() - 24)
   const unlockedCutoff = firstUnlockedDay ? new Date(firstUnlockedDay) : txCutoff
 
-  const [transactions, categories, payees, workspaces, existingRules] = await Promise.all([
+  const [transactions, categories, payees, projects, existingRules] = await Promise.all([
     prisma.transaction.findMany({
       where: { account: { userId }, date: { gte: unlockedCutoff > txCutoff ? unlockedCutoff : txCutoff } },
       select: {
@@ -520,22 +563,30 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
     }),
   ])
 
-  const txSnapshots: TxSnapshot[] = transactions.map((t) => ({
-    id: t.id,
-    amount: toDisplay(t.amount),
-    description: t.description,
-    rawDescription: t.description, // no separate DB column — same as description
-    payeeName: t.payee?.name ?? null,
-    categoryId: t.categoryId,
-    accountName: t.account?.name ?? null,
-    currency: t.account?.currency ?? undefined,
-    workspaceId: t.projectId ?? null,
-    tags: t.tags ?? [],
-  }))
-
   const categoryMap = new Map(categories.map((c) => [c.name.toLowerCase(), c.id]))
   const payeeMap = new Map(payees.map((p) => [p.name.toLowerCase(), p.id]))
-  const workspaceMap = new Map(workspaces.map((w) => [w.name.toLowerCase(), w.id]))
+  const projectMap = new Map(projects.map(project => [project.name.toLowerCase(), project.id]))
+  const workspaceMap = projectMap
+  // Snapshots only carry assignments verifiably owned by the caller;
+  // anything else is treated as unassigned in agent context.
+  const ownedProjectIds = new Set(projects.map(project => project.id))
+
+  const txSnapshots: TxSnapshot[] = transactions.map((t) => {
+    const ownedProjectId = t.projectId && ownedProjectIds.has(t.projectId) ? t.projectId : null
+    return {
+      id: t.id,
+      amount: toDisplay(t.amount),
+      description: t.description,
+      rawDescription: t.description, // no separate DB column — same as description
+      payeeName: t.payee?.name ?? null,
+      categoryId: t.categoryId,
+      accountName: t.account?.name ?? null,
+      currency: t.account?.currency ?? undefined,
+      projectId: ownedProjectId,
+      workspaceId: ownedProjectId,
+      tags: t.tags ?? [],
+    }
+  })
 
   const coveredByExisting = new Set<string>()
   for (const r of existingRules) {
@@ -543,7 +594,7 @@ export async function loadRulesContext(userId: string, firstUnlockedDay?: string
     getMatchedIds(conds, txSnapshots).forEach((id) => coveredByExisting.add(id))
   }
 
-  return { transactions: txSnapshots, categoryMap, payeeMap, workspaceMap, coveredByExisting }
+  return { transactions: txSnapshots, categoryMap, payeeMap, projectMap, workspaceMap, coveredByExisting }
 }
 
 export async function record_plan(
@@ -732,7 +783,7 @@ export async function get_transfer_candidates(
 
 /**
  * Returns project-tagged transactions grouped by payee/description, excluding groups
- * already covered by a rule that sets that workspace. Used to suggest project-assignment rules.
+ * already covered by a rule that sets that project. Used to suggest project-assignment rules.
  */
 export async function get_project_transactions(
   _userId: string,
@@ -743,23 +794,23 @@ export async function get_project_transactions(
   const minCount = args.minCount ?? 2
 
   // Transactions that already have a project assigned
-  const projectTxs = ctx.transactions.filter((t) => t.workspaceId != null)
+  const projectTxs = ctx.transactions.filter((t) => txProjectId(t) != null)
 
   if (!projectTxs.length) return 'No project-tagged transactions found.'
 
-  // Build a set of (workspaceId) covered by existing rules that set that workspace
-  // We use coveredByExisting which is condition-based coverage (no workspace check), so
+  // Build a set of (projectId) covered by existing rules that set that project
+  // We use coveredByExisting which is condition-based coverage (no project check), so
   // we just show all project-tagged groups — the LLM decides if a rule already exists.
 
-  // Reverse-look up workspace names
-  const workspaceIdToName = new Map<string, string>()
-  for (const [name, id] of ctx.workspaceMap) {
-    workspaceIdToName.set(id, name)
+  // Reverse-look up project names
+  const projectIdToName = new Map<string, string>()
+  for (const [name, id] of projectMapOf(ctx)) {
+    projectIdToName.set(id, name)
   }
 
   type Group = {
     count: number
-    workspaceName: string
+    projectName: string
     totalAmount: number
     samples: { desc: string; amount: number }[]
     matchField: 'payeeName' | 'description'
@@ -770,8 +821,10 @@ export async function get_project_transactions(
     const result = extractGroupingKey(tx)
     if (!result) continue
     const { key, matchField } = result
-    const wsName = workspaceIdToName.get(tx.workspaceId!) ?? tx.workspaceId!
-    const e = groups.get(key) ?? { count: 0, workspaceName: wsName, totalAmount: 0, samples: [], matchField }
+    const pid = txProjectId(tx)!
+    const projectName = projectIdToName.get(pid)
+    if (!projectName) continue
+    const e = groups.get(key) ?? { count: 0, projectName, totalAmount: 0, samples: [], matchField }
     e.count++
     e.totalAmount += tx.amount
     if (e.samples.length < 8) e.samples.push({ desc: tx.description.slice(0, 80), amount: tx.amount })
@@ -789,7 +842,7 @@ export async function get_project_transactions(
     const descs = v.samples
       .map((d) => `${d.desc} (${d.amount < 0 ? '−' : '+'}${Math.abs(d.amount).toFixed(2)})`)
       .join(' | ')
-    return `  name:"${name}" | matchField:${v.matchField} | count:${v.count} | total:${v.totalAmount.toFixed(2)} | project:"${v.workspaceName}" | descriptions: ${descs}`
+    return `  name:"${name}" | matchField:${v.matchField} | count:${v.count} | total:${v.totalAmount.toFixed(2)} | project:"${v.projectName}" | descriptions: ${descs}`
   })
 
   return `${sorted.length} project-tagged patterns (sorted by transaction count):\nname | matchField | count | total | project | descriptions\n${lines.join('\n')}`
@@ -941,10 +994,15 @@ const RULES_ONLY_TOOLS: ToolDefinition[] = [
             description:
               'Payee name to assign. ALWAYS set this using world knowledge when the merchant is identifiable (e.g. "Wayfair", "Zalando", "GitHub", "Stripe", "AWS"). Check existing payees list first and reuse exact spelling if matched. Only null if the counterparty is genuinely ambiguous.',
           },
+          projectName: {
+            type: ['string', 'null'],
+            description:
+              'Canonical project name to assign to matched transactions. ONLY set this when the pattern clearly and exclusively belongs to one project (e.g. all "Acme Ltd invoice" transactions belong to the Acme project). Copy the name VERBATIM from the AVAILABLE PROJECTS list. Leave null if the pattern spans multiple projects or if you are not confident.',
+          },
           workspaceName: {
             type: ['string', 'null'],
             description:
-              'Project/workspace name to assign to matched transactions. ONLY set this when the pattern clearly and exclusively belongs to one project (e.g. all "Acme Ltd invoice" transactions belong to the Acme project). Copy the name VERBATIM from the AVAILABLE PROJECTS list. Leave null if the pattern spans multiple projects or if you are not confident.',
+              'Deprecated legacy alias for projectName — prefer projectName. Only used when projectName is omitted; if both are set they must name the same project or the suggestion is rejected as conflicting.',
           },
           confidence: {
             type: 'string',
@@ -986,7 +1044,7 @@ const RULES_ONLY_TOOLS: ToolDefinition[] = [
     function: {
       name: 'get_project_transactions',
       description:
-        'Get transactions that already have a project/workspace assigned, grouped by payee or description. Use this to identify recurring patterns that should have a project-assignment rule so future transactions are automatically tagged to the right project.',
+        'Get transactions that already have a project assigned, grouped by payee or description. Use this to identify recurring patterns that should have a project-assignment rule so future transactions are automatically tagged to the right project.',
       parameters: {
         type: 'object',
         properties: {

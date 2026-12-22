@@ -7,16 +7,16 @@ import { isPersonal, type AccountingRole } from '@/lib/workspaces/accounting-rol
 import { ApiError, statementsApi } from './fmt'
 
 type AccountOption = { id: string; name: string; currency: string }
-type WorkspaceOption = { id: string; name: string; type: string; accountingRole: AccountingRole }
+type ProjectOption = { id: string; name: string; type: string; accountingRole: AccountingRole }
 
 /**
  * `/financial-statements` — list sets and create one. Defaults to the current
  * year, the last month-end, and every account pre-ticked for review.
  */
-export function StatementsClient({ initialSets, accounts, workspaces }: {
+export function StatementsClient({ initialSets, accounts, projects }: {
   initialSets: StatementSetSummary[]
   accounts: AccountOption[]
-  workspaces: WorkspaceOption[]
+  projects: ProjectOption[]
 }) {
   const router = useRouter()
   const [creating, setCreating] = useState(false)
@@ -30,8 +30,8 @@ export function StatementsClient({ initialSets, accounts, workspaces }: {
   const [fiscalYear, setFiscalYear] = useState(Number(defaultAsOf.slice(0, 4)))
   const [asOfDate, setAsOfDate] = useState(defaultAsOf)
   const [accountIds, setAccountIds] = useState<string[]>(accounts.map(account => account.id))
-  const [personalWorkspaceIds, setPersonalWorkspaceIds] = useState<string[]>(
-    workspaces.filter(isPersonal).map(workspace => workspace.id),
+  const [personalProjectIds, setPersonalProjectIds] = useState<string[]>(
+    projects.filter(isPersonal).map(project => project.id),
   )
   const [comparatives, setComparatives] = useState<string[]>(['PRIOR_FY', 'PRIOR_YTD'])
   const [includeDepreciation, setIncludeDepreciation] = useState(false)
@@ -51,7 +51,7 @@ export function StatementsClient({ initialSets, accounts, workspaces }: {
           fiscalYear,
           asOfDate,
           accountIds,
-          personalWorkspaceIds,
+          personalProjectIds,
           comparatives,
           includeDepreciation,
         },
@@ -121,11 +121,11 @@ export function StatementsClient({ initialSets, accounts, workspaces }: {
           <fieldset className="space-y-2">
             <legend className="text-xs font-medium">Projects treated as personal / owner (rows go to equity, not the P&amp;L)</legend>
             <div className="grid gap-1 sm:grid-cols-2">
-              {workspaces.map(workspace => (
-                <label key={workspace.id} className="flex items-center gap-2 text-xs">
-                  <input type="checkbox" checked={personalWorkspaceIds.includes(workspace.id)}
-                    onChange={() => toggle(personalWorkspaceIds, workspace.id, setPersonalWorkspaceIds)} />
-                  {workspace.name} <span className="text-muted-foreground">({workspace.type.toLowerCase()})</span>
+              {projects.map(project => (
+                <label key={project.id} className="flex items-center gap-2 text-xs">
+                  <input type="checkbox" checked={personalProjectIds.includes(project.id)}
+                    onChange={() => toggle(personalProjectIds, project.id, setPersonalProjectIds)} />
+                  {project.name} <span className="text-muted-foreground">({project.type.toLowerCase()})</span>
                 </label>
               ))}
             </div>

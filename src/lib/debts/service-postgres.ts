@@ -106,6 +106,9 @@ it('upserts, reads and deletes the payment rule with owner isolation', async () 
   const created = await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
   expect(created).toMatchObject({ debtId: f.debt.id, scheduledPayment: '1000.00', isActive: true })
   expect(await getPaymentRule(f.userId, f.debt.id)).toMatchObject({ id: created.id })
+  const omitted = { ...ruleInput(), workspaceId: undefined }
+  expect(await upsertPaymentRule(f.userId, f.debt.id, omitted)).toMatchObject({ workspaceId: f.property.id })
+  expect(await upsertPaymentRule(f.userId, f.debt.id, { ...omitted, workspaceId: null })).toMatchObject({ workspaceId: null })
 
   await expect(getPaymentRule(f.foreign, f.debt.id)).rejects.toMatchObject({ status: 404 })
   await expect(upsertPaymentRule(f.userId, f.debt.id, { ...ruleInput(), principalCategoryId: f.foreignCat.id }))
@@ -138,6 +141,22 @@ it('refuses the preview when a matched payment mentions a lease', async () => {
     },
   })
   await expect(previewForDebt(db, f.userId, f.debt.id)).rejects.toThrow(/lease/i)
+})
+
+it('refuses to expose or reseal a debt assignment when its project is no longer owned', async () => {
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  const propose = () => debtSplitBatchStore.propose(f.userId, { requestId: randomUUID(), debtId: f.debt.id })
+  const { id } = await propose()
+  const original = await debtSplitBatchStore.review(f.userId, id)
+  await db.project.update({ where: { id: f.property.id }, data: { userId: f.foreign } })
+  await expect(debtSplitBatchStore.review(f.userId, id)).rejects.toMatchObject({ status: 404 })
+  await expect(debtSplitBatchStore.resolve(f.userId, id, original.reviewVersion, 'apply')).rejects.toThrow()
+  expect(await db.transactionSplit.count({ where: { userId: f.userId } })).toBe(0)
+  expect(await db.escrowEntry.count({ where: { userId: f.userId } })).toBe(0)
+  await expect(propose()).rejects.toMatchObject({ status: 409 })
+  expect(await db.debtSplitBatch.findUniqueOrThrow({ where: { id } })).toMatchObject({
+    payload: original.payload, reviewVersion: original.reviewVersion, state: 'PENDING',
+  })
 })
 
 it('proposes, reviews and applies splits through the shared split core', async () => {
@@ -396,4 +415,38 @@ it('servicer balance anchors upsert per date, compare in the rollforward, and ob
 
   await expect(service.deleteEscrowAnchor(f.userId, f.debt.id, anchor.id)).resolves.toEqual({ id: anchor.id, deleted: true })
   expect(await db.escrowBalanceAnchor.count({ where: { userId: f.userId } })).toBe(0)
+})
+
+it('live serializers mask corrupt foreign project links without rewriting stored rows (B5)', async () => {
+  const foreignProject = await db.project.create({
+    data: { userId: f.foreign, name: 'Foreign synthetic', slug: `foreign-${f.token}`, type: 'PROPERTY' },
+  })
+
+  // Payment rule: owned at write time, then the stored link is corrupted.
+  await upsertPaymentRule(f.userId, f.debt.id, ruleInput())
+  await db.debtPaymentRule.update({ where: { debtId: f.debt.id }, data: { projectId: foreignProject.id } })
+  const maskedRule = await getPaymentRule(f.userId, f.debt.id)
+  expect(maskedRule?.workspaceId).toBeNull()
+  expect(JSON.stringify(maskedRule)).not.toContain(foreignProject.id)
+  expect((await db.debtPaymentRule.findUniqueOrThrow({ where: { debtId: f.debt.id } })).projectId).toBe(foreignProject.id)
+
+  // Escrow entries + rollforward: corrupt both the entry link and the debt link.
+  const escrow = createEscrowService(db)
+  const entry = await escrow.createEscrowEntry(f.userId, f.debt.id, {
+    date: '2026-02-01', kind: 'TAX_DISBURSEMENT', amountCents: 10_000,
+  })
+  expect(entry.workspaceId).toBe(f.property.id)
+  await db.escrowEntry.update({ where: { id: entry.id }, data: { projectId: foreignProject.id } })
+  await db.debt.update({ where: { id: f.debt.id }, data: { projectId: foreignProject.id } })
+
+  const listed = await escrow.listEscrowEntries(f.userId, { debtId: f.debt.id })
+  expect(await escrow.listEscrowEntries(f.userId, { workspaceId: foreignProject.id })).toEqual([])
+  expect(listed.find(row => row.id === entry.id)?.workspaceId).toBeNull()
+  expect(JSON.stringify(listed)).not.toContain(foreignProject.id)
+  expect((await db.escrowEntry.findUniqueOrThrow({ where: { id: entry.id } })).projectId).toBe(foreignProject.id)
+
+  const roll = await escrow.getEscrowRollforward(f.userId, f.debt.id, 2026)
+  expect(roll.workspaceId).toBeNull()
+  expect(roll.entries.find(row => row.id === entry.id)?.workspaceId).toBeNull()
+  expect(roll.disbursementsCents).toBe(10_000)
 })

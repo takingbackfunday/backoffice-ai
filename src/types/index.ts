@@ -98,15 +98,19 @@ export interface PaginationMeta {
   totalPages: number
 }
 
-// Transaction with relations for display
+// Transaction with relations for display.
+// Canonical `projectId` / `project` (the `Transaction.projectId` scalar comes
+// from the Prisma model). REST payloads may still carry legacy
+// `workspaceId` / `workspace` mirrors; normalize those at ingest (see
+// `normalizeTransactionRow`) instead of widening this DTO.
 export type TransactionWithRelations = Transaction & {
   account: Account & { institution: InstitutionSchema }
-  workspace: Project | null
+  project: Project | null
   categoryRef: (Category & { group: CategoryGroup }) | null
   payee: Payee | null
   receipts: { id: string }[]
   /** Ledger split lines when the row is split; expanded reads always include them. */
-  splits?: (TransactionSplit & { workspace: Project | null })[]
+  splits?: (TransactionSplit & { project: Project | null })[]
 }
 
 // === Projects expansion types ===

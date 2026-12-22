@@ -24,7 +24,7 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
   }
 
   const velocityEnabled = closeVelocityEnabled()
-  const [accounts, workspaces, batches] = await Promise.all([
+  const [accounts, projects, batches] = await Promise.all([
     prisma.account.findMany({
       where: { userId },
       select: { id: true, name: true },
@@ -48,9 +48,9 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
           <TaxCloseDetailClient
             initialStatus={status}
             accounts={accounts}
-            workspaces={workspaces}
+            projects={projects}
           />
-          {velocityEnabled && <BulkAllocationPreview closeId={closeId} workspaces={workspaces} />}
+          {velocityEnabled && <BulkAllocationPreview closeId={closeId} projects={projects} />}
           <ScheduleEPanel closeId={closeId} />
           {batches.length > 0 && <section className="mt-4 space-y-2 rounded-lg border p-4 text-sm">
             <h2 className="font-semibold">Recent allocation batches</h2>

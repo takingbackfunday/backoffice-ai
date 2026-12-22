@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { withProjectAlias } from '@/lib/project-fields'
+import { withProjectAlias, withProjectId } from '@/lib/project-fields'
 import { NextResponse } from 'next/server'
 import { authedRoute } from '@/lib/api-handler'
 import { badRequest, notFound, ok, periodLockResponse } from '@/lib/api-response'
@@ -34,6 +34,10 @@ const DeleteQuerySchema = z.object({
   keepLineId: z.string().min(1).optional(),
 })
 
+function withSplitProjectIds<T extends { splits: { workspaceId: string | null }[] }>(state: T) {
+  return { ...state, splits: state.splits.map((line) => withProjectId(line)) }
+}
+
 function splitError(err: unknown): NextResponse | null {
   const locked = periodLockResponse(err)
   if (locked) return locked
@@ -52,7 +56,7 @@ export const GET = authedRoute<{ id: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params }) => {
     try {
-      return ok(await getTransactionSplits(userId, params.id))
+      return ok(withSplitProjectIds(await getTransactionSplits(userId, params.id)))
     } catch (err) {
       const mapped = splitError(err)
       if (mapped) return mapped
@@ -70,11 +74,11 @@ export const PUT = authedRoute<{ id: string }, z.infer<typeof PutSchema>>({
     try {
       const workspaceIds = [...new Set(body.lines.flatMap(line => line.workspaceId ? [line.workspaceId] : []))]
       await assertAssignmentsAllowed(userId, workspaceIds)
-      return ok(await setTransactionSplits(userId, params.id, {
+      return ok(withSplitProjectIds(await setTransactionSplits(userId, params.id, {
         lines: body.lines,
         expectedSplitRevision: body.expectedSplitRevision,
         ...(body.idempotencyKey ? { idempotencyKey: body.idempotencyKey } : {}),
-      }))
+      })))
     } catch (err) {
       const mapped = splitError(err)
       if (mapped) return mapped
@@ -95,7 +99,7 @@ export const DELETE = authedRoute<{ id: string }>({
     const query = DeleteQuerySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams))
     if (!query.success) return badRequest('expectedSplitRevision is required and must be a non-negative integer.')
     try {
-      return ok(await unsplitTransaction(userId, params.id, query.data))
+      return ok(withSplitProjectIds(await unsplitTransaction(userId, params.id, query.data)))
     } catch (err) {
       const mapped = splitError(err)
       if (mapped) return mapped

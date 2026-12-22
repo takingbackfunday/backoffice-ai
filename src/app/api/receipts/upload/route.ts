@@ -1,6 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
-import { withProjectAlias } from '@/lib/project-fields'
+import { withOwnedProjectSummary, withProjectAlias } from '@/lib/project-fields'
 import { createHash } from 'crypto'
 import { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
@@ -20,8 +20,8 @@ const UploadSchema = withProjectAlias(z.object({
   image: z.string().min(100),
   /** Optional: link to an existing transaction */
   transactionId: z.string().optional(),
-  /** Optional: assign to a client workspace at upload time */
-  workspaceId: z.string().min(1).optional(),
+  /** Optional: assign to a project at upload time (legacy alias: workspaceId) */
+  workspaceId: z.string().min(1).nullish(),
   /** Bypass duplicate-check when user confirms they want to re-upload */
   force: z.boolean().optional().default(false),
 }))
@@ -62,13 +62,13 @@ export async function POST(request: Request) {
       if (!txn) return badRequest('Transaction not found or does not belong to you')
     }
 
-    // ── Validate workspace ownership if provided ──────────────────────────
+    // Validate project ownership before creating a receipt.
     if (workspaceId) {
       const ws = await prisma.project.findFirst({
         where: { id: workspaceId, userId },
         select: { id: true },
       })
-      if (!ws) return badRequest('Workspace not found or does not belong to you')
+      if (!ws) return badRequest('Project not found or does not belong to you')
     }
 
     // ── Hash original for integrity ───────────────────────────────────────
@@ -164,9 +164,12 @@ export async function POST(request: Request) {
           extractedData,
           thumbnailUrl,
         },
+        include: {
+          project: { select: { id: true, name: true, userId: true } },
+        },
       })
 
-      return ok({ ...updated, workspaceId: updated.projectId })
+      return ok(withOwnedProjectSummary(userId, updated))
     } catch (pipelineErr) {
       const failure = classifyReceiptPipelineError(stage, pipelineErr)
       logger.error('receipt-upload', 'pipeline error', { receiptId: receipt.id, ...failure, cause: pipelineErr instanceof Error ? pipelineErr.message : String(pipelineErr) })

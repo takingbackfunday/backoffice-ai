@@ -3,6 +3,7 @@ import { badRequest, ok } from '@/lib/api-response'
 import { fixedAssets } from '@/lib/fixed-assets/server'
 import { propertyAccountingRoute, readJsonBody } from '../../../property-accounting/_lib'
 import { day } from '../../route'
+import { withProjectId } from '@/lib/project-fields'
 
 const BodySchema = z.strictObject({
   disposedDate: day,
@@ -14,5 +15,6 @@ const BodySchema = z.strictObject({
 export const POST = propertyAccountingRoute(async ({ userId, request, params }) => {
   const parsed = BodySchema.safeParse(await readJsonBody(request))
   if (!parsed.success) return badRequest(parsed.error.issues.map(issue => issue.message).join('; '))
-  return ok(await fixedAssets.disposeFixedAsset(userId, params.id, parsed.data))
+  const result = await fixedAssets.disposeFixedAsset(userId, params.id, parsed.data)
+  return ok({ ...result, asset: withProjectId(result.asset) })
 }, { attended: true })

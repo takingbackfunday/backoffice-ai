@@ -42,7 +42,7 @@ export default async function LeaseSignPage({ params }: { params: Promise<{ toke
         address: lease.unit.propertyProfile.address,
         city: lease.unit.propertyProfile.city,
         state: lease.unit.propertyProfile.state,
-        workspace: { name: lease.unit.propertyProfile.project.name },
+        project: { name: lease.unit.propertyProfile.project.name },
       },
     },
   }

@@ -70,17 +70,23 @@ export async function POST(request: Request) {
     const matches = all ? allMatches : allMatches.slice(0, PREVIEW_LIMIT)
 
     return ok(
-      matches.map((tx) => ({
-        id: tx.id,
-        date: tx.date,
-        description: tx.description,
-        amount: toDisplay(tx.amount),
-        currency: tx.account.currency,
-        accountName: tx.account.name,
-        category: tx.category,
-        payeeName: tx.payee?.name ?? null,
-        projectName: tx.project ? assignmentName(tx.project) : null,
-      })),
+      matches.map((tx) => {
+        const project = tx.project?.userId === userId ? tx.project : null
+        const projectName = project ? assignmentName(project) : null
+        return {
+          id: tx.id,
+          date: tx.date,
+          description: tx.description,
+          amount: toDisplay(tx.amount),
+          currency: tx.account.currency,
+          accountName: tx.account.name,
+          category: tx.category,
+          payeeName: tx.payee?.name ?? null,
+          // Canonical projectName, with the legacy workspaceName beside it.
+          projectName,
+          workspaceName: projectName,
+        }
+      }),
       { matchCount }
     )
   } catch (err) {

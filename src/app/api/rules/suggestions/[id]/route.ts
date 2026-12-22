@@ -2,12 +2,14 @@ import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, businessTypeErrorResponse, unauthorized, notFound, serverError } from '@/lib/api-response'
 import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
-import { withProjectAlias } from '@/lib/project-fields'
+import { withProjectAlias, withOwnedProjectSummary } from '@/lib/project-fields'
 import { z } from 'zod'
 import { resolveRulePayee } from '@/lib/rules/rule-write'
 
-// Accept a suggestion → create the real CategorizationRule
-const AssignmentOverride = withProjectAlias(z.object({ workspaceId: z.string().min(1).nullish() }))
+// Accept a suggestion → create the real CategorizationRule.
+// Canonical `projectId`, with the legacy `workspaceId` alias dual-accepted
+// (conflicting values are rejected by withProjectAlias).
+const AssignmentOverride = withProjectAlias(z.object({ projectId: z.string().min(1).nullish() }), 'canonical')
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -36,17 +38,20 @@ export async function POST(
     const conditions = (overrides.conditions ?? suggestion.conditions) as object
     const categoryName = (overrides.categoryName as string | undefined) ?? suggestion.categoryName
     const categoryId = (overrides.categoryId as string | null | undefined) ?? suggestion.categoryId ?? null
-    const { workspaceId = suggestion.projectId } = assignment.data
-    let workspaceName: string | null = null
-    if (workspaceId) {
+    const { projectId = suggestion.projectId } = assignment.data
+    let projectName: string | null = null
+    if (projectId) {
       const project = await prisma.project.findFirst({
-        where: { id: workspaceId, userId },
+        where: { id: projectId, userId },
         select: assignmentSelect,
       })
       if (!project) return badRequest('Project not found or does not belong to you')
       assertAssignmentAllowed(await getUserBusinessType(userId), project)
-      workspaceName = project.name
+      projectName = project.name
     }
+    // Stored RuleSuggestion.workspaceName is never rewritten on accept; the
+    // name above (from the live project) only shapes the new rule's title.
+    const workspaceName = projectName
 
     // Payee: explicit overrides resolve-or-reject (never create implicitly);
     // no override → keep the suggestion's own payee (validated when created).
@@ -76,11 +81,11 @@ export async function POST(
           categoryName,
           categoryId,
           payeeId,
-          projectId: workspaceId,
+          projectId,
           isActive: true,
         },
         include: {
-          project: { select: { id: true, name: true } },
+          project: { select: { id: true, name: true, userId: true } },
           categoryRef: { include: { group: true } },
           payee: true,
         },
@@ -91,7 +96,8 @@ export async function POST(
       }),
     ])
 
-    return ok({ ...rule, workspace: rule.project, workspaceId: rule.projectId })
+    // Dual output: canonical project/projectId beside legacy workspace/workspaceId.
+    return ok(withOwnedProjectSummary(userId, rule))
   } catch (err) {
     return businessTypeErrorResponse(err) ?? serverError('Failed to accept suggestion')
   }

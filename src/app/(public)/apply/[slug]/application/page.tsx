@@ -31,7 +31,7 @@ export default async function ApplicationPage({ params }: { params: Promise<{ sl
     unit: {
       unitLabel: listing.unit.unitLabel,
       propertyProfile: {
-        workspace: { name: listing.unit.propertyProfile.project.name },
+        project: { name: listing.unit.propertyProfile.project.name },
       },
     },
   }

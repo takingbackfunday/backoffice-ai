@@ -19,6 +19,7 @@ import type { z } from 'zod/v4'
 import { Prisma, type CategorizationRule } from '@/generated/prisma/client'
 import { isSerializationConflict } from '@/lib/db-conflicts'
 import { prisma } from '@/lib/prisma'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { detectRuleConflicts, type RuleConflict, type UserRuleLike } from '@/lib/rules/rule-conflicts'
 import { FinanceInputError } from './finance-data'
 import { prepareChange, ruleRevision, type applyInput, type previewInput } from './saved-rule-domain'
@@ -153,7 +154,7 @@ function isoString(value: Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 }
 
-function definition(row: CategorizationRule) {
+function definition(row: CategorizationRule, ownedProjectIds: ReadonlySet<string>) {
   return {
     id: row.id,
     name: row.name,
@@ -163,19 +164,35 @@ function definition(row: CategorizationRule) {
     categoryId: row.categoryId,
     categoryName: row.categoryName,
     payeeId: row.payeeId,
-    projectId: row.projectId,
+    // DTO only: an assignment the caller cannot verify is nulled here;
+    // stored rows, revisions and preview hashes keep the raw value.
+    projectId: row.projectId && ownedProjectIds.has(row.projectId) ? row.projectId : null,
     setNotes: row.setNotes,
     addTags: [...row.addTags],
   }
 }
 
-function serializeRule(row: CategorizationRule): SerializedRule {
+function serializeRule(row: CategorizationRule, ownedProjectIds: ReadonlySet<string>): SerializedRule {
   return {
-    ...definition(row),
+    ...definition(row, ownedProjectIds),
     revision: ruleRevision(row),
     createdAt: isoString(row.createdAt),
     updatedAt: isoString(row.updatedAt),
   }
+}
+
+/**
+ * Public projection of resolved targets for preview output only. The raw
+ * targets stay bound into `computePreviewHash` exactly as prepared.
+ */
+function projectedTargets(targets: unknown, ownedProjectIds: ReadonlySet<string>): unknown {
+  if (!targets || typeof targets !== 'object' || Array.isArray(targets)) return targets
+  const record = targets as Record<string, unknown>
+  if (!('project' in record)) return targets
+  const project = record.project as { id?: unknown } | null
+  const verified = project != null && typeof project === 'object'
+    && typeof project.id === 'string' && ownedProjectIds.has(project.id)
+  return { ...record, project: verified ? project : null }
 }
 
 function expectedRevision(change: Change): string | undefined {
@@ -192,6 +209,7 @@ interface PreparedState {
   simulation: unknown
   simulationDigest: string
   businessType: string | null
+  ownedProjectIds: Set<string>
 }
 
 function assertPrepared(change: Change, rows: CategorizationRule[], before: CategorizationRule | null, after: CategorizationRule | null) {
@@ -223,7 +241,14 @@ async function buildState(
   })
   const prepared = await prepareChange(db, userId, change, rows)
   assertPrepared(change, rows, prepared.before, prepared.after)
-  const simulation = scope ? await simulateChange(db, userId, scope, rows, prepared.before, prepared.after) : null
+  const ownedProjectIds = await ownedProjectIdSet(db, userId, [
+    ...rows.map(row => row.projectId),
+    prepared.after?.projectId,
+    scope?.projectId,
+  ])
+  const simulation = scope
+    ? await simulateChange(db, userId, scope, rows, prepared.before, prepared.after, ownedProjectIds)
+    : null
   const preference = await db.userPreference.findUnique({ where: { userId }, select: { businessType: true } })
   return {
     rows,
@@ -233,6 +258,7 @@ async function buildState(
     simulation: simulation?.summary ?? null,
     simulationDigest: simulation?.digest ?? NO_SCOPE_DIGEST,
     businessType: preference?.businessType ?? null,
+    ownedProjectIds,
   }
 }
 
@@ -305,10 +331,10 @@ export async function previewRuleChange(userId: string, input: PreviewInput): Pr
     return {
       operation: input.change.op,
       ruleId: proposedRuleId(state),
-      before: state.before ? serializeRule(state.before) : null,
-      after: state.after ? definition(state.after) : null,
+      before: state.before ? serializeRule(state.before, state.ownedProjectIds) : null,
+      after: state.after ? definition(state.after, state.ownedProjectIds) : null,
       beforeRevision: state.before ? ruleRevision(state.before) : null,
-      targets: state.targets,
+      targets: projectedTargets(state.targets, state.ownedProjectIds),
       conflicts: conflictsFor(state),
       simulation: scope ? state.simulation : null,
       scope: scope ?? null,
@@ -453,6 +479,6 @@ export async function applyRuleChange(userId: string, input: ApplyInput): Promis
         approvalChannel: APPROVAL_CHANNEL,
       },
     })
-    return { ...serializeReceipt(receipt, false), rule: committed ? serializeRule(committed) : null }
+    return { ...serializeReceipt(receipt, false), rule: committed ? serializeRule(committed, state.ownedProjectIds) : null }
   })
 }

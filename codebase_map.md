@@ -113,11 +113,11 @@ Every page listed above has a sibling `page.capabilities.ts` file in the same di
   - For sources 2 (no-payee) and 3 (ruleless patterns), `categoryName` must be copied verbatim from the data — never guessed.
   - Suggestions are ordered by transaction count across all sources, not clustered by source type.
 - **`emit_rule_suggestion` validator** (`rules-tools.ts`) rejects: (1) rules that would reclassify already-categorised transactions unless every matched transaction already has exactly the target category (project-assignment rules bypass this — they are additive); (2) rules where every non-amount condition uses the `payeeName` field — payee conditions only fire on transactions that already have a payee, so they never match raw bank imports. The rejection messages guide the LLM to self-correct (e.g. switch to `description contains`).
-- **Project-tag rules** (assigning `workspaceName`) for patterns like Zelle rent payments are intentionally left to manual user creation — the descriptions are too varied to safely infer which property a transfer belongs to.
+- **Project-tag rules** (assigning `projectName`; legacy stored mirror `workspaceName`) for patterns like Zelle rent payments are intentionally left to manual user creation — the descriptions are too varied to safely infer which property a transfer belongs to.
 
 ### Vendor / Work Order / Bill (outbound money flow)
 
-Both CLIENT (freelance) and PROPERTY workspaces share the same schema. `WorkOrder.jobId` is set for the client path; `WorkOrder.maintenanceRequestId` for the property path — exactly one should be non-null (or both null if created from the global shortcut with no context picked).
+Both CLIENT (freelance) and PROPERTY projects share the same schema. `WorkOrder.jobId` is set for the client path; `WorkOrder.maintenanceRequestId` for the property path — exactly one should be non-null (or both null if created from the global shortcut with no context picked).
 
 | Task | File |
 |---|---|
@@ -141,7 +141,7 @@ Both CLIENT (freelance) and PROPERTY workspaces share the same schema. `WorkOrde
 | Vendor detail UI (docs vault, payment history) | `src/components/vendors/vendor-detail.tsx` |
 | UploadThing routers | `vendorDocument`, `billPdf` — both in `src/lib/uploadthing.ts` |
 | Status + label constants | `src/types/index.ts` → `WORK_ORDER_STATUS_*`, `BILL_STATUS_*`, `VENDOR_DOCUMENT_TYPE_LABELS` |
-| Vendor label (Subcontractor vs Vendor) | `src/lib/terminology.ts` → `getVendorLabel(workspaceType)` |
+| Vendor label (Subcontractor vs Vendor) | `src/lib/terminology.ts` → `getVendorLabel(projectType)` |
 | Unlinked transactions (excludes bill-linked) | `GET /api/projects/[id]/unlinked-transactions` |
 
 **Global shortcuts — where the modals surface:**
@@ -517,7 +517,7 @@ The onboarding wizard uses `?onboarding=1` query params on existing pages rather
 |---|---|
 | Route protection | `src/middleware.ts` (Clerk) |
 | Extract userId in routes | `auth()` from `@clerk/nextjs/server` — or use `authedRoute` from `src/lib/api-handler.ts` |
-| Ownership lookups | `src/lib/authz.ts` — `requireWorkspace`, `requireInvoice`, `requireQuote`, `requireVendor` |
+| Ownership lookups | `src/lib/authz.ts` — `requireProject`, `requireInvoice`, `requireQuote`, `requireVendor` |
 | Portal auth (tenant) | `src/lib/portal-auth.ts` |
 
 ### API response shape
@@ -600,7 +600,8 @@ All routes use helpers from `src/lib/api-response.ts`:
 |---|---|
 | API response helpers | `src/lib/api-response.ts` |
 | API route wrapper | `src/lib/api-handler.ts` → `authedRoute()` |
-| Ownership lookups | `src/lib/authz.ts` → `requireWorkspace`, `requireInvoice`, `requireQuote`, `requireVendor`, etc. |
+| Ownership lookups | `src/lib/authz.ts` → `requireProject`, `requireInvoice`, `requireQuote`, `requireVendor`, etc. |
+| Project naming guard (SDD 4.3) | `node scripts/check-project-naming.mjs` — fails on reintroduced `Workspace`/`workspaceId` canonical naming |
 | NotFoundError | `src/lib/not-found-error.ts` |
 | Slug generation | `src/lib/slug.ts` |
 | Listing slug | `src/lib/listing-slug.ts` |
@@ -687,10 +688,10 @@ All user data isolated by Clerk `userId`. Key Prisma models:
 | `Category` / `CategoryGroup` | Hierarchical; groups carry `scheduleRef` (internal, drives category seeding per business type — never surfaced in UI), `taxType` |
 | `Payee` | Unique per `(userId,name)`; has `defaultCategoryId` |
 | `CategorizationRule` | `conditions` JSON `{all?,any?}`; `priority` 1–99 (lower=first); sets category/payee/project/notes/tags |
-| `RuleSuggestion` | AI candidates; `PENDING\|ACCEPTED\|IGNORED`; `workspaceId`/`workspaceName` denormalised |
+| `RuleSuggestion` | AI candidates; `PENDING\|ACCEPTED\|IGNORED`; `projectId` FK, `workspaceName` legacy stored mirror denormalised |
 | `ImportBatch` | CSV import sessions; `skippedCount` for duplicates |
 | `InstitutionSchema` | Global CSV mapping templates; `csvMapping` JSON |
-| `Project` | `WorkspaceType` (DB: `ProjectType`): `CLIENT\|PROPERTY\|OTHER` |
+| `Project` | `ProjectType`: `CLIENT\|PROPERTY\|OTHER`; accounting role `ProjectAccountingRole` (DB enum `"WorkspaceAccountingRole"`) |
 | `Job` | Sub-unit of CLIENT project; `status` enum `ACTIVE\|COMPLETED\|CANCELLED` (no `isActive`); `billingType`/`defaultRate` override `ClientProfile` |
 | `ClientProfile` | Contact linked to project; `email`, `contactName` |
 | `Quote` | Client-facing; `status` `DRAFT\|SENT\|ACCEPTED\|REJECTED\|SUPERSEDED\|AMENDED`; `overrides` JSON preserves human decisions; `quoteNumber` = `QTE-XXXX` |
@@ -708,9 +709,9 @@ All user data isolated by Clerk `userId`. Key Prisma models:
 | `Listing` | `requiredDocs Json @default("[]")` — doc-type keys applicants must upload |
 | `ApplicantDocument` | `status` `requested\|uploaded`; `uploadToken` HMAC-signed, single-use, 7-day TTL |
 | `Receipt` | `status` `PROCESSING\|COMPLETED\|FAILED`; `ocrMarkdown` + `extractedData` JSON; `originalHash` SHA-256 (original discarded) |
-| `Vendor` | User-scoped (not workspace-scoped); shared across all workspaces; `taxId` for 1099 tracking |
+| `Vendor` | User-scoped (not project-scoped); shared across all projects; `taxId` for 1099 tracking |
 | `VendorDocument` | W9, INSURANCE_CERT, CONTRACT, OTHER; `expiresAt` for insurance cert expiry badge |
-| `WorkOrder` | Polymorphic: either `jobId` (CLIENT path) or `maintenanceRequestId` (PROPERTY path); `workspaceId` denormalised for easy queries; `vendorId` nullable until assigned |
+| `WorkOrder` | Polymorphic: either `jobId` (CLIENT path) or `maintenanceRequestId` (PROPERTY path); `projectId` FK for easy queries; `vendorId` nullable until assigned |
 | `Bill` | Child of WorkOrder; `vendorId` required (denormalised from work order for direct vendor payment queries); `transactionId` `@unique` — same constraint pattern as `InvoicePayment` |
 | `AgentUsage` | Per-user AI token budget tracking; `endpoint` ('omni'|'rules'|'analyze'|'search'), `inputTokens`/`outputTokens`, daily cap via `AGENT_DAILY_TOKEN_CAP` env var (default 500,000) |
 | `BackgroundJob` | DB-backed job queue for post-import work; `type` ('rules-agent'|'invoice-matching'|'receipt-matching'), `status` (PENDING/RUNNING/DONE/FAILED), `attempts` with 3-retry cap, `payload` JSON, `result` JSON, `lastError` |
@@ -727,7 +728,7 @@ All user data isolated by Clerk `userId`. Key Prisma models:
 - `UserPreference.data` reads always go through `parsePreferences(raw)` — no inline `as Record<string,unknown>` casts
 - Invoice download (both "Download PDF" button and the Download button inside the PDF preview modal) writes to `localStorage['pending-mark-sent']` when the invoice is a DRAFT, triggering the mark-sent prompt on next page load. The preview modal has its own Download button for this; the browser's native PDF toolbar download does not trigger the flow.
 - Quote collapse: collapsing sums non-optional items; optional `sourceItemIds` stashed in collapsed item's `unit` field as `JSON.stringify({ optionalIds: [...] })`
-- Workspace filter in `GET /api/transactions` reads from `projectId` param — do not rename to `workspaceId` on the client
+- Project filter in `GET /api/transactions` uses canonical `projectId` param; deprecated `workspaceId` alias is still dual-accepted (conflicts rejected) — new client code uses `projectId` only
 - Background work (rules agent, invoice matching) runs fire-and-forget after CSV import; use `Promise.allSettled` for critical paths
 - Never log bank credentials — username/password must never appear in `console.log`
 - `WorkOrder` is polymorphic — set either `jobId` OR `maintenanceRequestId`, never both; the work order panel passes the correct context field based on `context.type`

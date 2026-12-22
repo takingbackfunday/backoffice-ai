@@ -19,6 +19,7 @@ import {
 } from '@/lib/financial-statements/service'
 import { id, signedAmount } from './finance-data'
 import { withAppUrl } from './app-url'
+import { toLegacyProjectFields } from '@/lib/project-fields-v4'
 
 function assertEnabled(userId: string) {
   if (!financialStatementsEnabled(userId)) throw new FinancialStatementsError('Record not found.', 404)
@@ -95,13 +96,15 @@ export const createFinancialStatementSetSchema = z.strictObject({
   fiscalYear: z.number().int().min(2000).max(2100),
   asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('A month-end inside the fiscal year.'),
   accountIds: z.array(id).min(1).max(200),
-  personalWorkspaceIds: z.array(id).max(200).optional()
+  personalProjectIds: z.array(id).max(200).optional()
     .describe('Projects the owner says are personal/owner. Only owner-stated; their rows go to equity, never the P&L.'),
+  personalWorkspaceIds: z.array(id).max(200).optional()
+    .describe('Deprecated alias for personalProjectIds.'),
   comparatives: comparatives.optional(),
   includeDepreciation: z.boolean().optional(),
   idempotencyKey: z.string().trim().min(1).max(200).optional()
     .describe('Optional. A retry with the same entity, year and as-of date returns the existing set instead of creating a duplicate.'),
-})
+}).transform(toLegacyProjectFields)
 
 export const updateFinancialStatementSetSchema = z.strictObject({
   setId: id,
@@ -109,12 +112,15 @@ export const updateFinancialStatementSetSchema = z.strictObject({
   fiscalYear: z.number().int().min(2000).max(2100).optional(),
   asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   accountIds: z.array(id).min(1).max(200).optional(),
-  personalWorkspaceIds: z.array(id).max(200).optional(),
+  personalProjectIds: z.array(id).max(200).optional()
+    .describe('Projects the owner says are personal/owner. Only owner-stated; their rows go to equity, never the P&L.'),
+  personalWorkspaceIds: z.array(id).max(200).optional()
+    .describe('Deprecated alias for personalProjectIds.'),
   comparatives: comparatives.optional(),
   includeDepreciation: z.boolean().optional(),
   expectedUpdatedAt: z.string().optional()
     .describe('updatedAt from the last read; a stale value is rejected with 409.'),
-})
+}).transform(toLegacyProjectFields)
 
 export const freezeFinancialStatementsSchema = z.strictObject({
   setId: id,
@@ -155,7 +161,8 @@ export const deleteBalanceAnchorSchema = z.strictObject({ id })
 export const createDebtSchema = z.strictObject({
   creditor: z.string().trim().min(1).max(200),
   kind: debtKind,
-  workspaceId: id.nullable().optional().describe('Owned property/project ID when the debt is tied to one.'),
+  projectId: id.nullable().optional().describe('Owned property/project ID when the debt is tied to one.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   originalAmount: unsignedAmount.nullable().optional().describe('Decimal string, e.g. "250000.00".'),
   originationDate: dayString.nullable().optional(),
@@ -165,12 +172,13 @@ export const createDebtSchema = z.strictObject({
   collateral: z.string().trim().max(200).nullable().optional(),
   status: debtStatus.optional(),
   toBeRefinanced: z.boolean().optional(),
-})
+}).transform(toLegacyProjectFields)
 export const updateDebtSchema = z.strictObject({
   id,
   creditor: z.string().trim().min(1).max(200).optional(),
   kind: debtKind.optional(),
-  workspaceId: id.nullable().optional(),
+  projectId: id.nullable().optional().describe('Owned property/project ID when the debt is tied to one.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   originalAmount: unsignedAmount.nullable().optional(),
   originationDate: dayString.nullable().optional(),
@@ -180,7 +188,7 @@ export const updateDebtSchema = z.strictObject({
   collateral: z.string().trim().max(200).nullable().optional(),
   status: debtStatus.optional(),
   toBeRefinanced: z.boolean().optional(),
-})
+}).transform(toLegacyProjectFields)
 export const deleteDebtSchema = z.strictObject({ id })
 export const createDebtBalanceSchema = z.strictObject({
   debtId: id,
@@ -195,18 +203,20 @@ export const createBalanceItemSchema = z.strictObject({
   label: z.string().trim().min(1).max(200).describe('e.g. "Rockbluff purchase price" or "2025 Form 4562 depreciation".'),
   date: dayString,
   amount: unsignedAmount.describe('Non-negative decimal string, e.g. "250000.00".'),
-  workspaceId: id.nullable().optional().describe('Owned property ID when the item belongs to one property.'),
+  projectId: id.nullable().optional().describe('Owned property ID when the item belongs to one property.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   evidence: evidenceField,
-})
+}).transform(toLegacyProjectFields)
 export const updateBalanceItemSchema = z.strictObject({
   id,
   kind: itemKind.optional(),
   label: z.string().trim().min(1).max(200).optional(),
   date: dayString.optional(),
   amount: unsignedAmount.optional(),
-  workspaceId: id.nullable().optional(),
+  projectId: id.nullable().optional().describe('Owned property ID when the item belongs to one property.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   evidence: evidenceField,
-})
+}).transform(toLegacyProjectFields)
 export const deleteBalanceItemSchema = z.strictObject({ id })
 
 export async function listFinancialStatementSetsTool(userId: string) {

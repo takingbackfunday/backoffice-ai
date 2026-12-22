@@ -236,7 +236,7 @@ const _data: any[] = [
       "FixedAsset",
       "FixedAssetSource",
       "DepreciationEntry",
-      "Workspace",
+      "Project",
       "Category"
     ],
     "writes": [
@@ -267,7 +267,7 @@ const _data: any[] = [
     },
     "reads": [
       "MileageTrip",
-      "Workspace"
+      "Project"
     ],
     "writes": [
       "MileageTrip"
@@ -455,7 +455,7 @@ const _data: any[] = [
     ],
     "deepLinks": {},
     "reads": [
-      "Workspace",
+      "Project",
       "ClientProfile",
       "Job",
       "PropertyProfile",
@@ -731,7 +731,7 @@ const _data: any[] = [
     ],
     "deepLinks": {},
     "reads": [
-      "Workspace",
+      "Project",
       "ClientProfile",
       "Job",
       "PropertyProfile",
@@ -1058,7 +1058,7 @@ const _data: any[] = [
   {
     "route": "/projects/new",
     "title": "New project",
-    "purpose": "Create a new workspace — choose type (client, property, or other), name it, and set it up.",
+    "purpose": "Create a new project — choose type (client, property, or other), name it, and set it up.",
     "jobsToBeDone": [
       "Create a new client project for a freelance client",
       "Create a new property project for a rental property",
@@ -1068,7 +1068,7 @@ const _data: any[] = [
     "deepLinks": {},
     "reads": [],
     "writes": [
-      "Workspace",
+      "Project",
       "ClientProfile",
       "PropertyProfile"
     ],
@@ -1080,7 +1080,7 @@ const _data: any[] = [
   {
     "route": "/projects",
     "title": "Projects",
-    "purpose": "List all workspaces — CLIENT (freelance), PROPERTY, and OTHER — with creation shortcuts.",
+    "purpose": "List all projects — CLIENT (freelance), PROPERTY, and OTHER — with creation shortcuts.",
     "jobsToBeDone": [
       "See all projects and their type (client, property, other)",
       "Create a new client, property, or other project",
@@ -1385,7 +1385,7 @@ const _data: any[] = [
       "Transaction",
       "Account",
       "Category",
-      "Workspace"
+      "Project"
     ],
     "writes": [
       "AllocationBatch",
@@ -3943,9 +3943,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "actual": [
     37
   ],
-  "workspace": [
-    38
-  ],
   "choose": [
     38,
     42,
@@ -3961,9 +3958,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "miscellaneous": [
     38
-  ],
-  "workspaces": [
-    39
   ],
   "creation": [
     39

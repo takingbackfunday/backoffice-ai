@@ -54,10 +54,20 @@ const row = {
   duplicateHash: 'hash-1', rawData: {},
 }
 
-function request(extra: Record<string, unknown> = {}) {
+function request(extra: Record<string, unknown> = {}, fileExtra: Record<string, unknown> = {}) {
   return new Request('http://localhost/api/transactions/import', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ accountId: 'acct-1', filename: 'statement.csv', rows: [{ ...row, ...extra }] }),
+    body: JSON.stringify({ accountId: 'acct-1', filename: 'statement.csv', ...fileExtra, rows: [{ ...row, ...extra }] }),
+  })
+}
+
+function filesRequest(fileExtra: Record<string, unknown> = {}, rowExtra: Record<string, unknown> = {}) {
+  return new Request('http://localhost/api/transactions/import', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      accountId: 'acct-1',
+      files: [{ filename: 'statement.csv', ...fileExtra, rows: [{ ...row, ...rowExtra }] }],
+    }),
   })
 }
 
@@ -122,6 +132,70 @@ describe('POST /api/transactions/import lastImportAt sync (MX-R1.4c)', () => {
 
   it('requires a new preview when a rule destination disappears', async () => {
     expect((await POST(request({ suggestedProjectId: 'oak' }))).status).toBe(409)
+    expect(mocks.createMany).not.toHaveBeenCalled()
+  })
+
+  it.each([{ workspaceId: 'oak' }, { projectId: 'oak', workspaceId: 'oak' }])(
+    'persists the legacy row alias %j as canonical projectId',
+    async extra => {
+      expect((await POST(request(extra))).status).toBe(200)
+      expect(mocks.checkAssignments).toHaveBeenCalledWith('user-1', ['oak'], expect.anything())
+      expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBe('oak')
+    },
+  )
+
+  it('rejects conflicting row aliases before touching storage', async () => {
+    const response = await POST(request({ projectId: 'oak', workspaceId: 'other' }))
+    expect(response.status).toBe(400)
+    expect(mocks.createMany).not.toHaveBeenCalled()
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+  })
+
+  it('keeps an explicit workspaceId clear separate from the file default and rule suggestion', async () => {
+    mocks.loadRules.mockResolvedValue([{ id: 'r', priority: 1, condition: () => true,
+      action: () => ({ ruleId: 'r', workspaceId: 'oak' }) }])
+    expect((await POST(filesRequest(
+      { defaultProjectId: 'oak' },
+      { suggestedProjectId: 'oak', workspaceId: null },
+    ))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBeNull()
+  })
+
+  describe.each([
+    { shape: 'files', send: filesRequest },
+    { shape: 'filename + rows', send: (file: Record<string, unknown>, entry = {}) => request(entry, file) },
+  ])('$shape', ({ send }) => {
+    it.each([{ defaultProjectId: 'oak' }, { defaultWorkspaceId: 'oak' }])(
+      'validates and persists %j unless the row explicitly clears it', async file => {
+        expect((await POST(send(file))).status).toBe(200)
+        expect(mocks.checkAssignments).toHaveBeenCalledWith('user-1', ['oak'], expect.anything())
+        expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBe('oak')
+        expect((await POST(send(file, { projectId: null }))).status).toBe(200)
+        expect(mocks.createMany.mock.calls[1][0].data[0].projectId).toBeNull()
+      },
+    )
+
+    it.each(['other', null])('rejects conflicting file-default aliases (%s) before storage', async other => {
+      const response = await POST(send({ defaultProjectId: 'oak', defaultWorkspaceId: other }))
+      expect(response.status).toBe(400)
+      expect(mocks.runTransaction).not.toHaveBeenCalled()
+    })
+  })
+
+  it('rejects a misplaced top-level default alongside files', async () => {
+    expect((await POST(request({}, { files: [{ filename: 'a.csv', rows: [row] }], defaultProjectId: 'oak' }))).status).toBe(400)
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+  })
+
+  it('accepts a legacy suggested alias and rejects a conflicting suggested pair', async () => {
+    mocks.loadRules.mockResolvedValue([{ id: 'r', priority: 1, condition: () => true,
+      action: () => ({ ruleId: 'r', workspaceId: 'oak' }) }])
+    expect((await POST(request({ suggestedWorkspaceId: 'oak' }))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[0][0].data[0].projectId).toBe('oak')
+
+    mocks.createMany.mockClear()
+    const response = await POST(request({ suggestedProjectId: 'oak', suggestedWorkspaceId: 'other' }))
+    expect(response.status).toBe(400)
     expect(mocks.createMany).not.toHaveBeenCalled()
   })
 })

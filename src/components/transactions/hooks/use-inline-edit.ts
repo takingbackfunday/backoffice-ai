@@ -15,6 +15,7 @@ export type EditableField = 'description' | 'category' | 'categoryId' | 'payeeId
 const SUGGEST_DELAY_MS = 30000
 
 export function useInlineEdit(opts: {
+  onAssignmentChanged?: () => void
   localRows: TransactionWithRelations[]
   setLocalRows: React.Dispatch<React.SetStateAction<TransactionWithRelations[]>>
   setError: React.Dispatch<React.SetStateAction<string | null>>
@@ -155,8 +156,9 @@ export function useInlineEdit(opts: {
     if (field === 'projectId') {
       try {
         if (!await confirmAssignment(id, rawValue)) return
-        const workspace = projects.find(p => p.id === rawValue) ?? null
-        setLocalRows(rows => rows.map(r => r.id === id ? { ...r, projectId: rawValue, workspace } : r))
+        const project = projects.find(p => p.id === rawValue) ?? null
+        setLocalRows(rows => rows.map(r => r.id === id ? { ...r, projectId: rawValue, project } : r))
+        opts.onAssignmentChanged?.()
       } catch (err) { setError(err instanceof Error ? err.message : 'Could not load assignment.') }
       return
     }

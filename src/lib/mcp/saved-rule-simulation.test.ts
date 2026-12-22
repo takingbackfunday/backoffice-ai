@@ -192,6 +192,27 @@ describe('simulateChange', () => {
     expect(summary.examples).toHaveLength(1)
   })
 
+  it('projects only example actions for unverifiable assignments, leaving the digest plan untouched', async () => {
+    const before = rule({ id: 'same', priority: 10, projectId: 'proj-foreign' })
+    const after = { ...before, projectId: 'proj-1' }
+    const db = fakeDb({ transactions: [tx()] })
+
+    const masked = await sim(asDb(db), USER, scope(), [before], before, after, new Set(['proj-1']))
+    const unmasked = await sim(asDb(db), USER, scope(), [before], before, after)
+
+    // The foreign assignment appears nowhere in the masked summary, while
+    // the owned after-action assignment is preserved in the example.
+    expect(JSON.stringify(masked.summary.examples)).not.toContain('proj-foreign')
+    expect(JSON.stringify(masked.summary.examples)).toContain('proj-1')
+    expect(masked.summary.examples[0].before.action).toMatchObject({ categoryId: 'cat-misc' })
+    expect(JSON.stringify(unmasked.summary.examples)).toContain('proj-foreign')
+
+    // Counting and the digest plan use the raw actions either way.
+    expect(masked.summary.actionChanges).toBe(unmasked.summary.actionChanges)
+    expect(masked.summary.actionChanges).toBe(1)
+    expect(masked.digest).toBe(unmasked.digest)
+  })
+
   it('ties break by rule ID even when the proposed row is inserted out of order', async () => {
     const bRule = rule({ id: 'b-rule', priority: 10, categoryName: 'B' })
     const aRule = rule({ id: 'a-rule', priority: 10, categoryName: 'A' })

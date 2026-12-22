@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), projectFindFirst: vi.fn(), splitCount: vi.fn(), prefFindUnique: vi.fn() }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), projectFindFirst: vi.fn(), splitCount: vi.fn(), prefFindUnique: vi.fn(), commit: vi.fn(), preview: vi.fn() }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   transaction: { findFirst: mocks.findFirst, update: mocks.update },
@@ -9,6 +9,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   userPreference: { findUnique: mocks.prefFindUnique },
 } }))
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: mocks.match }))
+vi.mock('@/lib/domain/assignment', () => ({ commitAssignment: mocks.commit, previewAssignment: mocks.preview }))
 
 import { PATCH } from './route'
 
@@ -26,6 +27,7 @@ beforeEach(() => {
   mocks.projectFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner', isActive: true, accountingRole: 'STANDARD', type: 'CLIENT' })
   mocks.splitCount.mockResolvedValue(0)
   mocks.prefFindUnique.mockResolvedValue({ businessType: 'freelance' })
+  mocks.commit.mockResolvedValue({ actionType: 'ASSIGNMENT_SET', before: { projectId: null }, after: { projectId: 'proj-1' } })
   mocks.update.mockImplementation(async ({ data }) => {
     storedDate = data.date ?? storedDate
     return { id: 'synthetic-row', date: storedDate }
@@ -80,5 +82,57 @@ describe('PATCH transaction calendar date with mocked storage', () => {
     expect((await patch(body)).status).toBe(400)
     expect(mocks.update).not.toHaveBeenCalled()
     expect(mocks.match).not.toHaveBeenCalled()
+  })
+
+  const confirm = (extra: Record<string, unknown>) => ({
+    previewVersion: 'preview-1', idempotencyKey: crypto.randomUUID(), ...extra,
+  })
+
+  it.each([{ workspaceId: 'proj-1' }, { projectId: 'proj-1' }, { projectId: 'proj-1', workspaceId: 'proj-1' }])(
+    'normalizes the assignment alias %j to canonical projectId before commit',
+    async extra => {
+      const response = await patch(confirm(extra))
+      expect(response.status).toBe(200)
+      const input = mocks.commit.mock.calls[0][3]
+      expect(input).toMatchObject({ projectId: 'proj-1', previewVersion: 'preview-1' })
+      expect(input).not.toHaveProperty('workspaceId')
+      expect(mocks.update).not.toHaveBeenCalled()
+    },
+  )
+
+  it('preserves an explicit workspaceId null as a clear', async () => {
+    expect((await patch(confirm({ workspaceId: null }))).status).toBe(200)
+    expect(mocks.commit.mock.calls[0][3]).toMatchObject({ projectId: null })
+  })
+
+  it('rejects conflicting assignment aliases before commit', async () => {
+    const response = await patch(confirm({ projectId: 'proj-1', workspaceId: 'other' }))
+    expect(response.status).toBe(400)
+    expect(mocks.commit).not.toHaveBeenCalled()
+    expect(mocks.update).not.toHaveBeenCalled()
+  })
+
+  it('emits dual workspace fields on an ordinary edit', async () => {
+    mocks.update.mockResolvedValueOnce({
+      id: 'synthetic-row', date: storedDate, projectId: 'proj-1', project: { id: 'proj-1', name: 'Client A', userId: 'synthetic-owner' },
+    })
+    const response = await patch({ notes: 'Synthetic note' })
+    expect(response.status).toBe(200)
+    await expect(response.clone().json()).resolves.toMatchObject({
+      data: { projectId: 'proj-1', workspaceId: 'proj-1', workspace: { id: 'proj-1' } },
+    })
+  })
+
+  it('nulls a foreign relation on an ordinary edit without disclosing it', async () => {
+    mocks.update.mockResolvedValueOnce({
+      id: 'synthetic-row', date: storedDate, projectId: 'proj-foreign',
+      project: { id: 'proj-foreign', name: 'Victim Secret', userId: 'other-owner' },
+    })
+    const response = await patch({ notes: 'Synthetic note' })
+    const json = await response.json()
+    expect(response.status).toBe(200)
+    expect(json.data).toMatchObject({ projectId: null, workspaceId: null, project: null, workspace: null })
+    expect(JSON.stringify(json)).not.toContain('Victim Secret')
+    expect(JSON.stringify(json)).not.toContain('proj-foreign')
   })
 })

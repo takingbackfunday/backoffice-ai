@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { ReceiptUpload, type ReceiptData } from './receipt-upload'
 
-interface Workspace {
+interface Project {
   id: string
   name: string
 }
@@ -26,8 +26,39 @@ interface Receipt {
   extractedData: Record<string, unknown> | null
   createdAt: string
   transaction: Transaction | null
-  workspace: Workspace | null
-  workspaceId: string | null
+  /** Canonical nested project (legacy alias: workspace). */
+  project: Project | null
+  workspace?: Project | null
+  /** Canonical project id (legacy alias: workspaceId). */
+  projectId: string | null
+  workspaceId?: string | null
+}
+
+/**
+ * Merge a server receipt payload into the list row, preferring canonical
+ * `project`/`projectId` and falling back to the legacy `workspace`/
+ * `workspaceId` aliases when only those are present. Fields the payload
+ * omits (e.g. the retry response's nested relations) are preserved from the
+ * previous row; fields it explicitly nulls stay null.
+ */
+function normalizeReceipt(data: ReceiptData, prev?: Receipt): Receipt {
+  const relation = data.project !== undefined ? data.project : data.workspace
+  const id = data.projectId !== undefined ? data.projectId : data.workspaceId
+  const projectId = id !== undefined ? id : relation !== undefined ? relation?.id ?? null : prev?.projectId ?? null
+  const candidate = relation !== undefined ? relation : prev?.project
+  const project = candidate && candidate.id === projectId ? candidate : null
+  return {
+    ...(prev ?? {}),
+    ...data,
+    project,
+    workspace: project,
+    projectId,
+    workspaceId: projectId,
+    transaction:
+      'transaction' in data && data.transaction !== undefined
+        ? data.transaction
+        : prev?.transaction ?? null,
+  }
 }
 
 interface ReceiptFailureInfo {
@@ -96,12 +127,14 @@ const inputClass =
   'w-full border border-border rounded px-2 py-1 text-xs bg-background focus:outline-none focus:ring-1 focus:ring-ring'
 
 export function ReceiptsPageClient({
-  workspaces,
-  initialWorkspaceId,
+  projects,
+  filterName,
+  initialProjectId,
   initialShowUpload,
 }: {
-  workspaces: Workspace[]
-  initialWorkspaceId?: string
+  projects: Project[]
+  filterName?: string
+  initialProjectId?: string
   initialShowUpload?: boolean
 }) {
   const [receipts, setReceipts] = useState<Receipt[]>([])
@@ -118,7 +151,7 @@ export function ReceiptsPageClient({
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const [assigningId, setAssigningId] = useState<string | null>(null)
-  const [workspaceFilter, setWorkspaceFilter] = useState<string | null>(initialWorkspaceId ?? null)
+  const [projectFilter, setProjectFilter] = useState<string | null>(initialProjectId ?? null)
   // Transaction linking state
   const [linkingId, setLinkingId] = useState<string | null>(null)
   const [suggestions, setSuggestions] = useState<TxSuggestion[]>([])
@@ -128,27 +161,31 @@ export function ReceiptsPageClient({
   const [txSearching, setTxSearching] = useState(false)
   const [linkingTxId, setLinkingTxId] = useState<string | null>(null)
 
-  const activeWorkspace = workspaceFilter ? workspaces.find(w => w.id === workspaceFilter) : null
+  const activeProject = projectFilter ? projects.find(p => p.id === projectFilter) : null
 
-  const loadReceipts = useCallback(async () => {
+  const loadReceipts = useCallback(async (signal?: AbortSignal) => {
     setLoadError(null)
-    const url = workspaceFilter
-      ? `/api/receipts?workspaceId=${workspaceFilter}`
+    const url = projectFilter
+      ? `/api/receipts?projectId=${encodeURIComponent(projectFilter)}`
       : '/api/receipts'
     try {
-      const res = await fetch(url)
+      const res = await fetch(url, { signal })
       const json = await res.json()
-      if (res.ok) setReceipts(json.data ?? [])
+      if (signal?.aborted) return
+      if (res.ok) setReceipts((json.data ?? []).map((r: Receipt) => normalizeReceipt(r)))
       else setLoadError(json.error ?? 'Failed to load receipts')
     } catch {
+      if (signal?.aborted) return
       setLoadError('Network error — please check your connection')
     }
     setLoading(false)
-  }, [workspaceFilter])
+  }, [projectFilter])
 
   useEffect(() => {
     setLoading(true)
-    loadReceipts()
+    const controller = new AbortController()
+    loadReceipts(controller.signal)
+    return () => controller.abort()
   }, [loadReceipts])
 
   async function handleRetry(id: string) {
@@ -157,7 +194,10 @@ export function ReceiptsPageClient({
     const res = await fetch(`/api/receipts/${id}/retry`, { method: 'POST' })
     const json = await res.json()
     if (res.ok) {
-      setReceipts((prev) => prev.map((r) => (r.id === id ? json.data : r)))
+      // Retry responses may omit nested relations; merge onto the previous
+      // row (canonical fields first, legacy aliases as fallback) so the
+      // assigned-project and transaction cells don't blank out.
+      setReceipts((prev) => prev.map((r) => (r.id === id ? normalizeReceipt(json.data, r) : r)))
     } else {
       setRowErrors((prev) => ({ ...prev, [id]: json.error ?? 'Retry failed' }))
     }
@@ -177,7 +217,8 @@ export function ReceiptsPageClient({
   }
 
   function handleUploadSuccess(receipt: ReceiptData) {
-    setReceipts((prev) => [receipt as Receipt, ...prev])
+    const row = normalizeReceipt(receipt)
+    if (!projectFilter || row.projectId === projectFilter) setReceipts(prev => [row, ...prev])
     setShowUpload(false)
   }
 
@@ -221,7 +262,7 @@ export function ReceiptsPageClient({
       })
       const json = await res.json()
       if (!res.ok) { setReviewError(json.error ?? 'Failed to confirm receipt'); return }
-      setReceipts((prev) => prev.map((r) => (r.id === receiptId ? json.data : r)))
+      setReceipts((prev) => prev.map((r) => (r.id === receiptId ? normalizeReceipt(json.data, r) : r)))
       closeReview()
     } catch (err) {
       setReviewError(err instanceof Error ? err.message : 'Something went wrong')
@@ -230,15 +271,24 @@ export function ReceiptsPageClient({
     }
   }
 
-  async function handleAssignWorkspace(receiptId: string, workspaceId: string | null) {
+  async function handleAssignProject(receiptId: string, projectId: string | null) {
     setAssigningId(receiptId)
     const res = await fetch(`/api/receipts/${receiptId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspaceId }),
+      body: JSON.stringify({ projectId }),
     })
     const json = await res.json()
-    if (res.ok) setReceipts((prev) => prev.map((r) => (r.id === receiptId ? json.data : r)))
+    if (res.ok) {
+      const assignedId = normalizeReceipt(json.data).projectId
+      setReceipts((prev) =>
+        // Refresh respecting the active filter: a receipt unassigned (or
+        // assigned elsewhere) no longer belongs in the filtered list.
+        projectFilter && assignedId !== projectFilter
+          ? prev.filter((r) => r.id !== receiptId)
+          : prev.map((r) => (r.id === receiptId ? normalizeReceipt(json.data, r) : r)),
+      )
+    }
     setAssigningId(null)
   }
 
@@ -273,7 +323,7 @@ export function ReceiptsPageClient({
     })
     const json = await res.json()
     if (res.ok) {
-      setReceipts((prev) => prev.map((r) => (r.id === receiptId ? json.data : r)))
+      setReceipts((prev) => prev.map((r) => (r.id === receiptId ? normalizeReceipt(json.data, r) : r)))
       closeLinking()
     }
     setLinkingTxId(null)
@@ -286,7 +336,7 @@ export function ReceiptsPageClient({
       body: JSON.stringify({ transactionId: null }),
     })
     const json = await res.json()
-    if (res.ok) setReceipts((prev) => prev.map((r) => (r.id === receiptId ? json.data : r)))
+    if (res.ok) setReceipts((prev) => prev.map((r) => (r.id === receiptId ? normalizeReceipt(json.data, r) : r)))
   }
 
   async function handleTxSearch(query: string) {
@@ -321,7 +371,7 @@ export function ReceiptsPageClient({
     return (
       <div className="p-6 flex flex-col items-center gap-3 text-center">
         <p className="text-sm text-destructive font-medium">{loadError}</p>
-        <Button variant="outline" onClick={loadReceipts}>Retry</Button>
+        <Button variant="outline" onClick={() => loadReceipts()}>Retry</Button>
       </div>
     )
   }
@@ -346,16 +396,22 @@ export function ReceiptsPageClient({
 
       {/* Toolbar */}
       <div className="flex items-center gap-3 flex-wrap">
-        <Button onClick={() => setShowUpload((v) => !v)}>
+        <Button disabled={!!projectFilter && !activeProject} onClick={() => setShowUpload((v) => !v)}>
           {showUpload ? 'Cancel' : '+ Upload receipt'}
         </Button>
-        {activeWorkspace && (
+        {projectFilter && (
           <div className="flex items-center gap-1.5 text-xs bg-muted rounded-full px-3 py-1">
             <span className="text-muted-foreground">Assigned to:</span>
-            <span className="font-medium">{activeWorkspace.name}</span>
+            <span className="font-medium">{activeProject?.name ?? filterName ?? 'Unavailable project'}</span>
             <button
               className="ml-1 text-muted-foreground hover:text-foreground leading-none"
-              onClick={() => setWorkspaceFilter(null)}
+              onClick={() => {
+                const url = new URL(window.location.href)
+                url.searchParams.delete('projectId')
+                url.searchParams.delete('workspaceId')
+                window.history.replaceState(null, '', url)
+                setProjectFilter(null)
+              }}
               title="Clear filter"
             >
               ✕
@@ -364,15 +420,19 @@ export function ReceiptsPageClient({
         )}
       </div>
 
-      {showUpload && (
+      {projectFilter && !activeProject && (
+        <p className="text-sm">Clear this filter to upload a receipt. This project is unavailable for new assignments.</p>
+      )}
+      {showUpload && (!projectFilter || activeProject) && (
         <div className="border rounded-lg p-4 bg-card">
-          <ReceiptUpload onSuccess={handleUploadSuccess} />
+          {activeProject && <p className="text-sm mb-2">Assign new receipt to {activeProject.name}</p>}
+          <ReceiptUpload key={activeProject?.id} projectId={activeProject?.id} onSuccess={handleUploadSuccess} />
         </div>
       )}
 
       {receipts.length === 0 && !showUpload && (
         <div className="text-sm text-muted-foreground text-center py-12">
-          No receipts{activeWorkspace ? ` for ${activeWorkspace.name}` : ''}. Upload your first one above.
+          No receipts{activeProject ? ` for ${activeProject.name}` : ''}. Upload your first one above.
         </div>
       )}
 
@@ -408,6 +468,7 @@ export function ReceiptsPageClient({
                 const isReviewing = reviewingId === receipt.id
                 const isLinking = linkingId === receipt.id
                 const failure = receiptFailure(receipt.extractedData)
+                const assignedProject = receipt.project ?? projects.find(p => p.id === receipt.projectId)
                 const canRetry = receipt.status === 'FAILED' && Boolean(receipt.thumbnailUrl)
 
                 return (
@@ -481,29 +542,31 @@ export function ReceiptsPageClient({
 
                       {/* Client */}
                       <td className="px-3 py-2">
-                        {receipt.status === 'READY' || receipt.status === 'INVOICED' ? (
-                          receipt.workspace ? (
+                        {receipt.projectId || receipt.status === 'READY' || receipt.status === 'INVOICED' ? (
+                          assignedProject ? (
                             <div className="flex items-center gap-1 min-w-0">
-                              <span className="text-xs truncate max-w-[120px]">{receipt.workspace.name}</span>
+                              <span className="text-xs truncate max-w-[120px]">{assignedProject.name}</span>
                               {receipt.status === 'READY' && (
                                 <button
                                   className="text-xs text-muted-foreground hover:text-destructive shrink-0 disabled:opacity-50"
                                   disabled={assigningId === receipt.id}
-                                  onClick={() => handleAssignWorkspace(receipt.id, null)}
+                                  onClick={() => handleAssignProject(receipt.id, null)}
                                   title="Unassign"
                                 >✕</button>
                               )}
                             </div>
-                          ) : workspaces.length > 0 ? (
+                          ) : receipt.projectId ? (
+                            <span className="text-xs">Unavailable assignment</span>
+                          ) : projects.length > 0 ? (
                             <select
                               className="text-xs border border-border rounded px-1.5 py-0.5 bg-background focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50 max-w-[120px]"
                               defaultValue=""
                               disabled={assigningId === receipt.id}
-                              onChange={(e) => { if (e.target.value) handleAssignWorkspace(receipt.id, e.target.value) }}
+                              onChange={(e) => { if (e.target.value) handleAssignProject(receipt.id, e.target.value) }}
                             >
                               <option value="" disabled>Assign…</option>
-                              {workspaces.map((ws) => (
-                                <option key={ws.id} value={ws.id}>{ws.name}</option>
+                              {projects.map((project) => (
+                                <option key={project.id} value={project.id}>{project.name}</option>
                               ))}
                             </select>
                           ) : (

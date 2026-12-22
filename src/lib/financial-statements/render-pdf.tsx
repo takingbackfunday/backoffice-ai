@@ -9,6 +9,7 @@
  * Server-only: `@react-pdf/renderer` renderToBuffer.
  */
 
+import { inflateSync } from 'node:zlib'
 import { Document, Page, Text, View, StyleSheet, renderToBuffer } from '@react-pdf/renderer'
 import type { StatementsSnapshotRow } from './render-xlsx'
 
@@ -287,8 +288,106 @@ function StatementsDocument({ snapshot, payload }: { snapshot: StatementsSnapsho
   )
 }
 
+type PdfObjectBlock = { id: number; block: Buffer; inflatedLength?: number }
+
+/**
+ * pdfkit finalizes each compressed stream object when its async zlib
+ * deflate finishes, so page-content streams are written in completion
+ * order rather than a fixed order: two renders of one stored snapshot
+ * can differ only by a swapped pair of stream blocks (per-object bytes
+ * identical, total length identical), which is the intermittent
+ * byte mismatch seen downstream. Completion order otherwise tracks
+ * uncompressed size — the order the golden pins encode — so sorting
+ * the stream blocks by inflated length (object id breaks ties) yields
+ * one byte order, and already-canonical output is returned untouched.
+ * Any PDF shape this parser does not recognize is returned unchanged.
+ */
+export function canonicalizePdfStreamOrder(pdf: Buffer): Buffer {
+  try {
+    const text = pdf.toString('latin1')
+    const startxrefAt = text.lastIndexOf('startxref')
+    if (startxrefAt < 0) return pdf
+    const startxref = /^\s*(\d+)/.exec(text.slice(startxrefAt + 'startxref'.length))
+    if (!startxref) return pdf
+    const xrefOffset = Number(startxref[1])
+    if (!Number.isInteger(xrefOffset) || xrefOffset <= 0 || xrefOffset >= pdf.length) return pdf
+
+    const xrefHeader = /^xref\r?\n0 (\d+)\r?\n/.exec(text.slice(xrefOffset))
+    if (!xrefHeader) return pdf
+    const count = Number(xrefHeader[1])
+    if (!Number.isInteger(count) || count < 2) return pdf
+
+    const entries: { id: number; offset: number; lineStart: number }[] = []
+    let cursor = xrefOffset + xrefHeader[0].length
+    for (let id = 0; id < count; id += 1) {
+      const lineEnd = text.indexOf('\n', cursor)
+      if (lineEnd < 0) return pdf
+      const line = text.slice(cursor, lineEnd)
+      if (line.length < 10) return pdf
+      const offset = Number(line.slice(0, 10))
+      if (!Number.isInteger(offset) || offset < 0) return pdf
+      entries.push({ id, offset, lineStart: cursor })
+      cursor = lineEnd + 1
+    }
+
+    const objects = entries.filter(entry => entry.id >= 1)
+    if (objects.some(entry => entry.offset <= 0)) return pdf
+    const byOffset = [...objects].sort((a, b) => a.offset - b.offset)
+    const blocks: PdfObjectBlock[] = []
+    for (let index = 0; index < byOffset.length; index += 1) {
+      const entry = byOffset[index]
+      const end = index + 1 < byOffset.length ? byOffset[index + 1].offset : xrefOffset
+      const block = pdf.subarray(entry.offset, end)
+      if (!block.toString('latin1', 0, 16).startsWith(`${entry.id} 0 obj`)) return pdf
+      blocks.push({ id: entry.id, block })
+    }
+
+    for (const entry of blocks) {
+      const blockText = entry.block.toString('latin1')
+      const streamAt = blockText.indexOf('\nstream\n')
+      if (streamAt < 0) continue
+      const dict = blockText.slice(0, streamAt)
+      if (!dict.includes('/Filter /FlateDecode')) return pdf
+      const length = /\/Length (\d+)/.exec(dict)
+      if (!length) return pdf
+      const dataStart = streamAt + '\nstream\n'.length
+      const dataEnd = dataStart + Number(length[1])
+      if (dataEnd > entry.block.length || !blockText.startsWith('\nendstream', dataEnd)) return pdf
+      entry.inflatedLength = inflateSync(entry.block.subarray(dataStart, dataEnd)).length
+    }
+
+    const streams = blocks.filter(entry => entry.inflatedLength !== undefined)
+    if (streams.length < 2) return pdf
+    const sortedStreams = [...streams].sort((a, b) =>
+      (a.inflatedLength as number) - (b.inflatedLength as number) || a.id - b.id)
+    if (sortedStreams.every((entry, index) => entry === streams[index])) return pdf
+
+    let streamCursor = 0
+    const reordered = blocks.map(entry => (entry.inflatedLength === undefined ? entry : sortedStreams[streamCursor++]))
+    const prefixEnd = byOffset[0].offset
+    const newOffsetById = new Map<number, number>()
+    let length = prefixEnd
+    for (const entry of reordered) {
+      newOffsetById.set(entry.id, length)
+      length += entry.block.length
+    }
+    if (length !== xrefOffset) return pdf
+
+    const suffix = Buffer.from(pdf.subarray(xrefOffset))
+    for (const entry of objects) {
+      const offset = newOffsetById.get(entry.id)
+      if (offset === undefined) return pdf
+      suffix.write(String(offset).padStart(10, '0'), entry.lineStart - xrefOffset, 10, 'ascii')
+    }
+    const result = Buffer.concat([pdf.subarray(0, prefixEnd), ...reordered.map(entry => entry.block), suffix])
+    return result.length === pdf.length ? result : pdf
+  } catch {
+    return pdf
+  }
+}
+
 export async function generateStatementsPdf(snapshot: StatementsSnapshotRow): Promise<Buffer> {
   const payload = asRecord(snapshot.payload)
   const buffer = await renderToBuffer(<StatementsDocument snapshot={snapshot} payload={payload} />)
-  return Buffer.from(buffer)
+  return canonicalizePdfStreamOrder(Buffer.from(buffer))
 }

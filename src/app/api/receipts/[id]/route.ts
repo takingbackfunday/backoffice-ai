@@ -3,20 +3,23 @@ import { z } from 'zod'
 import { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, unauthorized, notFound, serverError } from '@/lib/api-response'
+import { withOwnedProjectSummary, withProjectAlias } from '@/lib/project-fields'
 import { logger } from '@/lib/log'
 
 interface RouteParams {
   params: Promise<{ id: string }>
 }
 
-const PatchSchema = z
+// withProjectAlias normalizes canonical `projectId` input (and rejects
+// conflicting projectId/workspaceId pairs) onto the legacy `workspaceId` key.
+const PatchSchema = withProjectAlias(z
   .object({
     transactionId: z.string().nullable().optional(),
-    workspaceId: z.string().nullable().optional(),
+    workspaceId: z.string().min(1).nullable().optional(),
     extractedData: z.record(z.unknown()).optional(),
     confirmed: z.boolean().optional(),
   })
-  .strict()
+  .strict())
 
 export async function PATCH(request: Request, { params }: RouteParams) {
   try {
@@ -45,17 +48,17 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       if (!txn) return badRequest('Transaction not found or does not belong to you')
     }
 
-    // Validate workspace ownership if linking
+    // Validate project ownership if linking
     if (workspaceId) {
       const ws = await prisma.project.findFirst({
         where: { id: workspaceId, userId },
         select: { id: true },
       })
-      if (!ws) return badRequest('Workspace not found or does not belong to you')
+      if (!ws) return badRequest('Project not found or does not belong to you')
     }
 
     const updated = await prisma.receipt.update({
-      where: { id },
+      where: { id, userId },
       data: {
         ...(transactionId !== undefined ? { transactionId } : {}),
         ...(workspaceId !== undefined ? { projectId: workspaceId } : {}),
@@ -63,12 +66,12 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         ...(confirmed ? { status: 'READY' } : {}),
       },
       include: {
-        project: { select: { id: true, name: true } },
+        project: { select: { id: true, name: true, userId: true } },
         transaction: { select: { id: true, date: true, amount: true, description: true, category: true } },
       },
     })
 
-    return ok({ ...updated, workspace: updated.project, workspaceId: updated.projectId })
+    return ok(withOwnedProjectSummary(userId, updated))
   } catch (err) {
     logger.error('receipts-id', 'PATCH error', { message: err instanceof Error ? err.message : String(err) })
     return serverError()

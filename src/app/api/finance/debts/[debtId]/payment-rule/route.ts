@@ -6,10 +6,11 @@ import { checkAttendedRequest, isBrowserSessionRequest } from '@/lib/attended-re
 import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
 import { deletePaymentRule, getPaymentRule, upsertPaymentRule } from '@/lib/debts/service'
 import { debtSplitErrorResponse } from '@/lib/debts/http-errors'
+import { withProjectAlias, withProjectId } from '@/lib/project-fields'
 
 const ParamsSchema = z.object({ debtId: z.string().min(1).max(128) })
 
-const RuleBodySchema = z.strictObject({
+const RuleBodySchema = withProjectAlias(z.strictObject({
   matchAccountId: z.string().min(1).max(128).nullable().optional(),
   matchPayeeId: z.string().min(1).max(128).nullable().optional(),
   matchDescription: z.string().trim().max(200).nullable().optional(),
@@ -23,14 +24,15 @@ const RuleBodySchema = z.strictObject({
   escrowMode: z.enum(['NONE', 'FIXED_MONTHLY', 'PER_PAYMENT_OVERRIDE']).optional(),
   scheduledEscrowCents: z.number().int().min(0).max(1_000_000_000_000).nullable().optional(),
   escrowCategoryId: z.string().min(1).max(128).nullable().optional(),
-})
+}))
 
 export const GET = authedRoute<{ debtId: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params }) => {
     if (!ledgerSplitsEnabled()) return notFound()
     try {
-      return ok({ rule: await getPaymentRule(userId, params.debtId) })
+      const rule = await getPaymentRule(userId, params.debtId)
+      return ok({ rule: rule ? withProjectId(rule) : null })
     } catch (err) {
       const mapped = debtSplitErrorResponse(err)
       if (mapped) return mapped
@@ -53,7 +55,7 @@ export const PUT = authedRoute<{ debtId: string }, z.infer<typeof RuleBodySchema
       if (refusal) return refusal
     }
     try {
-      return ok(await upsertPaymentRule(userId, params.debtId, body))
+      return ok(withProjectId(await upsertPaymentRule(userId, params.debtId, body)))
     } catch (err) {
       const mapped = debtSplitErrorResponse(err)
       if (mapped) return mapped

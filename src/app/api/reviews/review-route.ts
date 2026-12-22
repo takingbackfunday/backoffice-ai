@@ -7,7 +7,7 @@ import { ReverseReceiptBodySchema, type ReverseInput } from '@/lib/domain/review
 import { previewCorrection, reverseReviewReceipt } from '@/lib/domain/corrections'
 import { prisma } from '@/lib/prisma'
 
-export function reviewAction<B>(bodySchema: z.ZodType<B>,
+export function reviewAction<B>(bodySchema: z.ZodType<B, z.ZodTypeDef, unknown>,
   action: (db: PrismaClient, userId: string, reviewId: string, input: B) => Promise<unknown>,
   extra?: () => boolean) {
   return authedRoute<{ id: string }, B>({

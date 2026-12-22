@@ -4,26 +4,28 @@
  * Runs the matching logic for a specific transaction and returns detailed diagnostics.
  */
 import { auth } from '@clerk/nextjs/server'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 import { prisma } from '@/lib/prisma'
-import { unauthorized } from '@/lib/api-response'
+import { forbidden, unauthorized } from '@/lib/api-response'
 import { NextResponse } from 'next/server'
 import { toDisplay, money, lineTotal, isClose } from '@/lib/money'
 
 export async function GET(request: Request) {
-  const { userId } = await auth()
+  const { userId, sessionClaims } = await auth()
   if (!userId) return unauthorized()
+  if (await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
 
   const { searchParams } = new URL(request.url)
   const txId = searchParams.get('txId')
 
   const logs: string[] = []
-  const log = (msg: string) => { logs.push(msg); console.log(msg) }
+  const log = (msg: string) => { logs.push(msg) }
 
   try {
     if (!txId) {
       // List recent transactions on CLIENT projects for this user
       const recent = await prisma.transaction.findMany({
-        where: { project: { userId, type: 'CLIENT' } },
+        where: { account: { userId }, project: { userId, type: 'CLIENT' } },
         orderBy: { createdAt: 'desc' },
         take: 10,
         select: {
@@ -42,7 +44,7 @@ export async function GET(request: Request) {
 
     // Deep-dive on specific transaction
     const tx = await prisma.transaction.findUnique({
-      where: { id: txId },
+      where: { id: txId, account: { userId }, OR: [{ projectId: null }, { project: { userId } }] },
       include: {
         project: { select: { id: true, name: true, type: true, userId: true } },
         invoicePayment: true,
@@ -61,11 +63,7 @@ export async function GET(request: Request) {
     log(`tx.invoicePaymentSuggestions=${JSON.stringify(tx.invoicePaymentSuggestions)}`)
 
     if (!tx.project || tx.project.type !== 'CLIENT') {
-      log('STOP: workspace is not CLIENT type — matching will be skipped')
-      return NextResponse.json({ logs, tx })
-    }
-    if (tx.project.userId !== userId) {
-      log('STOP: workspace does not belong to this userId')
+      log('STOP: project is not CLIENT type — matching will be skipped')
       return NextResponse.json({ logs, tx })
     }
     if (money(tx.amount).lte(0)) {

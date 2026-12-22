@@ -15,6 +15,7 @@ import { previewProration } from '@/lib/tax-close/proration-service'
 import { PRORATION_METHODS } from '@/lib/tax-close/proration'
 import { deriveLiveReview } from '@/lib/tax-close/review-live'
 import { assertStageHasNoLiveBlockers, liveReviewInput, loadLiveReview } from '@/lib/tax-close/review-live-data'
+import { toLegacyProjectFields } from '@/lib/project-fields-v4'
 
 /**
  * Opt-in rental tax-year-close tools. Default off; the MCP endpoint already
@@ -34,31 +35,34 @@ const treatment = z.enum(['rent_income', 'refundable_deposit', 'expense', 'exclu
 const allocationLine = z.strictObject({
   amountCents: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000),
   treatment,
-  workspaceId: id.nullable().optional().describe('Project (property) this portion belongs to.'),
+  projectId: id.nullable().optional().describe('Project (property) this portion belongs to.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   filingOwner: z.string().trim().max(200).nullable().optional(),
   tenantRef: z.string().trim().max(200).nullable().optional(),
   depositRef: z.string().trim().max(200).nullable().optional().describe('Deposit bucket this portion credits.'),
   evidenceRef: z.string().trim().max(500).nullable().optional(),
-})
+}).transform(toLegacyProjectFields)
 
 export const listTaxClosesSchema = z.strictObject({})
 const propertyOwners = z.record(id, z.string().trim().min(1).max(200)).nullable().optional()
-  .describe('Per-property filing-owner defaults keyed by workspace (property) ID, stored on the close. A call-time ownerMap on bulk allocation still overrides these per batch; null clears them.')
+  .describe('Per-property filing-owner defaults keyed by project ID, stored on the close. A call-time ownerMap on bulk allocation still overrides these per batch; null clears them.')
 export const createTaxCloseSchema = z.strictObject({
   taxYear: z.number().int().min(2000).max(2100),
-  workspaceId: id.nullable().optional().describe('Property (project) scope. Omit or pass null for an owner-level close.'),
+  projectId: id.nullable().optional().describe('Property (project) scope. Omit or pass null for an owner-level close.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   filingOwner: z.string().trim().max(200).nullable().optional(),
   propertyOwners,
   accountIds: z.array(id).min(1).max(100),
-})
+}).transform(toLegacyProjectFields)
 export const updateTaxCloseSchema = z.strictObject({
   closeId: id,
   expectedUpdatedAt: z.iso.datetime({ precision: 3 }).describe('updatedAt from list_tax_closes or the last write; a stale value is rejected.'),
   filingOwner: z.string().trim().min(1).max(200).nullable().optional(),
   propertyOwners,
-  workspaceId: id.nullable().optional(),
+  projectId: id.nullable().optional().describe('Property (project) scope. Omit or pass null for an owner-level close.'),
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
   accountIds: z.array(id).min(1).max(100).optional(),
-})
+}).transform(toLegacyProjectFields)
 export const getCloseStatusSchema = z.strictObject({ closeId: id })
 export const previewAllocationSchema = z.strictObject({
   closeId: id, transactionId: id, lines: z.array(allocationLine).min(1).max(50),
@@ -74,11 +78,14 @@ export const previewOverheadProrationSchema = z.strictObject({
   closeId: id,
   method: z.enum(PRORATION_METHODS).optional()
     .describe('Simulate this method instead of the saved policy. Omit to preview the saved policy.'),
-  targetWorkspaceIds: z.array(id).min(1).max(200).optional(),
+  targetProjectIds: z.array(id).min(1).max(200).optional()
+    .describe('Property (project) IDs to prorate shared overhead across.'),
+  targetWorkspaceIds: z.array(id).min(1).max(200).optional()
+    .describe('Deprecated alias for targetProjectIds.'),
   customWeights: z.record(z.string(), z.number().int().positive()).optional(),
   timeWeighted: z.boolean().optional(),
   includeLand: z.boolean().optional(),
-})
+}).transform(toLegacyProjectFields)
 export const listCloseTransactionsSchema = z.strictObject({
   closeId: id, limit: z.number().int().min(1).max(500).optional(),
   offset: z.number().int().min(0).max(200_000).optional(),

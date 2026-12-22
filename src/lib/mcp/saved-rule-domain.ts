@@ -19,17 +19,19 @@ import { assignmentSelect, getUserBusinessType, type BusinessType } from '@/lib/
 import { proposalId } from '@/lib/finance/ledger-change-sets/policy'
 import { money, toDisplay } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { FinanceInputError, id, paged, pagination, signedAmount } from './finance-data'
-import { rulePreviewSchema } from './finance-rule-preview'
+import { rulePreviewObjectSchema } from './finance-rule-preview'
+import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
 
 // ── Schemas ───────────────────────────────────────────────────────────────────
 
 /** Scope is the existing preview scope without its predicate (never persisted). */
-const scopeSchema = rulePreviewSchema.omit({ conditions: true })
+const scopeSchema = rulePreviewObjectSchema.omit({ conditions: true }).transform(toCanonicalProjectFields)
 
 // Field/operator pairs are inherited verbatim from `preview_categorization_rule`
 // so a saved rule can never use a predicate the preview tool cannot test.
-const previewCondition = rulePreviewSchema.shape.conditions.shape.defs.element
+const previewCondition = rulePreviewObjectSchema.shape.conditions.shape.defs.element
 
 const savedConditionsSchema = z.strictObject({
   op: z.enum(['and', 'or']),
@@ -74,10 +76,13 @@ const createDefinitionSchema = z.strictObject({
   conditions: savedConditionsSchema,
   categoryId: nullableId.default(null),
   payeeId: nullableId.default(null),
-  projectId: nullableId.default(null),
+  projectId: nullableId.optional(),
+  workspaceId: nullableId.optional().describe('Deprecated alias for projectId.'),
   setNotes: setNotes.default(null),
   addTags: addTags.default([]),
-}).refine(hasAnyAction, 'A saved rule needs at least one action: a category, payee, project, notes, or tags.')
+}).transform(toCanonicalProjectFields)
+  .transform(definition => ({ ...definition, projectId: definition.projectId ?? null }))
+  .refine(hasAnyAction, 'A saved rule needs at least one action: a category, payee, project, notes, or tags.')
 
 /**
  * Update patch: every key optional, no defaults — an omitted key survives and
@@ -92,9 +97,10 @@ const patchDefinitionSchema = z.strictObject({
   categoryId: nullableId.optional(),
   payeeId: nullableId.optional(),
   projectId: nullableId.optional(),
+  workspaceId: nullableId.optional().describe('Deprecated alias for projectId.'),
   setNotes: setNotes.optional(),
   addTags: addTags.optional(),
-}).refine(patch => Object.keys(patch).length > 0, 'Provide at least one change.')
+}).transform(toCanonicalProjectFields).refine(patch => Object.keys(patch).length > 0, 'Provide at least one change.')
 
 const revisionDigest = z.string().regex(/^[0-9a-f]{64}$/)
 
@@ -340,13 +346,17 @@ export async function listRules(
     orderBy: [{ priority: 'asc' }, { id: 'asc' }],
     ...window,
   }))
+  // Live list only: a stored assignment the caller cannot verify is nulled
+  // here; its revision (over the raw stored row) is preserved so pause and
+  // delete by revision remain possible.
+  const ownedProjectIds = await ownedProjectIdSet(prisma, userId, result.items.map(row => row.projectId))
   return {
     items: result.items.map(row => ({
       id: row.id, name: row.name, priority: row.priority, isActive: row.isActive,
       conditions: row.conditions, categoryId: row.categoryId, categoryName: row.categoryName,
       payeeId: row.payeeId, setNotes: row.setNotes, addTags: row.addTags,
       createdAt: row.createdAt, updatedAt: row.updatedAt,
-      projectId: row.projectId,
+      projectId: row.projectId && ownedProjectIds.has(row.projectId) ? row.projectId : null,
       revision: ruleRevision(row),
       editable: isEditableRule(row),
     })),

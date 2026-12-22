@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod/v4'
-import { Prisma, type AllocationBatch, type PrismaClient } from '@/generated/prisma/client'
+import { Prisma, type AllocationBatch, type AllocationTreatment, type PrismaClient } from '@/generated/prisma/client'
 import { purgeDeadline } from '@/lib/finance/ledger-change-sets/retention-policy'
 import { MAX_PAYLOAD_BYTES, QUOTA, QUOTA_WINDOW_MS } from '@/lib/finance/ledger-change-sets/policy'
 import { id } from '@/lib/mcp/finance-scope'
@@ -8,7 +8,7 @@ import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import { allocationOwnerMap, loadBulkAllocation, reviewedAllocationRow, transactionPreviewVersions } from './bulk-allocation-preview'
 import { canonicalJson, hashCanonical } from './snapshot'
 import { TaxCloseServiceError } from './service'
-import { centsToString } from './types'
+import { centsFromDecimal, centsToString } from './types'
 import { assertDatesUnlocked } from '@/lib/period-locks/guard'
 import { isSerializationConflict } from '@/lib/db-conflicts'
 import { withAppUrl } from '@/lib/mcp/app-url'
@@ -46,6 +46,26 @@ const notFound = () => new TaxCloseServiceError('Record not found.', 404)
 const retiredRequest = () => new TaxCloseServiceError('This request ID was retired. Its receipt is no longer available and no proposal was created.', 410)
 const stale = () => new TaxCloseServiceError('Rows or their allocation evidence changed. Discard this batch and preview again.', 409, 'STALE_ALLOCATION_BATCH')
 const seal = (batchId: string, payload: unknown) => hashCanonical([batchId, payload])
+
+const distinctIds = (ids: Iterable<string | null | undefined>) =>
+  [...new Set([...ids].filter((id): id is string => id != null))]
+
+async function assertOwnedProjectIds(tx: Prisma.TransactionClient, userId: string, ids: Iterable<string | null | undefined>, error = stale) {
+  const distinct = distinctIds(ids)
+  if (distinct.length && await tx.project.count({ where: { userId, id: { in: distinct } } }) !== distinct.length) throw error()
+}
+
+async function lockOwnedSources(tx: Prisma.TransactionClient, userId: string, ids: string[]) {
+  if (!ids.length) throw stale()
+  const locked = await tx.$queryRaw<{ id: string }[]>`
+    SELECT t.id FROM "Transaction" t JOIN "Account" a ON a.id = t."accountId"
+    WHERE a."userId" = ${userId} AND t.id IN (${Prisma.join(ids)}) ORDER BY t.id FOR SHARE OF t`
+  if (locked.length !== ids.length) throw stale()
+  await tx.$queryRaw`
+    SELECT s.id, s."transactionId" FROM "TransactionSplit" s
+    WHERE s."userId" = ${userId} AND s."transactionId" IN (${Prisma.join(ids)})
+    ORDER BY s."transactionId", s.id FOR SHARE OF s`
+}
 
 function receipt(batch: AllocationBatch, now: Date): z.output<typeof allocationBatchReceipt> {
   const status = batch.state === 'PENDING' ? (now >= batch.expiresAt ? 'expired' : 'pending') :
@@ -152,6 +172,7 @@ export function allocationBatchService(db: Db, clock: () => Date = () => new Dat
       const now = clock()
       const batch = await requireOwnedBatch(tx, userId, closeId, batchId, now)
       const payload = readPayload(batch)
+      await assertOwnedProjectIds(tx, userId, payload.rows.flatMap(row => [row.sourceFingerprint[6], row.line.workspaceId]), notFound)
       const summary = receipt(batch, now)
       let isStale = false
       if (summary.status === 'pending') {
@@ -181,10 +202,7 @@ export function allocationBatchService(db: Db, clock: () => Date = () => new Dat
         // An overlapping edit must either be visible to verification or wait
         // for this approval to commit. A fixed-snapshot version change retries.
         const ids = [...new Set(payload.rows.map(row => row.sourceFingerprint[0]))]
-        const locked = await tx.$queryRaw<{ id: string }[]>`
-          SELECT t.id FROM "Transaction" t JOIN "Account" a ON a.id = t."accountId"
-          WHERE a."userId" = ${userId} AND t.id IN (${Prisma.join(ids)}) ORDER BY t.id FOR SHARE OF t`
-        if (locked.length !== ids.length) throw stale()
+        await lockOwnedSources(tx, userId, ids)
         await verifyRows(tx, batch, payload)
         await assertDatesUnlocked(tx, userId, payload.rows.map(row => new Date(`${row.sourceFingerprint[2]}T00:00:00Z`)))
         now = clock()
@@ -271,29 +289,69 @@ async function revertRows(tx: Prisma.TransactionClient, batch: AllocationBatch) 
     include: { supersedes: { where: { userId: batch.userId, closeId: batch.closeId }, include: { lines: true } } }, orderBy: { transactionId: 'asc' } })
   if (!active.length) return
   const ids = active.map(set => set.transactionId)
+  if (new Set(ids).size !== ids.length) throw stale()
+  await lockOwnedSources(tx, batch.userId, ids)
   const versions = await latestVersions(tx, batch, ids)
   const sources = await tx.transaction.findMany({ where: { id: { in: ids }, account: { userId: batch.userId } },
     select: { id: true, amount: true, date: true, account: { select: { currency: true } } } })
+  if (sources.length !== ids.length) throw stale()
   await assertDatesUnlocked(tx, batch.userId, sources.map(row => row.date))
-  // A split row reads its split lines; a row unsplit since the batch restores
-  // at transaction level, so those restoration lines drop their splitId.
-  const stillSplit = new Set((await tx.transactionSplit.findMany({ where: { transactionId: { in: ids } },
-    select: { transactionId: true } })).map(row => row.transactionId))
   const byId = new Map(sources.map(row => [row.id, row]))
-  const successors = active.map(set => {
+  const currentSplits = await tx.transactionSplit.findMany({ where: { transactionId: { in: ids } },
+    select: { id: true, transactionId: true, userId: true, amount: true } })
+  if (currentSplits.some(split => split.userId !== batch.userId)) throw stale()
+  const splitsByTransaction = new Map<string, typeof currentSplits>()
+  for (const split of currentSplits) {
+    const list = splitsByTransaction.get(split.transactionId) ?? []
+    list.push(split)
+    splitsByTransaction.set(split.transactionId, list)
+  }
+  const predecessors = active.map(set => {
     if (set.supersedes.length > 1 || set.supersedes.some(previous => previous.transactionId !== set.transactionId)) throw stale()
-    const previous = set.supersedes[0]
+    return set.supersedes[0]
+  })
+  for (const previous of predecessors) {
+    if (!previous) continue
+    if (!previous.lines.length || previous.lines.some(line => line.userId !== batch.userId)) throw stale()
+  }
+  await assertOwnedProjectIds(tx, batch.userId, predecessors.flatMap(previous =>
+    previous ? [previous.derivedProjectId, ...previous.lines.map(line => line.projectId)] : []))
+  const successors = active.map((set, index) => {
+    const previous = predecessors[index]
     const source = byId.get(set.transactionId)
-    const sourceAmount = previous?.sourceAmount ?? source?.amount ?? set.sourceAmount
+    if (!source) throw stale()
+    const current = splitsByTransaction.get(set.transactionId) ?? []
+    let lines: { amount: typeof source.amount; treatment: AllocationTreatment; projectId?: string | null; filingOwner?: string | null;
+      tenantRef?: string | null; depositRef?: string | null; evidenceRef?: string | null; sortOrder?: number; splitId?: string | null }[]
+    let sourceAmount = source.amount
+    let currency = source.account.currency
+    if (previous) {
+      sourceAmount = previous.sourceAmount
+      currency = previous.currency
+      const splitIds = previous.lines.map(line => line.splitId)
+      const hasSplitIds = splitIds.some(splitId => splitId !== null)
+      if (hasSplitIds && splitIds.some(splitId => splitId === null)) throw stale()
+      if (current.length && hasSplitIds && (new Set(splitIds).size !== splitIds.length ||
+        current.length !== splitIds.length || current.some(split => !splitIds.includes(split.id)))) throw stale()
+      if (previous.currency !== source.account.currency || centsFromDecimal(previous.sourceAmount) !== centsFromDecimal(source.amount) ||
+        previous.lines.reduce((sum, line) => sum + centsFromDecimal(line.amount), 0) !== centsFromDecimal(source.amount)) throw stale()
+      if (current.length && hasSplitIds) {
+        const amounts = new Map(current.map(split => [split.id, centsFromDecimal(split.amount)]))
+        if (previous.lines.some(line => !line.splitId || amounts.get(line.splitId) !== centsFromDecimal(line.amount))) throw stale()
+      }
+      // A row unsplit since the batch restores at transaction level, so
+      // those restoration lines drop their splitId.
+      lines = previous.lines.map(({ amount, treatment, projectId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId }) => ({
+        amount, treatment, projectId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder,
+        splitId: current.length ? splitId : null,
+      }))
+    } else {
+      lines = [{ amount: source.amount, treatment: 'UNRESOLVED' as const }]
+    }
     const next = { id: randomUUID(), userId: batch.userId, closeId: batch.closeId, transactionId: set.transactionId,
       version: (versions.get(set.transactionId) ?? set.version) + 1, sourceAmount, reviewerUserId: batch.userId,
-      currency: previous?.currency ?? source?.account.currency ?? set.currency,
-      derivedCategoryId: previous?.derivedCategoryId, derivedProjectId: previous?.derivedProjectId,
+      currency, derivedCategoryId: previous?.derivedCategoryId, derivedProjectId: previous?.derivedProjectId,
       sourceSplitRevision: previous?.sourceSplitRevision ?? null }
-    const restoredSplit = stillSplit.has(set.transactionId)
-    const lines = previous ? previous.lines.map(({ amount, treatment, projectId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId }) => ({
-      amount, treatment, projectId, filingOwner, tenantRef, depositRef, evidenceRef, sortOrder, splitId: restoredSplit ? splitId : null,
-    })) : [{ amount: sourceAmount, treatment: 'UNRESOLVED' as const }]
     return { previousId: set.id, next, lines: lines.map(line => ({ ...line, setId: next.id, userId: batch.userId })) }
   })
   await tx.allocationSet.createMany({ data: successors.map(({ next }) => next) })

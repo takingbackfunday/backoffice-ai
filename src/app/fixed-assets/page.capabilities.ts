@@ -15,7 +15,7 @@ export const capability: PageCapability = {
     'asset-register': 'The asset table; select a row for detail, sources, entries and the recommended schedule',
     'post-depreciation': 'Post a year of depreciation from the selected asset panel',
   },
-  reads: ['FixedAsset', 'FixedAssetSource', 'DepreciationEntry', 'Workspace', 'Category'],
+  reads: ['FixedAsset', 'FixedAssetSource', 'DepreciationEntry', 'Project', 'Category'],
   writes: ['FixedAsset', 'FixedAssetSource', 'DepreciationEntry', 'Transaction', 'TransactionSplit'],
   relatedRoutes: ['/tax', '/financial-statements', '/mileage'],
 }

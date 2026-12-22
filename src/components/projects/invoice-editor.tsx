@@ -45,7 +45,7 @@ export function InvoiceEditor(props: InvoiceEditorProps) {
           {props.fromName && (
             <InvoicePartiesPreview
               projectId={projectId}
-              workspaceName={props.workspaceName ?? ''}
+              projectName={props.projectName ?? ''}
               fromName={props.fromName}
               fromAddress={props.fromAddress}
               fromEmail={props.fromEmail}

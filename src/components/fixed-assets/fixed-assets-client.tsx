@@ -5,6 +5,7 @@ import type { FixedAssetRecord } from '@/lib/fixed-assets/service'
 import type { RecommendedDepreciationSchedule } from '@/lib/fixed-assets/depreciation'
 import { AssetForm, type AssetFormValues } from './asset-form'
 import { ConvertPanel, PromotePanel } from './promote-convert-panels'
+import { projectIdOf } from '@/lib/project-display'
 import { apiRequest, dollarsToCents, fmtCents } from './api'
 
 type AssetListRow = FixedAssetRecord & { depreciationEntryCount: number }
@@ -21,9 +22,9 @@ type SchedulePreview = {
 const inputClass = 'rounded border border-black/15 px-2 py-1.5 text-sm'
 const buttonClass = 'rounded border border-black/15 px-2.5 py-1 text-xs'
 
-export function FixedAssetsClient({ initialAssets, workspaces, capitalCategories }: {
+export function FixedAssetsClient({ initialAssets, projects, capitalCategories }: {
   initialAssets: AssetListRow[]
-  workspaces: { id: string; name: string }[]
+  projects: { id: string; name: string }[]
   capitalCategories: { id: string; name: string }[]
 }) {
   const [assets, setAssets] = useState(initialAssets)
@@ -43,8 +44,8 @@ export function FixedAssetsClient({ initialAssets, workspaces, capitalCategories
   const [disposeProceeds, setDisposeProceeds] = useState('')
   const [disposeFinal, setDisposeFinal] = useState('')
 
-  const workspaceName = useCallback((id: string | null) =>
-    id ? workspaces.find(workspace => workspace.id === id)?.name ?? id : 'Unassigned', [workspaces])
+  const projectName = useCallback((id: string | null) =>
+    id ? projects.find(project => project.id === id)?.name ?? id : 'Unassigned', [projects])
 
   const refreshList = useCallback(async () => {
     setAssets(await apiRequest<AssetListRow[]>('/api/finance/fixed-assets'))
@@ -152,17 +153,17 @@ export function FixedAssetsClient({ initialAssets, workspaces, capitalCategories
       </div>
 
       {error && <p className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}
-      {showCreate && <AssetForm workspaces={workspaces} busy={busy} submitLabel="Create asset" onSubmit={submitCreate} onCancel={() => setShowCreate(false)} />}
+      {showCreate && <AssetForm projects={projects} busy={busy} submitLabel="Create asset" onSubmit={submitCreate} onCancel={() => setShowCreate(false)} />}
       {showPromote && (
         <PromotePanel
-          workspaces={workspaces} capitalCategories={capitalCategories} busy={busy} setBusy={setBusy}
+          projects={projects} capitalCategories={capitalCategories} busy={busy} setBusy={setBusy}
           onError={setError}
           onDone={id => { setShowPromote(false); void refreshList().then(() => selectAsset(id)) }}
         />
       )}
       {showConvert && (
         <ConvertPanel
-          workspaces={workspaces} busy={busy} setBusy={setBusy} onError={setError}
+          projects={projects} busy={busy} setBusy={setBusy} onError={setError}
           onDone={() => { setShowConvert(false); void refreshList() }}
         />
       )}
@@ -180,7 +181,7 @@ export function FixedAssetsClient({ initialAssets, workspaces, capitalCategories
               {assets.map(asset => (
                 <tr key={asset.id} className={`cursor-pointer border-b border-black/5 ${asset.id === selectedId ? 'bg-stone-100' : ''}`} onClick={() => void selectAsset(asset.id)}>
                   <td className="px-3 py-2">{asset.name}{asset.disposedDate ? ' (disposed)' : ''}</td>
-                  <td className="px-3 py-2">{workspaceName(asset.workspaceId)}</td>
+                  <td className="px-3 py-2">{projectName(projectIdOf(asset))}</td>
                   <td className="px-3 py-2">{asset.assetClass}</td>
                   <td className="px-3 py-2">{asset.placedInServiceDate}</td>
                   <td className="px-3 py-2 text-right">{fmtCents(asset.costBasisCents)}</td>
@@ -195,7 +196,7 @@ export function FixedAssetsClient({ initialAssets, workspaces, capitalCategories
         <div className="space-y-4">
           {!detail && <p className="text-sm text-muted-foreground">Select an asset to see its sources, posted entries and recommended schedule.</p>}
           {detail && editing && (
-            <AssetForm initial={detail} workspaces={workspaces} busy={busy} submitLabel="Save changes" onSubmit={submitEdit} onCancel={() => setEditing(false)} />
+            <AssetForm initial={detail} projects={projects} busy={busy} submitLabel="Save changes" onSubmit={submitEdit} onCancel={() => setEditing(false)} />
           )}
           {detail && !editing && (
             <>
@@ -204,7 +205,7 @@ export function FixedAssetsClient({ initialAssets, workspaces, capitalCategories
                   <div>
                     <h2 className="font-semibold">{detail.name}</h2>
                     <p className="text-xs text-muted-foreground">
-                      {detail.assetClass} · {detail.method}/{detail.convention} · {detail.recoveryMonths == null ? 'no recovery' : `${detail.recoveryMonths} mo`} · {workspaceName(detail.workspaceId)}
+                      {detail.assetClass} · {detail.method}/{detail.convention} · {detail.recoveryMonths == null ? 'no recovery' : `${detail.recoveryMonths} mo`} · {projectName(projectIdOf(detail))}
                     </p>
                   </div>
                   <div className="flex gap-2">

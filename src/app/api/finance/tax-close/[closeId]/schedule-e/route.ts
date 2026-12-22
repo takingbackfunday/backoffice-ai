@@ -1,6 +1,6 @@
 import { ok } from '@/lib/api-response'
 import { buildTaxCloseReport } from '@/lib/tax-close/report'
-import { taxCloseRoute } from '../../_lib'
+import { taxCloseRoute, withProrationProjectIds, withScheduleEProjectIds } from '../../_lib'
 
 /** Per-property Schedule E workpaper for one owned close (live preview). */
 export const GET = taxCloseRoute(async ({ userId, params }) => {
@@ -8,8 +8,8 @@ export const GET = taxCloseRoute(async ({ userId, params }) => {
   const response = ok({
     closeId: report.closeId,
     taxYear: report.taxYear,
-    scheduleE: report.scheduleE,
-    ...(report.prorationSchedule ? { prorationSchedule: report.prorationSchedule } : {}),
+    scheduleE: withScheduleEProjectIds(report.scheduleE),
+    ...(report.prorationSchedule ? { prorationSchedule: withProrationProjectIds(report.prorationSchedule) } : {}),
   })
   response.headers.set('Cache-Control', 'private, no-store')
   return response

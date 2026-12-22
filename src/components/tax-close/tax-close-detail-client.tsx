@@ -9,11 +9,11 @@ import { ReportSection } from './report-section'
 import { ReviewProgressSection } from './review-progress-section'
 
 export function TaxCloseDetailClient({
-  initialStatus, accounts, workspaces,
+  initialStatus, accounts, projects,
 }: {
   initialStatus: CloseStatus
   accounts: { id: string; name: string }[]
-  workspaces: { id: string; name: string }[]
+  projects: { id: string; name: string }[]
 }) {
   const router = useRouter()
   const [status, setStatus] = useState(initialStatus)
@@ -80,7 +80,7 @@ export function TaxCloseDetailClient({
 
       <div className="border-t my-2" />
 
-      <SplitSection closeId={status.closeId} workspaces={workspaces} onChanged={refresh} />
+      <SplitSection closeId={status.closeId} projects={projects} onChanged={refresh} />
 
       <div className="border-t my-2" />
 

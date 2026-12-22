@@ -8,6 +8,7 @@
  */
 
 import type { MileageTrip, Prisma, PrismaClient } from '@/generated/prisma/client'
+import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { assertDatesUnlocked } from '@/lib/period-locks/guard'
 import {
   milesToHundredths,
@@ -110,11 +111,11 @@ function milesStringFromHundredths(hundredths: number): string {
   return `${whole}.${String(hundredths % 100).padStart(2, '0')}`
 }
 
-export function serializeMileageTrip(row: MileageTrip): MileageTripRecord {
+export function serializeMileageTrip(row: MileageTrip, ownedProjectIds?: ReadonlySet<string>): MileageTripRecord {
   const milesHundredths = milesToHundredths(row.miles.toString())
   return {
     id: row.id,
-    workspaceId: row.projectId,
+    workspaceId: row.projectId && ownedProjectIds && !ownedProjectIds.has(row.projectId) ? null : row.projectId,
     date: isoDay(row.date),
     origin: row.origin,
     destination: row.destination,
@@ -135,9 +136,9 @@ type Db = Pick<PrismaClient, '$transaction'>
 type Tx = Prisma.TransactionClient
 
 export function createMileageService(db: Db) {
-  async function requireOwnedWorkspace(tx: Tx, userId: string, workspaceId: string | null | undefined) {
-    if (workspaceId === null || workspaceId === undefined) return
-    const project = await tx.project.findFirst({ where: { id: workspaceId, userId }, select: { id: true } })
+  async function requireOwnedProject(tx: Tx, userId: string, projectId: string | null | undefined) {
+    if (projectId === null || projectId === undefined) return
+    const project = await tx.project.findFirst({ where: { id: projectId, userId }, select: { id: true } })
     if (!project) throw notFound()
   }
 
@@ -163,17 +164,21 @@ export function createMileageService(db: Db) {
     }
   }
 
-  async function listMileageTrips(
+  /** Raw stored rows for internal grouping; live outputs mask project IDs afterwards. */
+  async function fetchMileageTripRows(
     userId: string,
     filter: { workspaceId?: string | null; year?: number; vehicleLabel?: string } = {},
-  ): Promise<MileageTripRecord[]> {
+  ): Promise<MileageTrip[]> {
     if (filter.year !== undefined && (!Number.isSafeInteger(filter.year) || filter.year < 1900 || filter.year > 2100)) {
       throw new MileageServiceError('Year must be a four-digit year.', 400)
     }
+    const projectId = filter.workspaceId
     const rows = await db.$transaction(tx => tx.mileageTrip.findMany({
       where: {
         userId,
-        ...(filter.workspaceId !== undefined ? { projectId: filter.workspaceId } : {}),
+        ...(projectId !== undefined
+          ? { projectId, ...(projectId ? { project: { userId } } : {}) }
+          : {}),
         ...(filter.year !== undefined
           ? { date: { gte: utcDay(`${filter.year}-01-01`), lt: utcDay(`${filter.year + 1}-01-01`) } }
           : {}),
@@ -185,7 +190,16 @@ export function createMileageService(db: Db) {
     if (rows.length > 5000) {
       throw new MileageServiceError('Too many mileage trips to list; narrow the filter by year or property.', 400)
     }
-    return rows.map(serializeMileageTrip)
+    return rows
+  }
+
+  async function listMileageTrips(
+    userId: string,
+    filter: { workspaceId?: string | null; year?: number; vehicleLabel?: string } = {},
+  ): Promise<MileageTripRecord[]> {
+    const rows = await fetchMileageTripRows(userId, filter)
+    const ownedProjectIds = await db.$transaction(tx => ownedProjectIdSet(tx, userId, rows.map(row => row.projectId)))
+    return rows.map(row => serializeMileageTrip(row, ownedProjectIds))
   }
 
   async function createMileageTrip(userId: string, input: MileageTripInput): Promise<MileageTripRecord> {
@@ -206,7 +220,7 @@ export function createMileageService(db: Db) {
     const notes = input.notes?.trim() ? input.notes.trim() : null
     if (notes && notes.length > 500) throw new MileageServiceError('Notes are capped at 500 characters.', 400)
     return db.$transaction(async tx => {
-      await requireOwnedWorkspace(tx, userId, input.workspaceId ?? null)
+      await requireOwnedProject(tx, userId, input.workspaceId ?? null)
       await assertDatesUnlocked(tx, userId, [utcDay(input.date)])
       const row = await tx.mileageTrip.create({
         data: {
@@ -224,7 +238,7 @@ export function createMileageService(db: Db) {
           notes,
         },
       })
-      return serializeMileageTrip(row)
+      return serializeMileageTrip(row, await ownedProjectIdSet(tx, userId, [row.projectId]))
     })
   }
 
@@ -233,7 +247,7 @@ export function createMileageService(db: Db) {
       const existing = await requireTrip(tx, userId, tripId)
       const keys = Object.keys(changes).filter(key => changes[key as keyof MileageTripChanges] !== undefined)
       const notesOnly = keys.length > 0 && keys.every(key => key === 'notes')
-      if (changes.workspaceId !== undefined) await requireOwnedWorkspace(tx, userId, changes.workspaceId)
+      if (changes.workspaceId !== undefined) await requireOwnedProject(tx, userId, changes.workspaceId)
 
       const mergedDate = changes.date ?? isoDay(existing.date)
       if (changes.date !== undefined) assertDay(changes.date, 'date')
@@ -275,7 +289,7 @@ export function createMileageService(db: Db) {
         data.recordedAs = recordedAs
       }
       const row = await tx.mileageTrip.update({ where: { id: tripId }, data })
-      return serializeMileageTrip(row)
+      return serializeMileageTrip(row, await ownedProjectIdSet(tx, userId, [row.projectId]))
     })
   }
 
@@ -298,7 +312,11 @@ export function createMileageService(db: Db) {
     userId: string,
     filter: { year?: number; workspaceId?: string | null } = {},
   ): Promise<MileageSummary & { tripCount: number }> {
-    const trips = await listMileageTrips(userId, filter)
+    // Group and round on the raw stored project IDs first (distinct foreign
+    // projects stay distinct buckets with unchanged amounts), then mask the
+    // live period labels without merging or reordering periods.
+    const rows = await fetchMileageTripRows(userId, filter)
+    const trips = rows.map(row => serializeMileageTrip(row))
     let summary: MileageSummary
     try {
       summary = summarizeMileage(trips.map(trip => ({
@@ -310,7 +328,15 @@ export function createMileageService(db: Db) {
     } catch (error) {
       return mapRateError(error)
     }
-    return { ...summary, tripCount: trips.length }
+    const ownedProjectIds = await db.$transaction(tx => ownedProjectIdSet(tx, userId, summary.periods.map(period => period.workspaceId)))
+    return {
+      ...summary,
+      periods: summary.periods.map(period => ({
+        ...period,
+        workspaceId: period.workspaceId && ownedProjectIds.has(period.workspaceId) ? period.workspaceId : null,
+      })),
+      tripCount: rows.length,
+    }
   }
 
   return { listMileageTrips, createMileageTrip, updateMileageTrip, deleteMileageTrip, getMileageSummary }

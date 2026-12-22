@@ -1,10 +1,12 @@
 import { z } from 'zod'
 import { ok, badRequest } from '@/lib/api-response'
 import { applyAllocation } from '@/lib/tax-close/service'
-import { readJsonBody, taxCloseRoute } from '../../_lib'
+import { withProjectAlias } from '@/lib/project-fields'
+import { readJsonBody, taxCloseRoute, withProjectRows } from '../../_lib'
 
+// Nested lines dual-accept `projectId`; legacy service target is `workspaceId`.
 const treatment = z.enum(['rent_income', 'refundable_deposit', 'expense', 'excluded', 'unresolved'])
-const line = z.object({
+const line = withProjectAlias(z.object({
   amountCents: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000),
   treatment,
   workspaceId: z.string().min(1).nullish(),
@@ -12,7 +14,7 @@ const line = z.object({
   tenantRef: z.string().max(200).nullish(),
   depositRef: z.string().max(200).nullish(),
   evidenceRef: z.string().max(500).nullish(),
-})
+}))
 
 const BodySchema = z.object({
   transactionId: z.string().min(1),
@@ -26,5 +28,6 @@ export const POST = taxCloseRoute(async ({ userId, request, params }) => {
   if (!parsed.success) {
     return badRequest(parsed.error.issues.map(i => i.message).join('; '))
   }
-  return ok(await applyAllocation(userId, { ...parsed.data, closeId: params.closeId }))
+  const result = await applyAllocation(userId, { ...parsed.data, closeId: params.closeId })
+  return ok({ ...result, lines: withProjectRows(result.lines) })
 })

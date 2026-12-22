@@ -1,7 +1,7 @@
 'use client'
 
 import type { StatementSetHandle } from './hooks/use-statement-set'
-import type { StatementWorkspaceOption } from './statements-rail'
+import type { StatementProjectOption } from './statements-rail'
 import { BlockerList } from './blocker-list'
 import { ApiError, blockerLink, statementsApi } from './fmt'
 import { StatementRoleBatch } from './statement-role-batch'
@@ -16,9 +16,9 @@ const WARNING_LABEL: Record<string, string> = {
 }
 
 /** Step 3 — Classified: unclassified rows, transfer residuals, role suggestions. */
-export function ClassifyStep({ handle, workspaces = [], enableRoleBatch = false }: {
+export function ClassifyStep({ handle, projects = [], enableRoleBatch = false }: {
   handle: StatementSetHandle
-  workspaces?: StatementWorkspaceOption[]
+  projects?: StatementProjectOption[]
   enableRoleBatch?: boolean
 }) {
   const { set, preview } = handle
@@ -47,7 +47,7 @@ export function ClassifyStep({ handle, workspaces = [], enableRoleBatch = false 
 
   return (
     <section id="classify" className="space-y-5" aria-label="Classified">
-      <BlockerList handle={handle} step="classify" workspaces={workspaces} />
+      <BlockerList handle={handle} step="classify" projects={projects} />
 
       {unclassified && (
         <p className="text-xs text-muted-foreground">

@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx'
 import { z } from 'zod/v4'
 import type { Prisma } from '@/generated/prisma/client'
 import { money, toDisplay, type Money } from '@/lib/money'
+import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
 import { prisma } from '@/lib/prisma'
 import { withAppUrl } from './app-url'
 import {
@@ -19,7 +20,8 @@ const scopeSchema = z.strictObject({
   dateTo: z.iso.date(),
   accountIds: z.array(id).min(1).max(ACCOUNTANT_EXPORT_MAX_ACCOUNTS),
   projectId: id.nullable().optional(),
-})
+  workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
+}).transform(toCanonicalProjectFields)
 
 export type FinanceExportScope = z.infer<typeof scopeSchema>
 

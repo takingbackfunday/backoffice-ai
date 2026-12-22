@@ -11,7 +11,11 @@ export async function POST(request: Request) {
   const input = attributionPreviewInput.safeParse(await request.json().catch(() => null))
   if (!input.success) return badRequest('Provide a year from 2000 through 2100, an optional limit from 1 through 200 and an optional offset from 0 through 20,000.')
   try {
-    const response = ok(await previewPropertyAttribution(userId, input.data))
+    const preview = await previewPropertyAttribution(userId, input.data)
+    const response = ok({
+      ...preview,
+      suggestions: preview.suggestions.map(s => ({ ...s, targetProjectId: s.targetWorkspaceId })),
+    })
     response.headers.set('Cache-Control', 'private, no-store')
     return response
   } catch (error) {

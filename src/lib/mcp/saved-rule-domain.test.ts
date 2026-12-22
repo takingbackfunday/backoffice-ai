@@ -6,9 +6,12 @@ import {
   ruleRevision, runInput, type SavedRuleChange,
 } from './saved-rule-domain'
 
-const mocks = vi.hoisted(() => ({ ruleFindMany: vi.fn(), ruleFindFirst: vi.fn() }))
+const mocks = vi.hoisted(() => ({ ruleFindMany: vi.fn(), ruleFindFirst: vi.fn(), projectFindMany: vi.fn() }))
 vi.mock('@/lib/prisma', () => ({
-  prisma: { categorizationRule: { findMany: mocks.ruleFindMany, findFirst: mocks.ruleFindFirst } },
+  prisma: {
+    categorizationRule: { findMany: mocks.ruleFindMany, findFirst: mocks.ruleFindFirst },
+    project: { findMany: mocks.projectFindMany },
+  },
 }))
 
 const userId = 'user-1'
@@ -126,11 +129,15 @@ describe('input schemas', () => {
   })
 
   it('patch rejects empty patches and keeps omitted keys omitted (null stays explicit)', () => {
+    expect(createChange({ workspaceId: 'p' })).toEqual(createChange({ projectId: 'p' }))
+    expect(() => createChange({ workspaceId: 'p', projectId: null })).toThrow(/Conflicting/)
     const target = row()
     const withPatch = (patch: object) => previewInput.safeParse({
       change: { op: 'update', ruleId: target.id, expectedRevision: ruleRevision(target), patch },
     })
     expect(withPatch({}).success).toBe(false)
+    expect(withPatch({ workspaceId: null })).toMatchObject({ success: true, data: { change: { patch: { projectId: null } } } })
+    expect(withPatch({ workspaceId: null, projectId: 'p' }).success).toBe(false)
     const parsed = withPatch({ isActive: false })
     expect(parsed.success).toBe(true)
     if (parsed.success && parsed.data.change.op === 'update') {
@@ -241,6 +248,8 @@ describe('listRules', () => {
 
   beforeEach(() => {
     mocks.ruleFindFirst.mockResolvedValue({ id: 'rule-1' })
+    mocks.projectFindMany.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
+      where.id.in.filter(id => id === 'proj-1').map(id => ({ id })))
     mocks.ruleFindMany.mockImplementation(async ({ take, skip }: { take: number; skip: number }) =>
       [...stored].sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : 1)).slice(skip, skip + take))
   })
@@ -273,6 +282,15 @@ describe('listRules', () => {
     mocks.ruleFindMany.mockResolvedValueOnce([row({ categoryId: null, categoryName: 'Legacy Fees' })])
     const result = await listRules(userId, listInput.parse({}))
     expect(result.items[0].editable).toBe(false)
+  })
+
+  it('nulls a foreign projectId in the live list but keeps the raw revision', async () => {
+    const foreign = row({ projectId: 'proj-foreign' })
+    mocks.ruleFindMany.mockResolvedValueOnce([foreign])
+    const result = await listRules(userId, listInput.parse({}))
+    expect(result.items[0].projectId).toBeNull()
+    expect(result.items[0].revision).toBe(ruleRevision(foreign))
+    expect(JSON.stringify(result)).not.toContain('proj-foreign')
   })
 
   it('treats a missing or foreign ruleId as Record not found', async () => {
@@ -380,6 +398,18 @@ describe('prepareChange', () => {
     expect(result.after).toMatchObject({ isActive: false, categoryId: 'cat-gone', categoryName: 'Software' })
     expect(result.after!.conditions).toBe(before.conditions)
     expect(raw.category.findFirst).toHaveBeenCalledTimes(1)
+  })
+
+  it('pausing keeps the raw prepared targets for preview hashing (projection is public-only)', async () => {
+    const before = row({ projectId: 'proj-foreign' })
+    const { db } = fakeDb({ project: null })
+    const result = await prepareChange(db, userId, change({
+      op: 'update', ruleId: before.id, expectedRevision: ruleRevision(before), patch: { isActive: false },
+    }), [before])
+    expect(result.after).toMatchObject({ isActive: false })
+    // Raw prepared target is preserved exactly as resolved; the service
+    // projects it for public preview output without touching the hash input.
+    expect(result.targets).toMatchObject({ project: { id: 'proj-foreign', name: null } })
   })
 
   it('refuses to reactivate unsupported predicates or an ineligible project through a toggle', async () => {

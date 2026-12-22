@@ -16,12 +16,13 @@ import { logger } from '@/lib/log'
 import { verifyRowHashes, scrubForeignRefs, ImportHashMismatchError } from '@/lib/import-rows'
 import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/period-locks/guard'
 import { StatementHeaderInputSchema, headerSourceFromProfile, persistStatementHeader } from '@/lib/domain/statement-header'
+import { withProjectAlias } from '@/lib/project-fields'
 
 const nullableString = z.union([z.string(), z.null()]).transform((v) => v ?? '')
 const optionalNullableString = z.union([z.string(), z.null()]).transform((v) => (v && v.trim()) ? v.trim() : null).optional()
 const MAX_ABS_AMOUNT = 10_000_000_000 // Decimal(12,2) limit
 
-const ImportRowSchema = z.object({
+const ImportRowSchema = withProjectAlias(z.object({
   date: z.string().datetime({ offset: true }),
   amount: z.number().finite().refine((n) => Math.abs(n) < MAX_ABS_AMOUNT, { message: 'Amount out of range' }),
   description: nullableString,
@@ -38,11 +39,11 @@ const ImportRowSchema = z.object({
   duplicateHash: z.string(),
   occurrence: z.number().int().min(0).optional(),
   rawData: z.record(nullableString),
-})
+}), 'canonical')
 
 const ImportSourceSchema = z.enum(['csv', 'pdf', 'excel'])
 
-const ImportFileSchema = z.object({
+const ImportFileSchema = withProjectAlias(z.object({
   filename: z.string().min(1),
   defaultProjectId: z.string().min(1).nullish(),
   rows: z.array(ImportRowSchema),
@@ -52,7 +53,7 @@ const ImportFileSchema = z.object({
   statementHeader: StatementHeaderInputSchema.nullable().optional(),
   // Matching columns can come from different formats in one upload.
   source: ImportSourceSchema.optional(),
-})
+}), 'canonical')
 
 const ProfileSchema = z.object({
   headers: z.array(z.string()),
@@ -60,17 +61,21 @@ const ProfileSchema = z.object({
   source: ImportSourceSchema.default('csv'),
 })
 
-const ImportBodySchema = z.object({
+const ImportBodySchema = withProjectAlias(z.object({
   reviewId: z.string().min(1).optional(),
   accountId: z.string().min(1),
   files: z.array(ImportFileSchema).min(1).optional(),
   filename: z.string().min(1).optional(),
+  defaultProjectId: z.string().min(1).nullish(),
   rows: z.array(ImportRowSchema).optional(),
   profile: ProfileSchema.optional(),
 }).refine(
   (d) => d.files || (d.filename && d.rows),
   { message: 'Either files or filename+rows is required' }
-)
+).refine(
+  d => !d.files || d.defaultProjectId === undefined,
+  { message: 'When using files, specify defaults on each file.' },
+), 'canonical')
 
 export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
   bodySchema: ImportBodySchema,
@@ -78,7 +83,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
   try {
     const { accountId, profile, reviewId } = body
     if (reviewId) requireReviewPilot()
-    const files = body.files ?? [{ filename: body.filename!, rows: body.rows!, defaultProjectId: null }]
+    const files = body.files ?? [{ filename: body.filename!, rows: body.rows!, defaultProjectId: body.defaultProjectId }]
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId } })
     if (!account) return notFound('Account not found or does not belong to you')

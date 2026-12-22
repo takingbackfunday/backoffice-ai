@@ -15,7 +15,7 @@ import {
 
 export interface InvoicePartiesPreviewProps {
   projectId: string
-  workspaceName: string
+  projectName: string
   fromName: string
   fromAddress?: string | null
   fromEmail?: string | null
@@ -59,7 +59,7 @@ function PreviewRow({ label, value, flagged }: RowProps) {
 
 export function InvoicePartiesPreview({
   projectId,
-  workspaceName,
+  projectName,
   fromName,
   fromAddress,
   fromEmail,
@@ -106,7 +106,7 @@ export function InvoicePartiesPreview({
     setOpen(true)
   }
 
-  const displayedClientName = clientContactName?.trim() || workspaceName
+  const displayedClientName = clientContactName?.trim() || projectName
 
   function handleOpenChange(nextOpen: boolean) {
     if (!nextOpen && saving) return

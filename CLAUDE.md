@@ -47,6 +47,7 @@ pnpm build                    # Build for production (includes prisma generate +
 pnpm lint                     # Run ESLint
 pnpm run build:capabilities   # Regenerate src/lib/agent/site-capabilities.generated.ts from page sidecars
 pnpm run build:capabilities --check  # Same, but exit non-zero if any page.tsx is missing a sidecar
+node scripts/check-project-naming.mjs  # SDD 4.3 guard — fail on reintroduced Workspace/workspaceId canonical naming
 pnpm db:push      # Disposable test databases only
 pnpm db:migrate:deploy  # Apply tracked migrations to the intended database
 pnpm db:guards    # Install and verify docs/sql objects separately
@@ -179,17 +180,17 @@ Tax is a regular `InvoiceLineItem` with `isTaxLine: true`. Always include `isTax
 `ApplicantDocument.uploadToken` is nulled after upload. A second attempt returns `400 Invalid token`.
 
 ### Raw SQL — validate against the schema, don't trust Prisma field names
-Raw SQL (`$queryRaw`/`$executeRaw`) bypasses both Prisma's type-checking and its `@map`/`@@map` name remapping, so identifier bugs reach production untouched by `tsc`, ESLint, and `pnpm build`. Three recurring traps:
-1. **Table rename:** the `Workspace` model maps to `"Project"` (`@@map("Project")`). Use `"Project"`, never `"Workspace"`, in raw SQL — else `42P01: relation "Workspace" does not exist`.
-2. **Column rename:** `ClientProfile`/`PropertyProfile` expose Prisma field `workspaceId` but the real column is `projectId` (`@map("projectId")`). Use `cp."projectId"`/`pp."projectId"` — else `42703: column cp.workspaceId does not exist`.
-3. **Unquoted camelCase:** Postgres folds unquoted identifiers to lowercase, so `dueDate` becomes `duedate` (→ `42703`). Always double-quote camelCase columns: `i."dueDate"`. Also note `dueDate`/`issueDate` are `timestamp`, not `date`: `CURRENT_DATE - ts` yields an *interval*, so cast (`ts::date`) before integer comparisons.
+Raw SQL (`$queryRaw`/`$executeRaw`) bypasses Prisma's type-checking, so identifier bugs reach production untouched by `tsc`, ESLint, and `pnpm build`. Traps:
+1. **Canonical names match everywhere:** Prisma `Project`/`projectId` = Postgres `"Project"`/`"projectId"` — no `@map`/`@@map` rename. Legacy DB exceptions only: `ProjectAccountingRole` maps to `"WorkspaceAccountingRole"`, and stored `RuleSuggestion.workspaceName`.
+2. **Unquoted camelCase:** Postgres folds unquoted identifiers to lowercase, so `dueDate` becomes `duedate` (→ `42703`). Always double-quote camelCase columns: `i."dueDate"`. Also note `dueDate`/`issueDate` are `timestamp`, not `date`: `CURRENT_DATE - ts` yields an *interval*, so cast (`ts::date`) before integer comparisons.
 
 **Guard:** `pnpm validate:sql` (needs a real `DIRECT_URL`) extracts every raw query in `src/` and `EXPLAIN`s it against the live schema, failing on undefined column/table/operator. CI runs it against a throwaway Postgres seeded via `prisma db push` (see `.github/workflows/ci.yml` + `scripts/validate-sql.mjs`). Run it locally before deploying any raw-SQL change instead of discovering the next broken query one deploy at a time.
 
-### Transaction — `projectId` vs `workspaceId` field name split
-The DB column is `projectId` but Prisma maps it to `workspaceId` via `@map("projectId")`. Consequence:
-- The `GET /api/transactions` query param is `projectId` (client-facing) — do not rename to `workspaceId` on the client.
-- In the Stage B tree, use `projectId` for manual POST, inline PATCH and import. POST/PATCH still accept the legacy `workspaceId` alias and reject conflicting values. Omission leaves an existing assignment alone; explicit `null` clears it. An omitted import assignment can come from a revalidated active rule.
+### Transaction — canonical `Project` / `projectId` (Phase 4 additive aliases)
+**Canonical entity name: `Project` / `projectId`.** There is no `Workspace` model or `workspaceId` column. Always use `Project` / `projectId` in Prisma, SQL, REST, and MCP. User-facing copy uses `src/lib/terminology.ts` (`Client` / `Property` / `Project`).
+- REST/MCP dual-accept `workspaceId` alongside `projectId` (see `src/lib/project-aliases.ts`, `src/lib/project-fields.ts`); conflicting values are rejected (`Conflicting assignment fields.`). Some responses still dual-emit legacy mirrors — preserve those, but new code/clients use `projectId` only. `node scripts/check-project-naming.mjs` guards canonical naming (SDD 4.3).
+- Use `projectId` for manual POST, inline PATCH and import. Omission leaves an existing assignment alone; explicit `null` clears it. An omitted import assignment can come from a revalidated active rule. MCP `create_transaction` and `update_transaction` prohibit both spellings; use reviewed changes for assignment.
+- Preserve historical JSON and request hashes. `scripts/project-naming-allowlist.json` caps existing legacy tokens per file; reduce counts as aliases retire. Review exceptions individually rather than regenerating the baseline.
 - Use `src/lib/assignments.ts` and `src/lib/business-type.ts` for assignment eligibility. `PERSONAL` and `SHARED_OVERHEAD` are accounting roles, not names or `isDefault` flags. See `docs/proposals/assignment-experience.md`.
 
 ### React Hooks — top-level only
@@ -212,9 +213,9 @@ These two editor fields look identical but persist differently:
 The invoice PATCH route (`src/app/api/projects/[id]/invoices/[invoiceId]/route.ts`) hand-maintains an explicit allow-list. A new editable field must be added in three places: the client PATCH body in `use-invoice-form.ts` (`handleSave`), the zod `PatchInvoiceSchema`, and the `data` object of `tx.invoice.update`. Miss any one and the edit is silently dropped (this happened twice: `issueDate`, then `currency`). Quotes/estimates avoid this class by spreading `...rest` from the parsed schema into the update — prefer that pattern for new routes. Corollaries: send cleared nullable fields as `|| null`, never `|| undefined` (`undefined` keys are dropped by `JSON.stringify`, so clears never reach the server — this broke clearing invoice notes and un-assigning a job); and call `router.refresh()` after a successful mutation before navigating, or the destination page can render stale data and the save looks lost.
 
 ### WorkOrder — polymorphic context, exactly one FK
-`WorkOrder` links to either a `Job` (CLIENT workspace) or a `MaintenanceRequest` (PROPERTY workspace) — never both, never neither. The `WorkOrderPanel` component receives a `context` prop: `{ type: 'job', jobId }` or `{ type: 'maintenance', maintenanceRequestId }`. Pass the correct one; the API accepts whichever is set.
+`WorkOrder` links to either a `Job` (CLIENT project) or a `MaintenanceRequest` (PROPERTY project) — never both, never neither. The `WorkOrderPanel` component receives a `context` prop: `{ type: 'job', jobId }` or `{ type: 'maintenance', maintenanceRequestId }`. Pass the correct one; the API accepts whichever is set.
 
-Work orders created via `NewWorkOrderModal` (the global shortcut) may have both `jobId` and `maintenanceRequestId` as null if the user skips the context step — this is valid for workspace-level work orders.
+Work orders created via `NewWorkOrderModal` (the global shortcut) may have both `jobId` and `maintenanceRequestId` as null if the user skips the context step — this is valid for project-level work orders.
 
 ### WorkOrder — vendor can be null; must be assigned before billing
 `WorkOrder.vendorId` is nullable. A work order without a vendor will not appear on the vendor's detail page and blocks bill creation. The expanded panel in `WorkOrderPanel` always shows an inline vendor picker (with `+ New vendor…` inline creation) to assign one after the fact.
@@ -277,7 +278,7 @@ New routes should use `authedRoute` from `src/lib/api-handler.ts` instead of inl
 ```ts
 import { z } from 'zod'
 import { authedRoute } from '@/lib/api-handler'
-import { requireWorkspace } from '@/lib/authz'
+import { requireProject } from '@/lib/authz'
 
 const ParamsSchema = z.object({ id: z.string() })
 const BodySchema = z.object({ name: z.string().min(1) })
@@ -286,13 +287,13 @@ export const POST = authedRoute<{ id: string }, z.infer<typeof BodySchema>>({
   paramsSchema: ParamsSchema,
   bodySchema: BodySchema,
   handler: async ({ userId, params, body }) => {
-    await requireWorkspace(userId, params.id)
+    await requireProject(userId, params.id)
     // ... business logic
   },
 })
 ```
 
-Ownership lookups live in `src/lib/authz.ts` — always scope by `userId`. Routes with complex includes (e.g. invoices) should cast the result with `Prisma.WorkspaceGetPayload<{ include: ... }>`. Migration checklist: `docs/api-migration.md`.
+Ownership lookups live in `src/lib/authz.ts` — always scope by `userId`. Routes with complex includes (e.g. invoices) should cast the result with `Prisma.ProjectGetPayload<{ include: ... }>`. Migration checklist: `docs/api-migration.md`.
 
 ### Component size cap — target ≤ 400 lines + shared PortalDropdown
 Target ≤ 400 lines for new and refactored component files (several legacy components still exceed this and should be split when touched). Extract non-visual logic into `use*` hooks (sibling `hooks/` folder) and leaf JSX into their own files. Any dropdown/popover rendered inside a scroll container (`overflow-auto`) must use `src/components/ui/portal-dropdown.tsx` (renders via `createPortal` into `document.body`, positions with `position: fixed`, and stamps `data-portal-dropdown`) plus `src/hooks/use-outside-click.ts` with `ignoreSelector: '[data-portal-dropdown]'`. Do not hand-roll `useAnchorRect` or `mousedown` capture listeners.

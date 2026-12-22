@@ -2,19 +2,20 @@
 
 import { useState } from 'react'
 import type { StatementSetHandle } from './hooks/use-statement-set'
-import type { StatementAccountOption, StatementWorkspaceOption } from './statements-rail'
+import type { StatementAccountOption, StatementProjectOption } from './statements-rail'
 import { BlockerList } from './blocker-list'
 import { DebtForm } from './debt-form'
 import { DebtPaymentRulePanel } from './debt-payment-rule-panel'
 import { DebtEscrowPanel } from './debt-escrow-panel'
 import { BalanceItemForm } from './balance-item-form'
+import { projectIdOf } from '@/lib/project-display'
 import { ApiError, formatCents, parseMoneyToCents, statementsApi } from './fmt'
 
 /** Step 4 — Assets & debts: fixed assets, debt schedule, deposits, other items. */
-export function AssetsDebtsStep({ handle, accounts, workspaces }: {
+export function AssetsDebtsStep({ handle, accounts, projects }: {
   handle: StatementSetHandle
   accounts: StatementAccountOption[]
-  workspaces: StatementWorkspaceOption[]
+  projects: StatementProjectOption[]
 }) {
   const { preview } = handle
   const sheet = preview.balanceSheet
@@ -22,8 +23,8 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
   const [showItemForm, setShowItemForm] = useState(false)
   const [balanceDrafts, setBalanceDrafts] = useState<Record<string, { date: string; amount: string }>>({})
 
-  const properties = workspaces.filter(workspace => workspace.type === 'PROPERTY')
-  const itemWorkspaces = workspaces.map(workspace => ({ id: workspace.id, name: workspace.name }))
+  const properties = projects.filter(project => project.type === 'PROPERTY')
+  const itemProjects = projects.map(project => ({ id: project.id, name: project.name }))
 
   async function run(label: string, action: () => Promise<unknown>) {
     try {
@@ -43,12 +44,12 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
     setBalanceDrafts(previous => ({ ...previous, [debtId]: { date: '', amount: '' } }))
   }
 
-  async function applyImprovements(workspaceId: string, amountCents: number) {
-    const property = properties.find(candidate => candidate.id === workspaceId)
+  async function applyImprovements(projectId: string, amountCents: number) {
+    const property = properties.find(candidate => candidate.id === projectId)
     await run('item', () => statementsApi('/api/finance/balance-items', {
       method: 'POST',
       body: {
-        workspaceId, kind: 'IMPROVEMENTS', label: `Improvements — ${property?.name ?? 'property'}`,
+        projectId, kind: 'IMPROVEMENTS', label: `Improvements — ${property?.name ?? 'property'}`,
         date: handle.set.asOfDate, amountCents, evidence: 'Confirmed from capital-purchase rows',
       },
     }))
@@ -56,7 +57,7 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
 
   return (
     <section id="assets-debts" className="space-y-6" aria-label="Assets and debts">
-      <BlockerList handle={handle} step="assets_debts" workspaces={workspaces} />
+      <BlockerList handle={handle} step="assets_debts" projects={projects} />
 
       <div className="space-y-2">
         <div className="flex items-baseline justify-between gap-2">
@@ -78,7 +79,7 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
                 </thead>
                 <tbody>
                   {sheet.fixedAssets.map(row => (
-                    <tr key={row.workspaceId ?? 'unassigned'} className="border-t">
+                    <tr key={projectIdOf(row) ?? 'unassigned'} className="border-t">
                       <td className="px-3 py-1.5">{row.label}</td>
                       <td className="px-3 py-1.5 text-right tabular-nums">{formatCents(row.costCents)}</td>
                       <td className="px-3 py-1.5 text-right tabular-nums">{formatCents(row.improvementsCents)}</td>
@@ -93,17 +94,20 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
         {handle.improvementSuggestions.length > 0 && (
           <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
             <p className="font-medium">Suggested improvements from capital-purchase rows (confirm before saving):</p>
-            {handle.improvementSuggestions.map(suggestion => (
-              <p key={suggestion.workspaceId}>
-                {properties.find(property => property.id === suggestion.workspaceId)?.name ?? suggestion.workspaceId}
+            {handle.improvementSuggestions.map(suggestion => {
+              const suggestionProjectId = projectIdOf(suggestion) ?? ''
+              return (
+              <p key={suggestionProjectId}>
+                {properties.find(property => property.id === suggestionProjectId)?.name ?? suggestionProjectId}
                 {' — '}{formatCents(suggestion.amountCents)}
                 {' '}
                 <button type="button" className="underline underline-offset-2"
-                  onClick={() => void applyImprovements(suggestion.workspaceId, suggestion.amountCents)}>
+                  onClick={() => void applyImprovements(suggestionProjectId, suggestion.amountCents)}>
                   Add improvements item
                 </button>
               </p>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>
@@ -169,7 +173,7 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
       <DebtPaymentRulePanel
         debts={sheet.debts.filter(row => !row.isCard).map(row => ({ debtId: row.debtId, label: row.creditor }))}
         accounts={accounts}
-        workspaces={workspaces}
+        projects={projects}
       />
 
       <DebtEscrowPanel
@@ -211,7 +215,7 @@ export function AssetsDebtsStep({ handle, accounts, workspaces }: {
         <DebtForm properties={properties} accounts={accounts} onSaved={handle.refresh} onClose={() => setShowDebtForm(false)} />
       )}
       {showItemForm && (
-        <BalanceItemForm workspaces={itemWorkspaces} onSaved={handle.refresh} onClose={() => setShowItemForm(false)} />
+        <BalanceItemForm projects={itemProjects} onSaved={handle.refresh} onClose={() => setShowItemForm(false)} />
       )}
     </section>
   )

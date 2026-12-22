@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { centsToString } from '@/lib/tax-close/types'
-import { EscrowServiceError, createEscrowService, recordSplitContributions } from './escrow-service'
+import { EscrowServiceError, createEscrowService, recordSplitContributions, serializeEscrowEntry } from './escrow-service'
 
 const day = (value: string) => new Date(`${value}T00:00:00Z`)
 
@@ -41,14 +41,16 @@ function fakeDb(overrides: {
   entries?: FakeEntry[]
   anchors?: FakeAnchor[]
   debts?: string[]
-  workspaces?: string[]
+  projects?: string[]
+  debtProjectId?: string | null
 } = {}) {
   const state = {
     lockThrough: overrides.lockThrough ?? null,
     entries: [...(overrides.entries ?? [])] as FakeEntry[],
     anchors: [...(overrides.anchors ?? [])] as FakeAnchor[],
     debts: new Set(overrides.debts ?? ['debt-1']),
-    workspaces: new Set(overrides.workspaces ?? ['prop-1']),
+    projects: new Set(overrides.projects ?? ['prop-1']),
+    debtProjectId: overrides.debtProjectId === undefined ? 'prop-1' : overrides.debtProjectId,
     seq: 0,
   }
   const tx = {
@@ -57,11 +59,13 @@ function fakeDb(overrides: {
     },
     debt: {
       findFirst: vi.fn(async ({ where }: { where: { id: string; userId: string } }) =>
-        state.debts.has(where.id) ? { id: where.id, creditor: 'Big Bank', projectId: 'prop-1', currency: 'USD' } : null),
+        state.debts.has(where.id) ? { id: where.id, creditor: 'Big Bank', projectId: state.debtProjectId, currency: 'USD' } : null),
     },
     project: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
-        state.workspaces.has(where.id) ? { id: where.id } : null),
+        state.projects.has(where.id) ? { id: where.id } : null),
+      findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
+        where.id.in.filter(id => state.projects.has(id)).map(id => ({ id }))),
     },
     escrowEntry: {
       findMany: vi.fn(async ({ where }: { where: { userId?: string; debtId?: string; projectId?: string | null } }) =>
@@ -289,5 +293,54 @@ describe('escrow balance anchors (ES-R4)', () => {
       }),
     ])
     expect(roll.latestAnchorComparison).toMatchObject({ anchorId: 'a-match', matches: true })
+  })
+})
+
+describe('live project-link masking (B5)', () => {
+  const foreignProjectId = 'foreign-prop-secret'
+
+  it('serializeEscrowEntry masks unowned projects', () => {
+    const row = entryRow({ projectId: foreignProjectId }) as never
+    expect(serializeEscrowEntry(row, new Set<string>()).workspaceId).toBeNull()
+    expect(serializeEscrowEntry(row, new Set([foreignProjectId])).workspaceId).toBe(foreignProjectId)
+    expect(serializeEscrowEntry(entryRow({ projectId: null }) as never, new Set<string>()).workspaceId).toBeNull()
+  })
+
+  it('listEscrowEntries nulls foreign project links and preserves owned ones, without rewriting stored rows', async () => {
+    const owned = entryRow({ id: 'owned-entry', projectId: 'prop-1' })
+    const foreign = entryRow({ id: 'foreign-entry', projectId: foreignProjectId, date: day('2026-05-01') })
+    const { db, state } = fakeDb({ entries: [owned, foreign] })
+    const listed = await createEscrowService(db).listEscrowEntries('owner', { debtId: 'debt-1' })
+    expect(listed.find(entry => entry.id === 'owned-entry')?.workspaceId).toBe('prop-1')
+    expect(listed.find(entry => entry.id === 'foreign-entry')?.workspaceId).toBeNull()
+    expect(JSON.stringify(listed)).not.toContain(foreignProjectId)
+    expect(state.entries.find(entry => entry.id === 'foreign-entry')?.projectId).toBe(foreignProjectId)
+  })
+
+  it('rollforward masks the debt and entry project links in the live DTO while keeping totals', async () => {
+    const entries = [
+      entryRow({ id: 'open', projectId: foreignProjectId, date: day('2025-12-01'), kind: 'OPENING_BALANCE', amount: '1000.00' }),
+    ]
+    const { db } = fakeDb({ entries, debtProjectId: foreignProjectId })
+    const roll = await createEscrowService(db).getEscrowRollforward('owner', 'debt-1', 2026)
+    expect(roll.workspaceId).toBeNull()
+    expect(roll.entries[0].workspaceId).toBeNull()
+    expect(roll.openingCents).toBe(100_000)
+    expect(JSON.stringify(roll)).not.toContain(foreignProjectId)
+  })
+
+  it('rollforward preserves owned debt and entry project links', async () => {
+    const entries = [entryRow({ id: 'open', projectId: 'prop-1', date: day('2025-12-01'), kind: 'OPENING_BALANCE', amount: '1000.00' })]
+    const { db } = fakeDb({ entries })
+    const roll = await createEscrowService(db).getEscrowRollforward('owner', 'debt-1', 2026)
+    expect(roll.workspaceId).toBe('prop-1')
+    expect(roll.entries[0].workspaceId).toBe('prop-1')
+  })
+
+  it('creating an entry that inherits a foreign debt project still fails closed', async () => {
+    const { db } = fakeDb({ debtProjectId: foreignProjectId })
+    await expect(createEscrowService(db).createEscrowEntry('owner', 'debt-1', {
+      date: '2026-04-01', kind: 'TAX_DISBURSEMENT', amountCents: 100,
+    })).rejects.toMatchObject({ status: 404 })
   })
 })

@@ -58,6 +58,8 @@ export function RuleCard({
 }) {
   const defs = rule.conditions.all ?? rule.conditions.any ?? []
   const joinWord = rule.conditions.any ? 'OR' : 'AND'
+  // Canonical project preferred; legacy workspace is the fallback.
+  const project = rule.project !== undefined ? rule.project : rule.workspace
 
   return (
     <div className={`border border-black/10 rounded-lg px-3.5 py-2.5 bg-white transition-opacity ${deleting ? 'opacity-30' : !rule.isActive ? 'opacity-50' : ''} ${selected ? 'border-[#534AB7]/30 bg-[#EEEDFE]/20' : ''}`}>
@@ -108,13 +110,13 @@ export function RuleCard({
                 <span className="text-[#085041] font-medium">{rule.payee.name}</span>
               </span>
             )}
-            {rule.workspace && (
+            {project && (
               <span className="text-xs px-2 py-0.5 rounded bg-[#FEF3E2]">
                 <span className="text-amber-600/80">proj </span>
-                <span className="text-amber-800 font-medium">{rule.workspace.name}</span>
+                <span className="text-amber-800 font-medium">{project.name}</span>
               </span>
             )}
-            {!rule.categoryRef?.name && !rule.categoryName && !rule.payee && !rule.workspace && (
+            {!rule.categoryRef?.name && !rule.categoryName && !rule.payee && !project && (
               <span className="text-xs text-muted-foreground">(no actions)</span>
             )}
           </div>

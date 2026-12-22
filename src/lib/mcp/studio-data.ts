@@ -2,6 +2,7 @@ import type { Prisma } from '@/generated/prisma/client'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
 import { z } from 'zod/v4'
+import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
 import { FinanceInputError, currencyCode, id, paged, pagination } from './finance-data'
 
 /**
@@ -79,7 +80,8 @@ export const jobListSchema = z.strictObject({
   ...pagination,
   status: z.array(jobStatus).min(1).max(5).optional(),
   projectId: id.optional(),
-})
+  workspaceId: id.optional().describe('Deprecated alias for projectId.'),
+}).transform(toCanonicalProjectFields)
 
 /** Client identity is the business name only; contact fields are never returned. */
 function jobSummary(row: JobRow) {
@@ -134,8 +136,9 @@ export const timeEntryListSchema = z.strictObject({
   dateTo: z.iso.date().optional(),
   jobId: id.optional(),
   projectId: id.optional(),
+  workspaceId: id.optional().describe('Deprecated alias for projectId.'),
   billable: z.boolean().optional(),
-})
+}).transform(toCanonicalProjectFields)
 
 export async function listTimeEntries(userId: string, input: z.infer<typeof timeEntryListSchema>) {
   checkRange(input.dateFrom, input.dateTo, 'date')
@@ -188,8 +191,9 @@ export const quoteListSchema = z.strictObject({
   status: z.array(quoteStatus).min(1).max(7).optional(),
   jobId: id.optional(),
   projectId: id.optional(),
+  workspaceId: id.optional().describe('Deprecated alias for projectId.'),
   currency: currencyCode.optional(),
-})
+}).transform(toCanonicalProjectFields)
 
 /** Internal cost, margin and manual-pricing fields are deliberately absent. */
 function quoteSummary(row: QuoteRow) {

@@ -15,9 +15,14 @@ export interface AgentSuggestion {
   categoryId: string | null
   payeeName: string | null
   payeeId: string | null
+  /** @deprecated Legacy alias of projectId. */
   workspaceId?: string | null
+  /** Canonical assigned project id (preferred over workspaceId). */
   projectId?: string | null
-  workspaceName: string | null
+  /** Canonical assigned project name (preferred over workspaceName). */
+  projectName?: string | null
+  /** Legacy alias of projectName; also the stored RuleSuggestion column name. */
+  workspaceName?: string | null
   confidence: 'high' | 'medium'
   impact: 'low' | 'medium' | 'high'
   reasoning: string
@@ -47,7 +52,11 @@ interface RulesAgentProps {
 // ── Suggestion → UserRule shape ───────────────────────────────────────────────
 
 function suggestionToRule(s: AgentSuggestion, categoryGroups: CategoryGroup[]): UserRule {
+  // Canonical projectId/projectName preferred; legacy workspaceId/workspaceName
+  // (including the raw stored RuleSuggestion shape) are the fallback.
   const projectId = s.projectId !== undefined ? s.projectId : s.workspaceId ?? null
+  const projectName = s.projectName !== undefined ? s.projectName : s.workspaceName ?? null
+  const project = projectId && projectName ? { id: projectId, name: projectName } : null
   // Resolve categoryId from groups if the agent didn't supply one
   const allCats = categoryGroups.flatMap((g) => g.categories)
   const resolvedCat = s.categoryId
@@ -64,7 +73,8 @@ function suggestionToRule(s: AgentSuggestion, categoryGroups: CategoryGroup[]): 
     payee: s.payeeName ? { id: s.payeeId ?? '', name: s.payeeName } : null,
     projectId,
     workspaceId: projectId,
-    workspace: projectId && s.workspaceName ? { id: projectId, name: s.workspaceName } : null,
+    project,
+    workspace: project,
     conditions: s.conditions,
     isActive: true,
   }
@@ -266,14 +276,22 @@ export function RulesAgent({ categoryGroups, payees, projects, accounts, onRuleA
         setStatusMessages((prev) => [...prev, event.message as string])
       } else if (event.type === 'suggestion') {
         const rule = event.rule as Record<string, unknown>
+        // Dual SSE output: canonical projectId/projectName preferred, legacy
+        // workspaceId/workspaceName accepted as fallback for older servers.
+        const id = rule.projectId !== undefined ? rule.projectId : rule.workspaceId
+        const name = rule.projectName !== undefined ? rule.projectName : rule.workspaceName
+        const sseProjectId = typeof id === 'string' ? id : null
+        const sseProjectName = typeof name === 'string' ? name : null
         const suggestion: AgentSuggestion = {
           conditions: rule.conditions as AgentSuggestion['conditions'],
           categoryName: rule.categoryName as string,
           categoryId: rule.categoryId as string | null,
           payeeName: rule.payeeName as string | null,
           payeeId: rule.payeeId as string | null,
-          workspaceId: (rule.workspaceId as string | null) ?? null,
-          workspaceName: (rule.workspaceName as string | null) ?? null,
+          projectId: sseProjectId,
+          workspaceId: sseProjectId,
+          projectName: sseProjectName,
+          workspaceName: sseProjectName,
           confidence: rule.confidence as 'high' | 'medium',
           impact: (rule.impact ?? 'low') as 'low' | 'medium' | 'high',
           reasoning: rule.reasoning as string,

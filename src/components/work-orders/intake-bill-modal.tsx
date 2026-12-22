@@ -5,7 +5,7 @@ import { X, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useUploadThing } from '@/lib/uploadthing-client'
 
-interface Workspace { id: string; name: string; type: string }
+interface Project { id: string; name: string; type: string }
 interface Vendor { id: string; name: string; specialty: string | null }
 interface WorkOrder { id: string; title: string; status: string; vendor: { id: string; name: string } | null }
 
@@ -17,16 +17,16 @@ interface Props {
 export function IntakeBillModal({ onClose, onCreated }: Props) {
   const [step, setStep] = useState<1 | 2 | 3>(1)
 
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([])
-  const [loadingWorkspaces, setLoadingWorkspaces] = useState(true)
-  const [selectedWorkspace, setSelectedWorkspace] = useState<Workspace | null>(null)
-  const [selectedWsId, setSelectedWsId] = useState('')
+  const [projects, setProjects] = useState<Project[]>([])
+  const [loadingProjects, setLoadingProjects] = useState(true)
+  const [selectedProject, setSelectedProject] = useState<Project | null>(null)
+  const [selectedProjectId, setSelectedProjectId] = useState('')
 
-  const [creatingWorkspace, setCreatingWorkspace] = useState(false)
-  const [newWsName, setNewWsName] = useState('')
-  const [newWsType, setNewWsType] = useState<'CLIENT' | 'PROPERTY'>('CLIENT')
-  const [newWsAddress, setNewWsAddress] = useState('')
-  const [savingWs, setSavingWs] = useState(false)
+  const [creatingProject, setCreatingProject] = useState(false)
+  const [newProjectName, setNewProjectName] = useState('')
+  const [newProjectType, setNewProjectType] = useState<'CLIENT' | 'PROPERTY'>('CLIENT')
+  const [newProjectAddress, setNewProjectAddress] = useState('')
+  const [savingProject, setSavingProject] = useState(false)
 
   const [workOrders, setWorkOrders] = useState<WorkOrder[]>([])
   const [loadingWOs, setLoadingWOs] = useState(false)
@@ -54,17 +54,17 @@ export function IntakeBillModal({ onClose, onCreated }: Props) {
   useEffect(() => {
     fetch('/api/projects')
       .then(r => r.json())
-      .then(j => setWorkspaces((j.data ?? []).filter((w: Workspace) => w.type !== 'OTHER')))
-      .finally(() => setLoadingWorkspaces(false))
+      .then(j => setProjects((j.data ?? []).filter((p: Project) => p.type !== 'OTHER')))
+      .finally(() => setLoadingProjects(false))
   }, [])
 
-  async function createWorkspace() {
-    if (!newWsName.trim()) return
-    if (newWsType === 'PROPERTY' && !newWsAddress.trim()) return
-    setSavingWs(true)
+  async function createProject() {
+    if (!newProjectName.trim()) return
+    if (newProjectType === 'PROPERTY' && !newProjectAddress.trim()) return
+    setSavingProject(true)
     try {
-      const body: Record<string, unknown> = { name: newWsName.trim(), type: newWsType }
-      if (newWsType === 'PROPERTY') body.property = { address: newWsAddress.trim() }
+      const body: Record<string, unknown> = { name: newProjectName.trim(), type: newProjectType }
+      if (newProjectType === 'PROPERTY') body.property = { address: newProjectAddress.trim() }
       const r = await fetch('/api/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -72,24 +72,24 @@ export function IntakeBillModal({ onClose, onCreated }: Props) {
       })
       if (r.ok) {
         const j = await r.json()
-        const ws = j.data as Workspace
-        setWorkspaces(prev => [...prev, ws])
-        setCreatingWorkspace(false)
-        setNewWsName('')
-        setNewWsAddress('')
-        selectWorkspace(ws)
+        const project = j.data as Project
+        setProjects(prev => [...prev, project])
+        setCreatingProject(false)
+        setNewProjectName('')
+        setNewProjectAddress('')
+        selectProject(project)
       }
     } finally {
-      setSavingWs(false)
+      setSavingProject(false)
     }
   }
 
-  async function selectWorkspace(ws: Workspace) {
-    setSelectedWorkspace(ws)
-    setSelectedWsId(ws.id)
+  async function selectProject(project: Project) {
+    setSelectedProject(project)
+    setSelectedProjectId(project.id)
     setLoadingWOs(true)
     try {
-      const r = await fetch(`/api/projects/${ws.id}/work-orders`)
+      const r = await fetch(`/api/projects/${project.id}/work-orders`)
       const j = await r.json()
       setWorkOrders(j.data ?? [])
     } finally {
@@ -128,10 +128,10 @@ export function IntakeBillModal({ onClose, onCreated }: Props) {
   }
 
   async function createWO() {
-    if (!newWOTitle.trim() || !selectedWorkspace) return
+    if (!newWOTitle.trim() || !selectedProject) return
     setSavingWO(true)
     try {
-      const r = await fetch(`/api/projects/${selectedWorkspace.id}/work-orders`, {
+      const r = await fetch(`/api/projects/${selectedProject.id}/work-orders`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: newWOTitle.trim(), vendorId: newWOVendorId || undefined }),
@@ -158,7 +158,7 @@ export function IntakeBillModal({ onClose, onCreated }: Props) {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (!selectedWO || !selectedWorkspace || !form.amount || !form.issueDate || !selectedWO.vendor) return
+    if (!selectedWO || !selectedProject || !form.amount || !form.issueDate || !selectedWO.vendor) return
     setSaving(true)
     setError(null)
     try {
@@ -173,7 +173,7 @@ export function IntakeBillModal({ onClose, onCreated }: Props) {
           fileName = billFile.name
         }
       }
-      const r = await fetch(`/api/projects/${selectedWorkspace.id}/work-orders/${selectedWO.id}/bills`, {
+      const r = await fetch(`/api/projects/${selectedProject.id}/work-orders/${selectedWO.id}/bills`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -221,33 +221,33 @@ export function IntakeBillModal({ onClose, onCreated }: Props) {
         </div>
 
         <div className="p-5 space-y-3">
-          {/* Step 1: Pick workspace */}
+          {/* Step 1: Pick project */}
           {step === 1 && (
             <div className="space-y-3">
               <p className="text-xs text-muted-foreground">Which project does this bill belong to?</p>
-              {loadingWorkspaces ? (
+              {loadingProjects ? (
                 <p className="text-xs text-muted-foreground">Loading…</p>
-              ) : creatingWorkspace ? (
+              ) : creatingProject ? (
                 <div className="space-y-2">
                   <input
                     autoFocus
-                    value={newWsName}
-                    onChange={e => setNewWsName(e.target.value)}
+                    value={newProjectName}
+                    onChange={e => setNewProjectName(e.target.value)}
                     placeholder="Project name *"
                     className="w-full rounded border px-2 py-1.5 text-sm bg-background"
                   />
                   <select
-                    value={newWsType}
-                    onChange={e => setNewWsType(e.target.value as 'CLIENT' | 'PROPERTY')}
+                    value={newProjectType}
+                    onChange={e => setNewProjectType(e.target.value as 'CLIENT' | 'PROPERTY')}
                     className="w-full rounded border px-2 py-1.5 text-sm bg-background"
                   >
                     <option value="CLIENT">Client project</option>
                     <option value="PROPERTY">Property</option>
                   </select>
-                  {newWsType === 'PROPERTY' && (
+                  {newProjectType === 'PROPERTY' && (
                     <input
-                      value={newWsAddress}
-                      onChange={e => setNewWsAddress(e.target.value)}
+                      value={newProjectAddress}
+                      onChange={e => setNewProjectAddress(e.target.value)}
                       placeholder="Property address *"
                       className="w-full rounded border px-2 py-1.5 text-sm bg-background"
                     />
@@ -255,15 +255,15 @@ export function IntakeBillModal({ onClose, onCreated }: Props) {
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={createWorkspace}
-                      disabled={savingWs || !newWsName.trim() || (newWsType === 'PROPERTY' && !newWsAddress.trim())}
+                      onClick={createProject}
+                      disabled={savingProject || !newProjectName.trim() || (newProjectType === 'PROPERTY' && !newProjectAddress.trim())}
                       className="rounded bg-primary px-2 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
                     >
-                      {savingWs ? 'Creating…' : 'Create'}
+                      {savingProject ? 'Creating…' : 'Create'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => { setCreatingWorkspace(false); setNewWsName(''); setNewWsAddress('') }}
+                      onClick={() => { setCreatingProject(false); setNewProjectName(''); setNewProjectAddress('') }}
                       className="text-xs text-muted-foreground hover:text-foreground"
                     >
                       Cancel
@@ -272,20 +272,20 @@ export function IntakeBillModal({ onClose, onCreated }: Props) {
                 </div>
               ) : (
                 <select
-                  value={selectedWsId}
+                  value={selectedProjectId}
                   onChange={e => {
-                    if (e.target.value === '__new__') { setCreatingWorkspace(true); return }
+                    if (e.target.value === '__new__') { setCreatingProject(true); return }
                     if (e.target.value) {
-                      const ws = workspaces.find(w => w.id === e.target.value)
-                      if (ws) selectWorkspace(ws)
+                      const project = projects.find(w => w.id === e.target.value)
+                      if (project) selectProject(project)
                     }
                   }}
                   className="w-full rounded border px-2 py-1.5 text-sm bg-background"
                 >
                   <option value="" disabled>Select a project…</option>
-                  {workspaces.map(ws => (
-                    <option key={ws.id} value={ws.id}>
-                      {ws.name} ({ws.type === 'CLIENT' ? 'Client' : 'Property'})
+                  {projects.map(project => (
+                    <option key={project.id} value={project.id}>
+                      {project.name} ({project.type === 'CLIENT' ? 'Client' : 'Property'})
                     </option>
                   ))}
                   <option value="__new__">+ New project…</option>

@@ -23,4 +23,15 @@ describe('mileageTripsToCsv', () => {
   it('renders an empty list as header-only', () => {
     expect(mileageTripsToCsv([]).trimEnd().split('\n')).toHaveLength(1)
   })
+
+  it('keeps masked (unassigned) trips as separate rows with an empty project column and unchanged deductions', () => {
+    const masked: MileageTripRecord = { ...trip, id: 't2', workspaceId: null, notes: 'keep me' }
+    const csv = mileageTripsToCsv([trip, masked])
+    const lines = csv.trimEnd().split('\n')
+    expect(lines).toHaveLength(3)
+    expect(lines[1]).toContain(',prop-1,')
+    expect(lines[2]).toContain('2025-06-15T12:00:00.000Z,,')
+    expect(lines[2]).toContain('keep me')
+    expect(lines[2].endsWith(',1400')).toBe(true)
+  })
 })

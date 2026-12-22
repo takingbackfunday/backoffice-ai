@@ -49,7 +49,7 @@ function buildTransactionWhere(userId: string, p: {
       ],
     } : {}),
     ...(p.payeeNames?.length ? { payee: { name: { in: p.payeeNames } } } : {}),
-    ...(p.projectNames?.length ? { project: { name: { in: p.projectNames } } } : {}),
+    ...(p.projectNames?.length ? { project: { userId, name: { in: p.projectNames } } } : {}),
     ...(p.tags?.length ? { tags: { hasSome: p.tags } } : {}),
     ...(p.descriptionContains ? { description: { contains: p.descriptionContains, mode: 'insensitive' as const } } : {}),
     ...(p.minAmount !== undefined || p.maxAmount !== undefined || p.incomeOnly || p.expensesOnly ? {
@@ -84,6 +84,8 @@ function fmtCurrencyMap(map: Map<string, Decimal>): string {
  * projects and amounts; an unsplit row is one line. Every aggregator that
  * groups by category or project goes through this.
  */
+type AgentProjectRef = { name: string; userId: string } | null | undefined
+
 type AgentLedgerSource = {
   amount: Decimal.Value
   date: Date
@@ -94,8 +96,8 @@ type AgentLedgerSource = {
   categoryRef: { name: string; group?: { name: string } | null } | null
   payee?: { name: string } | null
   account?: { name: string; currency?: string | null } | null
-  project?: { name: string } | null
-  splits: { amount: Decimal.Value; category: { name: string; group?: { name: string } | null } | null; project?: { name: string } | null }[]
+  project?: AgentProjectRef
+  splits: { amount: Decimal.Value; category: { name: string; group?: { name: string } | null } | null; project?: AgentProjectRef }[]
 }
 
 type AgentLedgerLine = {
@@ -111,9 +113,17 @@ type AgentLedgerLine = {
   payeeName: string | null
   accountName: string | null
   projectName: string | null
+  projectUnverifiable: boolean
 }
 
-function agentLedgerLines(rows: AgentLedgerSource[]): AgentLedgerLine[] {
+function agentLedgerLines(rows: AgentLedgerSource[], userId: string): AgentLedgerLine[] {
+  // A project relation may point at another user's project. Only surface its
+  // name when it is verifiably owned by this user; anything else (foreign or
+  // missing ownership) is unverifiable and must never leak or be grouped by.
+  const resolveProject = (project: AgentProjectRef) => ({
+    projectName: project?.userId === userId ? project.name : null,
+    projectUnverifiable: project != null && project.userId !== userId,
+  })
   return rows.flatMap(row => {
     const shared = {
       date: row.date, description: row.description ?? '', notes: row.notes ?? null, tags: row.tags,
@@ -124,19 +134,25 @@ function agentLedgerLines(rows: AgentLedgerSource[]): AgentLedgerLine[] {
       return [{
         ...shared, amount: toDisplay(row.amount),
         categoryName: row.categoryRef?.name ?? null, categoryLabel: row.category ?? null,
-        categoryGroup: row.categoryRef?.group?.name ?? null, projectName: row.project?.name ?? null,
+        categoryGroup: row.categoryRef?.group?.name ?? null,
+        ...resolveProject(row.project),
       }]
     }
-    return row.splits.map(split => ({
-      ...shared, amount: toDisplay(split.amount),
-      categoryName: split.category?.name ?? null, categoryLabel: null,
-      categoryGroup: split.category?.group?.name ?? null,
-      projectName: split.project?.name ?? row.project?.name ?? null,
-    }))
+    return row.splits.map(split => {
+      return {
+        ...shared, amount: toDisplay(split.amount),
+        categoryName: split.category?.name ?? null, categoryLabel: null,
+        categoryGroup: split.category?.group?.name ?? null,
+        ...resolveProject(split.project ?? row.project),
+      }
+    })
   })
 }
 
 const ACCOUNT_SELECT = { select: { name: true, currency: true } }
+// Always load project ownership alongside the name so foreign project
+// references can be detected and never surfaced to the agent.
+const PROJECT_SELECT = { select: { name: true, userId: true } }
 
 // ── Tool implementations ──────────────────────────────────────────────────────
 
@@ -170,9 +186,9 @@ export async function query_transactions(userId: string, args: {
       category: true,
       payee: { select: { name: true } },
       account: ACCOUNT_SELECT,
-      project: { select: { name: true } },
+      project: PROJECT_SELECT,
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: { select: { name: true } } },
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: PROJECT_SELECT },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -182,7 +198,7 @@ export async function query_transactions(userId: string, args: {
 
   if (!rows.length) return 'No transactions matched.'
 
-  const ledgerLines = agentLedgerLines(rows)
+  const ledgerLines = agentLedgerLines(rows, userId)
   const totalsByCurrency = new Map<string, Decimal>()
   for (const line of ledgerLines) addCurrencyAmount(totalsByCurrency, line.currency, line.amount)
   const lines = ledgerLines.map(r => {
@@ -223,9 +239,9 @@ export async function aggregate_transactions(userId: string, args: {
       category: true,
       payee: { select: { name: true } },
       account: ACCOUNT_SELECT,
-      project: { select: { name: true } },
+      project: PROJECT_SELECT,
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: { select: { name: true } } },
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: PROJECT_SELECT },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -234,7 +250,16 @@ export async function aggregate_transactions(userId: string, args: {
 
   if (!rows.length) return 'No transactions matched.'
 
-  const ledgerLines = agentLedgerLines(rows)
+  const ledgerLines = agentLedgerLines(rows, userId)
+
+  // Fail closed when grouping by project: an unverifiable (foreign or
+  // ownership-unknown) project reference cannot be attributed safely, and
+  // folding it into an owned or "(no project)" bucket would return false
+  // totals (and could merge distinct groups that share a name).
+  if (args.groupBy === 'project' && ledgerLines.some(line => line.projectUnverifiable)) {
+    return 'Unable to group by project: a transaction references a project that could not be verified as owned, so returning project totals could be misleading. No totals returned.'
+  }
+
   const buckets = new Map<string, { key: string; currency: string; total: Decimal; count: number }>()
 
   function addBucket(key: string, currency: string, amount: Decimal.Value) {
@@ -457,9 +482,9 @@ export async function get_projects(userId: string, args: {
       category: true,
       categoryRef: { select: { name: true, group: { select: { name: true } } } },
       account: ACCOUNT_SELECT,
-      project: { select: { name: true } },
+      project: PROJECT_SELECT,
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: { select: { name: true } } },
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: PROJECT_SELECT },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -471,15 +496,16 @@ export async function get_projects(userId: string, args: {
     currencies: Map<string, { expenses: Decimal; income: Decimal }>
     txnCount: number
   }>()
-  for (const line of agentLedgerLines(rows)) {
-    const name = line.projectName ?? '(no project)'
-    const entry = byProject.get(name) ?? { currencies: new Map(), txnCount: 0 }
+  for (const line of agentLedgerLines(rows, userId)) {
+    if (line.projectUnverifiable) continue
+    const key = line.projectName ?? '(no project)'
+    const entry = byProject.get(key) ?? { currencies: new Map(), txnCount: 0 }
     const bucket = entry.currencies.get(line.currency) ?? { expenses: money(0), income: money(0) }
     if (line.amount < 0) bucket.expenses = bucket.expenses.plus(Math.abs(line.amount))
     else bucket.income = bucket.income.plus(line.amount)
     entry.currencies.set(line.currency, bucket)
     entry.txnCount += 1
-    byProject.set(name, entry)
+    byProject.set(key, entry)
   }
   const breakdown = projects.map(p => {
     const entry = byProject.get(p.name) ?? { currencies: new Map(), txnCount: 0 }
@@ -513,7 +539,7 @@ export async function get_rules(userId: string): Promise<string> {
       conditions: true,
       categoryRef: { select: { name: true } },
       payee: { select: { name: true } },
-      project: { select: { name: true } },
+      project: { select: { name: true, userId: true } },
     },
     orderBy: { priority: 'desc' },
   })
@@ -524,7 +550,7 @@ export async function get_rules(userId: string): Promise<string> {
     const actions = [
       r.categoryRef ? `category→${r.categoryRef.name}` : null,
       r.payee ? `payee→${r.payee.name}` : null,
-      r.project ? `project→${r.project.name}` : null,
+      r.project && r.project.userId === userId ? `project→${r.project.name}` : null,
     ].filter(Boolean).join(', ')
     return `  [${r.isActive ? 'active' : 'inactive'}] ${r.name} (priority ${r.priority}) | ${actions}`
   })
@@ -590,9 +616,9 @@ export async function search_transactions(userId: string, args: {
       category: true,
       payee: { select: { name: true } },
       account: ACCOUNT_SELECT,
-      project: { select: { name: true } },
+      project: PROJECT_SELECT,
       splits: {
-        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: { select: { name: true } } },
+        select: { amount: true, sortOrder: true, category: { select: { name: true, group: { select: { name: true } } } }, project: PROJECT_SELECT },
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
     },
@@ -602,7 +628,7 @@ export async function search_transactions(userId: string, args: {
 
   if (!rows.length) return `No transactions found matching "${q}".`
 
-  const ledgerLines = agentLedgerLines(rows)
+  const ledgerLines = agentLedgerLines(rows, userId)
   const totalsByCurrency = new Map<string, Decimal>()
   for (const line of ledgerLines) addCurrencyAmount(totalsByCurrency, line.currency, line.amount)
   const lines = ledgerLines.map(r => {
@@ -694,7 +720,7 @@ export async function compare_periods(userId: string, args: {
         },
       },
     })
-    const ledgerLines = agentLedgerLines(rows)
+    const ledgerLines = agentLedgerLines(rows, userId)
 
     const buckets = new Map<string, Decimal>()
     for (const r of ledgerLines) {
@@ -770,7 +796,7 @@ export async function detect_anomalies(userId: string, args: {
 
   // Compute anomalies independently per currency so unlike currencies are never mixed.
   const byCurrency: Record<string, Record<string, number[]>> = {}
-  for (const r of agentLedgerLines(rows)) {
+  for (const r of agentLedgerLines(rows, userId)) {
     const d = new Date(r.date)
     const key =
       dimension === 'month'    ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` :

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { money } from '@/lib/money'
 import { createMileageService } from './service'
+import { mileageTripsToCsv } from './csv'
 
 const day = (value: string) => new Date(`${value}T00:00:00Z`)
 
@@ -18,13 +19,13 @@ function fakeDb(overrides: {
   lockThrough?: string | null
   trip?: unknown
   trips?: unknown[]
-  workspaces?: string[]
+  projects?: string[]
 } = {}) {
   const state = {
     lockThrough: overrides.lockThrough ?? null,
     trip: overrides.trip === undefined ? tripRow() : overrides.trip,
     trips: overrides.trips ?? [] as unknown[],
-    workspaces: new Set(overrides.workspaces ?? ['prop-1']),
+    projects: new Set(overrides.projects ?? ['prop-1']),
   }
   const tx = {
     periodLock: {
@@ -32,7 +33,11 @@ function fakeDb(overrides: {
     },
     project: {
       findFirst: vi.fn(async ({ where }: { where: { id: string } }) =>
-        state.workspaces.has(where.id) ? { id: where.id } : null),
+        state.projects.has(where.id) ? { id: where.id } : null),
+      findMany: vi.fn(async ({ where }: { where?: { id?: string | { in: string[] } } } = {}) => {
+        const wanted = typeof where?.id === 'string' ? [where.id] : where?.id?.in ?? [...state.projects]
+        return wanted.filter(id => state.projects.has(id)).map(id => ({ id }))
+      }),
     },
     mileageTrip: {
       findFirst: vi.fn(async ({ where }: { where: { id?: string; userId?: string } }) => {
@@ -41,7 +46,12 @@ function fakeDb(overrides: {
         if (where.id && row.id !== where.id) return null
         return row
       }),
-      findMany: vi.fn(async () => state.trips),
+      findMany: vi.fn(async (args: { where?: { projectId?: string | null; project?: { userId: string } } } = {}) => {
+        const { projectId, project } = args?.where ?? {}
+        return (state.trips as Record<string, unknown>[]).filter(row =>
+          (projectId === undefined || row.projectId === projectId) &&
+          (!project || (typeof row.projectId === 'string' && state.projects.has(row.projectId))))
+      }),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => tripRow({
         id: 'trip-new', projectId: data.projectId ?? null, date: data.date,
         origin: data.origin, destination: data.destination, purpose: data.purpose,
@@ -51,6 +61,7 @@ function fakeDb(overrides: {
       })),
       update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => tripRow({
         ...(state.trip as Record<string, unknown>),
+        ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
         ...(data.date ? { date: data.date } : {}),
         ...(data.notes !== undefined ? { notes: data.notes } : {}),
         ...(data.miles ? { miles: money(String(data.miles)) } : {}),
@@ -133,5 +144,80 @@ describe('getMileageSummary', () => {
     expect(summary.periods).toHaveLength(3)
     // Null-workspace bucket sorts first, then prop-1 buckets by rate start.
     expect(summary.periods.map(period => period.rateTenthCents)).toEqual([760, 725, 760])
+  })
+})
+
+describe('live foreign masking (trips, summary, CSV)', () => {
+  it('masks foreign project IDs in the trip list and CSV while preserving owned, null and notes', async () => {
+    const trips = [
+      tripRow({ id: 't-owned', projectId: 'prop-1', notes: 'owned note' }),
+      tripRow({ id: 't-foreign', projectId: 'foreign-proj', notes: 'foreign note text' }),
+      tripRow({ id: 't-null', projectId: null }),
+    ]
+    const service = createMileageService(fakeDb({ trips }).db)
+    const rows = await service.listMileageTrips('owner')
+    expect(rows.map(row => row.workspaceId)).toEqual(['prop-1', null, null])
+    expect(rows.map(row => row.notes)).toEqual(['owned note', 'foreign note text', null])
+    expect(JSON.stringify(rows)).not.toContain('foreign-proj')
+
+    const csv = mileageTripsToCsv(rows)
+    expect(csv).not.toContain('foreign-proj')
+    expect(csv).toContain(',prop-1,')
+    expect(csv).toContain('foreign note text')
+    expect(csv.trimEnd().split('\n')).toHaveLength(4)
+
+    // A specific non-null filter is scoped by the project relation's owner, so foreign links cannot match.
+    expect(await service.listMileageTrips('owner', { workspaceId: 'foreign-proj' })).toEqual([])
+    expect((await service.listMileageTrips('owner', { workspaceId: 'prop-1' })).map(row => row.id)).toEqual(['t-owned'])
+    expect((await service.listMileageTrips('owner', { workspaceId: null })).map(row => row.id)).toEqual(['t-null'])
+    expect(await service.getMileageSummary('owner', { workspaceId: 'foreign-proj' }))
+      .toMatchObject({ totalCents: 0, tripCount: 0, periods: [] })
+  })
+
+  it('masks a pre-existing foreign project on notes-only update without rewriting the stored assignment', async () => {
+    const { db, tx } = fakeDb({ trip: tripRow({ projectId: 'foreign-proj' }) })
+    const service = createMileageService(db)
+    const updated = await service.updateMileageTrip('owner', 'trip-1', { notes: 'Corrected note' })
+    expect(updated.workspaceId).toBeNull()
+    expect(updated.notes).toBe('Corrected note')
+    expect(JSON.stringify(updated)).not.toContain('foreign-proj')
+    const updateData = (tx.mileageTrip.update.mock.calls[0][0] as unknown as { data: Record<string, unknown> }).data
+    expect(updateData).not.toHaveProperty('projectId')
+  })
+
+  it('groups by raw project IDs first, then masks periods without merging foreign buckets or changing amounts', async () => {
+    const trips = [
+      tripRow({ id: 'f1-h1', date: day('2026-06-30'), miles: money('100.00'), projectId: 'foreign-1' }),
+      tripRow({ id: 'f2-h1', date: day('2026-06-30'), miles: money('100.00'), projectId: 'foreign-2' }),
+      tripRow({ id: 'null-h1', date: day('2026-06-30'), miles: money('10.00'), projectId: null }),
+      tripRow({ id: 'owned-h1', date: day('2026-06-30'), miles: money('100.00'), projectId: 'prop-1' }),
+      tripRow({ id: 'f1-h2', date: day('2026-07-01'), miles: money('100.00'), projectId: 'foreign-1' }),
+    ]
+    const service = createMileageService(fakeDb({ trips }).db)
+    const summary = await service.getMileageSummary('owner', { year: 2026 })
+    expect(summary.tripCount).toBe(5)
+    expect(summary.periods).toHaveLength(5)
+    // Raw sort: null, foreign-1 (H1,H2), foreign-2, prop-1; masking nulls foreign labels in place.
+    expect(summary.periods.map(period => period.workspaceId)).toEqual([null, null, null, null, 'prop-1'])
+    expect(summary.periods.map(period => period.deductionCents)).toEqual([725, 7250, 7600, 7250, 7250])
+    expect(summary.periods.map(period => period.tripCount)).toEqual([1, 1, 1, 1, 1])
+    expect(summary.totalCents).toBe(725 + 7250 + 7600 + 7250 + 7250)
+    expect(JSON.stringify(summary)).not.toContain('foreign-')
+  })
+
+  it('keeps per-bucket rounding for distinct foreign projects in the same rate period', async () => {
+    // 0.01 mi at 72.5¢ rounds to 1¢ per bucket; merging the three buckets first would total 2¢ instead of 3¢.
+    const trips = [
+      tripRow({ id: 'r1', date: day('2026-06-30'), miles: money('0.01'), projectId: 'foreign-1' }),
+      tripRow({ id: 'r2', date: day('2026-06-30'), miles: money('0.01'), projectId: 'foreign-2' }),
+      tripRow({ id: 'r3', date: day('2026-06-30'), miles: money('0.01'), projectId: null }),
+    ]
+    const service = createMileageService(fakeDb({ trips }).db)
+    const summary = await service.getMileageSummary('owner')
+    expect(summary.periods).toHaveLength(3)
+    expect(summary.periods.map(period => period.deductionCents)).toEqual([1, 1, 1])
+    expect(summary.periods.map(period => period.workspaceId)).toEqual([null, null, null])
+    expect(summary.totalCents).toBe(3)
+    expect(JSON.stringify(summary)).not.toContain('foreign-')
   })
 })

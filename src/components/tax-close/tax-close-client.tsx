@@ -5,18 +5,18 @@ import Link from 'next/link'
 import { ApiError, CloseSummary, taxApi } from './fmt'
 
 type AccountOption = { id: string; name: string; currency: string }
-type WorkspaceOption = { id: string; name: string }
+type ProjectOption = { id: string; name: string }
 
 export function TaxCloseClient({
-  initialCloses, accounts, workspaces,
+  initialCloses, accounts, projects,
 }: {
   initialCloses: CloseSummary[]
   accounts: AccountOption[]
-  workspaces: WorkspaceOption[]
+  projects: ProjectOption[]
 }) {
   const [closes, setCloses] = useState(initialCloses)
   const [taxYear, setTaxYear] = useState(new Date().getFullYear().toString())
-  const [workspaceId, setWorkspaceId] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [filingOwner, setFilingOwner] = useState('')
   const [selectedAccounts, setSelectedAccounts] = useState<Set<string>>(new Set())
   const [creating, setCreating] = useState(false)
@@ -39,7 +39,7 @@ export function TaxCloseClient({
         method: 'POST',
         body: {
           taxYear: Number(taxYear),
-          workspaceId: workspaceId || null,
+          projectId: projectId || null,
           filingOwner: filingOwner.trim() || null,
           accountIds: [...selectedAccounts],
         },
@@ -75,9 +75,9 @@ export function TaxCloseClient({
           </label>
           <label className="space-y-1 text-xs">
             <span className="font-medium">Assigned to (optional)</span>
-            <select className="w-full border rounded px-2 py-1.5 text-sm" value={workspaceId} onChange={e => setWorkspaceId(e.target.value)}>
+            <select className="w-full border rounded px-2 py-1.5 text-sm" value={projectId} onChange={e => setProjectId(e.target.value)}>
               <option value="">No assignment scope</option>
-              {workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+              {projects.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
             </select>
           </label>
           <label className="space-y-1 text-xs">

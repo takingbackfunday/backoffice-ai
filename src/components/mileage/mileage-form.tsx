@@ -2,12 +2,14 @@
 
 import { useState } from 'react'
 import type { MileageTripRecord } from '@/lib/mileage/service'
+import { projectIdOf } from '@/lib/project-display'
+import type { ProjectOption } from './project-id'
 
 const inputClass = 'w-full rounded border border-black/15 px-2 py-1.5 text-sm'
 const labelClass = 'block text-xs font-medium text-muted-foreground'
 
 export type MileageFormValues = {
-  workspaceId: string | null
+  projectId: string | null
   date: string
   origin: string
   destination: string
@@ -18,14 +20,14 @@ export type MileageFormValues = {
   notes?: string | null
 }
 
-export function MileageForm({ initial, workspaces, busy, onSubmit, onCancel }: {
+export function MileageForm({ initial, projects, busy, onSubmit, onCancel }: {
   initial?: MileageTripRecord
-  workspaces: { id: string; name: string }[]
+  projects: ProjectOption[]
   busy: boolean
   onSubmit: (values: MileageFormValues) => Promise<void>
   onCancel: () => void
 }) {
-  const [workspaceId, setWorkspaceId] = useState(initial?.workspaceId ?? '')
+  const [projectId, setProjectId] = useState(projectIdOf(initial) ?? '')
   const [date, setDate] = useState(initial?.date ?? new Date().toISOString().slice(0, 10))
   const [origin, setOrigin] = useState(initial?.origin ?? '')
   const [destination, setDestination] = useState(initial?.destination ?? '')
@@ -38,7 +40,7 @@ export function MileageForm({ initial, workspaces, busy, onSubmit, onCancel }: {
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     await onSubmit({
-      workspaceId: workspaceId || null,
+      projectId: projectId || null,
       date,
       origin: origin.trim(),
       destination: destination.trim(),
@@ -58,10 +60,10 @@ export function MileageForm({ initial, workspaces, busy, onSubmit, onCancel }: {
           <input id="trip-date" type="date" className={inputClass} value={date} onChange={event => setDate(event.target.value)} required />
         </div>
         <div>
-          <label className={labelClass} htmlFor="trip-workspace">Assigned to</label>
-          <select id="trip-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
+          <label className={labelClass} htmlFor="trip-project">Assigned to</label>
+          <select id="trip-project" className={inputClass} value={projectId} onChange={event => setProjectId(event.target.value)}>
             <option value="">Unassigned</option>
-            {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+            {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
         </div>
         <div>

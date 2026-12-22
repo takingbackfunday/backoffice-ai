@@ -3,9 +3,10 @@ import {
   normalizeTx,
   txToLineItem,
   displayAmountString,
+  matchingSplit,
   formatTxDate,
   checkCurrencies,
-  workspaceBadgeLabel,
+  projectBadgeLabel,
   toggleCachedSelection,
   addAllToCache,
   removeAllFromCache,
@@ -22,7 +23,7 @@ function rawTx(overrides: Record<string, unknown> = {}) {
     notes: 'design tools',
     category: 'Software',
     categoryId: 'cat1',
-    workspace: { id: 'ws1', name: 'Acme Corp' },
+    project: { id: 'p1', name: 'Acme Corp' },
     categoryRef: { name: 'Software', group: { name: 'Expenses' } },
     payee: { name: 'Adobe Inc' },
     account: { id: 'acc1', name: 'Checking', currency: 'EUR' },
@@ -35,7 +36,7 @@ function rawTx(overrides: Record<string, unknown> = {}) {
 describe('normalizeTx', () => {
   it('keeps amounts as exact decimal strings and retains receipts/splits', () => {
     const tx = normalizeTx(rawTx({
-      splits: [{ id: 's1', amount: '-100.00', workspace: { id: 'ws1', name: 'Acme Corp' }, categoryId: 'cat1', category: { name: 'Software' }, notes: null }],
+      splits: [{ id: 's1', amount: '-100.00', project: { id: 'p1', name: 'Acme Corp' }, categoryId: 'cat1', category: { name: 'Software' }, notes: null }],
     }))
     expect(tx.amount).toBe('-1234.56')
     expect(tx.receipts).toEqual([{ id: 'r1' }])
@@ -45,26 +46,55 @@ describe('normalizeTx', () => {
   })
 
   it('defaults missing relations to null and invalid amounts to 0.00', () => {
-    const tx = normalizeTx(rawTx({ amount: 'oops', workspace: null, payee: null, categoryRef: null, account: undefined }))
+    const tx = normalizeTx(rawTx({ amount: 'oops', project: null, payee: null, categoryRef: null, account: undefined }))
     expect(tx.amount).toBe('0.00')
-    expect(tx.workspace).toBeNull()
+    expect(tx.project).toBeNull()
     expect(tx.account.currency).toBe('USD')
+  })
+
+  it('falls back to the legacy workspace relation when canonical project is absent', () => {
+    const tx = normalizeTx(rawTx({
+      project: undefined,
+      workspace: { id: 'legacy1', name: 'Legacy Co' },
+      splits: [{ id: 's1', amount: '-10.00', workspace: { id: 'legacy1', name: 'Legacy Co' }, categoryId: 'cat1', category: { name: 'Software' }, notes: null }],
+    }))
+    expect(tx.project).toEqual({ id: 'legacy1', name: 'Legacy Co' })
+    expect(tx.splits[0].project).toEqual({ id: 'legacy1', name: 'Legacy Co' })
+  })
+
+  it('prefers canonical project over legacy workspace, and canonical null takes precedence', () => {
+    const canonical = normalizeTx(rawTx({
+      project: { id: 'p1', name: 'Canonical Co' },
+      workspace: { id: 'legacy1', name: 'Legacy Co' },
+      splits: [{ id: 's1', amount: '-10.00', project: { id: 'p1', name: 'Canonical Co' }, workspace: { id: 'legacy1', name: 'Legacy Co' }, categoryId: 'cat1', category: { name: 'Software' }, notes: null }],
+    }))
+    expect(canonical.project).toEqual({ id: 'p1', name: 'Canonical Co' })
+    expect(canonical.splits[0].project).toEqual({ id: 'p1', name: 'Canonical Co' })
+
+    const unassigned = normalizeTx(rawTx({
+      project: null,
+      workspace: { id: 'legacy1', name: 'Legacy Co' },
+      splits: [{ id: 's1', amount: '-10.00', project: null, workspace: { id: 'legacy1', name: 'Legacy Co' }, categoryId: 'cat1', category: { name: 'Software' }, notes: null }],
+    }))
+    expect(unassigned.project).toBeNull()
+    expect(unassigned.splits[0].project).toBeNull()
+    expect(matchingSplit(unassigned, 'legacy1')).toBeNull()
   })
 })
 
 describe('split-aware display amount', () => {
   it('uses the matching split portion for the project, parent amount otherwise', () => {
     const tx = normalizeTx(rawTx({
-      workspace: null,
+      project: null,
       splits: [
-        { id: 's1', amount: '-400.00', workspace: { id: 'ws1', name: 'Acme Corp' }, category: { name: 'Software' } },
-        { id: 's2', amount: '-834.56', workspace: { id: 'ws2', name: 'Other' }, category: null },
+        { id: 's1', amount: '-400.00', project: { id: 'p1', name: 'Acme Corp' }, category: { name: 'Software' } },
+        { id: 's2', amount: '-834.56', project: { id: 'p2', name: 'Other' }, category: null },
       ],
     }))
-    expect(displayAmountString(tx, 'ws1')).toBe('-400.00')
-    expect(displayAmountString(tx, 'ws9')).toBe('-1234.56')
+    expect(displayAmountString(tx, 'p1')).toBe('-400.00')
+    expect(displayAmountString(tx, 'p9')).toBe('-1234.56')
 
-    const item = txToLineItem(tx, 'ws1')
+    const item = txToLineItem(tx, 'p1')
     expect(item.unitPrice).toBe('400.00')
     expect(item.transactionId).toBe('tx1:s1')
   })
@@ -72,7 +102,7 @@ describe('split-aware display amount', () => {
 
 describe('txToLineItem', () => {
   it('converts a negative expense to a positive line with templated description', () => {
-    const item = txToLineItem(normalizeTx(rawTx()), 'ws1')
+    const item = txToLineItem(normalizeTx(rawTx()), 'p1')
     expect(item.unitPrice).toBe('1234.56')
     expect(item.quantity).toBe('1')
     expect(item.transactionId).toBe('tx1')
@@ -82,7 +112,7 @@ describe('txToLineItem', () => {
   })
 
   it('applies markup in Decimal', () => {
-    const item = txToLineItem(normalizeTx(rawTx({ amount: -100 })), 'ws1', { markupPercent: '10' })
+    const item = txToLineItem(normalizeTx(rawTx({ amount: -100 })), 'p1', { markupPercent: '10' })
     expect(item.unitPrice).toBe('110.00')
   })
 })
@@ -115,10 +145,10 @@ describe('checkCurrencies', () => {
   })
 })
 
-describe('workspaceBadgeLabel', () => {
-  it('always shows the workspace name, never a contact/display name', () => {
-    expect(workspaceBadgeLabel(normalizeTx(rawTx()))).toBe('Acme Corp')
-    expect(workspaceBadgeLabel(normalizeTx(rawTx({ workspace: null })))).toBeNull()
+describe('projectBadgeLabel', () => {
+  it('always shows the project name, never a contact/display name', () => {
+    expect(projectBadgeLabel(normalizeTx(rawTx()))).toBe('Acme Corp')
+    expect(projectBadgeLabel(normalizeTx(rawTx({ project: null })))).toBeNull()
   })
 })
 

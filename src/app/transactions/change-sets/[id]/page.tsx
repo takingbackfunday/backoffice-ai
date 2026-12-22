@@ -21,10 +21,13 @@ function Category({ value }: { value: Values }) {
   </>
 }
 
-function Project({ value }: { value: Values }) {
+function Project({ value }: { value: Values & { projectId?: string | null } }) {
+  // Canonical `projectId` wins whenever present (explicit null = unassigned);
+  // the legacy `workspaceId` mirror only fills an absent canonical key.
+  const projectId = (Object.hasOwn(value, 'projectId') ? value.projectId : value.workspaceId) ?? null
   return <>
     {value.projectName ?? 'Unassigned'}
-    {value.workspaceId !== null && <code className="block text-xs break-all">{value.workspaceId}</code>}
+    {projectId !== null && <code className="block text-xs break-all">{projectId}</code>}
   </>
 }
 

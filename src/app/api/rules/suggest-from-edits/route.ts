@@ -4,6 +4,7 @@ import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { withWorkspaceId } from '@/lib/project-fields'
+import { projectAssignmentFields } from '@/lib/project-display'
 import { ok, badRequest, unauthorized, forbidden, serverError } from '@/lib/api-response'
 import { resolveIsTenantRole } from '@/lib/role-guard'
 import { resolveAiSettings } from '@/lib/ai-settings'
@@ -46,6 +47,7 @@ CRITICAL constraints:
 - A pattern needs at least 1 strong edit to be medium confidence; 2+ similar edits = high confidence
 - Never use amount as the only condition — always use description or payeeName
 - categoryName must exactly match one from get_categories
+- Use the canonical projectName field when assigning a project (the legacy workspaceName alias is still accepted if projectName is omitted)
 - reasoning is 1 sentence referencing the edit pattern you observed`
 
 export async function POST(request: Request) {
@@ -80,6 +82,8 @@ export async function POST(request: Request) {
       payeeName: string | null
       payeeId: string | null
       projectId: string | null
+      workspaceId: string | null
+      projectName: string | null
       workspaceName: string | null
       confidence: 'high' | 'medium'
       impact: string
@@ -99,8 +103,9 @@ export async function POST(request: Request) {
             categoryId: event.rule.categoryId,
             payeeName: event.rule.payeeName,
             payeeId: event.rule.payeeId,
-            projectId: event.rule.workspaceId ?? null,
-            workspaceName: event.rule.workspaceName ?? null,
+            // Canonical values win even when explicitly null; legacy-only
+            // emissions remain supported. Keep the persisted mirrors aligned.
+            ...projectAssignmentFields(event.rule),
             confidence: event.rule.confidence,
             impact: event.rule.impact,
             reasoning: event.rule.reasoning,
@@ -225,9 +230,22 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
       return ok({ count: 0, suggestions: [] })
     }
 
+    // Defense in depth before persisting (and before the response, which is
+    // built from these saved rows): rebuild both assignment mirrors from the
+    // caller's loaded projects only, so an unverifiable id — or a name with
+    // no verifiable id — is never stored or returned.
+    const ownedProjectIds = new Set(preloaded.projectMap.values())
+    const safeSuggestions = collectedSuggestions.map((s) => {
+      const projectId = s.projectId && ownedProjectIds.has(s.projectId) ? s.projectId : null
+      return {
+        ...s,
+        ...projectAssignmentFields({ projectId, projectName: projectId ? s.projectName : null }),
+      }
+    })
+
     // Persist to DB
     const saved = await Promise.all(
-      collectedSuggestions.map((s) =>
+      safeSuggestions.map((s) =>
         prisma.ruleSuggestion.create({
           data: {
             userId,
@@ -236,8 +254,10 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
             categoryId: s.categoryId ?? null,
             payeeName: s.payeeName ?? null,
             payeeId: s.payeeId ?? null,
-            projectId: s.projectId ?? null,
-            workspaceName: s.workspaceName ?? null,
+            projectId: s.projectId,
+            // RuleSuggestion.workspaceName is a stored column — preserve the
+            // normalized canonical name; projectName is its live alias.
+            workspaceName: s.projectName,
             confidence: s.confidence,
             impact: s.impact,
             reasoning: s.reasoning,
@@ -250,7 +270,9 @@ Analyse the patterns and emit rule suggestions. Do NOT suggest rules for merchan
     )
 
     logger.info('suggest-from-edits', 'saved to DB', { count: saved.length })
-    return ok({ count: saved.length, suggestions: saved.map(withWorkspaceId) })
+    // Dual output: workspaceId beside projectId, projectName beside workspaceName.
+    // Stored JSON (conditions/sourceEdits) is persisted and returned untouched.
+    return ok({ count: saved.length, suggestions: saved.map((s) => ({ ...withWorkspaceId(s), projectName: s.workspaceName })) })
   } catch (err) {
     logger.error('suggest-from-edits', 'error', { message: err instanceof Error ? err.message : String(err) })
     return serverError('Failed to generate suggestions')

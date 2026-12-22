@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import type { previewBulkAllocation } from '@/lib/tax-close/bulk-allocation-preview'
+import { projectIdOf } from '@/lib/project-display'
 
 const LIMIT = 25
 const readable = (value: string) => value.replaceAll('_', ' ').toLowerCase()
@@ -11,7 +12,7 @@ type PreviewResult = Awaited<ReturnType<typeof previewBulkAllocation>> & {
   labels?: { transactions: Record<string, string>; categories: Record<string, string> }
 }
 
-export function BulkAllocationPreview({ closeId, workspaces }: { closeId: string; workspaces: { id: string; name: string }[] }) {
+export function BulkAllocationPreview({ closeId, projects }: { closeId: string; projects: { id: string; name: string }[] }) {
   const router = useRouter()
   const [result, setResult] = useState<PreviewResult | null>(null)
   const [offset, setOffset] = useState(0)
@@ -69,9 +70,9 @@ export function BulkAllocationPreview({ closeId, workspaces }: { closeId: string
   return <details className="mt-4 space-y-3 rounded-lg border p-4 text-sm">
     <summary className="cursor-pointer font-semibold">Preview routine allocations</summary>
     <p className="text-muted-foreground">See which ledger rows have enough category, project and filing-owner information to suggest a treatment. This preview does not save a batch or change the close.</p>
-    {workspaces.length > 0 && <details><summary>Optional filing owners by project</summary>
+    {projects.length > 0 && <details><summary>Optional filing owners by project</summary>
       <p className="text-muted-foreground">Leave blank to use the close’s filing owner. Only enter ownership you have confirmed.</p>
-      {workspaces.map(project => <label key={project.id} className="my-2 block">{project.name}
+      {projects.map(project => <label key={project.id} className="my-2 block">{project.name}
         <input className="ml-2 rounded border bg-background p-1" maxLength={200} disabled={pending || staging} value={owners[project.id] ?? ''}
           onChange={event => { setOwners({ ...owners, [project.id]: event.target.value }); setResult(null); setSelection({}); setRequestId(null) }} />
       </label>)}
@@ -102,7 +103,7 @@ export function BulkAllocationPreview({ closeId, workspaces }: { closeId: string
       </fieldset>}
       <Button size="sm" disabled={!selectedCount || staging} onClick={() => void stage()}>{staging ? 'Saving…' : `Save ${selectedCount} selected rows for review`}</Button>
       {result.groups.length > 0 && <ul className="space-y-1" aria-label="Candidate groups">{result.groups.map((group, index) => <li key={offset + index} className="break-words">
-        {readable(group.treatment)}{group.offset ? ' (offset)' : ''} · {group.workspaceId ? workspaces.find(project => project.id === group.workspaceId)?.name ?? '—' : 'Unassigned'} · {group.currency} {group.signedAmount} · {group.count} rows
+        {readable(group.treatment)}{group.offset ? ' (offset)' : ''} · {projectIdOf(group) ? projects.find(project => project.id === projectIdOf(group))?.name ?? '—' : 'Unassigned'} · {group.currency} {group.signedAmount} · {group.count} rows
         <p className="text-xs text-muted-foreground">Category: <span title={group.categoryId}>{result.labels?.categories[group.categoryId] ?? '—'}</span> · Examples: {group.exampleIds.map(id => result.labels?.transactions[id] ?? '—').join(', ')}</p>
       </li>)}</ul>}
       {result.exceptions.length > 0 && <details><summary>Exceptions on this page ({result.exceptions.length})</summary>

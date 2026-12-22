@@ -1,6 +1,7 @@
 'use client'
 
 import { useAssignmentLabel } from '@/components/assignment-label'
+import { projectIdOf } from '@/lib/project-display'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Project } from '@/generated/prisma/client'
 import { detectRuleConflicts, type UserRuleLike } from '@/lib/rules/rule-conflicts'
@@ -42,7 +43,8 @@ export function Toast({ message, type = 'success' }: { message: string; type?: '
 // ── RuleEditor ─────────────────────────────────────────────────────────────────
 
 export interface RuleEditorFormData {
-  workspaceId: string | null
+  /** Canonical assignment field sent to the API. */
+  projectId: string | null
   conditions: object
   categoryId: string | null
   categoryName: string
@@ -97,8 +99,9 @@ export function RuleEditor({
       const hasId = !!rule.payee.id && payees.some((p) => p.id === rule.payee!.id)
       base.push({ type: 'payee', value: hasId ? rule.payee.id : '', label: hasId ? undefined : rule.payee.name })
     }
-    const workspaceId = rule?.workspaceId ?? rule?.projectId
-    if (workspaceId) base.push({ type: 'project', value: workspaceId })
+    // Canonical projectId preferred; legacy workspaceId is the fallback.
+    const projectId = projectIdOf(rule)
+    if (projectId) base.push({ type: 'project', value: projectId })
     if (rule?.setNotes) base.push({ type: 'notes', value: rule.setNotes })
     return base
   }
@@ -273,7 +276,7 @@ export function RuleEditor({
     setError(null)
 
     const { payeeId, payeeName } = resolvePayee()
-    const workspaceId = outputs.find((o) => o.type === 'project')?.value || null
+    const projectId = outputs.find((o) => o.type === 'project')?.value || null
     const setNotes  = outputs.find((o) => o.type === 'notes')?.value.trim() || null
 
     const allCats = categoryGroups.flatMap((g) => g.categories)
@@ -298,7 +301,7 @@ export function RuleEditor({
       const shouldApply = isEdit || applyAfterSaveRef.current
 
       if (onSaveOverride) {
-        await onSaveOverride(shouldApply, { conditions: conditionsGroup, categoryId, categoryName, payeeId, payeeName, workspaceId })
+        await onSaveOverride(shouldApply, { conditions: conditionsGroup, categoryId, categoryName, payeeId, payeeName, projectId })
         return
       }
 
@@ -315,7 +318,9 @@ export function RuleEditor({
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: ruleName, priority, conditions: conditionsGroup, categoryName, categoryId, payeeId, payeeName, workspaceId, setNotes,
+          // Canonical projectId only — the server dual-accepts the legacy
+          // workspaceId alias for older clients.
+          name: ruleName, priority, conditions: conditionsGroup, categoryName, categoryId, payeeId, payeeName, projectId, setNotes,
           // Edits submit the revision the editor opened at; creates (and
           // revision-less rule shapes) omit it and save unconditionally.
           ...(isEdit && baseUpdatedAt ? { expectedUpdatedAt: baseUpdatedAt } : {}),

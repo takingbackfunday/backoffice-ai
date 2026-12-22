@@ -57,17 +57,26 @@ export function formatCents(cents: number): string {
 export type CloseStatusPeriod = {
   periodId: string; accountId: string; period: string; currency: string; status: string
 }
+/** Canonical-first read of proration targets (legacy fallback). */
+export function targetProjectIdsOf(
+  value: { targetProjectIds?: string[]; targetWorkspaceIds?: string[] } | null | undefined,
+): string[] {
+  if (!value) return []
+  if (value.targetProjectIds !== undefined) return value.targetProjectIds
+  return value.targetWorkspaceIds ?? []
+}
+
 export type CloseStatus = {
-  closeId: string; taxYear: number; workspaceId: string | null; status: string
+  closeId: string; taxYear: number; projectId?: string | null; workspaceId?: string | null; status: string
   periods: CloseStatusPeriod[]; counts: Record<string, number>
 }
 export type CloseSummary = {
-  id: string; taxYear: number; workspaceId: string | null; filingOwner: string | null
+  id: string; taxYear: number; projectId?: string | null; workspaceId?: string | null; filingOwner: string | null
   accountIds: string[]; status: string; createdAt: string; updatedAt: string
 }
 export type AllocationLineDto = {
   amountCents: number; treatment: string
-  workspaceId?: string | null; filingOwner?: string | null
+  projectId?: string | null; workspaceId?: string | null; filingOwner?: string | null
   tenantRef?: string | null; depositRef?: string | null; evidenceRef?: string | null
 }
 export type CloseTransaction = {
@@ -84,13 +93,13 @@ export type PeriodDetail = {
   ledgerEntries: { id: string; date: string; amountCents: number; description: string }[]
 }
 export type TaxCloseReportDto = {
-  closeId: string; taxYear: number; workspaceId: string | null; generatedAt: string
+  closeId: string; taxYear: number; projectId?: string | null; workspaceId?: string | null; generatedAt: string
   reconciliation: CloseStatus
   bridge: { buckets: Record<string, { inflowCents: number; outflowCents: number; netCents: number; count: number }>; candidateIncomeCents: number; candidateExpenseCents: number; unresolvedCents: number; excludedCents: number }
-  propertyTotals: { workspaceId: string; rentIncomeCents: number; expenseCents: number; refundableDepositCents: number }[]
+  propertyTotals: { projectId?: string; workspaceId?: string; rentIncomeCents: number; expenseCents: number; refundableDepositCents: number }[]
   sharedOverheadTotals?: TaxCloseReportDto['propertyTotals']
   depositBalances: { depositRef: string; deltaCents: number }[]
-  nonCashAdjustments?: { id: string; workspaceId: string; date: string; amountCents: number; currency: string; label: string }[]
+  nonCashAdjustments?: { id: string; projectId?: string; workspaceId?: string; date: string; amountCents: number; currency: string; label: string }[]
   taxWarnings?: Awaited<ReturnType<typeof import('@/lib/tax-warnings/service').loadScopedTaxWarnings>>
   periodLockAvailable?: boolean
   candidateTaxLines: { rentIncomeCents: number; expenseCents: number }

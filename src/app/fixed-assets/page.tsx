@@ -11,7 +11,7 @@ export default async function FixedAssetsPage() {
   if (!userId) redirect('/sign-in')
   if (!propertyAccountingEnabled()) notFound()
 
-  const [assets, workspaces, capitalCategories] = await Promise.all([
+  const [assets, projects, capitalCategories] = await Promise.all([
     fixedAssetsService.listFixedAssets(userId),
     prisma.project.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     prisma.category.findMany({
@@ -24,7 +24,7 @@ export default async function FixedAssetsPage() {
     <PageShell breadcrumb={[{ label: 'Fixed assets' }]}>
       <FixedAssetsClient
         initialAssets={assets}
-        workspaces={workspaces}
+        projects={projects}
         capitalCategories={capitalCategories}
       />
     </PageShell>

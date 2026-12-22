@@ -23,6 +23,38 @@ const linkedId = z.object({
   id: z.string().nullable(),
 })
 
+// Step A (SDD Task 4.1): additive canonical project keys alongside the legacy
+// `workspace*` output keys. Canonical fields are optional so payloads that
+// have not passed through `withProjectOutput` still validate; once enriched,
+// both keys are retained (including through strict objects, whose nested
+// shapes are extended here to match). No MCP output schema currently declares
+// `derivedWorkspaceId`, so no `derivedProjectId` field is declared yet.
+const attributionPreviewOutputWithProject = attributionPreviewOutput.extend({
+  suggestions: z.array(z.object({
+    ...attributionPreviewOutput.shape.suggestions.element.shape,
+    targetProjectId: z.string().optional(),
+  })),
+})
+const bulkAllocationPreviewOutputWithProject = bulkAllocationPreviewOutput.extend({
+  candidates: z.array(z.strictObject({
+    ...bulkAllocationPreviewOutput.shape.candidates.element.shape,
+    projectId: z.string().nullable().optional(),
+  })),
+  groups: z.array(z.strictObject({
+    ...bulkAllocationPreviewOutput.shape.groups.element.shape,
+    projectId: z.string().nullable().optional(),
+  })),
+})
+const allocationBatchReceiptWithProject = allocationBatchReceipt.extend({
+  groups: z.array(z.strictObject({
+    ...allocationBatchReceipt.shape.groups.element.shape,
+    projectId: z.string().nullable().optional(),
+  })),
+})
+const depositRollforwardOutputWithProject = depositRollforwardOutput.extend({
+  projectId: depositRollforwardOutput.shape.workspaceId.optional(),
+})
+
 const institution = z.object({ id: text, name: text, country: text, isGlobal: z.boolean() })
 const account = z.object({
   id: text, name: text,
@@ -53,7 +85,7 @@ const splitLine = z.object({
 // while list rows resolve project names; keep the two schemas distinct.
 const splitStateLine = z.object({
   id: text, lineId: text, amount: money, categoryId: text.nullable(),
-  workspaceId: text.nullable(), debtId: text.nullable(),
+  workspaceId: text.nullable(), projectId: text.nullable().optional(), debtId: text.nullable(),
   sortOrder: z.number().int(), notes: text.nullable(),
 })
 const transaction = z.object({
@@ -99,7 +131,7 @@ const escrowAnchorComparison = z.object({
   date: day, servicerBalance: money, computedBalance: money, mismatch: money, matches: z.boolean(),
 })
 const escrowRollforward = z.object({
-  debtId: text, debtLabel: text, taxYear: z.number().int(), currency: text, workspaceId: text.nullable(),
+  debtId: text, debtLabel: text, taxYear: z.number().int(), currency: text, workspaceId: text.nullable(), projectId: text.nullable().optional(),
   opening: money, increases: money, disbursements: money, refunds: money, adjustments: money, closing: money,
   disbursementsByKind: z.object({ tax: money, insurance: money, pmi: money, hoa: money, other: money }),
   negativeClosing: z.boolean(), entryCount: z.number().int(),
@@ -258,7 +290,7 @@ const quoteDetail = quote.extend({
 })
 
 const propertyTotal = z.object({
-  workspaceId: text, rentIncomeCents: z.number().int(), expenseCents: z.number().int(), refundableDepositCents: z.number().int(),
+  workspaceId: text, projectId: text.optional(), rentIncomeCents: z.number().int(), expenseCents: z.number().int(), refundableDepositCents: z.number().int(),
 })
 const depositBalance = z.object({ depositRef: text, deltaCents: z.number().int() })
 const allocationEffects = z.object({
@@ -277,7 +309,7 @@ const bridge = z.object({
 })
 const periodStatus = z.enum(['unverified', 'reconciled', 'owner_attested', 'needs_review', 'mismatched'])
 const closeStatus = z.object({
-  closeId: text, taxYear: z.number().int(), workspaceId: text.nullable(),
+  closeId: text, taxYear: z.number().int(), workspaceId: text.nullable(), projectId: text.nullable().optional(),
   status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
   periods: z.array(z.object({ periodId: text, accountId: text, period: text, currency: text, status: periodStatus })),
   counts: z.object({
@@ -299,12 +331,12 @@ const scheduleELineRow = z.object({
   proratedOverheadCents: z.number().int(), totalCents: z.number().int(),
 })
 const line19DetailRow = z.object({
-  workspaceId: text, description: text,
+  workspaceId: text, projectId: text.optional(), description: text,
   directCashCents: z.number().int(), directNonCashCents: z.number().int(),
   proratedOverheadCents: z.number().int(), totalCents: z.number().int(),
 })
 const propertyScheduleE = z.object({
-  workspaceId: text, lines: z.array(scheduleELineRow), line19Detail: z.array(line19DetailRow),
+  workspaceId: text, projectId: text.optional(), lines: z.array(scheduleELineRow), line19Detail: z.array(line19DetailRow),
   line20TotalExpensesCents: z.number().int(), line21CandidateNetCents: z.number().int(),
 })
 const scheduleEWorkpaper = z.object({
@@ -314,11 +346,11 @@ const prorationPoolEntry = z.object({
   lineCode: text, description: text.nullable(), totalCents: z.number().int(),
 })
 const prorationAllocation = z.object({
-  workspaceId: text, lineCode: text, description: text.nullable(), amountCents: z.number().int(),
+  workspaceId: text, projectId: text.optional(), lineCode: text, description: text.nullable(), amountCents: z.number().int(),
 })
 const prorationResult = z.object({
   method: text, timeWeighted: z.boolean(), includeLand: z.boolean(),
-  weights: z.array(z.object({ workspaceId: text, weight: text, daysOwned: z.number().int() })),
+  weights: z.array(z.object({ workspaceId: text, projectId: text.optional(), weight: text, daysOwned: z.number().int() })),
   allocations: z.array(prorationAllocation), pool: z.array(prorationPoolEntry), warnings: z.array(text),
 })
 const prorationScheduleOutput = z.union([
@@ -326,7 +358,7 @@ const prorationScheduleOutput = z.union([
   z.object({ revision: z.number().int(), method: text, error: text }),
 ])
 const fixedAsset = z.object({
-  id: text, workspaceId: text.nullable(), name: text, assetClass: text, method: text, convention: text,
+  id: text, workspaceId: text.nullable(), projectId: text.nullable().optional(), name: text, assetClass: text, method: text, convention: text,
   recoveryMonths: z.number().int().nullable(), currency: text, placedInServiceDate: day,
   costBasisCents: z.number().int(), section179Cents: z.number().int(), bonusPct: z.number().int(),
   electionSource: text.nullable(), priorAccumulatedDepreciationCents: z.number().int(),
@@ -349,20 +381,20 @@ const depreciationSchedulePreview = z.object({
   }),
 })
 const mileageTrip = z.object({
-  id: text, workspaceId: text.nullable(), date: day, origin: text, destination: text, purpose: text,
+  id: text, workspaceId: text.nullable(), projectId: text.nullable().optional(), date: day, origin: text, destination: text, purpose: text,
   miles: text, milesHundredths: z.number().int(), roundTrip: z.boolean(), vehicleLabel: text,
   recordedAs: text, provenance: text, notes: text.nullable(), createdAt: timestamp, updatedAt: timestamp,
 })
 const mileageSummary = z.object({
   totalCents: z.number().int(),
   periods: z.array(z.object({
-    workspaceId: text.nullable(), rateFrom: day, rateTo: day, rateTenthCents: z.number().int(),
+    workspaceId: text.nullable(), projectId: text.nullable().optional(), rateFrom: day, rateTo: day, rateTenthCents: z.number().int(),
     effectiveMilesHundredths: z.number().int(), deductionCents: z.number().int(), tripCount: z.number().int(),
   })),
   tripCount: z.number().int(),
 })
 const prorationPolicyOutput = z.looseObject({
-  method: text, targetWorkspaceIds: z.array(text),
+  method: text, targetWorkspaceIds: z.array(text), targetProjectIds: z.array(text).optional(),
   customWeights: z.record(text, z.number()).nullable().optional(),
   timeWeighted: z.boolean().optional(), includeLand: z.boolean().optional(),
   revision: z.number().int().optional(),
@@ -378,16 +410,16 @@ const scopeTriage = z.object({
   active: z.array(triageAccount), lowActivity: z.array(triageAccount), zeroActivity: z.array(triageAccount),
   recommendedAccountIds: z.array(text),
   existingCloses: z.array(z.object({
-    closeId: text, status: text, workspaceId: text.nullable(), filingOwner: text.nullable(),
+    closeId: text, status: text, workspaceId: text.nullable(), projectId: text.nullable().optional(), filingOwner: text.nullable(),
     accountCount: z.number().int(), includedLowActivityAccountIds: z.array(text),
     includedZeroActivityAccountIds: z.array(text), potentialPrunablePeriods: z.number().int(),
   })),
   workspaceClues: z.array(z.object({
-    workspaceId: text, name: text, code: text, ledgerRows: z.number().int(),
+    workspaceId: text, projectId: text.optional(), name: text, code: text, ledgerRows: z.number().int(),
   })),
 })
 const closeSummary = z.object({
-  id: text, taxYear: z.number().int(), workspaceId: text.nullable(), filingOwner: text.nullable(),
+  id: text, taxYear: z.number().int(), workspaceId: text.nullable(), projectId: text.nullable().optional(), filingOwner: text.nullable(),
   propertyOwners: z.record(text, text).nullable(),
   accountIds: z.array(text), status: z.enum(['DRAFT', 'RECONCILED', 'NEEDS_REVIEW']),
   createdAt: timestamp, updatedAt: timestamp,
@@ -399,10 +431,12 @@ const taxCloseUpdate = closeSummary.extend({
 const allocationInputLine = z.object({
   amountCents: z.number().int(),
   treatment: z.enum(['rent_income', 'refundable_deposit', 'expense', 'excluded', 'unresolved']),
-  workspaceId: text.nullable().optional(), filingOwner: text.nullable().optional(),
+  workspaceId: text.nullable().optional(), projectId: text.nullable().optional(), filingOwner: text.nullable().optional(),
   tenantRef: text.nullable().optional(), depositRef: text.nullable().optional(), evidenceRef: text.nullable().optional(),
 })
 const closeTransactionRow = z.object({
+  splitRevision: z.number().int().optional(),
+  splits: z.array(splitStateLine.omit({ amount: true }).extend({ amountCents: z.number().int() })).optional(),
   id: text, accountId: text, accountName: text, date: day, amountCents: z.number().int(),
   description: text, currency: text,
   allocation: z.object({
@@ -451,7 +485,7 @@ const closeImpactEntry = z.object({
 // ── Interim financial statements ────────────────────────────────────────────
 const statementSetSummary = z.object({
   id: text, entityName: text, basis: text, fiscalYear: z.number().int(), asOfDate: day,
-  currency: text, accountIds: z.array(text), personalWorkspaceIds: z.array(text),
+  currency: text, accountIds: z.array(text), personalWorkspaceIds: z.array(text), personalProjectIds: z.array(text).optional(),
   comparatives: z.array(text), includeDepreciation: z.boolean(),
   status: z.enum(['DRAFT', 'ISSUED']), latestRevision: z.number().int().nullable(), updatedAt: timestamp,
 })
@@ -463,13 +497,13 @@ const statementAnchor = z.object({
 const statementDebt = z.object({
   id: text, creditor: text,
   kind: z.enum(['MORTGAGE', 'HELOC', 'TERM_LOAN', 'LINE_OF_CREDIT', 'VEHICLE', 'EQUIPMENT', 'OWNER_LOAN', 'OTHER']),
-  workspaceId: text.nullable(), currency: text, originalAmount: money.nullable(), originationDate: day.nullable(),
+  workspaceId: text.nullable(), projectId: text.nullable().optional(), currency: text, originalAmount: money.nullable(), originationDate: day.nullable(),
   interestRatePct: z.number().nullable(), monthlyPayment: money.nullable(), maturityDate: day.nullable(),
   collateral: text.nullable(), status: z.enum(['CURRENT', 'PAST_DUE', 'PAID_OFF']), toBeRefinanced: z.boolean(),
   balances: z.array(z.object({ id: text, date: day, balance: money, evidence: text.nullable() })),
 })
 const statementItem = z.object({
-  id: text, workspaceId: text.nullable(),
+  id: text, workspaceId: text.nullable(), projectId: text.nullable().optional(),
   kind: z.enum(['FIXED_ASSET_COST', 'IMPROVEMENTS', 'ACCUMULATED_DEPRECIATION', 'OTHER_ASSET', 'OTHER_LIABILITY']),
   label: text, date: day, amount: money, currency: text, evidence: text.nullable(),
 })
@@ -479,7 +513,7 @@ const anchorWrite = z.object({
 })
 const debtBalanceWrite = z.object({ id: text, debtId: text, date: day, balance: money, evidence: text.nullable() })
 const itemWrite = z.object({
-  id: text, workspaceId: text.nullable(),
+  id: text, workspaceId: text.nullable(), projectId: text.nullable().optional(),
   kind: z.enum(['FIXED_ASSET_COST', 'IMPROVEMENTS', 'ACCUMULATED_DEPRECIATION', 'OTHER_ASSET', 'OTHER_LIABILITY']),
   label: text, date: day, amount: money, evidence: text.nullable(),
 })
@@ -542,7 +576,7 @@ const ruleChangeSetSummary = changeSetSummary.extend({
   }).optional(),
 })
 const changeSetValues = z.object({
-  categoryId: text.nullable(), legacyCategory: text.nullable(), workspaceId: text.nullable(),
+  categoryId: text.nullable(), legacyCategory: text.nullable(), workspaceId: text.nullable(), projectId: text.nullable().optional(),
   categoryName: text.nullable(), projectName: text.nullable(),
 })
 const changeSetSnapshotRow = z.object({
@@ -558,11 +592,11 @@ const changeSetReview = z.object({
   })).optional(),
 })
 const allocationBatchReview = z.object({
-  summary: allocationBatchReceipt,
+  summary: allocationBatchReceiptWithProject,
   reviewVersion: text,
   isStale: z.boolean(),
   groups: z.array(z.object({
-    treatment: text, workspaceId: text.nullable(), categoryId: text, currency: text,
+    treatment: text, workspaceId: text.nullable(), projectId: text.nullable().optional(), categoryId: text, currency: text,
     offset: z.boolean(), count: z.number().int(), signedAmount: money, exampleIds: z.array(text),
   })),
   exceptions: z.array(z.object({
@@ -790,15 +824,15 @@ export const toolOutputs: Record<string, z.ZodType> = {
   update_account: account,
   list_import_batches: page(importBatch),
   list_projects: page(project),
-  suggest_property_attribution: attributionPreviewOutput,
+  suggest_property_attribution: attributionPreviewOutputWithProject,
   list_tax_warnings: z.union([groupedTaxWarningsOutput, taxWarningsOutput]),
-  preview_bulk_allocation: bulkAllocationPreviewOutput,
-  propose_bulk_allocation: allocationBatchReceipt,
+  preview_bulk_allocation: bulkAllocationPreviewOutputWithProject,
+  propose_bulk_allocation: allocationBatchReceiptWithProject,
   get_bulk_allocation_batch: allocationBatchReview,
-  resolve_bulk_allocation_batch: allocationBatchReceipt,
+  resolve_bulk_allocation_batch: allocationBatchReceiptWithProject,
   preview_statement_roles: roleBatchPreviewOutput,
   apply_statement_roles: roleBatchApplyOutput,
-  get_deposit_rollforward: depositRollforwardOutput,
+  get_deposit_rollforward: depositRollforwardOutputWithProject,
   get_period_lock: periodLockStatusOutput,
   propose_property_attribution: changeSetSummary,
   propose_categorization_rule_change_set: ruleChangeSetSummary,
@@ -921,12 +955,12 @@ export const toolOutputs: Record<string, z.ZodType> = {
     proposed: allocationEffects, delta: allocationEffects,
   }),
   preview_tax_close: z.object({
-    closeId: text, taxYear: z.number().int(), workspaceId: text.nullable(), generatedAt: timestamp,
+    closeId: text, taxYear: z.number().int(), workspaceId: text.nullable(), projectId: text.nullable().optional(), generatedAt: timestamp,
     reconciliation: closeStatus, bridge,
     propertyTotals: z.array(propertyTotal), depositBalances: z.array(depositBalance),
     sharedOverheadTotals: z.array(propertyTotal).optional(),
     depositUnsubstantiatedCount: z.number().int().optional(),
-    nonCashAdjustments: z.array(z.object({ kind: z.literal('DEPOSIT_INCOME'), id: text, date: day, workspaceId: text,
+    nonCashAdjustments: z.array(z.object({ kind: z.literal('DEPOSIT_INCOME'), id: text, date: day, workspaceId: text, projectId: text.optional(),
       amountCents: z.number().int(), currency: text, label: text })).optional(),
     taxWarnings: groupedScopedTaxWarningsOutput.optional(),
     projectedSummary: projectedCloseSummary.optional(),

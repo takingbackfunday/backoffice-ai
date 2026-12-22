@@ -5,7 +5,7 @@ import type { Payee } from '@/components/rules/rule-editor'
 import type { CategoryGroup } from '@/components/rules/rule-editor'
 import type { Project } from '@/generated/prisma/client'
 import { TextCell } from '../cells/text-cell'
-import { WorkspaceCell } from '../cells/workspace-cell'
+import { ProjectCell } from '../cells/project-cell'
 import { CategoryCell } from '../cells/category-cell'
 import { PayeeCell } from '../cells/payee-cell'
 
@@ -137,7 +137,7 @@ export function NewRow({
       </td>
       {/* Project */}
       <td className="px-3 py-1 min-w-[120px]">
-        <WorkspaceCell
+        <ProjectCell
           value={newRow.projectId || null}
           projects={projects}
           onCommit={(v) => setNewRow((r) => ({ ...r, projectId: v ?? '' }))}

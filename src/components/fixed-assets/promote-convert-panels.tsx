@@ -3,16 +3,15 @@
 import { useState } from 'react'
 import { FIXED_ASSET_CLASSES } from '@/lib/fixed-assets/macrs-tables'
 import type { FixedAssetClass } from '@/lib/fixed-assets/macrs-tables'
-import { apiRequest, dollarsToCents } from './api'
+import { apiRequest, dollarsToCents, type ProjectOption } from './api'
 
 const inputClass = 'w-full rounded border border-black/15 px-2 py-1.5 text-sm'
 const labelClass = 'block text-xs font-medium text-muted-foreground'
 
-type WorkspaceOption = { id: string; name: string }
 type CategoryOption = { id: string; name: string }
 
-export function PromotePanel({ workspaces, capitalCategories, busy, setBusy, onDone, onError }: {
-  workspaces: WorkspaceOption[]
+export function PromotePanel({ projects, capitalCategories, busy, setBusy, onDone, onError }: {
+  projects: ProjectOption[]
   capitalCategories: CategoryOption[]
   busy: boolean
   setBusy: (busy: boolean) => void
@@ -23,7 +22,7 @@ export function PromotePanel({ workspaces, capitalCategories, busy, setBusy, onD
   const [categoryId, setCategoryId] = useState(capitalCategories[0]?.id ?? '')
   const [name, setName] = useState('')
   const [assetClass, setAssetClass] = useState<FixedAssetClass>('RENTAL_PERSONAL_PROPERTY')
-  const [workspaceId, setWorkspaceId] = useState('')
+  const [projectId, setProjectId] = useState('')
   const [placedDate, setPlacedDate] = useState('')
   const [costBasis, setCostBasis] = useState('')
 
@@ -44,7 +43,7 @@ export function PromotePanel({ workspaces, capitalCategories, busy, setBusy, onD
           asset: {
             name: name.trim(),
             assetClass,
-            ...(workspaceId ? { workspaceId } : {}),
+            ...(projectId ? { projectId } : {}),
             ...(placedDate ? { placedInServiceDate: placedDate } : {}),
             ...(costBasis ? { costBasisCents: dollarsToCents(costBasis) } : {}),
           },
@@ -88,10 +87,10 @@ export function PromotePanel({ workspaces, capitalCategories, busy, setBusy, onD
           </select>
         </div>
         <div>
-          <label className={labelClass} htmlFor="promote-workspace">Assigned to (blank = unanimous line assignment)</label>
-          <select id="promote-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
+          <label className={labelClass} htmlFor="promote-project">Assigned to (blank = unanimous line assignment)</label>
+          <select id="promote-project" className={inputClass} value={projectId} onChange={event => setProjectId(event.target.value)}>
             <option value="">Infer from lines</option>
-            {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+            {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
         </div>
         <div>
@@ -108,15 +107,15 @@ export function PromotePanel({ workspaces, capitalCategories, busy, setBusy, onD
   )
 }
 
-export function ConvertPanel({ workspaces, busy, setBusy, onDone, onError }: {
-  workspaces: WorkspaceOption[]
+export function ConvertPanel({ projects, busy, setBusy, onDone, onError }: {
+  projects: ProjectOption[]
   busy: boolean
   setBusy: (busy: boolean) => void
   onDone: () => void
   onError: (message: string) => void
 }) {
   const today = new Date().toISOString().slice(0, 10)
-  const [workspaceId, setWorkspaceId] = useState(workspaces[0]?.id ?? '')
+  const [projectId, setProjectId] = useState(projects[0]?.id ?? '')
   const [asOfDate, setAsOfDate] = useState(today)
   const [land, setLand] = useState('')
   const [accumulated, setAccumulated] = useState('')
@@ -129,7 +128,7 @@ export function ConvertPanel({ workspaces, busy, setBusy, onDone, onError }: {
       await apiRequest('/api/finance/fixed-assets/convert', {
         method: 'POST',
         body: JSON.stringify({
-          workspaceId: workspaceId || null,
+          projectId: projectId || null,
           asOfDate,
           landCents: dollarsToCents(land),
           ...(accumulated ? { accumulatedDepreciationCents: dollarsToCents(accumulated) } : {}),
@@ -153,9 +152,9 @@ export function ConvertPanel({ workspaces, busy, setBusy, onDone, onError }: {
       </p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
-          <label className={labelClass} htmlFor="convert-workspace">Assigned to</label>
-          <select id="convert-workspace" className={inputClass} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)} required>
-            {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
+          <label className={labelClass} htmlFor="convert-project">Assigned to</label>
+          <select id="convert-project" className={inputClass} value={projectId} onChange={event => setProjectId(event.target.value)} required>
+            {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
         </div>
         <div>
