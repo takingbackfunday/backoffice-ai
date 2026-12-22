@@ -1,6 +1,23 @@
 # SDD: Canonicalize `Workspace` → `Project` / `projectId`
 
-**Status:** Proposed · 2026-12-21
+**Status:** Closed and archived · 2026-12-22 · Production release `v394`
+
+## Closeout
+
+The approved scope is complete through Phase 4 Step A. PostgreSQL and Prisma use `Project` / `projectId`. The database changes added 10 foreign keys and five indexes and aligned `LedgerLine` with the renamed columns. [Migrations 9 and 10](../migrations.md) were applied to production on 2026-12-21.
+
+| Release | Record | Delivered |
+|---|---|---|
+| v393 | [PR #11](https://github.com/takingbackfunday/backoffice-ai/pull/11) · `9851cf2` | Additive REST/MCP compatibility, naming guard, ownership and allocation safeguards, reproducible statement PDFs. |
+| v394 | [PR #12](https://github.com/takingbackfunday/backoffice-ai/pull/12) · `ff7801c` | Separate Phase 5 follow-up: simpler client state, shared mileage reads, narrower debt queries and scoped snapshot counts. |
+
+**Verification:** Both releases passed PR and post-merge CI, deployed to Fly.io and passed production health checks. For v394, local verification passed 2,386 unit/browser tests, 304 disposable PostgreSQL tests, 124 tests per timezone, the migration rehearsal, 27 SQL checks and the production build. Authenticated Playwright smoke was waived for v393 and was not run for v394.
+
+**Compatibility decision:** Step B remains deferred. New callers use `projectId`; existing REST/MCP aliases remain supported until client migration is confirmed and the owner approves retirement. Preserve historical JSON, sealed evidence, snapshots and hashes even after live aliases retire. See [current MCP contracts](../finance-mcp.md) and [repository guidance](../../CLAUDE.md).
+
+<details>
+<summary>Original proposal (2026-12-21) — historical instructions and unchecked planning checklist, not an active backlog</summary>
+
 **Base branch:** `main` @ `2d087bf`
 **Audience:** Humans and smaller/less-capable coding models executing one task packet at a time.
 
@@ -502,3 +519,5 @@ Affected REST routes/pages currently using `workspaceId` only:
   - [ ] Task 4.1: MCP tools dual-accept `projectId` + deprecate `workspaceId` (then remove)
   - [ ] Task 4.2: REST routes + UI links migrate to `projectId` (then remove alias)
   - [ ] Task 4.3: CI naming check + update `CLAUDE.md`
+
+</details>
