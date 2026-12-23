@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   snapshotFindMany: vi.fn(),
   movementFindMany: vi.fn(),
   movementCreate: vi.fn(),
+  queryRaw: vi.fn(),
   runTransaction: vi.fn(),
   txn: {} as Record<string, unknown>,
 }))
@@ -94,7 +95,13 @@ beforeEach(() => {
     id: 'match-1', closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
     matchedAmount: money('500.00'), remainderAmount: money('0.00'),
   })
+  // lockOwnedAccounts: resolve every requested ID (ownership pre-checks own the 404s).
+  mocks.queryRaw.mockImplementation(async (...args: unknown[]) => {
+    const ids = (args.at(-1) as string[] | undefined) ?? []
+    return ids.map(id => ({ id }))
+  })
   mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
+    $queryRaw: mocks.queryRaw,
     taxClose: { create: mocks.taxCloseCreate, findFirst: mocks.taxCloseFindFirst, updateMany: mocks.taxCloseUpdateMany },
     account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
     project: { findFirst: mocks.workspaceFindFirst },
@@ -133,6 +140,13 @@ describe('createTaxClose', () => {
   it('returns 404 when an account is not owned', async () => {
     mocks.accountFindMany.mockResolvedValue([])
     await expect(createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-x'] })).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('maps an account lost to the in-transaction lock to the service 404, creating nothing', async () => {
+    mocks.queryRaw.mockResolvedValueOnce([])
+    await expect(createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-1'] })).rejects.toMatchObject({ status: 404 })
+    expect(mocks.taxCloseCreate).not.toHaveBeenCalled()
+    expect(mocks.periodCreateMany).not.toHaveBeenCalled()
   })
 
   it('stores validated propertyOwners on create and rejects foreign workspace keys', async () => {
@@ -193,6 +207,7 @@ describe('updateTaxClose', () => {
     mocks.taxCloseFindFirst.mockResolvedValue(CLOSE)
     mocks.snapshotFindFirst.mockResolvedValue(null)
     mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
+      $queryRaw: mocks.queryRaw,
       taxClose: { findFirst: mocks.taxCloseFindFirst, updateMany: mocks.taxCloseUpdateMany },
       closeSnapshot: { findFirst: mocks.snapshotFindFirst },
     }))

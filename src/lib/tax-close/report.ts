@@ -33,6 +33,8 @@ import { loadProjectedCloseSummary } from './bulk-allocation-preview'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import { fingerprintInputs } from '@/lib/period-locks/drift'
 import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
+import { lockOwnedAccounts } from '@/lib/accounts'
+import { DomainError } from '@/lib/domain/errors'
 import { changePeriodLock } from '@/lib/period-locks/service'
 import { isSerializationConflict } from '@/lib/db-conflicts'
 import {
@@ -926,6 +928,23 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
     previewHash: blockers.length ? null : computeSnapshotHash(payload) }
 }
 
+/** Snapshot writes lock the close's accounts before embedding their IDs in
+ *  the frozen scope, so scope removal + account deletion cannot interleave. */
+async function lockSnapshotAccounts(db: Prisma.TransactionClient, userId: string, ids: string[]) {
+  try {
+    await lockOwnedAccounts(db, userId, ids)
+  } catch (error) {
+    if (error instanceof DomainError && error.status === 404) throw new TaxCloseServiceError('Record not found.', 404)
+    throw error
+  }
+}
+
+async function lockCloseAccountsForSnapshot(db: Prisma.TransactionClient, userId: string, closeId: string) {
+  const close = await db.taxClose.findFirst({ where: { id: closeId, userId }, select: { accountIds: true } })
+  if (!close) throw new TaxCloseServiceError('Record not found.', 404)
+  await lockSnapshotAccounts(db, userId, close.accountIds)
+}
+
 export async function previewFinalTaxClose(userId: string, closeId: string) {
   const { report, blockers, unreadyPeriods, reconciledCount, ownerAttestedCount, ownerAttestedPeriods, previewHash } = await prisma.$transaction(
     db => loadFinalReview(db, userId, closeId, true), { isolationLevel: 'RepeatableRead', timeout: 15_000 },
@@ -938,6 +957,7 @@ export async function approveFinalTaxClose(userId: string, closeId: string, prev
   try {
     return await prisma.$transaction(async db => {
       if (options.lockThrough) await acquirePeriodLockGate(db, userId, true)
+      await lockCloseAccountsForSnapshot(db, userId, closeId)
       const review = await loadFinalReview(db, userId, closeId)
       if (review.blockers.length) throw new TaxCloseServiceError(`Final handoff is blocked. ${review.blockers.join(' ')}`, 409)
       if (review.previewHash !== previewHash) throw new TaxCloseServiceError('The close changed after preview. Reload and review it before approving.', 409)
@@ -978,6 +998,7 @@ export async function freezeTaxClose(
     throw new TaxCloseServiceError('Final freeze requires preview-bound approval in the app.', 409)
   }
   return prisma.$transaction(async db => {
+    await lockCloseAccountsForSnapshot(db, userId, closeId)
     const { report, payload: reviewed } = await loadFinalReview(db, userId, closeId)
     const payload = snapshotPayload(report)
     payload.sourceVersions = { ...(payload.sourceVersions as object), inputFingerprints: (reviewed.sourceVersions as { inputFingerprints: unknown }).inputFingerprints }

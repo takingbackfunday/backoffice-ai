@@ -1,4 +1,5 @@
 import type { PrismaClient } from '@/generated/prisma/client'
+import { lockOwnedAccounts } from '@/lib/accounts'
 import { getUserBusinessType } from '@/lib/business-type'
 import { summarize } from './currency-summary'
 import { DomainError, invalid, missing, stale } from './errors'
@@ -34,6 +35,7 @@ export function createReview(db: PrismaClient, userId: string, input: ScopeInput
   return serializable(db, async tx => {
     if (!await getUserBusinessType(userId, tx)) throw new DomainError('Choose how you use Backoffice before review.')
     await ownedAccounts(tx, userId, input)
+    await lockOwnedAccounts(tx, userId, input.accountIds)
     return tx.financialReview.create({ data: { userId, ...scopeData(input) }, select: reviewSelect })
   })
 }
@@ -94,6 +96,7 @@ export function patchReview(db: PrismaClient, userId: string, reviewId: string, 
     }
     const next = { ...scope, periodLabel: review.periodLabel, ...input }
     await ownedAccounts(tx, userId, next)
+    await lockOwnedAccounts(tx, userId, next.accountIds)
     if (review.importLinks.some(l => !next.accountIds.includes(l.importBatch.accountId))) {
       throw invalid('Keep accounts with linked imports or start a separate review.')
     }
@@ -149,6 +152,7 @@ export function reviewImportedRows(db: PrismaClient, userId: string, batchIds: s
     if (!dates._min.date || !dates._max.date) throw missing()
     const first = day(dates._min.date), last = day(dates._max.date)
     const scope = { accountIds: [accountId], periodStart: new Date(first), periodEnd: new Date(last) }
+    await lockOwnedAccounts(tx, userId, scope.accountIds)
     const review = await tx.financialReview.findFirst({ where: { userId, ...scope, accountIds: { equals: scope.accountIds } },
       orderBy: { updatedAt: 'desc' }, select: { id: true } }) ?? await tx.financialReview.create({
       data: { userId, ...scope, periodLabel: first === last ? first : `${first} – ${last}` }, select: { id: true },

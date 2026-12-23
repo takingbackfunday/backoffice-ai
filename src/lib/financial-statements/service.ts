@@ -20,6 +20,8 @@ import { fingerprintInputs } from '@/lib/period-locks/drift'
 import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
 import { changePeriodLock } from '@/lib/period-locks/service'
 import { isSerializationConflict } from '@/lib/db-conflicts'
+import { lockOwnedAccounts } from '@/lib/accounts'
+import { DomainError } from '@/lib/domain/errors'
 import { withAppUrl } from '@/lib/mcp/app-url'
 import { readVarianceNotes, type VarianceNote, varianceNotesInput } from './variance-notes'
 import type { z } from 'zod/v4'
@@ -42,6 +44,17 @@ const utc = (date: string): Date => new Date(`${date}T00:00:00Z`)
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
 type Db = PrismaClient
+
+/** Scope and snapshot writes lock the set's accounts (ownership only, archived
+ *  included) so account deletion cannot interleave and leave dangling IDs. */
+async function lockSetAccounts(txn: Prisma.TransactionClient, userId: string, ids: string[]) {
+  try {
+    await lockOwnedAccounts(txn, userId, ids)
+  } catch (error) {
+    if (error instanceof DomainError && error.status === 404) throw new FinancialStatementsError('Record not found.', 404)
+    throw error
+  }
+}
 
 export type StatementSetSummary = {
   id: string
@@ -242,7 +255,7 @@ export function createFinancialStatementsService(db: Db) {
   const liveProjectId = (projectId: string | null, ownedProjectIds: ReadonlySet<string>) =>
     projectId !== null && ownedProjectIds.has(projectId) ? projectId : null
 
-  async function validateSetInput(userId: string, input: StatementSetInput) {
+  async function validateSetInput(userId: string, input: StatementSetInput, client: Prisma.TransactionClient = db) {
     const entityName = input.entityName?.trim()
     if (!entityName || entityName.length > 200) throw new FinancialStatementsError('The entity name as it appears on the loan application is required.', 400)
     const basis = (input.basis ?? 'CASH').toUpperCase()
@@ -256,15 +269,15 @@ export function createFinancialStatementsService(db: Db) {
     }
     const accountIds = [...new Set(input.accountIds ?? [])]
     if (accountIds.length === 0) throw new FinancialStatementsError('At least one in-scope account is required.', 400)
-    const accounts = await db.account.findMany({ where: { userId, id: { in: accountIds } }, select: { id: true, currency: true } })
+    const accounts = await client.account.findMany({ where: { userId, id: { in: accountIds } }, select: { id: true, currency: true } })
     if (accounts.length !== accountIds.length) throw new FinancialStatementsError('Record not found.', 404)
     const currencies = [...new Set(accounts.map(account => account.currency))]
     if (currencies.length !== 1) throw new FinancialStatementsError('All in-scope accounts must share one currency.', 400, 'MULTI_CURRENCY')
     const personalWorkspaceIds = input.personalWorkspaceIds === undefined
-      ? (await db.project.findMany({ where: { userId, ...personalWorkspaceWhere }, select: { id: true }, orderBy: { id: 'asc' } })).map(row => row.id)
+      ? (await client.project.findMany({ where: { userId, ...personalWorkspaceWhere }, select: { id: true }, orderBy: { id: 'asc' } })).map(row => row.id)
       : [...new Set(input.personalWorkspaceIds)]
     if (input.personalWorkspaceIds !== undefined && personalWorkspaceIds.length > 0) {
-      const projects = await db.project.findMany({ where: { userId, id: { in: personalWorkspaceIds } }, select: { id: true } })
+      const projects = await client.project.findMany({ where: { userId, id: { in: personalWorkspaceIds } }, select: { id: true } })
       if (projects.length !== personalWorkspaceIds.length) throw new FinancialStatementsError('Record not found.', 404)
     }
     const comparatives = [...new Set(input.comparatives ?? [])]
@@ -292,13 +305,16 @@ export function createFinancialStatementsService(db: Db) {
   }
 
   async function createSet(userId: string, input: StatementSetInput): Promise<StatementSetSummary> {
-    const validated = await validateSetInput(userId, input)
-    const set = await db.financialStatementSet.create({
-      data: { userId, ...validated, waivers: [] },
-      include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
+    return db.$transaction(async txn => {
+      const validated = await validateSetInput(userId, input, txn)
+      await lockSetAccounts(txn, userId, validated.accountIds)
+      const set = await txn.financialStatementSet.create({
+        data: { userId, ...validated, waivers: [] },
+        include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
+      })
+      // validateSetInput has just verified every personal project is owned by the caller.
+      return summarizeSet(set, new Set(validated.personalProjectIds))
     })
-    // validateSetInput has just verified every personal project is owned by the caller.
-    return summarizeSet(set, new Set(validated.personalProjectIds))
   }
 
   async function getSet(userId: string, setId: string): Promise<StatementSetSummary> {
@@ -307,24 +323,31 @@ export function createFinancialStatementsService(db: Db) {
   }
 
   async function updateSet(userId: string, setId: string, changes: Partial<StatementSetInput>): Promise<StatementSetSummary> {
-    const existing = await requireSet(userId, setId)
-    const merged: StatementSetInput = {
-      entityName: changes.entityName ?? existing.entityName,
-      basis: changes.basis ?? existing.basis,
-      fiscalYear: changes.fiscalYear ?? existing.fiscalYear,
-      asOfDate: changes.asOfDate ?? iso(existing.asOfDate),
-      accountIds: changes.accountIds ?? existing.accountIds,
-      personalWorkspaceIds: changes.personalWorkspaceIds ?? existing.personalProjectIds,
-      comparatives: changes.comparatives ?? existing.comparatives,
-      includeDepreciation: changes.includeDepreciation ?? existing.includeDepreciation,
-    }
-    const validated = await validateSetInput(userId, merged)
-    const set = await db.financialStatementSet.update({
-      where: { id: existing.id },
-      data: { ...validated, status: 'DRAFT' },
-      include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
+    return db.$transaction(async txn => {
+      const existing = await txn.financialStatementSet.findFirst({
+        where: { id: setId, userId },
+        include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
+      })
+      if (!existing) throw new FinancialStatementsError('Record not found.', 404)
+      const merged: StatementSetInput = {
+        entityName: changes.entityName ?? existing.entityName,
+        basis: changes.basis ?? existing.basis,
+        fiscalYear: changes.fiscalYear ?? existing.fiscalYear,
+        asOfDate: changes.asOfDate ?? iso(existing.asOfDate),
+        accountIds: changes.accountIds ?? existing.accountIds,
+        personalWorkspaceIds: changes.personalWorkspaceIds ?? existing.personalProjectIds,
+        comparatives: changes.comparatives ?? existing.comparatives,
+        includeDepreciation: changes.includeDepreciation ?? existing.includeDepreciation,
+      }
+      const validated = await validateSetInput(userId, merged, txn)
+      await lockSetAccounts(txn, userId, validated.accountIds)
+      const set = await txn.financialStatementSet.update({
+        where: { id: existing.id },
+        data: { ...validated, status: 'DRAFT' },
+        include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
+      })
+      return summarizeSet(set, new Set(validated.personalProjectIds))
     })
-    return summarizeSet(set, new Set(validated.personalProjectIds))
   }
 
   async function deleteSet(userId: string, setId: string, options: { force?: boolean } = {}): Promise<{ id: string; deleted: true }> {
@@ -478,6 +501,7 @@ export function createFinancialStatementsService(db: Db) {
       return await db.$transaction(async txn => {
         const set = await txn.financialStatementSet.findFirst({ where: { id: setId, userId } })
         if (!set) throw new FinancialStatementsError('Record not found.', 404)
+        await lockSetAccounts(txn, userId, set.accountIds)
         const loaded = await loadStatementInputs(txn, userId, set)
         const summary = summarizeSet({ ...set, snapshots: [] })
         const preview = await previewWithPriorIssue(txn, userId, loaded, set.personalProjectIds)
@@ -539,6 +563,7 @@ export function createFinancialStatementsService(db: Db) {
         if (options.lockThrough) await acquirePeriodLockGate(txn, userId, true)
         const set = await txn.financialStatementSet.findFirst({ where: { id: setId, userId } })
         if (!set) throw new FinancialStatementsError('Record not found.', 404)
+        await lockSetAccounts(txn, userId, set.accountIds)
         const loaded = await loadStatementInputs(txn, userId, set)
         const summary = summarizeSet({ ...set, snapshots: [] })
         const preview = await previewWithPriorIssue(txn, userId, loaded, set.personalProjectIds)
@@ -601,12 +626,6 @@ export function createFinancialStatementsService(db: Db) {
 
   // ── Balance anchors ───────────────────────────────────────────────────────
 
-  async function requireAccount(userId: string, accountId: string) {
-    const account = await db.account.findFirst({ where: { id: accountId, userId }, select: { id: true, name: true } })
-    if (!account) throw new FinancialStatementsError('Record not found.', 404)
-    return account
-  }
-
   async function listAnchors(userId: string, accountIds?: string[]) {
     if (accountIds?.length) {
       const accounts = await db.account.findMany({ where: { userId, id: { in: accountIds } }, select: { id: true } })
@@ -624,18 +643,21 @@ export function createFinancialStatementsService(db: Db) {
   }
 
   async function createAnchor(userId: string, input: AnchorInput) {
-    await requireAccount(userId, input.accountId)
     assertDate(input.date, 'date')
     assertCents(input.balanceCents, 'balanceCents')
     try {
-      const anchor = await db.accountBalanceAnchor.create({
-        data: {
-          userId, accountId: input.accountId, date: utc(input.date), balance: DECIMAL_2(input.balanceCents),
-          source: input.source, evidence: assertEvidence(input.evidence), createdByUserId: userId,
-        },
+      return await db.$transaction(async txn => {
+        await lockSetAccounts(txn, userId, [input.accountId])
+        const anchor = await txn.accountBalanceAnchor.create({
+          data: {
+            userId, accountId: input.accountId, date: utc(input.date), balance: DECIMAL_2(input.balanceCents),
+            source: input.source, evidence: assertEvidence(input.evidence), createdByUserId: userId,
+          },
+        })
+        return { id: anchor.id, accountId: anchor.accountId, date: iso(anchor.date), balanceCents: input.balanceCents, source: anchor.source, evidence: anchor.evidence }
       })
-      return { id: anchor.id, accountId: anchor.accountId, date: iso(anchor.date), balanceCents: input.balanceCents, source: anchor.source, evidence: anchor.evidence }
     } catch (error) {
+      if (error instanceof FinancialStatementsError) throw error
       if (code(error) === 'P2002') throw new FinancialStatementsError('An anchor for this account and date already exists.', 409)
       throw error
     }

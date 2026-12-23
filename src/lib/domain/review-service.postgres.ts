@@ -237,3 +237,17 @@ it('invalidates a completed review when reconciled statement evidence becomes mi
     status: 'COMPLETED', preparedVersion: initial.preparedVersion,
   })).rejects.toMatchObject({ status: 409, code: 'STALE_PREVIEW' })
 })
+
+it('keeps archived accounts in review scope and prior-year suggestions', async () => {
+  const { userId, checking, account, scope } = await owner('personal')
+  const archived = await account('Old Checking')
+  await db.account.update({ where: { id: archived.id }, data: { archivedAt: new Date() } })
+  const { id } = await createReview(db, userId, { ...scope, accountIds: [checking.id, archived.id] })
+  expect((await reviewDetail(db, userId, id)).accountIds).toEqual(expect.arrayContaining([archived.id]))
+  await patchReview(db, userId, id, { status: 'COMPLETED' })
+  const listed = await listReviews(db, userId)
+  expect(listed.accounts.map(a => a.id)).toContain(archived.id)
+  expect(listed.suggested.accountIds).toContain(archived.id)
+  const narrowed = await patchReview(db, userId, id, { accountIds: [checking.id] })
+  expect(narrowed.accountIds).toEqual([checking.id])
+})

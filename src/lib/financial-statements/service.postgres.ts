@@ -373,6 +373,31 @@ it('live serializers mask corrupt foreign project links; stored rows and snapsho
   expect(await db.financialStatementSnapshot.count({ where: { setId: f.set.id } })).toBe(1)
 })
 
+it('keeps archived accounts in historical scope: create, update and anchor', async () => {
+  await db.account.update({ where: { id: f.savings.id }, data: { archivedAt: new Date() } })
+  const set = await service.createSet(f.userId, {
+    entityName: 'Old entity', fiscalYear: 2026, asOfDate: '2026-01-31',
+    accountIds: [f.savings.id], personalWorkspaceIds: [], comparatives: [], includeDepreciation: false,
+  })
+  expect(set.accountIds).toEqual([f.savings.id])
+  const updated = await service.updateSet(f.userId, set.id, { entityName: 'Old entity renamed' })
+  expect(updated.accountIds).toEqual([f.savings.id])
+  const anchor = await service.createAnchor(f.userId, {
+    accountId: f.savings.id, date: '2026-01-31', balanceCents: 500, source: 'STATEMENT', evidence: 'paper statement',
+  })
+  expect(anchor.accountId).toBe(f.savings.id)
+  await expect(service.createAnchor(f.userId, {
+    accountId: f.foreignAccount.id, date: '2026-01-31', balanceCents: 1, source: 'STATEMENT',
+  })).rejects.toMatchObject({ status: 404 })
+})
+
+it('freezes the same hash after the in-scope account is archived', async () => {
+  const first = await service.freezeStatements(f.userId, f.set.id)
+  await db.account.update({ where: { id: f.checking.id }, data: { archivedAt: new Date() } })
+  const second = await service.freezeStatements(f.userId, f.set.id)
+  expect(second.contentHash).toBe(first.contentHash)
+})
+
 it('deletes a set with snapshots only with force', async () => {
   await service.freezeStatements(f.userId, f.set.id)
   await expect(service.deleteSet(f.userId, f.set.id)).rejects.toMatchObject({ status: 409 })
