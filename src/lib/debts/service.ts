@@ -20,6 +20,8 @@ import {
 import { DebtSplitError, debtNotFound, DEBT_SPLIT_MAX_ROWS } from './policy'
 import { debtEscrowEnabled } from './escrow-config'
 import { ownedProjectIdSet } from '@/lib/owned-projects'
+import { lockOwnedAccounts } from '@/lib/accounts'
+import { DomainError } from '@/lib/domain/errors'
 
 export type EscrowModeInput = 'NONE' | 'FIXED_MONTHLY' | 'PER_PAYMENT_OVERRIDE'
 
@@ -71,80 +73,93 @@ const leaseLike = (value: string | null | undefined) => /\blease\b/i.test(value 
 
 /** Create or replace the payment rule for one owned debt. */
 export async function upsertPaymentRule(userId: string, debtId: string, input: DebtPaymentRuleInput) {
-  const debt = await requireOwnedDebt(prisma, userId, debtId)
-  if (leaseLike(debt.creditor) || leaseLike(debt.collateral)) {
-    throw new DebtSplitError(409, 'This looks like a lease, not debt. Leases are excluded from debt payment splits.')
-  }
-  const matchDescription = input.matchDescription?.trim() ? input.matchDescription.trim() : null
-  if (!input.matchAccountId && !input.matchPayeeId && !matchDescription) {
-    throw new DebtSplitError(400, 'Provide at least one matcher: account, payee, or description.')
-  }
-  // PITI escrow config (R3): mode ≠ NONE requires an owned escrow category;
-  // FIXED_MONTHLY additionally requires a positive scheduled escrow. The
-  // category's statement role is deliberately not enforced here (mirroring
-  // principal/interest) — statements surface a mis-tagged category in the
-  // escrow attribution bucket instead.
-  const escrowMode: EscrowModeInput = input.escrowMode ?? 'NONE'
-  if (escrowMode !== 'NONE' && escrowMode !== 'FIXED_MONTHLY' && escrowMode !== 'PER_PAYMENT_OVERRIDE') {
-    throw new DebtSplitError(400, 'Escrow mode must be NONE, FIXED_MONTHLY or PER_PAYMENT_OVERRIDE.')
-  }
-  if (escrowMode !== 'NONE' && !input.escrowCategoryId) {
-    throw new DebtSplitError(400, 'Choose an escrow category for escrowed payment splits.')
-  }
-  if (input.scheduledEscrowCents !== null && input.scheduledEscrowCents !== undefined && input.scheduledEscrowCents < 0) {
-    throw new DebtSplitError(400, 'Scheduled escrow must be zero or positive.')
-  }
-  if (escrowMode === 'FIXED_MONTHLY' && !(input.scheduledEscrowCents && input.scheduledEscrowCents > 0)) {
-    throw new DebtSplitError(400, 'A fixed monthly escrow requires a positive scheduled escrow amount.')
-  }
-  const [account, payee, principalCategory, interestCategory, escrowCategory, project] = await Promise.all([
-    input.matchAccountId
-      ? prisma.account.findFirst({ where: { id: input.matchAccountId, userId }, select: { id: true } })
-      : null,
-    input.matchPayeeId
-      ? prisma.payee.findFirst({ where: { id: input.matchPayeeId, userId }, select: { id: true } })
-      : null,
-    prisma.category.findFirst({ where: { id: input.principalCategoryId, userId }, select: { id: true } }),
-    prisma.category.findFirst({ where: { id: input.interestCategoryId, userId }, select: { id: true } }),
-    input.escrowCategoryId
-      ? prisma.category.findFirst({ where: { id: input.escrowCategoryId, userId }, select: { id: true } })
-      : null,
-    input.workspaceId
-      ? prisma.project.findFirst({ where: { id: input.workspaceId, userId }, select: { id: true } })
-      : null,
-  ])
-  if (
-    (input.matchAccountId && !account) ||
-    (input.matchPayeeId && !payee) ||
-    !principalCategory ||
-    !interestCategory ||
-    (input.escrowCategoryId && !escrowCategory) ||
-    (input.workspaceId && !project)
-  ) {
-    throw debtNotFound()
-  }
-  const data = {
-    userId,
-    matchAccountId: input.matchAccountId ?? null,
-    matchPayeeId: input.matchPayeeId ?? null,
-    matchDescription,
-    scheduledPayment: (input.scheduledPaymentCents / 100).toFixed(2),
-    principalCategoryId: input.principalCategoryId,
-    interestCategoryId: input.interestCategoryId,
-    escrowMode,
-    scheduledEscrow: input.scheduledEscrowCents === null || input.scheduledEscrowCents === undefined
-      ? null
-      : (input.scheduledEscrowCents / 100).toFixed(2),
-    escrowCategoryId: input.escrowCategoryId ?? null,
-    ...(input.workspaceId !== undefined ? { projectId: input.workspaceId } : {}),
-    isActive: input.isActive ?? true,
-  }
-  const rule = await prisma.debtPaymentRule.upsert({
-    where: { debtId },
-    create: { debtId, ...data },
-    update: data,
+  // One transaction: the match-account row lock is held until the rule lands,
+  // so a concurrent account delete either commits first (lock throws, mapped
+  // to the same debtNotFound() below) or recounts this rule as a blocker.
+  return prisma.$transaction(async tx => {
+    const debt = await requireOwnedDebt(tx, userId, debtId)
+    if (leaseLike(debt.creditor) || leaseLike(debt.collateral)) {
+      throw new DebtSplitError(409, 'This looks like a lease, not debt. Leases are excluded from debt payment splits.')
+    }
+    const matchDescription = input.matchDescription?.trim() ? input.matchDescription.trim() : null
+    if (!input.matchAccountId && !input.matchPayeeId && !matchDescription) {
+      throw new DebtSplitError(400, 'Provide at least one matcher: account, payee, or description.')
+    }
+    // PITI escrow config (R3): mode ≠ NONE requires an owned escrow category;
+    // FIXED_MONTHLY additionally requires a positive scheduled escrow. The
+    // category's statement role is deliberately not enforced here (mirroring
+    // principal/interest) — statements surface a mis-tagged category in the
+    // escrow attribution bucket instead.
+    const escrowMode: EscrowModeInput = input.escrowMode ?? 'NONE'
+    if (escrowMode !== 'NONE' && escrowMode !== 'FIXED_MONTHLY' && escrowMode !== 'PER_PAYMENT_OVERRIDE') {
+      throw new DebtSplitError(400, 'Escrow mode must be NONE, FIXED_MONTHLY or PER_PAYMENT_OVERRIDE.')
+    }
+    if (escrowMode !== 'NONE' && !input.escrowCategoryId) {
+      throw new DebtSplitError(400, 'Choose an escrow category for escrowed payment splits.')
+    }
+    if (input.scheduledEscrowCents !== null && input.scheduledEscrowCents !== undefined && input.scheduledEscrowCents < 0) {
+      throw new DebtSplitError(400, 'Scheduled escrow must be zero or positive.')
+    }
+    if (escrowMode === 'FIXED_MONTHLY' && !(input.scheduledEscrowCents && input.scheduledEscrowCents > 0)) {
+      throw new DebtSplitError(400, 'A fixed monthly escrow requires a positive scheduled escrow amount.')
+    }
+    // matchAccountId is a loose column (no FK): lock + ownership-check it here
+    // instead of a findFirst, in the same transaction as the upsert.
+    let account: { id: string } | null = null
+    if (input.matchAccountId) {
+      try {
+        await lockOwnedAccounts(tx, userId, [input.matchAccountId])
+        account = { id: input.matchAccountId }
+      } catch (error) {
+        if (!(error instanceof DomainError)) throw error
+      }
+    }
+    const [payee, principalCategory, interestCategory, escrowCategory, project] = await Promise.all([
+      input.matchPayeeId
+        ? tx.payee.findFirst({ where: { id: input.matchPayeeId, userId }, select: { id: true } })
+        : null,
+      tx.category.findFirst({ where: { id: input.principalCategoryId, userId }, select: { id: true } }),
+      tx.category.findFirst({ where: { id: input.interestCategoryId, userId }, select: { id: true } }),
+      input.escrowCategoryId
+        ? tx.category.findFirst({ where: { id: input.escrowCategoryId, userId }, select: { id: true } })
+        : null,
+      input.workspaceId
+        ? tx.project.findFirst({ where: { id: input.workspaceId, userId }, select: { id: true } })
+        : null,
+    ])
+    if (
+      (input.matchAccountId && !account) ||
+      (input.matchPayeeId && !payee) ||
+      !principalCategory ||
+      !interestCategory ||
+      (input.escrowCategoryId && !escrowCategory) ||
+      (input.workspaceId && !project)
+    ) {
+      throw debtNotFound()
+    }
+    const data = {
+      userId,
+      matchAccountId: input.matchAccountId ?? null,
+      matchPayeeId: input.matchPayeeId ?? null,
+      matchDescription,
+      scheduledPayment: (input.scheduledPaymentCents / 100).toFixed(2),
+      principalCategoryId: input.principalCategoryId,
+      interestCategoryId: input.interestCategoryId,
+      escrowMode,
+      scheduledEscrow: input.scheduledEscrowCents === null || input.scheduledEscrowCents === undefined
+        ? null
+        : (input.scheduledEscrowCents / 100).toFixed(2),
+      escrowCategoryId: input.escrowCategoryId ?? null,
+      ...(input.workspaceId !== undefined ? { projectId: input.workspaceId } : {}),
+      isActive: input.isActive ?? true,
+    }
+    const rule = await tx.debtPaymentRule.upsert({
+      where: { debtId },
+      create: { debtId, ...data },
+      update: data,
+    })
+    return serializePaymentRule(rule, await ownedProjectIdSet(tx, userId, [rule.projectId]))
   })
-  return serializePaymentRule(rule, await ownedProjectIdSet(prisma, userId, [rule.projectId]))
 }
 
 export async function getPaymentRule(userId: string, debtId: string) {
