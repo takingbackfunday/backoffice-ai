@@ -7,6 +7,7 @@ import { POST } from '@/app/mcp/route'
 import { GET as getResourceMetadata } from '@/app/.well-known/oauth-protected-resource/mcp/route'
 import { GET as getAuthorizationMetadata } from '@/app/.well-known/oauth-authorization-server/route'
 import { money } from '@/lib/money'
+import { DomainError, missing } from '@/lib/domain/errors'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
 import { PropertyChangeError } from '@/lib/finance/property-changes/policy'
 import { escapeLike, invoiceOwnerWhere, transactionFilter } from './finance-data'
@@ -40,7 +41,10 @@ const mocks = vi.hoisted(() => ({
   findDebt: vi.fn(), listEscrowEntries: vi.fn(), findUserPreference: vi.fn(),
   financialReviewFindMany: vi.fn(), financialReviewFindFirst: vi.fn(), reviewReceiptFindMany: vi.fn(),
   mockListReviews: vi.fn(), mockReviewDetail: vi.fn(), mockGetObservedCoverage: vi.fn(),
+  changeAccount: vi.fn(), requireActiveAccount: vi.fn(), invalidateSnapshotCache: vi.fn(),
 }))
+vi.mock('@/lib/accounts', () => ({ changeAccount: mocks.changeAccount, requireActiveAccount: mocks.requireActiveAccount }))
+vi.mock('@/lib/agent/snapshot-cache', () => ({ invalidateSnapshotCache: mocks.invalidateSnapshotCache }))
 vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: { propose: mocks.proposeAllocationBatch, review: mocks.reviewAllocationBatch, resolve: mocks.resolveAllocationBatch } }))
 vi.mock('@/lib/domain/review-service', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/domain/review-service')>()),
@@ -203,6 +207,10 @@ describe('finance MCP', () => {
     grant(FINANCE_READ, FINANCE_WRITE)
     mocks.getUser.mockResolvedValue({ publicMetadata: {} })
     mocks.listAccounts.mockResolvedValue([])
+    mocks.requireActiveAccount.mockResolvedValue({
+      id: 'acc', name: 'Checking', type: 'CHECKING', currency: 'USD',
+      institutionSchemaId: 'inst', lastImportAt: null, archivedAt: null, updatedAt: new Date('2026-11-26'),
+    })
     mocks.splitFindMany.mockResolvedValue([])
     mocks.splitCount.mockResolvedValue(0)
   })
@@ -289,7 +297,7 @@ describe('finance MCP', () => {
       expect(reply.id).toBe(id)
       expect(JSON.parse(reply.result.content[0].text).items).toEqual([{
         id: `account_${users[index]}`, name: 'Checking', type: 'CHECKING', currency: 'USD',
-        institutionSchemaId: 'inst', lastImportAt: '2026-04-25T13:01:39.039Z',
+        institutionSchemaId: 'inst', lastImportAt: '2026-04-25T13:01:39.039Z', isActive: true,
       }])
       expect(reply.result.structuredContent.items).toEqual(JSON.parse(reply.result.content[0].text).items)
     }
@@ -299,29 +307,107 @@ describe('finance MCP', () => {
   })
 
   it('serializes a non-null lastImportAt Date on list_accounts, create_account and update_account', async () => {
+    const { prisma } = await import('@/lib/prisma')
     const account = {
       id: 'acc-1', name: 'Checking', type: 'CHECKING', currency: 'USD',
       institutionSchemaId: 'inst', lastImportAt: new Date('2026-04-25T13:01:39.039Z'),
+      archivedAt: null, updatedAt: new Date('2026-05-02T13:01:39.039Z'),
     }
-    const serialized = { ...account, lastImportAt: '2026-04-25T13:01:39.039Z' }
+    const serialized = {
+      id: 'acc-1', name: 'Checking', type: 'CHECKING', currency: 'USD',
+      institutionSchemaId: 'inst', lastImportAt: '2026-04-25T13:01:39.039Z', isActive: true,
+    }
     mocks.listAccounts.mockResolvedValue([account])
     mocks.findInstitution.mockResolvedValue({ id: 'inst' })
     mocks.createAccount.mockResolvedValue(account)
-    mocks.updateAccount.mockResolvedValue(account)
+    mocks.changeAccount.mockResolvedValue(account)
 
     const listed = await rpcBodyForTool('list_accounts', {})
     expect(listed.result.isError).not.toBe(true)
     expect(listed.result.structuredContent).toEqual({ items: [serialized], nextPage: null })
+    expect(mocks.listAccounts).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ archivedAt: true }) }))
 
     const created = await rpcBodyForTool('create_account', {
       name: 'Checking', type: 'CHECKING', currency: 'USD', institutionSchemaId: 'inst',
     })
     expect(created.result.isError).not.toBe(true)
     expect(created.result.structuredContent).toEqual(serialized)
+    expect(mocks.invalidateSnapshotCache).toHaveBeenCalledTimes(1)
+    expect(mocks.invalidateSnapshotCache).toHaveBeenCalledWith(userId)
 
     const updated = await rpcBodyForTool('update_account', { id: 'acc-1', changes: { name: 'Checking' } })
     expect(updated.result.isError).not.toBe(true)
     expect(updated.result.structuredContent).toEqual(serialized)
+    expect(mocks.changeAccount).toHaveBeenCalledWith(prisma, userId, 'acc-1', { name: 'Checking' })
+    expect(mocks.updateAccount).not.toHaveBeenCalled()
+    // changeAccount invalidates the snapshot itself; MCP must not double-invalidate.
+    expect(mocks.invalidateSnapshotCache).toHaveBeenCalledTimes(1)
+  })
+
+  it('lists archived same-name accounts with isActive false and no lifecycle fields', async () => {
+    const stamp = new Date('2026-05-02T13:01:39.039Z')
+    const active = {
+      id: 'acc-1', name: 'Checking', type: 'CHECKING', currency: 'USD',
+      institutionSchemaId: 'inst', lastImportAt: null, archivedAt: null, updatedAt: stamp,
+    }
+    const archived = { ...active, id: 'acc-2', archivedAt: new Date('2026-05-01T13:01:39.039Z') }
+    mocks.listAccounts.mockResolvedValue([active, archived])
+
+    const reply = await rpcBodyForTool('list_accounts', {})
+    expect(reply.result.isError).not.toBe(true)
+    const items = reply.result.structuredContent.items
+    expect(items).toEqual([
+      { id: 'acc-1', name: 'Checking', type: 'CHECKING', currency: 'USD', institutionSchemaId: 'inst', lastImportAt: null, isActive: true },
+      { id: 'acc-2', name: 'Checking', type: 'CHECKING', currency: 'USD', institutionSchemaId: 'inst', lastImportAt: null, isActive: false },
+    ])
+    for (const item of items) {
+      expect(item).not.toHaveProperty('archivedAt')
+      expect(item).not.toHaveProperty('updatedAt')
+    }
+  })
+
+  it('rejects create_transaction against a cached archived ID and a missing or foreign ID', async () => {
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma))
+    const args = { accountId: 'acc-cached', date: '2026-11-26', amount: '-2.10', description: 'Coffee' }
+
+    // Read-only tokens never reach the account guard.
+    grant(FINANCE_READ)
+    const denied = await rpc('tools/call', { name: 'create_transaction', arguments: args })
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('www-authenticate')).toContain(FINANCE_WRITE)
+    expect(mocks.requireActiveAccount).not.toHaveBeenCalled()
+    expect(mocks.createTransaction).not.toHaveBeenCalled()
+
+    grant(FINANCE_READ, FINANCE_WRITE)
+    mocks.requireActiveAccount.mockRejectedValueOnce(
+      new DomainError('Restore this account in Bank Accounts first.', 409, 'ACCOUNT_ARCHIVED'))
+    const archived = await rpcBodyForTool('create_transaction', args)
+    expect(archived.result.isError).toBe(true)
+    expect(archived.result.content[0].text).toContain('Restore this account in Bank Accounts first.')
+    expect(mocks.requireActiveAccount).toHaveBeenCalledWith(prisma, userId, 'acc-cached')
+    expect(mocks.createTransaction).not.toHaveBeenCalled()
+
+    mocks.requireActiveAccount.mockRejectedValueOnce(missing())
+    const gone = await rpcBodyForTool('create_transaction', args)
+    expect(gone.result.isError).toBe(true)
+    expect(gone.result.content[0].text).toContain('Record not found.')
+    expect(mocks.createTransaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects update_account rename against archived and missing or foreign IDs', async () => {
+    grant(FINANCE_READ, FINANCE_WRITE)
+    mocks.changeAccount.mockRejectedValueOnce(
+      new DomainError('Restore this account in Bank Accounts first.', 409, 'ACCOUNT_ARCHIVED'))
+    const archived = await rpcBodyForTool('update_account', { id: 'acc-cached', changes: { name: 'Renamed' } })
+    expect(archived.result.isError).toBe(true)
+    expect(archived.result.content[0].text).toContain('Restore this account in Bank Accounts first.')
+
+    mocks.changeAccount.mockRejectedValueOnce(missing())
+    const gone = await rpcBodyForTool('update_account', { id: 'acc-cached', changes: { name: 'Renamed' } })
+    expect(gone.result.isError).toBe(true)
+    expect(gone.result.content[0].text).toContain('Record not found.')
+    expect(mocks.updateAccount).not.toHaveBeenCalled()
   })
 
   it('negotiates legacy MCP and advertises strict finance-only tools', async () => {
@@ -1615,13 +1701,15 @@ describe('finance MCP', () => {
   })
 
   it('records a signed decimal transaction and returns its amount and currency', async () => {
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma))
     grant(FINANCE_READ, FINANCE_WRITE)
-    mocks.findAccount.mockResolvedValue({ id: 'acc' })
     mocks.createTransaction.mockResolvedValue(transaction)
     const result = await rpcBody(await rpc('tools/call', { name: 'create_transaction', arguments: {
       accountId: 'acc', date: '2026-11-26', amount: '-2.10', description: 'Coffee',
     } }))
-    expect(mocks.findAccount).toHaveBeenCalledWith(expect.objectContaining({ where: { userId, id: 'acc' } }))
+    expect(result.result.isError).not.toBe(true)
+    expect(mocks.requireActiveAccount).toHaveBeenCalledWith(prisma, userId, 'acc')
     expect(mocks.createTransaction).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ accountId: 'acc', amount: '-2.10' }) }))
     expect(JSON.parse(result.result.content[0].text)).toEqual({
       id: 'tx', date: '2026-11-26', amount: '-2.10', currency: 'EUR', projectId: null, projectName: null,

@@ -27,6 +27,9 @@ import { applyInput, previewInput, PropertyChangeError, stale as propertyStale }
 import { propertyChanges } from '@/lib/finance/property-changes/server'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
+import { changeAccount } from '@/lib/accounts'
+import { invalidateSnapshotCache } from '@/lib/agent/snapshot-cache'
+import { DomainError } from '@/lib/domain/errors'
 import { canUseFinance, FINANCE_WRITE, mcpDirectApprovalEnabled } from './finance-access'
 import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, exportReadsEnabled, financeExportResult, previewFinanceExport } from './finance-report'
@@ -291,6 +294,8 @@ export function registerFinanceTools(server: McpServer) {
         const lockedDate = lockedDateFromError(cause)
         if (lockedDate) return error(`PERIOD_LOCKED: ${periodLockedMessage(lockedDate)}`)
         if (cause instanceof PeriodLockError) return error(cause.message)
+        if (cause instanceof DomainError && cause.code === 'ACCOUNT_ARCHIVED') return error('Restore this account in Bank Accounts first.')
+        if (cause instanceof DomainError) return error(cause.message)
         if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError || cause instanceof PayeeMergeError || cause instanceof FixedAssetServiceError || cause instanceof MileageServiceError || cause instanceof EscrowServiceError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
@@ -312,20 +317,22 @@ export function registerFinanceTools(server: McpServer) {
   tool('list_institutions', 'List institutions available when creating a bookkeeping account.', pageSchema, false, (userId, input) =>
     paged(input, window => prisma.institutionSchema.findMany({ where: institutionWhere(userId), select: institutionSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window })))
 
-  tool('list_accounts', 'List your finance accounts and their currencies. Does not return bank credentials.', pageSchema, false, async (userId, input) => {
+  tool('list_accounts', 'List your finance accounts and their currencies, including archived accounts (isActive: false). Does not return bank credentials. When choosing a destination for a new transaction, pick an account with isActive: true, checking across all pages; archived accounts remain valid for historical questions and can be restored in Bank Accounts.', pageSchema, false, async (userId, input) => {
     const result = await paged(input, window => prisma.account.findMany({ where: { userId }, select: accountSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }], ...window }))
     return { ...result, items: result.items.map(serializeAccount) }
   })
 
-  tool('create_account', 'Create a bookkeeping account, not a live bank connection.', z.strictObject({ name, type, currency, institutionSchemaId: id }), true, async (userId, input) => {
+  tool('create_account', 'Create a bookkeeping account, not a live bank connection. New accounts are active.', z.strictObject({ name, type, currency, institutionSchemaId: id }), true, async (userId, input) => {
     if (!await prisma.institutionSchema.findFirst({ where: { ...institutionWhere(userId), id: input.institutionSchemaId }, select: { id: true } })) {
       throw new FinanceInputError('Institution not found.')
     }
-    return serializeAccount(await prisma.account.create({ data: { ...input, userId }, select: accountSelect }))
+    const created = serializeAccount(await prisma.account.create({ data: { ...input, userId }, select: accountSelect }))
+    invalidateSnapshotCache(userId)
+    return created
   })
 
-  edit('update_account', 'Rename a bookkeeping account without changing its currency or bank connection.', { name }, async (userId, { id, changes }) =>
-    serializeAccount(await prisma.account.update({ where: { id, userId }, data: changes, select: accountSelect })))
+  edit('update_account', 'Rename a bookkeeping account without changing its currency or bank connection. Only active accounts can be renamed; restore an archived account in Bank Accounts first. Rules that match an account name may work differently on future imports.', { name }, async (userId, { id, changes }) =>
+    serializeAccount(await changeAccount(prisma, userId, id, { name: changes.name! })))
 
   tool('list_import_batches', 'List recorded transaction import batches for one owned account, newest first. Returns import timestamps and stored row/skip counts, not filenames, statement coverage, or reconciliation evidence.',
     z.strictObject({ ...pagination, accountId: id }), false, async (userId, input) => {
@@ -453,7 +460,7 @@ export function registerFinanceTools(server: McpServer) {
       const result = await paged(input, window => prisma.transaction.findMany({ where, select: transactionListSelect(userId), orderBy: [{ date: 'desc' }, { id: 'asc' }], ...window }))
       return { ...result, items: result.items.map(row => serializeTransactionList(userId, row)) }
     })
-  tool('create_transaction', 'Record one manual finance transaction. Dates use YYYY-MM-DD and amounts are signed decimal strings. Does not move money.',
+  tool('create_transaction', 'Record one manual finance transaction into an active account. Dates use YYYY-MM-DD and amounts are signed decimal strings. Does not move money.',
     z.strictObject({ accountId: id, ...transactionFields }), true, createTransaction)
   edit('update_transaction', 'Edit one transaction, including category, payee, tags and notes. Pass null to clear nullable fields. Category and amount edits are refused on split transactions; use set_transaction_splits instead.',
     transactionFields, (userId, { id, changes }) =>

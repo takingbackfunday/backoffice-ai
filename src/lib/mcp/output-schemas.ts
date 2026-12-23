@@ -59,7 +59,7 @@ const institution = z.object({ id: text, name: text, country: text, isGlobal: z.
 const account = z.object({
   id: text, name: text,
   type: z.enum(['CREDIT_CARD', 'DEBIT_CARD', 'CHECKING', 'SAVINGS', 'BUSINESS_CHECKING', 'TRUST_ACCOUNT']),
-  currency: text, institutionSchemaId: text, lastImportAt: timestamp.nullable(),
+  currency: text, institutionSchemaId: text, lastImportAt: timestamp.nullable(), isActive: z.boolean(),
 })
 const importBatch = z.object({
   id: text, accountId: text, createdAt: timestamp, rowCount: z.number().int(), skippedCount: z.number().int(),
