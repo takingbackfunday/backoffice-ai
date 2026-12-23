@@ -26,15 +26,49 @@ jobs:
       - name: Check page capabilities (hard fail)
         run: pnpm run build:capabilities --check
 
-  deploy:
+  build-and-deploy:
     runs-on: ubuntu-latest
     needs: check-capabilities
-    if: github.event_name == 'push'
+    timeout-minutes: 20
+    env:
+      IMAGE: registry.fly.io/backoffice-ai:${{ github.sha }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: superfly/flyctl-actions/setup-flyctl@master
+      # Keep the full Next.js type check on the GitHub runner. The remote
+      # builder repeatedly stalled here. Read public args from Fly's config.
+      - name: Build production image
+        timeout-minutes: 12
+        shell: python
+        run: |
+          import os, subprocess, tomllib
+          with open('fly.toml', 'rb') as config:
+              args = tomllib.load(config)['build']['args']
+          cmd = ['docker', 'build', '--progress=plain', '--tag', os.environ['IMAGE']]
+          for key, value in args.items():
+              cmd.extend(['--build-arg', f'{key}={value}'])
+          subprocess.run([*cmd, '.'], check=True)
 
-      - run: flyctl deploy --remote-only
+      - name: Check standalone server
+        run: |
+          # Clerk middleware initializes even on the public health route.
+          docker run -d --name smoke -p 127.0.0.1:8080:8080 \
+            -e CLERK_SECRET_KEY=sk_test_smoke_only "$IMAGE"
+          trap 'docker rm -f smoke' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 \
+            http://127.0.0.1:8080/api/health | jq -e '.status == "ok"' || {
+              docker logs smoke
+              exit 1
+            }
+
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+        if: github.event_name == 'push'
+
+      - name: Deploy tested image to Fly
+        if: github.event_name == 'push'
+        run: |
+          flyctl auth docker
+          docker push "$IMAGE"
+          flyctl deploy --image "$IMAGE"
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
