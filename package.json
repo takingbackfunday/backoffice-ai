@@ -18,6 +18,7 @@
     "seed:mcp-test": "tsx scripts/seed-mcp-test-account.ts",
     "db:studio": "prisma studio",
     "test": "vitest run",
+    "test:accounts-postgres": "vitest run --config vitest.accounts-postgres.config.ts",
     "test:ledger-postgres": "vitest run --config vitest.ledger-postgres.config.ts",
     "test:allocation-batches-postgres": "vitest run --config vitest.allocation-batches-postgres.config.ts",
     "test:obligations-postgres": "vitest run --config vitest.obligations-postgres.config.ts",
