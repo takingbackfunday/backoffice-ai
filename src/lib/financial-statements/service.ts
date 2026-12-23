@@ -647,6 +647,7 @@ export function createFinancialStatementsService(db: Db) {
     assertCents(input.balanceCents, 'balanceCents')
     try {
       return await db.$transaction(async txn => {
+        await acquirePeriodLockGate(txn, userId, false)
         await lockSetAccounts(txn, userId, [input.accountId])
         const anchor = await txn.accountBalanceAnchor.create({
           data: {

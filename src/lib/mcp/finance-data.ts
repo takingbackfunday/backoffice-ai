@@ -39,16 +39,7 @@ type AccountRow = Prisma.AccountGetPayload<{ select: typeof accountSelect }>
  * fields (`archivedAt`, `updatedAt`) are never emitted — archived state is
  * exposed only as `isActive`.
  */
-export function serializeAccount(row: {
-  id: string
-  name: string
-  type: AccountRow['type']
-  currency: string
-  institutionSchemaId: string
-  lastImportAt: Date | null
-  archivedAt?: Date | null
-  updatedAt?: Date
-}) {
+export function serializeAccount(row: AccountRow) {
   return {
     id: row.id,
     name: row.name,
@@ -56,7 +47,7 @@ export function serializeAccount(row: {
     currency: row.currency,
     institutionSchemaId: row.institutionSchemaId,
     lastImportAt: row.lastImportAt?.toISOString() ?? null,
-    isActive: row.archivedAt == null,
+    isActive: row.archivedAt === null,
   }
 }
 

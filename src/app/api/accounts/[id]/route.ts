@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { authedRoute } from '@/lib/api-handler'
 import { NextResponse } from 'next/server'
 import { badRequest, ok } from '@/lib/api-response'
-import { accountImpact, changeAccount, deleteAccount } from '@/lib/accounts'
+import { accountImpact, changeAccount, deleteAccount, PendingImportError } from '@/lib/accounts'
 import { prisma } from '@/lib/prisma'
 import { DomainError } from '@/lib/domain/errors'
 import { logger } from '@/lib/log'
@@ -32,7 +32,12 @@ export const PATCH = authedRoute<Params, z.infer<typeof bodySchema>>({
   paramsSchema, bodySchema,
   handler: async ({ userId, params: { id }, body }) => {
     const action = 'name' in body ? 'rename' : body.archived ? 'archive' : 'restore'
-    return ok(await logged(action, userId, id, () => changeAccount(prisma, userId, id, body, body.expectedUpdatedAt)))
+    try {
+      return ok(await logged(action, userId, id, () => changeAccount(prisma, userId, id, body, body.expectedUpdatedAt)))
+    } catch (error) {
+      if (!(error instanceof PendingImportError)) throw error
+      return NextResponse.json({ data: null, error: error.message, code: error.code, captureId: error.captureId }, { status: 409 })
+    }
   },
 })
 

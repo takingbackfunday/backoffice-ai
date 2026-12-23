@@ -9,11 +9,12 @@ type AccountRow = Pick<Account, 'id' | 'name' | 'currency' | 'type' | 'instituti
   'lastImportAt' | 'archivedAt' | 'updatedAt'>
 
 // Callers writing dated records acquire the period gate first. Scope writers
-// lock in ID order and include archived accounts, which remain valid history.
+// share locks in ID order: reports may run concurrently, but DELETE's
+// FOR UPDATE must wait. Archived accounts remain valid history.
 export async function lockOwnedAccounts(tx: Tx, userId: string, ids: string[]) {
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT id FROM "Account" WHERE "userId" = ${userId} AND id = ANY(${ids}::text[])
-    ORDER BY id FOR UPDATE`
+    ORDER BY id FOR SHARE`
   if (rows.length !== new Set(ids).size) throw missing()
 }
 
@@ -40,11 +41,17 @@ export async function requireActiveAccount(tx: Tx, userId: string, id: string) {
   return assertActiveAccount(await lockAccount(tx, userId, id))
 }
 
-async function pendingImport(tx: Tx, accountId: string, userId: string) {
-  return !!await tx.bankImportSession.findFirst({
+function pendingImport(tx: Tx, accountId: string, userId: string) {
+  return tx.bankImportSession.findFirst({
     where: { accountId, userId, status: { in: [...ACTIVE_STATUSES, 'CAPTURED'] } },
-    select: { id: true },
+    select: { id: true, status: true }, orderBy: { createdAt: 'desc' },
   })
+}
+
+export class PendingImportError extends DomainError {
+  constructor(readonly captureId: string | null) {
+    super('Finish or discard the bank import first.', 409, 'ACCOUNT_PENDING_IMPORT')
+  }
 }
 
 type Change = { name: string } | { archived: boolean }
@@ -53,8 +60,9 @@ export async function changeAccount(db: PrismaClient, userId: string, id: string
   const result = await db.$transaction(async tx => {
     const row = await lockAccount(tx, userId, id, expectedUpdatedAt)
     if ('name' in change) assertActiveAccount(row)
-    else if (change.archived && await pendingImport(tx, id, userId)) {
-      throw new DomainError('Finish or discard the bank import first.', 409, 'ACCOUNT_PENDING_IMPORT')
+    else if (change.archived) {
+      const session = await pendingImport(tx, id, userId)
+      if (session) throw new PendingImportError(session.status === 'CAPTURED' ? session.id : null)
     }
     const updatedAt = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1))
     const data = 'name' in change ? { name: change.name } : { archivedAt: change.archived ? updatedAt : null }
@@ -63,7 +71,7 @@ export async function changeAccount(db: PrismaClient, userId: string, id: string
       select: { id: true, name: true, currency: true, type: true, institutionSchemaId: true,
         lastImportAt: true, archivedAt: true, updatedAt: true },
     })
-  })
+  }, { timeout: 65_000 })
   invalidateSnapshotCache(userId)
   return result
 }
@@ -93,6 +101,7 @@ async function accountBlockers(db: Tx, userId: string, { id, lastImportAt }: Pic
       UNION ALL SELECT 'statement snapshot', "userId" FROM "FinancialStatementSnapshot" WHERE payload#>'{scope,accountIds}' ? ${id}
       UNION ALL SELECT 'tax close snapshot', "userId" FROM "CloseSnapshot"
         WHERE scope->'accounts' @> jsonb_build_array(jsonb_build_object('id', ${id}::text))
+          OR "sourceVersions"->'periods' @> jsonb_build_array(jsonb_build_object('accountId', ${id}::text))
     )
     SELECT label, count(*)::int AS count, bool_or(owner IS DISTINCT FROM ${userId}) AS mismatch
     FROM refs GROUP BY label ORDER BY label`
@@ -108,7 +117,7 @@ export async function accountImpact(db: PrismaClient, userId: string, id: string
   if (!row) throw missing()
   const [blockers, pending] = await Promise.all([accountBlockers(db, userId, row), pendingImport(db, id, userId)])
   return { id, name: row.name, updatedAt: row.updatedAt.toISOString(), archivedAt: row.archivedAt?.toISOString() ?? null,
-    blockers, pendingImport: pending }
+    blockers, pendingImport: !!pending, captureId: pending?.status === 'CAPTURED' ? pending.id : null }
 }
 
 const blocked = () => new DomainError('This account has linked records. Review them before continuing.', 409, 'ACCOUNT_BLOCKED')
@@ -120,7 +129,7 @@ export async function deleteAccount(db: PrismaClient, userId: string, id: string
       const row = await lockAccount(tx, userId, id, expectedUpdatedAt)
       if ((await accountBlockers(tx, userId, row)).length) throw blocked()
       await tx.account.delete({ where: { id, userId }, select: { id: true } })
-    }, { isolationLevel: 'ReadCommitted' })
+    }, { isolationLevel: 'ReadCommitted', timeout: 65_000 })
   } catch (err) {
     if (err instanceof Error && 'code' in err && err.code === 'P2003') throw blocked()
     throw err

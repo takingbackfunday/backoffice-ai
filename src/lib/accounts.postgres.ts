@@ -3,6 +3,7 @@ import { PrismaPg } from '@prisma/adapter-pg'
 import { afterAll, beforeEach, expect, it } from 'vitest'
 import { PrismaClient, type Account, type Prisma } from '@/generated/prisma/client'
 import { accountImpact, changeAccount, deleteAccount, lockOwnedAccounts, requireActiveAccount } from './accounts'
+import { createFinancialStatementsService } from './financial-statements/service'
 
 // Only included by the dedicated accounts-postgres config, which validates the URL.
 const db = new PrismaClient({
@@ -105,9 +106,10 @@ it('rejects stale versions with 412 after a rename, without touching the account
 })
 
 it.each(['QUEUED', 'CAPTURED'] as const)('treats a %s bank session as a pending import', async status => {
-  await db.bankImportSession.create({ data: sessionData(status) })
+  const session = await db.bankImportSession.create({ data: sessionData(status) })
   const impact = await accountImpact(db, userId, account.id)
   expect(impact.pendingImport).toBe(true)
+  expect(impact.captureId).toBe(status === 'CAPTURED' ? session.id : null)
   await expectBlockedDelete()
   await expect(changeAccount(db, userId, account.id, { archived: true }, impact.updatedAt))
     .rejects.toMatchObject({ status: 409, code: 'ACCOUNT_PENDING_IMPORT' })
@@ -246,7 +248,7 @@ const blockerCases: { name: string; label: RegExp; count: number; arrange: (ctx:
     },
   },
   {
-    name: 'a frozen tax close snapshot scoped to the account', label: /tax close snapshot/i, count: 1,
+    name: 'final and draft tax snapshots after scope removal', label: /tax close snapshot/i, count: 2,
     arrange: async ctx => {
       const close = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [ctx.spare.id] } })
       await db.closeSnapshot.create({
@@ -256,6 +258,11 @@ const blockerCases: { name: string; label: RegExp; count: number; arrange: (ctx:
           sourceVersions: {}, allocationVersions: {}, totals: {}, unresolvedItems: [], evidenceRefs: [],
         },
       })
+      await db.closeSnapshot.create({ data: {
+        userId, closeId: close.id, revision: 2, contentHash: randomUUID(), taxMapVersion: 'test',
+        scope: { closeId: close.id }, sourceVersions: { periods: [{ accountId: account.id }] },
+        allocationVersions: {}, totals: {}, unresolvedItems: [], evidenceRefs: [],
+      } })
     },
   },
 ]
@@ -315,28 +322,28 @@ it('restrictive foreign keys refuse a direct delete of a referenced account', as
 })
 
 type Insert = (tx: Prisma.TransactionClient) => Promise<unknown>
-type Lock = (tx: Prisma.TransactionClient) => Promise<unknown>
-const lockActive: Lock = tx => requireActiveAccount(tx, userId, account.id)
-const lockOwned: Lock = tx => lockOwnedAccounts(tx, userId, [account.id])
 
 // Poll until N backends are queued on the holder's row lock, so both racing
 // transactions are genuinely contending before the lock is released.
 async function waitUntilBlocked(holderPid: number, waiters: number) {
-  for (let attempt = 0; attempt < 400; attempt++) {
+  // The second waiter waits on the first waiter, not the original holder.
+  for (let attempt = 0; attempt < 80; attempt++) {
     const [{ blocked }] = await db.$queryRaw<{ blocked: number }[]>`
       SELECT count(*)::int AS blocked FROM pg_stat_activity
-      WHERE wait_event_type = 'Lock' AND ${holderPid} = ANY(pg_blocking_pids(pid))`
+      WHERE datname = current_database() AND wait_event_type = 'Lock'
+      AND (${holderPid} = ANY(pg_blocking_pids(pid)) OR pg_blocking_pids(pid) &&
+        ARRAY(SELECT pid FROM pg_stat_activity WHERE ${holderPid} = ANY(pg_blocking_pids(pid))))`
     if (blocked >= waiters) return
     await new Promise(resolve => setTimeout(resolve, 25))
   }
   throw new Error(`Timed out waiting for ${waiters} transaction(s) blocked by pid ${holderPid}`)
 }
 
-async function race(insert: Insert, lock: Lock, countRefs: () => Promise<number>, writerFirst: boolean) {
+async function race(startWriter: () => Promise<unknown>, countRefs: () => Promise<number>, writerFirst: boolean) {
   const locked = deferred(), release = deferred()
   let holderPid = 0
   const holder = db.$transaction(async tx => {
-    await lockOwnedAccounts(tx, userId, [account.id])
+    await requireActiveAccount(tx, userId, account.id)
     const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`
     holderPid = pid
     locked.resolve()
@@ -344,22 +351,19 @@ async function race(insert: Insert, lock: Lock, countRefs: () => Promise<number>
   }, { timeout: 30_000 })
   await locked.promise
 
-  const startWriter = () => db.$transaction(async tx => {
-    await lock(tx)
-    await insert(tx)
-  }, { timeout: 30_000 })
   const startDelete = async () => deleteAccount(db, userId, account.id, await freshUpdatedAt())
 
-  const first = writerFirst ? startWriter() : startDelete()
-  await waitUntilBlocked(holderPid, 1)
-  const second = writerFirst ? startDelete() : startWriter()
-  await waitUntilBlocked(holderPid, 2)
-  release.resolve()
-  await holder
-
-  const writer = writerFirst ? first : second
-  const deletion = writerFirst ? second : first
-  const [writerResult, deleteResult] = await Promise.allSettled([writer, deletion])
+  const contenders: Promise<unknown>[] = []
+  try {
+    contenders.push(writerFirst ? startWriter() : startDelete())
+    await waitUntilBlocked(holderPid, 1)
+    contenders.push(writerFirst ? startDelete() : startWriter())
+    await waitUntilBlocked(holderPid, 2)
+  } finally {
+    release.resolve()
+    await Promise.allSettled([holder, ...contenders])
+  }
+  const [writerResult, deleteResult] = await Promise.allSettled(writerFirst ? contenders : contenders.reverse())
   if (writerFirst) {
     expect(writerResult.status).toBe('fulfilled')
     expect(deleteResult).toMatchObject({ status: 'rejected', reason: { status: 409, code: 'ACCOUNT_BLOCKED' } })
@@ -373,16 +377,19 @@ async function race(insert: Insert, lock: Lock, countRefs: () => Promise<number>
   }
 }
 
-const insertTransaction: Insert = tx => tx.transaction.create({ data: transactionData(account.id) })
-const insertSession: Insert = tx => tx.bankImportSession.create({ data: sessionData('QUEUED') })
-const insertScope: Insert = tx => tx.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [account.id] } })
-const countTransactions = () => db.transaction.count({ where: { accountId: account.id } })
-const countSessions = () => db.bankImportSession.count({ where: { accountId: account.id } })
-const countScopes = () => db.taxClose.count({ where: { userId, accountIds: { has: account.id } } })
+const activeWrite = (insert: Insert) => () => db.$transaction(async tx => {
+  await requireActiveAccount(tx, userId, account.id)
+  await insert(tx)
+})
 
-it('race: import queued first inserts under contention and blocks the delete', () => race(insertTransaction, lockActive, countTransactions, true))
-it('race: delete queued first commits under contention and the import fails', () => race(insertTransaction, lockActive, countTransactions, false))
-it('race: session queued first inserts under contention and blocks the delete', () => race(insertSession, lockActive, countSessions, true))
-it('race: delete queued first commits under contention and the session creation fails', () => race(insertSession, lockActive, countSessions, false))
-it('race: scope queued first inserts under contention and blocks the delete', () => race(insertScope, lockOwned, countScopes, true))
-it('race: delete queued first commits under contention and the scope save fails', () => race(insertScope, lockOwned, countScopes, false))
+it.each([true, false])('import vs deletion (writer first: %s)', first => race(
+  activeWrite(tx => tx.importBatch.create({ data: { accountId: account.id, filename: 'test.csv', rowCount: 0 } })),
+  () => db.importBatch.count({ where: { accountId: account.id } }), first))
+it.each([true, false])('bank session vs deletion (writer first: %s)', first => race(
+  activeWrite(tx => tx.bankImportSession.create({ data: sessionData('QUEUED') })),
+  () => db.bankImportSession.count({ where: { accountId: account.id } }), first))
+it.each([true, false])('statement set vs deletion (writer first: %s)', first => race(
+  () => createFinancialStatementsService(db).createSet(userId, {
+    entityName: 'Test', fiscalYear: 2026, asOfDate: '2026-12-31', accountIds: [account.id],
+  }),
+  () => db.financialStatementSet.count({ where: { userId, accountIds: { has: account.id } } }), first))

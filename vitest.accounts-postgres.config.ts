@@ -7,5 +7,5 @@ if (!['postgresql:', 'postgres:'].includes(url.protocol) || !['127.0.0.1', '[::1
   throw new Error('Set ACCOUNTS_TEST_DATABASE_URL to an explicit-port loopback PostgreSQL *_test database without URL options.')
 }
 
-export default defineConfig({ ...base, test: { ...base.test, include: ['src/lib/accounts.postgres.ts'],
+export default defineConfig({ ...base, test: { ...base.test, include: ['src/lib/accounts.postgres.ts', 'src/lib/mcp/accounts.postgres.ts'],
   hookTimeout: 30_000, testTimeout: 30_000 } })

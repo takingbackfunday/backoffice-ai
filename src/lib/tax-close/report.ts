@@ -19,7 +19,7 @@ import { groupBy } from '@/lib/group-by'
 import { allocationEffects, AllocationEffects, AllocationTreatment } from './allocate'
 import { buildBridge, BridgeLineInput, BridgeResult } from './bridge'
 import { canonicalJson, computeSnapshotHash, freezeSnapshot, FrozenSnapshot, SnapshotPayload } from './snapshot'
-import { attestationTieHolds, closeTransactionScope, getCloseStatus, CloseStatus, StatementAttestationKind, TaxCloseServiceError, toIsoDate } from './service'
+import { attestationTieHolds, closeTransactionScope, getCloseStatus, CloseStatus, lockCloseAccounts, StatementAttestationKind, TaxCloseServiceError, toIsoDate } from './service'
 import { reconcilePeriod } from './reconcile'
 import { createHash } from 'node:crypto'
 import { centsFromDecimal, centsToString, Cents } from './types'
@@ -33,8 +33,6 @@ import { loadProjectedCloseSummary } from './bulk-allocation-preview'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 import { fingerprintInputs } from '@/lib/period-locks/drift'
 import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
-import { lockOwnedAccounts } from '@/lib/accounts'
-import { DomainError } from '@/lib/domain/errors'
 import { changePeriodLock } from '@/lib/period-locks/service'
 import { isSerializationConflict } from '@/lib/db-conflicts'
 import {
@@ -930,19 +928,10 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
 
 /** Snapshot writes lock the close's accounts before embedding their IDs in
  *  the frozen scope, so scope removal + account deletion cannot interleave. */
-async function lockSnapshotAccounts(db: Prisma.TransactionClient, userId: string, ids: string[]) {
-  try {
-    await lockOwnedAccounts(db, userId, ids)
-  } catch (error) {
-    if (error instanceof DomainError && error.status === 404) throw new TaxCloseServiceError('Record not found.', 404)
-    throw error
-  }
-}
-
 async function lockCloseAccountsForSnapshot(db: Prisma.TransactionClient, userId: string, closeId: string) {
   const close = await db.taxClose.findFirst({ where: { id: closeId, userId }, select: { accountIds: true } })
   if (!close) throw new TaxCloseServiceError('Record not found.', 404)
-  await lockSnapshotAccounts(db, userId, close.accountIds)
+  await lockCloseAccounts(db, userId, close.accountIds)
 }
 
 export async function previewFinalTaxClose(userId: string, closeId: string) {

@@ -5,6 +5,7 @@ import { changeAccount, deleteAccount } from '@/lib/accounts'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
 import { registerFinanceTools } from './finance-tools'
 import { buildFinanceExport } from './finance-report'
+import { GET, PATCH, DELETE } from '@/app/api/accounts/[id]/route'
 
 // The dedicated accounts-postgres config validates this URL before loading the test.
 vi.mock('@/lib/prisma', async () => {
@@ -14,7 +15,7 @@ vi.mock('@/lib/prisma', async () => {
     connectionString: process.env.ACCOUNTS_TEST_DATABASE_URL!,
   }) }) }
 })
-vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
+vi.mock('@clerk/nextjs/server', () => ({ auth: async () => ({ userId, sessionClaims: { metadata: { role: 'owner' } } }), clerkClient: async () => ({
   users: { getUser: async () => ({ publicMetadata: {} }) },
   idPOAuthAccessToken: { verify: async () => { throw new Error('unused') } },
 }) }))
@@ -56,6 +57,27 @@ beforeAll(async () => {
   siblingId = (await make()).id // same name: identity must stay by ID
 })
 afterAll(() => prisma.$disconnect())
+
+it('requires a strict versioned mutation and refreshes impact when a dependency appears after review', async () => {
+  const { institutionSchemaId } = await prisma.account.findUniqueOrThrow({ where: { id: accountId } })
+  const { id } = await prisma.account.create({ data: { userId, institutionSchemaId, name: 'Setup', type: 'CHECKING' } })
+  const route = { params: Promise.resolve({ id }) }
+  const url = `http://localhost/api/accounts/${id}`
+  const review = async () => (await (await GET(new Request(url), route)).json()).data
+  const patch = (body: object) => PATCH(new Request(url, { method: 'PATCH', body: JSON.stringify(body) }), route)
+  const remove = (query: string) => DELETE(new Request(url + query, { method: 'DELETE' }), route)
+  const { updatedAt: expectedUpdatedAt } = await review()
+  expect((await patch({ archived: true, name: 'Mixed', expectedUpdatedAt })).status).toBe(400)
+  expect((await patch({ name: 'Invalid', userId: 'other', expectedUpdatedAt })).status).toBe(400)
+  expect((await remove('')).status).toBe(400)
+  expect((await patch({ name: '  Renamed  ', expectedUpdatedAt })).status).toBe(200)
+  expect((await remove(`?expectedUpdatedAt=${expectedUpdatedAt}`)).status).toBe(412)
+  const current = await review()
+  expect(current).toMatchObject({ name: 'Renamed', blockers: [] })
+  await prisma.taxClose.create({ data: { userId, taxYear: 2025, accountIds: [id] } })
+  expect((await remove(`?expectedUpdatedAt=${current.updatedAt}`)).status).toBe(409)
+  expect((await review()).blockers).toEqual([{ label: 'tax close', count: 1 }])
+})
 
 it('runs the registered-tool lifecycle: active write, archive, stale-ID rejection, restore, guarded delete', async () => {
   const first = await createTx(accountId, '100.00', 'Archive lifecycle receipt')

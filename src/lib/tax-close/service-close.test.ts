@@ -97,7 +97,8 @@ beforeEach(() => {
   })
   // lockOwnedAccounts: resolve every requested ID (ownership pre-checks own the 404s).
   mocks.queryRaw.mockImplementation(async (...args: unknown[]) => {
-    const ids = (args.at(-1) as string[] | undefined) ?? []
+    const ids = args.at(-1)
+    if (!Array.isArray(ids)) return []
     return ids.map(id => ({ id }))
   })
   mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
@@ -143,7 +144,7 @@ describe('createTaxClose', () => {
   })
 
   it('maps an account lost to the in-transaction lock to the service 404, creating nothing', async () => {
-    mocks.queryRaw.mockResolvedValueOnce([])
+    mocks.queryRaw.mockResolvedValue([])
     await expect(createTaxClose('user-1', { taxYear: 2025, accountIds: ['acct-1'] })).rejects.toMatchObject({ status: 404 })
     expect(mocks.taxCloseCreate).not.toHaveBeenCalled()
     expect(mocks.periodCreateMany).not.toHaveBeenCalled()

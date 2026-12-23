@@ -22,7 +22,7 @@ import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSo
 import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { triageCloseScope, type TaxCloseScopeTriage } from './scope-triage'
-import { assertDatesUnlocked } from '@/lib/period-locks/guard'
+import { acquirePeriodLockGate, assertDatesUnlocked } from '@/lib/period-locks/guard'
 import { centsFromDecimal, Cents } from './types'
 
 export class TaxCloseServiceError extends Error {
@@ -72,7 +72,7 @@ async function requireClose(userId: string, closeId: string) {
 
 /** Historical scope writes lock the parent accounts (ownership only, archived
  *  included) so account deletion cannot interleave and leave dangling IDs. */
-async function lockCloseAccounts(txn: Prisma.TransactionClient, userId: string, ids: string[]) {
+export async function lockCloseAccounts(txn: Prisma.TransactionClient, userId: string, ids: string[]) {
   try {
     await lockOwnedAccounts(txn, userId, ids)
   } catch (error) {
@@ -576,6 +576,7 @@ export async function createTaxClose(userId: string, input: CreateTaxCloseInput)
   }
 
   const created = await prisma.$transaction(async txn => {
+    await acquirePeriodLockGate(txn, userId, false)
     await lockCloseAccounts(txn, userId, accountIds)
     const close = await txn.taxClose.create({
       data: {
@@ -656,6 +657,8 @@ export type UpdateTaxCloseResult = TaxCloseSummary & {
  */
 export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput): Promise<UpdateTaxCloseResult> {
   return prisma.$transaction(async txn => {
+    await acquirePeriodLockGate(txn, userId, false)
+    await txn.$queryRaw`SELECT id FROM "TaxClose" WHERE id = ${input.closeId} AND "userId" = ${userId} FOR UPDATE`
     const close = await txn.taxClose.findFirst({ where: { id: input.closeId, userId } })
     if (!close) throw new TaxCloseServiceError('Record not found.', 404)
     if (close.updatedAt.toISOString() !== input.expectedUpdatedAt) {
@@ -717,7 +720,7 @@ export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput)
       if (removedAccountIds.length || addedAccountIds.length) {
         await assertDatesUnlocked(txn, userId, monthEnds([...removedAccountIds, ...addedAccountIds]))
       }
-      await lockCloseAccounts(txn, userId, nextAccountIds)
+      await lockCloseAccounts(txn, userId, [...nextAccountIds, ...removedAccountIds])
       if (removedAccountIds.length) {
         const deleted = await txn.statementPeriod.deleteMany({
           where: { closeId: input.closeId, userId, accountId: { in: removedAccountIds }, status: 'UNVERIFIED' },
@@ -839,6 +842,10 @@ export async function upsertStatementPeriod(
   })
 
   const written = await prisma.$transaction(async txn => {
+    await acquirePeriodLockGate(txn, userId, false)
+    // Scope removal and period creation must serialize even when there is no
+    // existing period row to lock. Re-read membership after any wait.
+    await txn.$queryRaw`SELECT id FROM "TaxClose" WHERE id = ${input.closeId} AND "userId" = ${userId} FOR SHARE`
     await lockCloseAccounts(txn, userId, [input.accountId])
     const liveClose = await txn.taxClose.findFirst({
       where: { id: input.closeId, userId }, select: { accountIds: true },

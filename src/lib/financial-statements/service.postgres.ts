@@ -377,7 +377,7 @@ it('keeps archived accounts in historical scope: create, update and anchor', asy
   await db.account.update({ where: { id: f.savings.id }, data: { archivedAt: new Date() } })
   const set = await service.createSet(f.userId, {
     entityName: 'Old entity', fiscalYear: 2026, asOfDate: '2026-01-31',
-    accountIds: [f.savings.id], personalWorkspaceIds: [], comparatives: [], includeDepreciation: false,
+    accountIds: [f.savings.id], comparatives: [], includeDepreciation: false,
   })
   expect(set.accountIds).toEqual([f.savings.id])
   const updated = await service.updateSet(f.userId, set.id, { entityName: 'Old entity renamed' })

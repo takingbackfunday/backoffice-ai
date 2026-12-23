@@ -285,7 +285,7 @@ describe('finance MCP', () => {
       await new Promise(resolve => setTimeout(resolve, where.userId === users[0] ? 10 : 1))
       return [{
         id: `account_${where.userId}`, name: 'Checking', type: 'CHECKING', currency: 'USD',
-        institutionSchemaId: 'inst', lastImportAt: new Date('2026-04-25T13:01:39.039Z'),
+        institutionSchemaId: 'inst', lastImportAt: new Date('2026-04-25T13:01:39.039Z'), archivedAt: null,
       }]
     })
     const tokens = users.map(sub => signedToken({ sub }))
