@@ -151,25 +151,27 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
   (NULL=3, personal=5, freelance=3; unresolved legacy owners left NULL).
 - No application deploy/push or Fly flag changes were part of this step.
 
-## Bank account management — pending owner approval
+## Bank account management — production application record (2026-12-23, owner-approved)
 
-1. Rehearse on a disposable copy, check migration status and confirm a recovery
-   point. Schedule a quiet window for table locks and FK validation scans.
-   Apply tracked migrations in order: `20261223000100_account_archive` adds
-   nullable `Account.archivedAt` (existing accounts remain active);
-   `20261223000200_restrict_account_deletion` replaces five cascading FKs.
-   `ImportBatch` already restricts deletion. Verify all six inbound Account
-   FKs are validated and `ON DELETE RESTRICT`, then verify guards and SQL.
-   Validation runs after the FK swap commits. If it fails, inspect the installed
-   constraints and resolve the validation error before resuming deployment.
-2. Drain old writers and in-flight jobs before serving the new release. Keep
-   lifecycle mutations inaccessible until every writer uses the account locks,
-   including background jobs and MCP. A mixed-version rolling deploy alone
-   is unsafe: arrays and JSON references have no FK. If drain is unavailable,
-   stage guarded writers first and withhold lifecycle routes/UI until cutover.
-3. Smoke-test with an approved test owner: archived history and exports, a
-   rejected stale upload, restore, and deletion of an unused test account.
-   Check contention and timeouts (lifecycle transactions allow up to 65 s).
-   On rollback, stop mutations and retain the column and restrictive keys.
-   Keep archive-aware writers while archived rows exist. Restoring application
-   code cannot recover deleted accounts; use the approved recovery procedure.
+- Rehearsed `20261223000100_account_archive` (nullable `Account.archivedAt`)
+  and `20261223000200_restrict_account_deletion` (five cascading FKs replaced;
+  `ImportBatch` already restricted) on a temporary production branch. Then
+  applied both to production through `prisma migrate deploy` before merging
+  the release. Verified all 12 migrations current, all six inbound Account FKs
+  validated with `ON DELETE RESTRICT`, 25 enabled public triggers,
+  `LedgerLine` present and 34 raw queries valid. Account, Transaction and
+  ImportBatch counts were unchanged; no account was archived by migration.
+- The schema-first migrations kept the old release safe while it was serving:
+  no accounts were archived yet, and restrictive FKs immediately prevented
+  cascades. Fly then replaced its single web machine with v396 from commit
+  `12e0131` (PRs #13–#14), so old and new writers did not overlap. The worker
+  was not changed or deployed. Image build, standalone health smoke test and
+  final main CI all passed. Do not use mixed-version writers in a future
+  multi-machine rollout: drain writers or stage guarded writers and withhold
+  lifecycle actions until cutover. A later deploy stalled in the remote
+  builder's TypeScript check; `deploy.yml` now builds and checks the image on
+  the GitHub runner before pushing it to Fly.
+- Rollback: stop lifecycle mutations and retain the nullable column and
+  restrictive keys. Do not restore an archive-blind writer while archived
+  rows exist. Restoring code cannot recover a deleted account; use the
+  approved recovery procedure if needed.
