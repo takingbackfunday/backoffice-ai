@@ -31,6 +31,12 @@ Archived rows offer **View transactions**, **Restore** and **Delete account…**
 
 Use the same confirmation component throughout. Cancel is the safe default. No typed account name, extra settings page or multi-step wizard.
 
+## What the assistant can do
+
+MCP keeps listing all owned accounts, including archived ones. For new entries, suggest only active accounts. For historical questions, include archived accounts and identify them by ID when names overlap. Archive is not evidence that a bank account closed or that a month had no activity.
+
+Keep existing create and rename tools. Archive, restore and delete stay in Bank Accounts. If a saved target is archived or gone, explain the next step; never silently recreate it, switch accounts or retry a write against a matching name.
+
 ## Release acceptance
 
 | ID | Demonstration |
@@ -41,6 +47,7 @@ Use the same confirmation component throughout. Cancel is the safe default. No t
 | A4 | An upload preview opened before archive cannot commit afterwards. Manual entry, bank fetch and assistant writes enforce the same rule. A pending bank capture must be resolved first. |
 | A5 | Two accounts called “Checking” remain distinct in navigation and assistant totals. Renaming one never rewrites saved rules or past assignments. The owner can cancel after seeing the rule warning. |
 | A6 | A second tab adds a dependency during delete confirmation. The owner sees a refreshed explanation; nothing linked is deleted or detached. A different owner cannot inspect or modify the account. |
+| A7 | An MCP client using the existing list request still finds last year's archived account. It can retrieve that history but cannot post to a cached archived ID. After restore the same ID works again, subject to existing permissions and locks. |
 
 ## Where this stops
 

@@ -45,6 +45,18 @@ In `src/lib/agent/finance-tools.ts`, compute totals and group by account ID, dis
 
 Existing `accountName` rule predicates intentionally match text. Keep a short note beside the rename input: “Rules that match an account name may work differently on future imports.” Link to Rules. Show the same caveat in the MCP `update_account` description. Do not edit rules or recategorize transactions. Route MCP through the same rename function, retaining its existing input contract and owner checks. No new lifecycle MCP writes.
 
+### MCP contract (A7)
+
+Keep tool names, input schemas, pagination, OAuth scopes and tool count unchanged. No new archive filter: callers choosing a destination check `isActive` across pages. Update the tool descriptions and [finance contract](../finance-mcp.md) when the feature ships.
+
+| Surface | Contract |
+|---|---|
+| `list_accounts`, `create_account`, `update_account` | Add `isActive: boolean` to the shared `account` output in `src/lib/mcp/output-schemas.ts`, consistent with projects. Select `archivedAt` in `finance-data.ts` and **destructure it out** in `serializeAccount`; derive `isActive` from `archivedAt === null`. Do not expose the raw timestamp or store another field. Keep `lastImportAt` ISO/null. |
+| `create_transaction`, `update_account` | Check active state and write in the same transaction. Replace the separate ownership precheck and direct rename write. Map archive conflicts to the existing MCP tool-error format with “Restore this account in Bank Accounts first.” Missing and foreign IDs remain indistinguishable. Keep `finance:write` required. |
+| History and reporting | Keep `requireOwnedAccount` ownership-only. Preserve `list_import_batches`, transaction reads and summaries, historical edits under existing guards, tax scope comparisons and accountant exports. Never filter an archived ID out of a currency lookup. |
+
+Extend `serialization-contract.test.ts` for all three account outputs, including a mixed active/archived page. Exercise the registered tools with a cached ID before archive, after archive, after restore and after deletion of a separate unused account. Check read-only scope denial and same-name isolation. Verify strict client fixtures against the additive output field.
+
 ## 4. Delete only when unreferenced
 
 `Transaction.account` currently cascades on deletion, `ImportBatch` restricts it, and several report references have no foreign key. A bare Prisma delete is unsafe. Use one explicit `accountBlockers(db, accountId)` function for both review and commit after verifying ownership. Check by exact ID, including array membership, not name or balance.
