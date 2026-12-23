@@ -27,6 +27,29 @@ import { simulateChange } from './saved-rule-simulation'
 
 export type PreviewInput = z.output<typeof previewInput>
 export type ApplyInput = z.output<typeof applyInput>
+
+export interface ApplyRuleChangePreconditionContext {
+  ruleId: string
+  operation: string
+}
+
+/**
+ * Internal fence hook (not part of the MCP contract): runs inside the
+ * Serializable apply transaction AFTER the preview hash is verified and
+ * BEFORE the rule write, so a callback that locks and re-checks external
+ * state (e.g. a Review receipt's claim ownership and reversal status)
+ * linearizes with the rule write + saved-rule receipt. Throwing aborts the
+ * whole transaction — no rule and no receipt are written. Never invoked on
+ * idempotent replay.
+ */
+export type ApplyRuleChangePrecondition = (
+  tx: Prisma.TransactionClient,
+  context: ApplyRuleChangePreconditionContext,
+) => Promise<void>
+
+export interface ApplyRuleChangeOptions {
+  applyPrecondition?: ApplyRuleChangePrecondition
+}
 type Change = PreviewInput['change']
 type Scope = NonNullable<PreviewInput['scope']>
 
@@ -422,7 +445,8 @@ async function withSerializableRetry<T>(operation: (tx: Prisma.TransactionClient
 export async function applyRuleChange(userId: string, input: ApplyInput,
   // The MCP tool wrapper passes its ToolContext as a third argument; only a
   // string selects a non-default channel (Review passes 'review').
-  approvalChannel: string | object = APPROVAL_CHANNEL): Promise<SavedRuleChangeReceiptResult> {
+  approvalChannel: string | object = APPROVAL_CHANNEL,
+  options: ApplyRuleChangeOptions = {}): Promise<SavedRuleChangeReceiptResult> {
   const resolvedApprovalChannel = typeof approvalChannel === 'string' ? approvalChannel : APPROVAL_CHANNEL
   const expiry = normalizeExpiry(input.expiresAt)
   const scope = input.scope ?? undefined
@@ -453,6 +477,11 @@ export async function applyRuleChange(userId: string, input: ApplyInput,
     }
 
     const ruleId = proposedRuleId(state)
+    // Internal fence (Review rule offers): lock + verify external claim /
+    // reversal state inside this transaction, before any write lands.
+    if (options.applyPrecondition) {
+      await options.applyPrecondition(tx, { ruleId, operation: input.change.op })
+    }
     let committed: CategorizationRule | null = null
     if (input.change.op === 'create') {
       committed = await tx.categorizationRule.create({

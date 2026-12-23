@@ -11,6 +11,12 @@ export const CreateReviewBodySchema = z.object({
 export const PatchReviewBodySchema = CreateReviewBodySchema.partial().extend({
   status: z.enum(['IN_PROGRESS', 'COMPLETED', 'COMPLETED_WITH_OPEN_ITEMS']).optional(),
   preparedVersion: id.optional(),
+}).superRefine((data, ctx) => {
+  // Both finish statuses bind the detail the owner actually reviewed;
+  // reopening (IN_PROGRESS) and scope/label edits stay version-free.
+  if ((data.status === 'COMPLETED' || data.status === 'COMPLETED_WITH_OPEN_ITEMS') && !data.preparedVersion) {
+    ctx.addIssue({ code: 'custom', path: ['preparedVersion'], message: 'preparedVersion is required to finish a review.' })
+  }
 })
 export const LinkImportBodySchema = z.object({ importBatchId: id }).strict()
 export const StartImportReviewSchema = z.object({ batchIds: ids }).strict()

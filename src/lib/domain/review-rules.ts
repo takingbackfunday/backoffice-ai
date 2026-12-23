@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { Prisma } from '@/generated/prisma/client'
+import type { Prisma, PrismaClient } from '@/generated/prisma/client'
 import { toDisplay } from '@/lib/money'
 import { assignableProjectIds, assignmentName, canAssignProject } from '@/lib/assignments'
 import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
@@ -8,8 +8,9 @@ import { hydrateUserRules } from '@/lib/rules/user-rules'
 import { matchesConditions } from '@/lib/rules/evaluate-condition'
 import type { CategorizationResult, TransactionFact } from '@/lib/rules/categorization'
 import { FinanceInputError } from '@/lib/mcp/finance-data'
-import { applyRuleChange, previewRuleChange } from '@/lib/mcp/saved-rule-service'
+import { applyRuleChange, previewRuleChange, type ApplyRuleChangePrecondition } from '@/lib/mcp/saved-rule-service'
 import { DomainError, invalid, missing, stale } from './errors'
+import { serializable } from './receipts'
 import { prepareReview } from './review-grouping'
 import { day, fingerprint, type Tx } from './scope'
 import type { RuleOfferResult, RuleCheck, RuleWinner } from './review-schemas'
@@ -201,6 +202,13 @@ export function mapFinanceError(error: unknown): DomainError {
     if (message.startsWith('request_conflict:')) {
       return new DomainError('This request was already used for a different rule change.', 409)
     }
+    // Fence failures from inside the saved-rule transaction (see applyRuleOffer).
+    if (message.startsWith('rule_offer_reversed:')) {
+      return new DomainError('This change was reversed, so its rule offer is no longer available.', 409)
+    }
+    if (message.startsWith('rule_offer_claim_lost:')) {
+      return new DomainError('This rule offer is already being saved. Try again in a moment.', 409)
+    }
     const cleaned = message.replace(/^[a-z_]+:\s*/, '')
     if (cleaned.trim() === 'Record not found.') return missing()
     return invalid(cleaned)
@@ -372,8 +380,15 @@ export function ruleOfferSummary(keyword: string, categoryName: string): string 
 export async function pendingRuleOffers(
   db: Tx, userId: string, receipts: OfferReceipt[],
 ): Promise<{ receiptId: string; keyword: string; summary: string; projectName: string | null; requiresProject: boolean }[]> {
-  const candidates = receipts.filter(r => (r.actionType === 'CATEGORY_BATCH_APPLY' || r.actionType === 'ASSIGNMENT_BATCH_APPLY')
-    && !r.reversedByReceipt && !r.reversesReceiptId && parseRuleOffer(r)?.status === 'pending')
+  // A crashed claim (stale `claiming`) is recoverable and resurfaces as a
+  // pending offer; fresh claims stay hidden while their save is in flight.
+  // Saved and reversed receipts are excluded below / by the filters here.
+  const candidates = receipts.filter(r => {
+    if (r.actionType !== 'CATEGORY_BATCH_APPLY' && r.actionType !== 'ASSIGNMENT_BATCH_APPLY') return false
+    if (r.reversedByReceipt || r.reversesReceiptId) return false
+    const offer = parseRuleOffer(r)
+    return !!offer && (offer.status === 'pending' || (offer.status === 'claiming' && claimIsStale(offer)))
+  })
   if (!candidates.length) return []
   const saved = await db.savedRuleChangeReceipt.findMany({
     where: { userId, requestId: { in: candidates.map(r => reviewRuleUuid(userId, r.id)) } },
@@ -881,66 +896,131 @@ export async function applyRuleOffer(
         409,
       )
     }
+    // Fence inside the saved-rule transaction: lock the source receipt row
+    // (the same row corrections and declines lock), verify this call still
+    // owns the claim and the receipt is unreversed, and flip the offer
+    // marker to `saved` atomically with the rule + saved-rule receipt. A
+    // throw here writes nothing — no rule, no receipt, no marker change.
+    const fenceRuleWrite: ApplyRuleChangePrecondition = async (tx, context) => {
+      const locked = await tx.$queryRaw<{ id: string; afterState: unknown; reversesReceiptId: string | null }[]>`
+        SELECT id, "afterState", "reversesReceiptId" FROM "ReviewReceipt"
+        WHERE id = ${receiptId} AND "userId" = ${userId} FOR UPDATE`
+      if (!locked.length) {
+        throw new FinanceInputError('rule_offer_claim_lost: This rule offer is no longer available.')
+      }
+      const reversals = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "ReviewReceipt" WHERE "reversesReceiptId" = ${receiptId} LIMIT 1`
+      if (reversals.length || locked[0].reversesReceiptId) {
+        throw new FinanceInputError('rule_offer_reversed: This change was reversed, so its rule offer is no longer available.')
+      }
+      const lockedOffer = parseRuleOffer({ afterState: locked[0].afterState })
+      if (!lockedOffer || lockedOffer.status !== 'claiming' || lockedOffer.claimId !== claimId) {
+        throw new FinanceInputError('rule_offer_claim_lost: This rule offer is already being saved. Try again in a moment.')
+      }
+      const nextOffer: Record<string, unknown> = { ...lockedOffer, status: 'saved', ruleId: context.ruleId }
+      delete nextOffer.claimId
+      delete nextOffer.claimedAt
+      const after = (locked[0].afterState ?? {}) as Record<string, unknown>
+      const updated = await tx.reviewReceipt.updateMany({
+        where: {
+          id: receiptId, userId,
+          AND: [
+            { afterState: { path: ['ruleOffer', 'status'], equals: 'claiming' } },
+            { afterState: { path: ['ruleOffer', 'claimId'], equals: claimId } },
+          ],
+        } as Prisma.ReviewReceiptWhereInput,
+        data: { afterState: { ...after, ruleOffer: nextOffer } as Prisma.InputJsonValue },
+      })
+      if (updated.count !== 1) {
+        throw new FinanceInputError('rule_offer_claim_lost: This rule offer is already being saved. Try again in a moment.')
+      }
+    }
     let result: Awaited<ReturnType<typeof applyRuleChange>>
     try {
       result = await applyRuleChange(userId, {
         change: proposedChange(userId, receiptId, keyword, priority, evaluation.categoryId, evaluation.categoryName, offered.projectId),
         previewHash: input.previewHash, expiresAt: input.expiresAt,
         requestId: reviewRuleUuid(userId, receiptId),
-      }, 'review')
+      }, 'review', { applyPrecondition: fenceRuleWrite })
     } catch (error) {
       throw mapFinanceError(error)
     }
-    const transitioned = await transitionOffer(db, userId, receipt,
-      { status: 'saved', ruleId: result.ruleId, claimId: undefined, claimedAt: undefined }, 'claiming', claimId)
-    if (!transitioned) {
-      // The marker update lost a race; resolution below reads the committed
-      // saved-rule receipt, so the answer stays truthful either way.
+    // The marker flipped to `saved` inside the saved-rule transaction above,
+    // so it can never lag a committed saved-rule receipt. repairSavedStatus
+    // only mends legacy rows (saved receipt committed before this fence
+    // existed, or an idempotent replay of one) and is a no-op otherwise.
+    try {
       receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
       await repairSavedStatus(db, userId, receipt, result.ruleId)
-    }
+    } catch { /* resolution below reads the committed saved-rule receipt */ }
     return (await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId, projectId: requestedProjectId }))
       ?? { status: 'saved', ruleId: result.ruleId, isActive: true, keyword, differs: false }
   } catch (error) {
-    // Release the claim (best effort — a missed release is stale-recoverable).
+    // Release the claim (best effort — a missed release is stale-recoverable),
+    // but never resurrect an offer that was reversed or saved meanwhile:
+    // a fence failure after a reversal must stay unavailable, not pending.
     try {
-      await transitionOffer(db, userId, receipt,
-        { status: 'pending', claimId: undefined, claimedAt: undefined }, 'claiming', claimId)
+      const fresh = await loadOfferReceipt(db, userId, reviewId, receiptId)
+      const fencedOut = !!fresh.reversedByReceipt || !!(await savedReceiptForOffer(db, userId, receiptId))
+      if (!fencedOut) {
+        await transitionOffer(db, userId, fresh,
+          { status: 'pending', claimId: undefined, claimedAt: undefined }, 'claiming', claimId)
+      }
     } catch { /* stale-claim recovery covers a missed release */ }
     throw error
   }
 }
 
-export async function declineRuleOffer(
-  db: Tx, userId: string, reviewId: string, receiptId: string,
+/**
+ * Decline serializes on the receipt row — the same `FOR UPDATE` lock the
+ * saved-rule fence and corrections take — inside a Serializable transaction
+ * on the passed client: lock, then re-read the offer (incl. reversal state)
+ * and the saved-rule receipt under the lock before transitioning. A stale
+ * decline can therefore never overwrite a committed save (including a
+ * legacy saved-rule receipt whose JSON marker lagged) or land on a reversed
+ * receipt; snapshot misses surface as serialization retries via
+ * `serializable`, since reversals also write the original row.
+ */
+export function declineRuleOffer(
+  db: PrismaClient, userId: string, reviewId: string, receiptId: string,
 ): Promise<RuleOfferResult> {
-  let receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
-  if (await savedReceiptForOffer(db, userId, receiptId)) {
-    throw new DomainError('This rule has already been saved.', 409)
-  }
-  const offer = parseRuleOffer(receipt)
-  if (!offer) throw new DomainError('This rule offer is no longer available.', 409)
-  if (offer.status === 'declined') return { status: 'declined' }
-  if (offer.status === 'pending') {
-    if (await transitionOffer(db, userId, receipt, { status: 'declined' }, 'pending')) {
-      return { status: 'declined' }
+  return serializable(db, async tx => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "ReviewReceipt"
+      WHERE id = ${receiptId} AND "userId" = ${userId} AND "reviewId" = ${reviewId} FOR UPDATE`
+    if (!locked.length) throw missing()
+    const receipt = await loadOfferReceipt(tx, userId, reviewId, receiptId)
+    if (await savedReceiptForOffer(tx, userId, receiptId)) {
+      throw new DomainError('This rule has already been saved.', 409)
     }
-  } else if (offer.status === 'claiming') {
-    if (!claimIsStale(offer)) {
-      throw new DomainError('This rule offer is already being saved. Try again in a moment.', 409)
+    const offer = parseRuleOffer(receipt)
+    if (!offer) throw new DomainError('This rule offer is no longer available.', 409)
+    if (offer.status === 'declined') return { status: 'declined' }
+    if (offer.status === 'saved') {
+      throw new DomainError('This rule has already been saved.', 409)
     }
-    if (await transitionOffer(db, userId, receipt, { status: 'declined', claimId: undefined, claimedAt: undefined },
-      'claiming', offer.claimId)) {
-      return { status: 'declined' }
+    if (receipt.reversedByReceipt || receipt.reversesReceiptId) {
+      throw new DomainError('This change was reversed, so its rule offer is no longer available.', 409)
     }
-  } else {
-    throw new DomainError('This rule offer is no longer available.', 409)
-  }
-  // Lost the race: answer from the winning state, never overwrite it.
-  receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
-  if (await savedReceiptForOffer(db, userId, receiptId)) {
-    throw new DomainError('This rule has already been saved.', 409)
-  }
-  if (parseRuleOffer(receipt)?.status === 'declined') return { status: 'declined' }
-  throw new DomainError('This rule offer is already being saved. Try again in a moment.', 409)
+    if (offer.status === 'pending') {
+      if (await transitionOffer(tx, userId, receipt, { status: 'declined' }, 'pending')) {
+        return { status: 'declined' }
+      }
+    } else if (offer.status === 'claiming') {
+      if (!claimIsStale(offer)) {
+        throw new DomainError('This rule offer is already being saved. Try again in a moment.', 409)
+      }
+      if (await transitionOffer(tx, userId, receipt,
+        { status: 'declined', claimId: undefined, claimedAt: undefined }, 'claiming', offer.claimId)) {
+        return { status: 'declined' }
+      }
+    } else {
+      throw new DomainError('This rule offer is no longer available.', 409)
+    }
+    // Guard lost despite the lock (defensive): answer from live state.
+    if (await savedReceiptForOffer(tx, userId, receiptId)) {
+      throw new DomainError('This rule has already been saved.', 409)
+    }
+    throw new DomainError('This rule offer is already being saved. Try again in a moment.', 409)
+  })
 }

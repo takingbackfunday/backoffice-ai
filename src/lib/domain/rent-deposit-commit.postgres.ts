@@ -110,3 +110,31 @@ it.each(['currency', 'cent', 'mixed', 'draft', 'split', 'bill', 'payment', 'invo
     expect(await db.securityDepositEvent.count({ where: { userId } })).toBe(0)
     expect(await db.invoicePayment.count({ where: { transactionId: row.id } })).toBe(change === 'payment' ? 1 : 0)
   })
+
+it('blocks a deposit decision preview and commit when the bank date is locked', async () => {
+  const f = await rental()
+  const { commit } = await prepare(f, false)
+  await f.lock()
+  await expect(previewRentDecision(db, f.userId, f.reviewId, {
+    purpose: 'REFUNDABLE_DEPOSIT', transactionId: f.row.id, leaseId: f.lease.id,
+  })).rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED' })
+  await expect(commit()).rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED' })
+  expect(await db.reviewReceipt.count({ where: { userId: f.userId } })).toBe(0)
+  expect(await db.securityDepositEvent.count({ where: { userId: f.userId } })).toBe(0)
+})
+
+it.each([true, false])('blocks reversal preview and commit when the bank date is locked (rent=%s)', async rent => {
+  const f = await rental()
+  const a = await (await prepare(f, rent)).commit()
+  const { previewVersion } = await previewCorrection(db, f.userId, a.id)
+  await f.lock()
+  await expect(previewCorrection(db, f.userId, a.id)).rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED' })
+  await expect(reverseReviewReceipt(db, f.userId, a.id,
+    { reason: 'Wrong purpose', idempotencyKey: randomUUID(), previewVersion }))
+    .rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED' })
+  expect(await db.reviewReceipt.count({ where: { userId: f.userId } })).toBe(1)
+  const where = { id: a.targetIds[1] }
+  const event = rent ? await db.invoicePayment.findUnique({ where }) : await db.securityDepositEvent.findUnique({ where })
+  expect(event).toMatchObject({ transactionId: f.row.id,
+    ...(rent ? { voidedAt: null } : { reversedAt: null }) })
+})

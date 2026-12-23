@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@/generated/prisma/client'
+import type { Prisma, PrismaClient } from '@/generated/prisma/client'
 import { reverseAssignment } from './assignment'
 import { reverseAssignmentBatch } from './broad-batch'
 import { reverseRental } from './rent-deposit-commit'
@@ -8,11 +8,37 @@ import { withReceipt, type Change } from './receipts'
 import type { ReverseInput } from './review-schemas'
 import { fingerprint, type Tx } from './scope'
 
-async function correction(tx: Tx, userId: string, receiptId: string, input?: ReverseInput, allowReview = true) {
+/**
+ * Serialize write corrections on the receipt row itself: the same
+ * `FOR UPDATE` lock the saved-rule fence (applyRuleOffer) and decline take.
+ * Whichever transaction locks first linearizes first — a reversal that
+ * commits first makes the rule-write fence fail (no rule saved from a
+ * reversed receipt), and a rule save that commits first leaves the reversal
+ * to proceed against the saved rule untouched. Preview takes no lock.
+ * Lock order is always receipt row before the transaction rows the
+ * reversal helpers lock afterwards.
+ */
+async function lockReceiptRow(tx: Tx, userId: string, receiptId: string) {
+  const locked = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "ReviewReceipt" WHERE id = ${receiptId} AND "userId" = ${userId} FOR UPDATE`
+  if (!locked.length) throw missing()
+}
+
+async function correction(tx: Tx, userId: string, receiptId: string, input?: ReverseInput, allowReview = true, write = false) {
+  if (write) await lockReceiptRow(tx, userId, receiptId)
   const receipt = await tx.reviewReceipt.findFirst({ where: { id: receiptId, userId, ...(!allowReview && { reviewId: null }) },
     include: { reversedByReceipt: { select: { id: true } } } })
   if (!receipt) throw missing()
   if (receipt.reversedByReceipt || receipt.reversesReceiptId) throw new DomainError('This receipt has already been corrected.')
+  // Force a write to the original row when it carries a rule offer: a
+  // concurrent Serializable fence transaction may have read this row (and
+  // missed the reversal insert below) under an older snapshot — touching
+  // the row makes SSI abort and retry it instead of committing a rule
+  // saved from a now-reversed receipt. `FOR UPDATE` alone changes nothing.
+  if (write && (receipt.afterState as { ruleOffer?: unknown } | null)?.ruleOffer) {
+    await tx.reviewReceipt.updateMany({ where: { id: receipt.id, userId },
+      data: { afterState: receipt.afterState as Prisma.InputJsonValue } })
+  }
   let change: Change
   switch (receipt.actionType) {
     case 'ASSIGNMENT_SET':
@@ -42,7 +68,7 @@ export async function previewCorrection(db: Tx, userId: string, receiptId: strin
 
 export function reverseReviewReceipt(db: PrismaClient, userId: string, receiptId: string, input: ReverseInput, allowReview = true) {
   return withReceipt(db, userId, input.idempotencyKey, { receiptId, input, allowReview }, async tx => {
-    const { change } = await correction(tx, userId, receiptId, input, allowReview)
+    const { change } = await correction(tx, userId, receiptId, input, allowReview, true)
     return { ...change, reversesReceiptId: receiptId, after: { ...change.after, reason: input.reason } }
   })
 }

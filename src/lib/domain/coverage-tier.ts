@@ -38,7 +38,7 @@ export function tierNote(
   const span = interval ? ` (${interval.periodStart} – ${interval.periodEnd})` : ''
   switch (tier) {
     case 'source-declared': return `Statement interval declared by the source${span}; observed records sit inside it. Not yet reconciled in Tax Close.`
-    case 'reconciled': return `${taxCloseCoverageLabel}.`
+    case 'reconciled': return `${taxCloseCoverageLabel}. The exact basis is unavailable here.`
     case 'mismatched': return `Tax Close reports a mismatch for this interval${span} — resolve it before finishing.`
     case 'observed': return null
   }

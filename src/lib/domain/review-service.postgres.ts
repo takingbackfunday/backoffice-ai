@@ -7,6 +7,7 @@ import { assertActiveAccount } from '@/lib/accounts'
 import { commitCategoryGroup, previewCategoryGroup } from './category-batch'
 import { previewCorrection, reverseReviewReceipt } from './corrections'
 import { commitRentDecision, previewRentDecision } from './rent-deposit-commit'
+import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
 
 afterAll(() => db.$disconnect())
 afterEach(() => vi.unstubAllEnvs())
@@ -81,7 +82,7 @@ it('resumes only unchanged dispositions across late imports, reports gaps, and n
   await expect(createReview(db, userId, other.scope)).rejects.toMatchObject({ status: 404 })
   const { id } = await createReview(db, userId, selection)
   const read = () => reviewDetail(db, userId, id)
-  const finish = () => patchReview(db, userId, id, { status: 'COMPLETED' })
+  const finish = async () => patchReview(db, userId, id, { status: 'COMPLETED', preparedVersion: (await read()).preparedVersion })
   const credit = { ...base, amount: -20, date: new Date('2026-12-31'), description: 'Cleaning' }
   await db.transaction.createMany({ data: [
     { ...credit, duplicateHash: randomUUID() }, { ...credit, duplicateHash: randomUUID() },
@@ -131,7 +132,7 @@ it('invalidates a pending payment on deferral, and finishes only with current da
   // DISMISSED never blocks a clean finish; full source-declared evidence covers the scope.
   expect(await read()).toMatchObject({ dismissed: 1, openItems: 0, gapCount: 0, canComplete: true })
   expect((await read()).coverage[0].evidence).toBe('full')
-  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
+  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: (await read()).preparedVersion })).status).toBe('COMPLETED')
   await db.invoiceLineItem.create({ data: { invoiceId: invoice.id, description: 'Fee', unitPrice: 1, quantity: 1, chargeType: 'OTHER' } })
   expect(await read()).toMatchObject({ status: 'IN_PROGRESS', openItems: 1 })
 })
@@ -147,7 +148,7 @@ it('keeps categorized business rows with no or UNATTRIBUTED assignment open as u
   const legacyRow = await db.transaction.create({ data: { ...base, accountId: scope.accountIds[0], categoryId: category.id, category: 'Cleaning',
     amount: -40, projectId: legacy.id, date: new Date('2026-12-03'), duplicateHash: randomUUID(), rawData: {} } })
   const read = () => reviewDetail(db, userId, reviewId)
-  const finish = () => patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const finish = async () => patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: (await read()).preparedVersion })
   const initial = await read()
   // Both rows share one merchant group: a single grouped undecided item.
   expect(initial.queue.undecided).toHaveLength(1)
@@ -259,7 +260,7 @@ it('keeps archived accounts in review scope and prior-year suggestions', async (
   await db.account.update({ where: { id: archived.id }, data: { archivedAt: new Date() } })
   const { id } = await createReview(db, userId, { ...scope, accountIds: [checking.id, archived.id] })
   expect((await reviewDetail(db, userId, id)).accountIds).toEqual(expect.arrayContaining([archived.id]))
-  const finished = await patchReview(db, userId, id, { status: 'COMPLETED' })
+  const finished = await patchReview(db, userId, id, { status: 'COMPLETED', preparedVersion: (await reviewDetail(db, userId, id)).preparedVersion })
   const finishedVersion = (await db.financialReview.findUnique({ where: { id }, select: { preparedVersion: true } }))?.preparedVersion
   const listed = await listReviews(db, userId)
   expect(listed.accounts.map(a => a.id)).toContain(archived.id)
@@ -294,7 +295,7 @@ it('lets a quiet account with union header evidence finish clean and preserves l
     statementInterval: { periodStart: '2026-11-01', periodEnd: '2026-11-30' } })
   expect(ReviewDetailSchema.parse(JSON.parse(JSON.stringify(covered)))).toMatchObject({ dismissed: 0, lastReviewedAt: null, changedSinceReview: false })
 
-  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: covered.preparedVersion })
   expect(finished.status).toBe('COMPLETED')
   const afterFinish = await read()
   expect(afterFinish).toMatchObject({ status: 'COMPLETED', changedSinceReview: false })
@@ -317,7 +318,7 @@ it('counts dismissed separately, preserves lastReviewedAt on reopen, and still s
   const read = () => reviewDetail(db, userId, reviewId)
   const open = await read()
   expect(open).toMatchObject({ openItems: 1, canComplete: false })
-  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: open.preparedVersion })
   expect(finished.status).toBe('COMPLETED_WITH_OPEN_ITEMS')
 
   const item = (await read()).queue.exceptions[0]
@@ -329,13 +330,13 @@ it('counts dismissed separately, preserves lastReviewedAt on reopen, and still s
     .toEqual({ periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026' })
   expect((await previewScope(db, userId, { periodStart: '2026-12-01', periodEnd: '2026-12-31' }))
     .accounts.find(a => a.id === checking.id)).toMatchObject({ rowCount: 0, previous: true, suggested: true })
-  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
+  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: reopenedDetail.preparedVersion })).status).toBe('COMPLETED')
 })
 
 it('allows unchanged scope and label-only renames after a receipt, and rejects actual scope changes', async () => {
   const { userId, reviewId, checking, commit } = await groupFixture()
   await commit()
-  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: (await reviewDetail(db, userId, reviewId)).preparedVersion })
   expect(finished.status).toBe('COMPLETED_WITH_OPEN_ITEMS')
   const scope = { periodStart: '2026-12-01', periodEnd: '2026-12-31', accountIds: [checking.id] }
   const storedVersion = (await db.financialReview.findUnique({ where: { id: reviewId }, select: { preparedVersion: true } }))?.preparedVersion
@@ -365,7 +366,7 @@ it('allows unchanged scope and label-only renames after a receipt, and rejects a
 it('preserves completedAt when a receipt reopens a finished review', async () => {
   const f = await groupFixture()
   await f.commit()
-  const finished = await patchReview(db, f.userId, f.reviewId, { status: 'COMPLETED' })
+  const finished = await patchReview(db, f.userId, f.reviewId, { status: 'COMPLETED', preparedVersion: (await reviewDetail(db, f.userId, f.reviewId)).preparedVersion })
   const finishedVersion = (await db.financialReview.findUnique({ where: { id: f.reviewId }, select: { preparedVersion: true } }))?.preparedVersion
   const remaining = (await reviewDetail(db, f.userId, f.reviewId)).queue.groups[0]
   const select = { transactionIds: remaining.rows.map(r => r.id), targetCategoryId: f.category.id }
@@ -385,7 +386,7 @@ it('reports no changes since review after a pure reopen, and changes after a new
     periodStart: new Date('2026-11-01'), periodEnd: new Date('2026-11-30'), currency: 'USD', source: 'csv' } })
   await categorizedPersonalRow(checking.id, userId, '2026-11-10')
   const read = () => reviewDetail(db, userId, reviewId)
-  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: (await read()).preparedVersion })
   expect(finished.status).toBe('COMPLETED')
   const finishedVersion = (await read()).preparedVersion
   expect(await read()).toMatchObject({ status: 'COMPLETED', changedSinceReview: false })
@@ -399,7 +400,7 @@ it('reports no changes since review after a pure reopen, and changes after a new
   expect(pure.lastReviewedAt).toBe(finished.completedAt?.toISOString())
 
   // A label-only patch carrying status must reopen (not take the label-only path), still with no data change.
-  const refFinished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const refFinished = await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: (await read()).preparedVersion })
   expect(refFinished.status).toBe('COMPLETED')
   const labelled = await patchReview(db, userId, reviewId, { periodLabel: 'Renamed November', status: 'IN_PROGRESS' })
   expect(labelled).toMatchObject({ periodLabel: 'Renamed November', status: 'IN_PROGRESS' })
@@ -533,7 +534,7 @@ it('renaming an account keeps deferred and dismissed items and a finished review
   const solo = initial.queue.exceptions[0]
   await setReviewItem(db, userId, reviewId, { itemKey: group.itemKey, itemType: group.itemType, version: group.version, disposition: 'DEFERRED' })
   await setReviewItem(db, userId, reviewId, { itemKey: solo.itemKey, itemType: solo.itemType, version: solo.version, disposition: 'DISMISSED' })
-  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: (await read()).preparedVersion })
   const before = await read()
   expect(before).toMatchObject({ status: finished.status, deferred: 1, dismissed: 1, changedSinceReview: false })
 
@@ -558,7 +559,7 @@ it('renaming an account keeps a dismissed rent candidate and a COMPLETED review'
   expect(item.itemType).toBe('RENT_CREDIT_EXCEPTION')
   await setReviewItem(db, userId, reviewId, { itemKey: item.itemKey, itemType: item.itemType, version: item.version, disposition: 'DISMISSED' })
   await db.transaction.create({ data: { ...base, projectId: project.id, amount: -35, category: 'Fees', date: new Date('2026-12-31'), duplicateHash: randomUUID() } })
-  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
+  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: (await read()).preparedVersion })).status).toBe('COMPLETED')
   const before = await read()
   expect(before).toMatchObject({ status: 'COMPLETED', dismissed: 1, changedSinceReview: false })
 
@@ -570,4 +571,93 @@ it('renaming an account keeps a dismissed rent candidate and a COMPLETED review'
   expect(after.queue.exceptions[0].rows[0].account).toBe('Renamed Bank')
   expect(after.queue.exceptions[0].candidate).toMatchObject({ account: 'Renamed Bank' })
   expect(after.queue.exceptions[0].rows[0].id).toBe(row.id)
+})
+
+it('rejects missing or stale preparedVersion on both finish statuses, but not on reopen', async () => {
+  const { userId, reviewId } = await owner('personal')
+  const detail = await reviewDetail(db, userId, reviewId)
+  for (const status of ['COMPLETED', 'COMPLETED_WITH_OPEN_ITEMS'] as const) {
+    await expect(patchReview(db, userId, reviewId, { status })).rejects.toMatchObject({ status: 409, code: 'STALE_PREVIEW' })
+    await expect(patchReview(db, userId, reviewId, { status, preparedVersion: 'not-the-live-version' }))
+      .rejects.toMatchObject({ status: 409, code: 'STALE_PREVIEW' })
+  }
+  expect((await db.financialReview.findUnique({ where: { id: reviewId }, select: { status: true } }))?.status).toBe('IN_PROGRESS')
+  // Reopen binds no version.
+  expect((await patchReview(db, userId, reviewId, { status: 'IN_PROGRESS' })).status).toBe('IN_PROGRESS')
+  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: detail.preparedVersion })).status)
+    .toBe(detail.canComplete ? 'COMPLETED' : 'COMPLETED_WITH_OPEN_ITEMS')
+})
+
+async function expectFinishRefusedUnderGate(exclusive: boolean) {
+  const { userId, reviewId } = await owner('personal')
+  const detail = await reviewDetail(db, userId, reviewId)
+  let release!: () => void
+  let acquired!: () => void
+  const releaseGate = new Promise<void>(resolve => { release = resolve })
+  const gateLocked = new Promise<void>(resolve => { acquired = resolve })
+  const holder = db.$transaction(async tx => {
+    await acquirePeriodLockGate(tx, userId, exclusive)
+    acquired()
+    await releaseGate
+  }, { timeout: 30_000 })
+  await gateLocked
+  try {
+    // The finish's exclusive try-lock is its first statement and must refuse
+    // without waiting, whichever mode the holder took.
+    await expect(patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: detail.preparedVersion }))
+      .rejects.toMatchObject({ status: 409, code: 'STALE_PREVIEW' })
+    expect((await db.financialReview.findUnique({ where: { id: reviewId }, select: { status: true } }))?.status).toBe('IN_PROGRESS')
+  } finally {
+    release()
+  }
+  await holder
+  // The advisory holder wrote nothing, so the same version finishes afterwards.
+  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: detail.preparedVersion })).status)
+    .toBe(detail.canComplete ? 'COMPLETED' : 'COMPLETED_WITH_OPEN_ITEMS')
+}
+
+it('refuses to finish under a shared-only period-gate holder (dated edits and guard triggers)', async () => {
+  // Shared is what transaction/split edits take via the period-lock-guard
+  // triggers (and what imports/manual creates/receipt commits take in-app).
+  await expectFinishRefusedUnderGate(false)
+})
+
+it('refuses to finish under an exclusive period-gate holder, without waiting', async () => {
+  await expectFinishRefusedUnderGate(true)
+})
+
+it('serializes finish against an account-only writer instead of finishing on a stale snapshot', async () => {
+  const { userId, reviewId, checking, base } = await owner('personal')
+  const read = () => reviewDetail(db, userId, reviewId)
+  const detail = await read()
+  // Account row FOR UPDATE held open with no period gate at all: the
+  // finish's exclusive gate passes, so the account NOWAIT lock must fail
+  // as stale (55P03).
+  let release!: () => void
+  let acquired!: () => void
+  const releaseWriter = new Promise<void>(resolve => { release = resolve })
+  const writerLocked = new Promise<void>(resolve => { acquired = resolve })
+  const writer = db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "Account" WHERE "userId" = ${userId} AND id = ${checking.id} FOR UPDATE`
+    acquired()
+    await releaseWriter
+    await tx.transaction.create({ data: { ...base, accountId: checking.id, date: new Date('2026-12-05'),
+      description: 'Late manual entry', duplicateHash: randomUUID() } })
+  }, { isolationLevel: 'Serializable', timeout: 30_000 })
+  await writerLocked
+  try {
+    await expect(patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: detail.preparedVersion }))
+      .rejects.toMatchObject({ status: 409, code: 'STALE_PREVIEW' })
+    expect((await db.financialReview.findUnique({ where: { id: reviewId }, select: { status: true } }))?.status).toBe('IN_PROGRESS')
+  } finally {
+    release()
+  }
+  await writer
+  // The writer committed a new row: the old version is stale without any contention.
+  await expect(patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: detail.preparedVersion }))
+    .rejects.toMatchObject({ status: 409, code: 'STALE_PREVIEW' })
+  const fresh = await read()
+  expect(fresh.preparedVersion).not.toBe(detail.preparedVersion)
+  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion: fresh.preparedVersion })).status)
+    .toBe(fresh.canComplete ? 'COMPLETED' : 'COMPLETED_WITH_OPEN_ITEMS')
 })

@@ -168,14 +168,71 @@ export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
 }
 
 const reopened = { status: 'IN_PROGRESS' } as const
+
+function isLockNotAvailable(error: unknown): boolean {
+  // 55P03 surfaces differently per driver: pg code/originalCode, Prisma
+  // P2010 meta, or the Postgres message. Walk the cause/meta chain.
+  const seen = new Set<object>()
+  const visit = (value: unknown): boolean => {
+    if (!value || typeof value !== 'object' || seen.has(value)) return false
+    seen.add(value)
+    const rec = value as Record<string, unknown>
+    if (rec.code === '55P03' || rec.originalCode === '55P03') return true
+    if (typeof rec.message === 'string' && /could not obtain lock on row in relation "Account"/i.test(rec.message)) return true
+    return ['cause', 'meta', 'driverAdapterError', 'originalError'].some(k => visit(rec[k]))
+  }
+  return visit(error)
+}
+
+/** Ordered, owner-scoped account locks taken as the second statement of the
+ * finish transaction, after the exclusive period gate. Standalone imports
+ * and manual creates hold the account FOR UPDATE before inserting rows, so
+ * FOR SHARE NOWAIT either succeeds before any such writer starts (the writer
+ * then waits for the finish) or fails with 55P03, which is stale — never a
+ * waited-for snapshot that predates the writer's commit. The review row
+ * scopes the account ids, so a missing or foreign review simply locks
+ * nothing and reviewScope 404s. */
+async function lockFinishAccounts(tx: Tx, userId: string, reviewId: string) {
+  try {
+    return await tx.$queryRaw<{ id: string }[]>`
+      SELECT a.id FROM "FinancialReview" r
+      JOIN "Account" a ON a.id = ANY(r."accountIds") AND a."userId" = ${userId}
+      WHERE r.id = ${reviewId} AND r."userId" = ${userId}
+      ORDER BY a.id FOR SHARE OF a NOWAIT`
+  } catch (error) {
+    if (isLockNotAvailable(error)) throw stale()
+    throw error
+  }
+}
+
+/** Exclusive period gate, try-locked as the first statement of the finish
+ * transaction. Dated edits take the shared gate outside application locks
+ * too: the triggers in docs/sql/period-lock-guard.sql (backoffice_check_period)
+ * take shared on Transaction, AllocationSet/Line, TransactionSplit and other
+ * dated-row writes, and application imports, manual creates and review
+ * receipt commits take shared via guard.ts. An exclusive try-lock therefore
+ * refuses (stale) while any such edit — or an exclusive period-lock change —
+ * is in flight, instead of waiting on a snapshot taken before it commits;
+ * once acquired, no dated edit can start until the finish commits. Key
+ * mirrors guard.ts / backoffice_period_lock_key. */
+async function tryAcquireExclusivePeriodGate(tx: Tx, userId: string) {
+  const [row] = await tx.$queryRaw<{ acquired: boolean }[]>`
+    SELECT pg_try_advisory_xact_lock(hashtextextended('backoffice:period-lock:' || ${userId}, 0)) AS acquired`
+  if (!row?.acquired) throw stale()
+}
+
 export function patchReview(db: PrismaClient, userId: string, reviewId: string, input: ReviewPatch) {
   return serializable(db, async tx => {
-    const { review, scope } = await reviewScope(tx, userId, reviewId)
-    const where = { id: reviewId, userId }
     if (input.status && input.status !== 'IN_PROGRESS') {
       if (Object.keys(input).some(k => k !== 'status' && k !== 'preparedVersion')) throw invalid('Save scope changes before finishing.')
+      if (!input.preparedVersion) throw stale()
+      await tryAcquireExclusivePeriodGate(tx, userId)
+      const locked = await lockFinishAccounts(tx, userId, reviewId)
+      const { scope: finishScope } = await reviewScope(tx, userId, reviewId)
+      if (locked.length !== new Set(finishScope.accountIds).size) throw missing()
+      const where = { id: reviewId, userId }
       const live = await snapshot(tx, userId, reviewId)
-      if (input.preparedVersion && input.preparedVersion !== live.preparedVersion) throw stale()
+      if (input.preparedVersion !== live.preparedVersion) throw stale()
       if (live.queue.truncated) throw new DomainError(live.queue.warning!)
       const now = new Date()
       return tx.financialReview.update({ where, select: reviewSelect, data: {
@@ -183,6 +240,8 @@ export function patchReview(db: PrismaClient, userId: string, reviewId: string, 
         preparedVersion: live.preparedVersion, completedAt: now,
       } })
     }
+    const { review, scope } = await reviewScope(tx, userId, reviewId)
+    const where = { id: reviewId, userId }
     const next = { ...scope, periodLabel: review.periodLabel, ...input }
     const scopeUnchanged = next.periodStart === scope.periodStart && next.periodEnd === scope.periodEnd &&
       next.accountIds.length === scope.accountIds.length && next.accountIds.every(id => scope.accountIds.includes(id))

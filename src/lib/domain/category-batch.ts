@@ -10,7 +10,7 @@ import { linked, loadRows } from './records'
 import { assignmentUndecided, prepareReview } from './review-grouping'
 import { withReceipt, type Change, type Receipt } from './receipts'
 import type { CategoryInput, CategoryCommit } from './review-schemas'
-import { importFact, isSpecificKeyword } from './review-rules'
+import { hasWinningRule, importFact, isSpecificKeyword } from './review-rules'
 import { isBusiness } from '@/lib/assignments'
 import { getUserBusinessType } from '@/lib/business-type'
 import { assertPriorProjectsRestorable, batchCloseImpact, resolveTarget } from './broad-batch'
@@ -37,8 +37,15 @@ async function ruleDryRun(db: Tx, userId: string, selected: { id: string; descri
       }
     }
   }
+  // A legacy rule may point at another owner's project: only owned project
+  // ids are reported, anything else is masked to null.
+  const candidateIds = [...new Set(samples.map(s => s.projectId).filter((id): id is string => !!id))]
+  const ownedIds = new Set(candidateIds.length
+    ? (await db.project.findMany({ where: { id: { in: candidateIds }, userId }, select: { id: true } })).map(p => p.id)
+    : [])
+  const masked = samples.map(s => ({ ...s, projectId: s.projectId && ownedIds.has(s.projectId) ? s.projectId : null }))
   return { activeRuleCount: rules.length, evaluatedCount: selected.length, matchedCount,
-    unmatchedCount: selected.length - matchedCount, samples }
+    unmatchedCount: selected.length - matchedCount, samples: masked }
 }
 
 export async function previewCategoryGroup(db: Tx, userId: string, reviewId: string, input: CategoryInput) {
@@ -136,21 +143,29 @@ export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: 
       return !expected || expected.updatedAt !== live.updatedAt || expected.splitRevision !== live.splitRevision
     })) throw stale()
     // The offer is decided before any writes and can never fail the commit:
-    // a flag-off, invalid or non-matching keyword (or unverifiable excluded
-    // ids) simply stores no offer while the category change proceeds.
+    // a flag-off, invalid or non-matching keyword, unverifiable client
+    // exclusions, or an already-winning rule (as for assignment batches)
+    // simply stores no offer while the manual category change proceeds.
+    // Excluded ids are derived server-side from the touched items minus the
+    // selection (p.excludedIds): any ids the client supplied must be a
+    // subset of that derived set, and the full derived set is stored.
     let ruleOffer: { keyword: string; status: 'pending'; excludedIds: string[] } | null = null
     if (input.offerRule && reviewRulesEnabled()) {
-      const keyword = input.offerRule.keyword.trim()
-      const clientExcluded = input.offerRule.excludedIds ?? []
-      const validExcluded = clientExcluded.every(rowId => p.excludedIds.includes(rowId) && !ids.includes(rowId))
-      if (validExcluded && isSpecificKeyword(keyword)) {
-        const described = (await loadRows(tx, userId, undefined, ids)).rows
-        const lowered = keyword.toLowerCase()
-        if (described.length === ids.length
-          && described.every(r => r.description.toLowerCase().includes(lowered))) {
-          ruleOffer = { keyword, status: 'pending', excludedIds: [...clientExcluded] }
+      try {
+        const keyword = input.offerRule.keyword.trim()
+        const clientExcluded = input.offerRule.excludedIds ?? []
+        const serverExcluded = p.excludedIds
+        const validExcluded = clientExcluded.every(rowId => serverExcluded.includes(rowId) && !ids.includes(rowId))
+        if (validExcluded && isSpecificKeyword(keyword)) {
+          const described = (await loadRows(tx, userId, undefined, ids)).rows
+          const lowered = keyword.toLowerCase()
+          if (described.length === ids.length
+            && described.every(r => r.description.toLowerCase().includes(lowered))
+            && !(await hasWinningRule(tx, userId, described))) {
+            ruleOffer = { keyword, status: 'pending', excludedIds: [...serverExcluded] }
+          }
         }
-      }
+      } catch { ruleOffer = null }
     }
     const targetProjectId = 'targetProjectId' in p ? p.targetProjectId : null
     const saved = await tx.transaction.updateManyAndReturn({
@@ -204,7 +219,10 @@ export async function reverseCategoryBatch(tx: Tx, userId: string, receipt: Rece
     if (targetProjectId && protectedCloses.some(c => c.accountIds.includes(row.accountId) && c.taxYear === row.date.getUTCFullYear())) {
       throw new DomainError('Review the closed period before changing this assignment.')
     }
-    if (row.splits.length || linked(row) || row.categoryId !== saved.targetCategoryId || row.categoryRef?.name !== saved.targetCategoryName) throw stale()
+    // A pure category display rename (same category id, new name) still
+    // reverses: the id must match, and ownership is verified by loadRows.
+    // Scope, version, period-lock, tax-close and project guards above stand.
+    if (row.splits.length || linked(row) || row.categoryId !== saved.targetCategoryId || row.categoryRef?.id !== saved.targetCategoryId) throw stale()
     if (targetProjectId && row.projectId !== targetProjectId) throw stale()
   }
   if (targetProjectId) {
