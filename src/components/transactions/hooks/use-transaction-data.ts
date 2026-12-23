@@ -28,6 +28,9 @@ function normalizeInitialFilters(filters?: ColumnFilters): ColumnFilters {
   const projectId = resolveFilterProjectId(filters)
   const rest = { ...filters }
   delete rest.workspaceId
+  // An accountId (deep link / column filter) is canonical: drop any legacy
+  // accountName so the API cannot intersect the two into an empty subset.
+  if (rest.accountId) delete rest.accountName
   return { ...rest, ...(projectId ? { projectId } : {}) }
 }
 
@@ -138,8 +141,10 @@ export function useTransactionData(initialProps: {
       sortDir,
       ...(debouncedSearch ? { search: debouncedSearch } : {}),
       ...(debouncedFilters.description ? { description: debouncedFilters.description } : {}),
-      ...(debouncedFilters.accountName ? { accountName: debouncedFilters.accountName } : {}),
-      ...(debouncedFilters.accountId ? { accountId: debouncedFilters.accountId } : {}),
+      // accountId is canonical — never send a legacy accountName alongside it.
+      ...(debouncedFilters.accountId
+        ? { accountId: debouncedFilters.accountId }
+        : debouncedFilters.accountName ? { accountName: debouncedFilters.accountName } : {}),
       ...(debouncedFilters.payeeName ? { payeeName: debouncedFilters.payeeName } : {}),
       ...(debouncedFilters.notes ? { notes: debouncedFilters.notes } : {}),
       ...(debouncedFilters.categoryId ? { categoryId: debouncedFilters.categoryId } : {}),

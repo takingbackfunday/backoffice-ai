@@ -21,6 +21,7 @@ import { monitorCoverageSummary } from './monitor-coverage-summary'
 import { getRentStatusAndCandidates } from './rent-status'
 import { serializable } from './receipts'
 import { DomainError, invalid, missing } from './errors'
+import { lockOwnedAccounts } from '@/lib/accounts'
 import { proactiveMonitorsEnabled } from './review-pilot'
 
 export const MonitorTypeSchema = z.enum(['RENT_CHECK', 'SAVED_QUESTION', 'REVIEW_CADENCE'])
@@ -134,18 +135,12 @@ function validateScope(scope: Scope) {
   }
 }
 
-async function assertAccountsOwned(db: Tx, userId: string, accountIds: string[]) {
-  if (!accountIds.length) return
-  const owned = await db.account.findMany({ where: { userId, id: { in: accountIds } }, select: { id: true } })
-  if (owned.length !== accountIds.length) throw missing()
-}
-
 async function validateMonitorConfig(db: Tx, userId: string, type: MonitorType, rawConfig: unknown) {
   const config = parseMonitorConfig(type, rawConfig)
   if (type === 'RENT_CHECK' && (await getUserBusinessType(userId, db)) !== 'property') {
     throw new DomainError('Rent checks require Property.', 409, 'BUSINESS_TYPE')
   }
-  if ('accountIds' in config && config.accountIds) await assertAccountsOwned(db, userId, config.accountIds)
+  if ('accountIds' in config && config.accountIds) await lockOwnedAccounts(db, userId, config.accountIds)
   if ('leaseId' in config && config.leaseId) {
     const lease = await db.lease.findFirst({ where: { id: config.leaseId, tenant: { userId } } })
     if (!lease) throw missing()
@@ -171,46 +166,53 @@ export async function getMonitor(db: Tx, userId: string, id: string) {
   return monitor
 }
 
-export async function createMonitor(db: Tx, userId: string, input: { type: MonitorType; config: unknown }) {
-  const config = await validateMonitorConfig(db, userId, input.type, input.config)
-  return db.proactiveMonitor.create({
-    data: { userId, type: input.type, config: config as unknown as Prisma.InputJsonValue, status: 'ACTIVE' },
+export async function createMonitor(db: PrismaClient, userId: string, input: { type: MonitorType; config: unknown }) {
+  // Validation (account locks) and the insert share one transaction: a lock
+  // taken in autocommit would release before the config row lands.
+  return serializable(db, async tx => {
+    const config = await validateMonitorConfig(tx, userId, input.type, input.config)
+    return tx.proactiveMonitor.create({
+      data: { userId, type: input.type, config: config as unknown as Prisma.InputJsonValue, status: 'ACTIVE' },
+    })
   })
 }
 
 export async function updateMonitor(
-  db: Tx, userId: string, id: string,
+  db: PrismaClient, userId: string, id: string,
   input: { status?: MonitorStatus; snoozedUntil?: string | null; config?: unknown },
   now: Date = new Date(),
 ) {
-  const current = await db.proactiveMonitor.findFirst({ where: { id, userId } })
-  if (!current) throw missing()
-  const nextStatus = input.status ?? current.status
-  const data: { status?: MonitorStatus; snoozedUntil?: Date | null; config?: Prisma.InputJsonValue } = {}
-  if (input.status !== undefined) data.status = input.status
-  let parsedSnooze: Date | null | undefined
-  if (input.snoozedUntil !== undefined) {
-    parsedSnooze = input.snoozedUntil === null ? null : new Date(input.snoozedUntil)
-    if (parsedSnooze && Number.isNaN(parsedSnooze.getTime())) throw invalid('Invalid snooze date.')
-  }
-  if (input.status !== undefined || input.snoozedUntil !== undefined) {
-    if (nextStatus === 'SNOOZED') {
-      const snoozedUntil = input.snoozedUntil !== undefined ? parsedSnooze : current.snoozedUntil
-      if (!snoozedUntil) throw invalid('Snooze needs a snoozedUntil date.')
-      if (snoozedUntil.getTime() <= now.getTime()) throw invalid('Snooze date must be in the future.')
-      data.snoozedUntil = snoozedUntil
-    } else {
-      if (parsedSnooze !== undefined && parsedSnooze !== null) {
-        throw invalid('Snooze date is only valid while SNOOZED.')
-      }
-      if (input.status !== undefined || input.snoozedUntil === null) data.snoozedUntil = null
+  // Same transaction as createMonitor: config account locks are held to commit.
+  return serializable(db, async tx => {
+    const current = await tx.proactiveMonitor.findFirst({ where: { id, userId } })
+    if (!current) throw missing()
+    const nextStatus = input.status ?? current.status
+    const data: { status?: MonitorStatus; snoozedUntil?: Date | null; config?: Prisma.InputJsonValue } = {}
+    if (input.status !== undefined) data.status = input.status
+    let parsedSnooze: Date | null | undefined
+    if (input.snoozedUntil !== undefined) {
+      parsedSnooze = input.snoozedUntil === null ? null : new Date(input.snoozedUntil)
+      if (parsedSnooze && Number.isNaN(parsedSnooze.getTime())) throw invalid('Invalid snooze date.')
     }
-  }
-  if (input.config !== undefined) {
-    const config = await validateMonitorConfig(db, userId, current.type, input.config)
-    data.config = config as unknown as Prisma.InputJsonValue
-  }
-  return db.proactiveMonitor.update({ where: { id, userId }, data })
+    if (input.status !== undefined || input.snoozedUntil !== undefined) {
+      if (nextStatus === 'SNOOZED') {
+        const snoozedUntil = input.snoozedUntil !== undefined ? parsedSnooze : current.snoozedUntil
+        if (!snoozedUntil) throw invalid('Snooze needs a snoozedUntil date.')
+        if (snoozedUntil.getTime() <= now.getTime()) throw invalid('Snooze date must be in the future.')
+        data.snoozedUntil = snoozedUntil
+      } else {
+        if (parsedSnooze !== undefined && parsedSnooze !== null) {
+          throw invalid('Snooze date is only valid while SNOOZED.')
+        }
+        if (input.status !== undefined || input.snoozedUntil === null) data.snoozedUntil = null
+      }
+    }
+    if (input.config !== undefined) {
+      const config = await validateMonitorConfig(tx, userId, current.type, input.config)
+      data.config = config as unknown as Prisma.InputJsonValue
+    }
+    return tx.proactiveMonitor.update({ where: { id, userId }, data })
+  })
 }
 
 export async function deleteMonitor(db: Tx, userId: string, id: string) {
@@ -417,7 +419,7 @@ export async function evaluateMonitorsForImport(
       } else if (liveMonitor.type === 'SAVED_QUESTION' && 'periodStart' in parsed && 'periodEnd' in parsed && parsed.periodStart && parsed.periodEnd) {
         scope = { accountIds, periodStart: parsed.periodStart as string, periodEnd: parsed.periodEnd as string }
       }
-      try { validateScope(scope); await assertAccountsOwned(tx, userId, accountIds) } catch { return null }
+      try { validateScope(scope); await lockOwnedAccounts(tx, userId, accountIds) } catch { return null }
 
       const period = `${scope.periodStart}..${scope.periodEnd}`
       const accounts = [...accountIds].sort(byCodepoint)

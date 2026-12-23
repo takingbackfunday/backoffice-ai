@@ -13,6 +13,7 @@ import { lockedThrough } from '@/lib/period-locks/guard'
 import { planPreview } from '@/lib/import-preview'
 import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
 import { assignableProjectIds, canAssignProject } from '@/lib/assignments'
+import { assertActiveAccount } from '@/lib/accounts'
 
 const MappingSchema = z.object({
   dateCol: z.string(),
@@ -53,6 +54,9 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId } })
     if (!account) return notFound('Account not found or does not belong to you')
+    // Previewing into an archived destination is new activity: reject here,
+    // and again under lock at commit if it is archived in between.
+    assertActiveAccount(account)
 
     // Process each file and accumulate rows
     const perFile: { filename: string; rowCount: number; unreadable: number; statementHeader?: ReturnType<typeof processCSV>['statementHeader'] }[] = []

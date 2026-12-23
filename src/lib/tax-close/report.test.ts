@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(), allocations: vi.fn(), movements: vi.fn(), ledger: vi.fn(), periods: vi.fn(),
   lastSnapshot: vi.fn(), createSnapshot: vi.fn(), accounts: vi.fn(), properties: vi.fn(), transaction: vi.fn(), deposits: vi.fn(),
   categories: vi.fn(), policy: vi.fn(), depreciationEntries: vi.fn(), fixedAssets: vi.fn(), mileageTrips: vi.fn(), balanceItems: vi.fn(),
+  // Account locks (lockOwnedAccounts) and the period gate share $queryRaw.
+  queryRaw: vi.fn(async (...args: unknown[]) => ((args.at(-1) as string[] | undefined) ?? []).map(id => ({ id }))),
 }))
 beforeEach(() => { mocks.deposits.mockResolvedValue([]); mocks.categories.mockResolvedValue([]); mocks.policy.mockResolvedValue(null);
   mocks.depreciationEntries.mockResolvedValue([]); mocks.fixedAssets.mockResolvedValue([]); mocks.mileageTrips.mockResolvedValue([]); mocks.balanceItems.mockResolvedValue([]) })
@@ -24,6 +26,7 @@ vi.mock('@/lib/prisma', () => {
   fixedAsset: { findMany: mocks.fixedAssets },
   mileageTrip: { findMany: mocks.mileageTrips },
   balanceItem: { findMany: mocks.balanceItems },
+  $queryRaw: mocks.queryRaw,
   }
   mocks.transaction.mockImplementation(async run => run(db))
   return { prisma: { ...db, $transaction: mocks.transaction } }
@@ -88,6 +91,12 @@ describe('rental report safety', () => {
     const result = await freezeTaxClose('owner', 'close-1')
     expect(result.isDraft).toBe(true)
     expect(mocks.createSnapshot).toHaveBeenCalledWith({ data: expect.objectContaining({ isDraft: true }) })
+  })
+
+  it('writes no snapshot when a close account is lost to the snapshot lock', async () => {
+    mocks.queryRaw.mockResolvedValueOnce([])
+    await expect(freezeTaxClose('owner', 'close-1')).rejects.toMatchObject({ status: 404 })
+    expect(mocks.createSnapshot).not.toHaveBeenCalled()
   })
 })
 

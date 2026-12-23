@@ -19,6 +19,7 @@ export function BankImportDialog({ open, onOpenChange, initialAccountId, resumeS
   const [account, setAccount] = useState<BankImportAccount | null>(null)
   const [accountHint, setAccountHint] = useState<string | undefined>()
   const [sessionId, setSessionId] = useState<string | null>(null)
+  const [staleAccountId, setStaleAccountId] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
 
@@ -31,6 +32,7 @@ export function BankImportDialog({ open, onOpenChange, initialAccountId, resumeS
       return
     }
     setSessionId(null)
+    setStaleAccountId(null)
     setAccount(null)
     setAccountHint(undefined)
     setStep('account')
@@ -55,6 +57,18 @@ export function BankImportDialog({ open, onOpenChange, initialAccountId, resumeS
         }),
       })
       const json = await response.json()
+      if (json.code === 'ACCOUNT_ARCHIVED') {
+        // Stale selection: the account was archived after it was picked.
+        // Drop it, return to the picker (which excludes it and forces an
+        // explicit choice instead of substituting another account), and let
+        // the picker explain why it is unavailable.
+        setStaleAccountId(account.id)
+        setAccount(null)
+        setAccountHint(undefined)
+        setStartError(null)
+        setStep('account')
+        return
+      }
       if (response.status === 409 && json.data?.id) {
         setSessionId(json.data.id)
         setStep('session')
@@ -88,7 +102,8 @@ export function BankImportDialog({ open, onOpenChange, initialAccountId, resumeS
         {step === 'account' && (
           <AccountStep
             initialAccountId={initialAccountId}
-            onContinue={(selected, hint) => { setAccount(selected); setAccountHint(hint); setStep('range') }}
+            staleAccountId={staleAccountId}
+            onContinue={(selected, hint) => { setStaleAccountId(null); setAccount(selected); setAccountHint(hint); setStep('range') }}
           />
         )}
         {step === 'range' && account && (

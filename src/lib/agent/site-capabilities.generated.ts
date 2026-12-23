@@ -72,7 +72,9 @@ const _data: any[] = [
       "See all bank accounts and cards",
       "Add a new bank account manually",
       "Fetch the latest transactions from a supported Chase or N26 account",
-      "Forget the trusted-device browser profile or learned export route"
+      "Forget the trusted-device browser profile or learned export route",
+      "Rename an account, archive it, restore it, or permanently delete an unused account after reviewing what depends on it",
+      "Show archived accounts and view their transactions"
     ],
     "deepLinks": {},
     "reads": [
@@ -1517,7 +1519,8 @@ const _data: any[] = [
       "Split a transaction into ledger lines with their own amounts, categories and projects",
       "Bulk delete duplicate or unwanted transactions",
       "Create a categorisation rule from an edited row",
-      "Filter by account or project"
+      "Filter by account ID (including archived accounts) or project",
+      "Record a new transaction in an active account"
     ],
     "deepLinks": {},
     "reads": [
@@ -1536,7 +1539,7 @@ const _data: any[] = [
     "relatedRoutes": [
       "/upload",
       "/rules",
-      "/accounts"
+      "/bank-accounts"
     ]
   },
   {
@@ -1569,7 +1572,7 @@ const _data: any[] = [
     "title": "Import transactions",
     "purpose": "Import bank transactions from files or fetch a Chase/N26 CSV through the attended bank-browser assistant, then review and map it before import.",
     "jobsToBeDone": [
-      "Drop a CSV file from any bank to import transactions",
+      "Choose an active account and import transactions from a CSV file",
       "Fetch a CSV from a supported bank after signing in and confirming the date range",
       "Drop a PDF bank statement to extract and import transactions",
       "Import a CSV or Excel statement with separate money-out and money-in columns",
@@ -1579,6 +1582,7 @@ const _data: any[] = [
     ],
     "deepLinks": {},
     "reads": [
+      "Account",
       "InstitutionSchema",
       "CategorizationRule"
     ],
@@ -1588,7 +1592,8 @@ const _data: any[] = [
     ],
     "relatedRoutes": [
       "/transactions",
-      "/rules"
+      "/rules",
+      "/bank-accounts"
     ]
   },
   {
@@ -1658,7 +1663,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     1,
     3,
     11,
-    54
+    54,
+    56
   ],
   "manually": [
     0,
@@ -1742,7 +1748,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     3,
     5,
     42,
-    51
+    51,
+    54
   ],
   "manage": [
     1,
@@ -1837,7 +1844,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "what": [
     1,
-    2
+    2,
+    3
   ],
   "each": [
     1,
@@ -2018,6 +2026,63 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "route": [
     3
   ],
+  "rename": [
+    3,
+    4
+  ],
+  "archive": [
+    3
+  ],
+  "restore": [
+    3
+  ],
+  "permanently": [
+    3
+  ],
+  "delete": [
+    3,
+    4,
+    9,
+    10,
+    34,
+    40,
+    43,
+    54
+  ],
+  "unused": [
+    3,
+    10
+  ],
+  "after": [
+    3,
+    52,
+    55,
+    56
+  ],
+  "reviewing": [
+    3
+  ],
+  "depends": [
+    3
+  ],
+  "show": [
+    3
+  ],
+  "archived": [
+    3,
+    54
+  ],
+  "their": [
+    3,
+    10,
+    19,
+    31,
+    37,
+    39,
+    45,
+    54,
+    58
+  ],
   "categories": [
     4,
     5,
@@ -2038,9 +2103,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "groups": [
     4
   ],
-  "rename": [
-    4
-  ],
   "reorder": [
     4,
     28,
@@ -2050,15 +2112,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     4,
     11,
     41
-  ],
-  "delete": [
-    4,
-    9,
-    10,
-    34,
-    40,
-    43,
-    54
   ],
   "existing": [
     4,
@@ -2431,7 +2484,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     6,
     8,
     15,
-    20
+    20,
+    54
   ],
   "variance": [
     6
@@ -2775,16 +2829,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "sources": [
     10
   ],
-  "their": [
-    10,
-    19,
-    31,
-    37,
-    39,
-    45,
-    54,
-    58
-  ],
   "change": [
     10,
     14,
@@ -2811,9 +2855,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     32,
     38,
     44
-  ],
-  "unused": [
-    10
   ],
   "pivot": [
     11
@@ -3446,7 +3487,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     21,
     26,
     30,
-    33
+    33,
+    54,
+    56
   ],
   "hold": [
     18,
@@ -3946,7 +3989,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "choose": [
     38,
     42,
-    44
+    44,
+    56
   ],
   "freelance": [
     38,
@@ -4447,11 +4491,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     53,
     55
   ],
-  "after": [
-    52,
-    55,
-    56
-  ],
   "values": [
     52
   ],
@@ -4490,6 +4529,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "edited": [
     54
   ],
+  "including": [
+    54
+  ],
   "move": [
     55
   ],
@@ -4511,9 +4553,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "assistant": [
     56
   ],
-  "drop": [
-    56
-  ],
   "file": [
     56
   ],
@@ -4521,6 +4560,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     56
   ],
   "confirming": [
+    56
+  ],
+  "drop": [
     56
   ],
   "extract": [

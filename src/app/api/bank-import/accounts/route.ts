@@ -18,6 +18,8 @@ export const GET = withBankImportFlag(authedRoute({
     ])
 
     const supported = accounts.flatMap((account) => {
+      // Destination picker: archived accounts are history, not fetch targets.
+      if (account.archivedAt) return []
       const bankKey = resolveBankKey(account.institution.name)
       const bank = bankKey && getBank(bankKey)
       if (!bankKey || !bank) return []

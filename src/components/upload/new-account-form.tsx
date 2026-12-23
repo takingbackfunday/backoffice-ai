@@ -6,6 +6,10 @@ export interface Account {
   id: string
   name: string
   currency: string
+  /** Account type enum (e.g. CHECKING) when the caller loaded it. */
+  type?: string
+  /** Non-null means the account is archived and must not be offered for new uploads. */
+  archivedAt?: string | Date | null
   institution: { name: string }
 }
 
@@ -71,6 +75,8 @@ export function NewAccountForm({
         id: accJson.data.id,
         name: accJson.data.name,
         currency: accJson.data.currency,
+        type: accJson.data.type ?? accountType,
+        archivedAt: accJson.data.archivedAt ?? null,
         institution: { name: bankName.trim() },
       })
     } catch {

@@ -14,11 +14,28 @@ import { transactionProjectScope } from '@/lib/transaction-project-scope'
 
 const PAGE_SIZE = 200
 
+function FilterAlert({ message, linkLabel }: { message: string; linkLabel: string }) {
+  return (
+    <div className="flex min-h-screen">
+      <Sidebar />
+      <div className="flex flex-1 flex-col">
+        <Header title="Transactions" />
+        <main className="flex-1 p-6" role="main">
+          <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
+            <span>{message}</span>{' '}
+            <a className="underline underline-offset-2" href="/transactions">{linkLabel}</a>
+          </div>
+        </main>
+      </div>
+    </div>
+  )
+}
+
 export default async function TransactionsPage({
   searchParams,
 }: {
   searchParams: Promise<{
-    accountId?: string
+    accountId?: string | string[]
     categoryId?: string
     projectId?: string | string[]
     workspaceId?: string | string[]
@@ -34,31 +51,34 @@ export default async function TransactionsPage({
   // filter) is a visible failure — never silently drop it into "unfiltered".
   const project = projectFilter(params)
   if (!project.ok) {
-    return (
-      <div className="flex min-h-screen">
-        <Sidebar />
-        <div className="flex flex-1 flex-col">
-          <Header title="Transactions" />
-          <main className="flex-1 p-6" role="main">
-            <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
-              <span>{project.error}</span>{' '}
-              <a className="underline underline-offset-2" href="/transactions">Open transactions without the project filter</a>
-            </div>
-          </main>
-        </div>
-      </div>
-    )
+    return <FilterAlert message={project.error} linkLabel="Open transactions without the project filter" />
+  }
+
+  // An account deep link is owner-validated before it seeds any filter: a
+  // missing, repeated, empty, or foreign ID is a visible failure — never a
+  // silent drop into the unfiltered (or empty-looking) list. A valid owned
+  // account filters history whether archived or not.
+  const accountParam = params.accountId
+  const accountLinkAccountId = typeof accountParam === 'string' && accountParam.trim() ? accountParam : null
+  if (accountParam !== undefined && !accountLinkAccountId) {
+    return <FilterAlert message="That account link is not valid. Choose an account from Bank Accounts or open all transactions." linkLabel="Open transactions without the account filter" />
+  }
+  if (accountLinkAccountId && !await prisma.account.findFirst({
+    where: { id: accountLinkAccountId, userId },
+    select: { id: true },
+  })) {
+    return <FilterAlert message="That account link is not valid. Choose an account from Bank Accounts or open all transactions." linkLabel="Open transactions without the account filter" />
   }
 
   const initialFilters = {
-    ...(params.accountId ? { accountId: params.accountId } : {}),
+    ...(accountLinkAccountId ? { accountId: accountLinkAccountId } : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),
     ...(project.projectId ? { projectId: project.projectId } : {}),
   }
 
   const where = {
     account: { userId },
-    ...(params.accountId ? { accountId: params.accountId } : {}),
+    ...(accountLinkAccountId ? { accountId: accountLinkAccountId } : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),
     ...(project.projectId ? { AND: [transactionProjectScope(userId, project.projectId)] } : {}),
   }
@@ -80,8 +100,12 @@ export default async function TransactionsPage({
     }),
     prisma.account.findMany({
       where: { userId },
-      select: { id: true, name: true },
-      orderBy: { name: 'asc' },
+      select: {
+        id: true, name: true, currency: true, archivedAt: true,
+        institution: { select: { name: true } },
+      },
+      // Name order keeps same-name siblings adjacent; ID breaks the tie.
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
     }),
     prisma.transaction.count({ where }),
     prisma.transaction.findMany({
@@ -123,7 +147,10 @@ export default async function TransactionsPage({
                 categories: g.categories.map((c) => ({ id: c.id, name: c.name })),
               }))}
               initialPayees={payees}
-              initialAccounts={accounts}
+              initialAccounts={accounts.map((a) => ({
+                ...a,
+                archivedAt: a.archivedAt?.toISOString() ?? null,
+              }))}
               aiSuggestionsEnabled={aiSuggestionsEnabled}
               splitsEnabled={process.env.LEDGER_SPLITS_ENABLED === '1'}
               initialFilters={Object.keys(initialFilters).length > 0 ? initialFilters : undefined}

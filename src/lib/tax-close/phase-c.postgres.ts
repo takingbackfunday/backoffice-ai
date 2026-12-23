@@ -36,8 +36,9 @@ vi.mock('@/lib/prisma', async () => {
 import { prisma as db } from '@/lib/prisma'
 import {
   attestStatementPeriod, bulkAttestZeroActivityPeriods, createTaxClose, getStatementPeriodDetail, reconcileStatementPeriod,
+  updateTaxClose,
 } from './service'
-import { approveFinalTaxClose, getTaxCloseSnapshot, previewFinalTaxClose } from './report'
+import { approveFinalTaxClose, freezeTaxClose, getTaxCloseSnapshot, previewFinalTaxClose } from './report'
 import {
   applyPayeeMerge, eraseOwnerPayeeMergeReceipts, previewPayeeMerge,
 } from '@/lib/payees/merge'
@@ -432,4 +433,53 @@ describe('payee merge', () => {
     await expect(eraseOwnerPayeeMergeReceipts(f.userId, db)).resolves.toEqual({ receipts: 0 })
     expect(await db.payeeMergeReceipt.count({ where: { userId: f.userId } })).toBe(0)
   })
+})
+
+describe('historical scope locks (archived accounts)', () => {
+  const archive = (accountId: string) => db.account.update({ where: { id: accountId }, data: { archivedAt: new Date() } })
+
+  it('creates a close for an archived account, seeding its periods', async () => {
+    await archive(f.account.id)
+    const close = await createTaxClose(f.userId, { taxYear: 2024, accountIds: [f.account.id] })
+    expect(await db.statementPeriod.count({ where: { closeId: close.id, accountId: f.account.id } })).toBe(12)
+  })
+
+  it('adds an archived account to an existing close via updateTaxClose', async () => {
+    const added = await db.account.create({ data: {
+      userId: f.userId, institutionSchemaId: f.account.institutionSchemaId, name: 'Old Savings', type: 'SAVINGS', currency: 'USD',
+    } })
+    await archive(added.id)
+    const current = await db.taxClose.findUniqueOrThrow({ where: { id: f.close.id } })
+    const result = await updateTaxClose(f.userId, {
+      closeId: f.close.id, expectedUpdatedAt: current.updatedAt.toISOString(), accountIds: [f.account.id, added.id],
+    })
+    expect(result.addedAccountIds).toEqual([added.id])
+    expect(result.seededPeriods).toBe(12)
+  })
+
+  it('freezes identical hashes before and after archiving the close account', async () => {
+    const first = await freezeTaxClose(f.userId, f.close.id)
+    await archive(f.account.id)
+    const second = await freezeTaxClose(f.userId, f.close.id)
+    expect(second.contentHash).toBe(first.contentHash)
+  })
+
+  it('blocks close creation while the account row is locked elsewhere', async () => {
+    const client = new pg.Client({ connectionString: process.env.PHASE_C_TEST_DATABASE_URL! })
+    await client.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT id FROM "Account" WHERE id = $1 FOR UPDATE', [f.account.id])
+      let settled = false
+      const pending = createTaxClose(f.userId, { taxYear: 2024, accountIds: [f.account.id] })
+        .then(() => { settled = true }, () => { settled = true })
+      await new Promise(resolve => setTimeout(resolve, 300))
+      expect(settled).toBe(false)
+      await client.query('ROLLBACK')
+      await pending
+      expect(settled).toBe(true)
+    } finally {
+      await client.end().catch(() => undefined)
+    }
+  }, 15_000)
 })

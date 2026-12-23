@@ -135,6 +135,13 @@ describe('useIngestFiles lifecycle', () => {
     expect(useUploadStore.getState().accountId).toBe(data?.accountId ?? null)
   })
 
+  it.each(['', 'chosen'])('a late profile cannot replace a cleared or explicit destination (%s)', async id => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ data: profile })))
+    useUploadStore.getState().setAccountId(id)
+    await createIngestFiles()([makeFile('current.csv')], [])
+    expect(useUploadStore.getState()).toMatchObject({ profileHit: profile, accountId: id })
+  })
+
   it('finishes a failed non-critical lookup while accepted files remain current', async () => {
     fetchMock.mockRejectedValue(new Error('Lookup failed'))
 

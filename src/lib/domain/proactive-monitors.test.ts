@@ -1,10 +1,15 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { missing } from './errors'
 import {
   PatchMonitorBodySchema,
   computeDedupKey,
+  createMonitor,
   isMonitorEligible,
   parseMonitorConfig,
 } from './proactive-monitors'
+
+const accountsMock = vi.hoisted(() => ({ lockOwnedAccounts: vi.fn() }))
+vi.mock('@/lib/accounts', () => ({ lockOwnedAccounts: accountsMock.lockOwnedAccounts }))
 
 const now = new Date('2026-12-16T12:00:00Z')
 
@@ -67,6 +72,33 @@ it('requires complete, ordered SAVED_QUESTION period ranges and allows equal dat
   expect(parseMonitorConfig('SAVED_QUESTION', {
     questionText, periodStart: '2026-12-01', periodEnd: '2026-12-01',
   })).toEqual({ questionText, periodStart: '2026-12-01', periodEnd: '2026-12-01' })
+})
+
+it('createMonitor locks explicit config accountIds inside the transaction before inserting', async () => {
+  const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+    id: 'mon-1', ...data, snoozedUntil: null, lastEvaluatedAt: null, lastFindingHash: null,
+    createdAt: new Date(), updatedAt: new Date(),
+  }))
+  const tx = { proactiveMonitor: { create } }
+  const db = { $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)) }
+  accountsMock.lockOwnedAccounts.mockResolvedValue(undefined)
+  const monitor = await createMonitor(db as never, 'user-1', {
+    type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY', accountIds: ['acct-2', 'acct-1'] },
+  })
+  expect(accountsMock.lockOwnedAccounts).toHaveBeenCalledWith(tx, 'user-1', ['acct-2', 'acct-1'])
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(monitor).toMatchObject({ id: 'mon-1', status: 'ACTIVE' })
+})
+
+it('createMonitor inserts nothing when a config account is missing or foreign', async () => {
+  const create = vi.fn()
+  const tx = { proactiveMonitor: { create } }
+  const db = { $transaction: vi.fn(async (cb: (client: typeof tx) => unknown) => cb(tx)) }
+  accountsMock.lockOwnedAccounts.mockRejectedValue(missing())
+  await expect(createMonitor(db as never, 'user-1', {
+    type: 'REVIEW_CADENCE', config: { cadence: 'MONTHLY', accountIds: ['acct-foreign'] },
+  })).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+  expect(create).not.toHaveBeenCalled()
 })
 
 it('rejects an empty monitor PATCH with a useful validation message', () => {

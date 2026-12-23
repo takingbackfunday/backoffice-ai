@@ -31,6 +31,7 @@ model Account {
   type                AccountType
   currency            String               @default("USD")
   lastImportAt        DateTime?
+  archivedAt          DateTime?
   transactions        Transaction[]
   importBatches       ImportBatch[]
   bankPlaybook        BankPlaybook?
@@ -139,7 +140,7 @@ model Payee {
 model Transaction {
   id                        String                     @id @default(cuid())
   accountId                 String
-  account                   Account                    @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account                   Account                    @relation(fields: [accountId], references: [id], onDelete: Restrict)
   projectId                 String?
   project                   Project?                   @relation(fields: [projectId], references: [id])
   importBatchId             String?
@@ -405,7 +406,7 @@ enum RuleSuggestionStatus {
 model BankPlaybook {
   id                  String    @id @default(cuid())
   accountId           String    @unique
-  account             Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account             Account   @relation(fields: [accountId], references: [id], onDelete: Restrict)
   loginUrl            String
   steps               Json
   exportPagePath      String?
@@ -421,7 +422,7 @@ model BankPlaybook {
 model EncryptedCredential {
   id         String   @id @default(cuid())
   accountId  String   @unique
-  account    Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account    Account  @relation(fields: [accountId], references: [id], onDelete: Restrict)
   ciphertext String
   iv         String
   authTag    String
@@ -433,7 +434,7 @@ model EncryptedCredential {
 model SyncJob {
   id          String        @id @default(cuid())
   accountId   String
-  account     Account       @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account     Account       @relation(fields: [accountId], references: [id], onDelete: Restrict)
   status      SyncJobStatus @default(PENDING)
   triggeredBy String        @default("manual")
   startedAt   DateTime      @default(now())
@@ -1610,7 +1611,7 @@ model BankImportSession {
   id              String               @id @default(cuid())
   userId          String
   accountId       String
-  account         Account              @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account         Account              @relation(fields: [accountId], references: [id], onDelete: Restrict)
   bankKey         String
   dateFrom        String // YYYY-MM-DD (calendar date, no timezone)
   dateTo          String // YYYY-MM-DD

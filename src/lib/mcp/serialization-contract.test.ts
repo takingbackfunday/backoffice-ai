@@ -16,27 +16,53 @@ function findDatePaths(value: unknown, path = '$'): string[] {
 }
 
 const importedAt = new Date('2026-04-25T13:01:39.039Z')
-const accountRow = (lastImportAt: Date | null) => ({
+const archivedAt = new Date('2026-05-01T13:01:39.039Z')
+const updatedAt = new Date('2026-05-02T13:01:39.039Z')
+const accountRow = (lastImportAt: Date | null, archived: Date | null = null) => ({
   id: 'acc-1', name: 'Checking', type: 'CHECKING' as const, currency: 'USD',
-  institutionSchemaId: 'inst', lastImportAt,
+  institutionSchemaId: 'inst', lastImportAt, archivedAt: archived, updatedAt,
+})
+const serializedAccount = (lastImportAt: string | null, isActive: boolean) => ({
+  id: 'acc-1', name: 'Checking', type: 'CHECKING', currency: 'USD',
+  institutionSchemaId: 'inst', lastImportAt, isActive,
 })
 
 describe('MCP serialization contract', () => {
   it('serializeAccount converts a Date lastImportAt to an ISO string and keeps null', () => {
-    expect(serializeAccount(accountRow(importedAt))).toEqual({
-      ...accountRow(null), lastImportAt: '2026-04-25T13:01:39.039Z',
-    })
+    expect(serializeAccount(accountRow(importedAt))).toEqual(serializedAccount('2026-04-25T13:01:39.039Z', true))
     expect(serializeAccount(accountRow(null)).lastImportAt).toBeNull()
     expect(findDatePaths(serializeAccount(accountRow(importedAt)))).toEqual([])
   })
 
+  it('serializeAccount derives isActive from archivedAt and exposes neither lifecycle field', () => {
+    const archived = serializeAccount(accountRow(importedAt, archivedAt))
+    expect(archived).toEqual(serializedAccount('2026-04-25T13:01:39.039Z', false))
+    expect(archived).not.toHaveProperty('archivedAt')
+    expect(archived).not.toHaveProperty('updatedAt')
+    expect(findDatePaths(archived)).toEqual([])
+  })
+
   it('the raw Prisma row is exactly what the account output schemas reject', () => {
-    // Pins the original list_accounts bug: Date where the schema expects a string.
+    // Pins the original list_accounts bug: Date where the schema expects a
+    // string, plus lifecycle fields (archivedAt/updatedAt) and no isActive.
     expect(toolOutputs.list_accounts.safeParse({ items: [accountRow(importedAt)], nextPage: null }).success).toBe(false)
     expect(toolOutputs.create_account?.safeParse(accountRow(importedAt)).success).toBe(false)
     expect(toolOutputs.update_account?.safeParse(accountRow(importedAt)).success).toBe(false)
-    // Null passed every old mock, which is why the bug shipped.
-    expect(toolOutputs.list_accounts.safeParse({ items: [accountRow(null)], nextPage: null }).success).toBe(true)
+    // A null lastImportAt used to pass every old mock; the raw row still
+    // fails now because isActive is required and must be derived.
+    expect(toolOutputs.list_accounts.safeParse({ items: [accountRow(null)], nextPage: null }).success).toBe(false)
+    expect(toolOutputs.create_account?.safeParse(accountRow(null)).success).toBe(false)
+    expect(toolOutputs.update_account?.safeParse(accountRow(null)).success).toBe(false)
+  })
+
+  it('a mixed active/archived page serializes and validates for all three account outputs', () => {
+    const items = [serializeAccount(accountRow(importedAt)), serializeAccount(accountRow(null, archivedAt))]
+    expect(items.map(item => item.isActive)).toEqual([true, false])
+    expect(toolOutputs.list_accounts.parse({ items, nextPage: null })).toEqual({ items, nextPage: null })
+    for (const item of items) {
+      expect(toolOutputs.create_account?.parse(item)).toEqual(item)
+      expect(toolOutputs.update_account?.parse(item)).toEqual(item)
+    }
   })
 
   it('serialized accounts validate against every account output schema', () => {

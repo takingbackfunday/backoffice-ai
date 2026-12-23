@@ -75,7 +75,8 @@ describe('review assignment control in Chrome', () => {
       await page.getByRole('button', { name: 'Change assignment for Groceries' }).click()
       await page.getByRole('heading', { name: 'Change assignment' }).waitFor()
       await page.getByText('Current: Client A').waitFor()
-      expect(await page.getByText('Mark as personal').count()).toBeGreaterThan(0)
+      // The dialog description renders before the asynchronous preview choices.
+      await page.getByLabel('Mark as personal').waitFor()
       expect(await page.getByText('Business overhead').count()).toBeGreaterThan(0)
       await page.getByLabel('Mark as personal').check()
       await page.getByRole('button', { name: 'Continue' }).click()

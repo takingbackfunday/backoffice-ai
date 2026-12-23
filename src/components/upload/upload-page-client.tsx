@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { reviewError, reviewRequest } from '@/lib/domain/review-client'
 import { ReviewRefSchema } from '@/lib/domain/review-schemas'
 import { useRouter } from 'next/navigation'
@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button'
 import { useBankImportHandoff } from '@/components/upload/hooks/use-bank-import-handoff'
 import { discardBankImportSession } from '@/lib/bank-import/discard'
 import { OriginalFileDialog } from './original-file-dialog'
+import { activeAccountDestinations, resolveActiveAccountId } from './account-destinations'
 import type { UploadFile } from '@/types'
 
 interface BackgroundJob {
@@ -52,6 +53,8 @@ interface Account {
   id: string
   name: string
   currency: string
+  type?: string
+  archivedAt?: string | Date | null
   institution: { name: string }
 }
 
@@ -88,7 +91,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   const lastImport = useUploadStore((s) => s.lastImport)
   const reset = useUploadStore((s) => s.reset)
   const setAccountId = useUploadStore((s) => s.setAccountId)
-  const [accounts, setAccounts] = useState<Account[]>(initialAccounts ?? [])
+  const [accounts, setAccounts] = useState<Account[]>(() => activeAccountDestinations(initialAccounts ?? []))
   const [loadingAccounts, setLoadingAccounts] = useState(!initialAccounts)
   const [recentJobs, setRecentJobs] = useState<BackgroundJob[]>([])
   const [jobsLoaded, setJobsLoaded] = useState(false)
@@ -97,17 +100,40 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   const bankImportHandoff = useBankImportHandoff(bankImportEnabled ? bankImportId ?? null : null)
   const jobIds = lastImport?.jobIds ?? NO_JOB_IDS
 
+  // Deep-link preselection applies once, and only to a still-active account.
+  // An archived or unknown id is dropped here — never replaced with another —
+  // and reported so the mapper can tell the owner it was cleared.
+  const [accountsLoaded, setAccountsLoaded] = useState(!!initialAccounts)
+  const [staleDeepLink, setStaleDeepLink] = useState(false)
+  const appliedInitialAccountRef = useRef(false)
   useEffect(() => {
-    if (initialAccountId) setAccountId(initialAccountId)
-  }, [initialAccountId, setAccountId])
+    if (appliedInitialAccountRef.current || !initialAccountId || !accountsLoaded) return
+    appliedInitialAccountRef.current = true
+    if (resolveActiveAccountId(initialAccountId, accounts)) {
+      setAccountId(initialAccountId)
+    } else {
+      setAccountId('')
+      setStaleDeepLink(true)
+    }
+  }, [initialAccountId, accountsLoaded, accounts, setAccountId])
 
   useEffect(() => {
     if (initialAccounts) return
     fetch('/api/accounts')
       .then((r) => r.json())
-      .then((json) => setAccounts(json.data ?? []))
-      .finally(() => setLoadingAccounts(false))
+      .then((json) => {
+        setAccounts(activeAccountDestinations(json.data ?? []))
+        setAccountsLoaded(true)
+      })
+      .finally(() => {
+        setAccountsLoaded(true)
+        setLoadingAccounts(false)
+      })
   }, [initialAccounts])
+
+  const handleAccountArchived = useCallback((id: string) => {
+    setAccounts((prev) => prev.filter((a) => a.id !== id))
+  }, [])
 
   // Poll only jobs created by this import, and never longer than two minutes.
   useEffect(() => {
@@ -189,7 +215,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
     resetUploadDropzone()
     reset()
     setHandoffError('')
-    if (initialAccountId) setAccountId(initialAccountId)
+    if (initialAccountId && resolveActiveAccountId(initialAccountId, accounts)) setAccountId(initialAccountId)
     if (onboarding || bankImportId) router.replace(reviewId ? `/upload?reviewId=${reviewId}` : '/upload')
   }
 
@@ -301,6 +327,8 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
               accounts={accounts}
               loadingAccounts={loadingAccounts}
               onAccountCreated={(a) => setAccounts((prev) => [...prev, a])}
+              onAccountArchived={handleAccountArchived}
+              staleDeepLink={staleDeepLink}
               onStartOver={handleStartOver}
             />
           )}

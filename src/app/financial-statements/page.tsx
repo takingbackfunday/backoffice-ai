@@ -4,6 +4,7 @@ import { Header } from '@/components/layout/header'
 import { Sidebar } from '@/components/layout/sidebar'
 import { StatementsClient } from '@/components/financial-statements/statements-client'
 import { prisma } from '@/lib/prisma'
+import { scopeOptions } from '@/lib/account-labels'
 import { financialStatementsEnabled } from '@/lib/financial-statements/config'
 import { financialStatements } from '@/lib/financial-statements/service'
 
@@ -16,7 +17,7 @@ export default async function FinancialStatementsPage() {
     financialStatements.listSets(userId),
     prisma.account.findMany({
       where: { userId },
-      select: { id: true, name: true, currency: true },
+      select: { id: true, name: true, currency: true, archivedAt: true },
       orderBy: { name: 'asc' },
     }),
     prisma.project.findMany({
@@ -32,7 +33,7 @@ export default async function FinancialStatementsPage() {
       <div className="flex flex-1 flex-col min-w-0">
         <Header title="Financial statements" />
         <main className="flex-1 p-6" role="main">
-          <StatementsClient initialSets={sets} accounts={accounts} projects={projects} />
+          <StatementsClient initialSets={sets} accounts={scopeOptions(accounts)} projects={projects} />
         </main>
       </div>
     </div>

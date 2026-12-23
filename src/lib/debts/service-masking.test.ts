@@ -23,10 +23,15 @@ const state = vi.hoisted(() => ({
   debts: new Map<string, { id: string; userId: string; creditor: string; collateral: string | null }>(),
   rules: new Map<string, FakeRule>(),
   projects: new Map<string, string>(), // projectId -> userId
+  ruleUpserts: 0,
 }))
 
-vi.mock('@/lib/prisma', () => ({
-  prisma: {
+const accountsMock = vi.hoisted(() => ({ lockOwnedAccounts: vi.fn() }))
+vi.mock('@/lib/accounts', () => ({ lockOwnedAccounts: accountsMock.lockOwnedAccounts }))
+
+vi.mock('@/lib/prisma', () => {
+  const money = (value: string) => ({ toFixed: () => value })
+  const fake: Record<string, unknown> = {
     debt: {
       findFirst: vi.fn(async ({ where }: { where: { id: string; userId: string } }) => {
         const debt = state.debts.get(where.id)
@@ -38,17 +43,44 @@ vi.mock('@/lib/prisma', () => ({
         const rule = state.rules.get(where.debtId)
         return rule && rule.userId === where.userId ? rule : null
       }),
+      upsert: vi.fn(async ({ create }: { create: Record<string, never> & {
+        userId: string; matchAccountId: string | null; matchPayeeId: string | null
+        matchDescription: string | null; scheduledPayment: string; principalCategoryId: string
+        interestCategoryId: string; escrowMode: string; scheduledEscrow: string | null
+        escrowCategoryId: string | null; isActive: boolean
+      } }) => {
+        state.ruleUpserts++
+        return {
+          id: 'rule-1', debtId: 'debt-1', userId: create.userId,
+          matchAccountId: create.matchAccountId, matchPayeeId: create.matchPayeeId,
+          matchDescription: create.matchDescription,
+          scheduledPayment: money(create.scheduledPayment),
+          principalCategoryId: create.principalCategoryId,
+          interestCategoryId: create.interestCategoryId,
+          escrowMode: create.escrowMode,
+          scheduledEscrow: create.scheduledEscrow === null ? null : money(create.scheduledEscrow),
+          escrowCategoryId: create.escrowCategoryId, projectId: null, isActive: create.isActive,
+          createdAt: new Date('2026-01-01T00:00:00Z'), updatedAt: new Date('2026-01-02T00:00:00Z'),
+        }
+      }),
+    },
+    category: {
+      findFirst: vi.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id })),
     },
     project: {
       findMany: vi.fn(async ({ where }: { where: { userId: string; id: { in: string[] } } }) =>
         where.id.in
           .filter(id => state.projects.get(id) === where.userId)
           .map(id => ({ id }))),
+      findFirst: vi.fn(async () => ({ id: OWNED_PROJECT_ID })),
     },
-  },
-}))
+  }
+  fake.$transaction = vi.fn(async (cb: (client: typeof fake) => unknown) => cb(fake))
+  return { prisma: fake }
+})
 
-import { getPaymentRule, serializePaymentRule } from './service'
+import { missing } from '@/lib/domain/errors'
+import { getPaymentRule, serializePaymentRule, upsertPaymentRule } from './service'
 
 function ruleRow(overrides: Partial<FakeRule> = {}): FakeRule {
   return {
@@ -64,6 +96,9 @@ function ruleRow(overrides: Partial<FakeRule> = {}): FakeRule {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
+  accountsMock.lockOwnedAccounts.mockResolvedValue(undefined)
+  state.ruleUpserts = 0
   state.debts.clear()
   state.rules.clear()
   state.projects.clear()
@@ -102,5 +137,26 @@ describe('getPaymentRule (live read)', () => {
   it('still hides rules on foreign debts', async () => {
     state.rules.set('debt-1', ruleRow({ projectId: OWNED_PROJECT_ID }))
     await expect(getPaymentRule('other-user', 'debt-1')).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe('upsertPaymentRule matchAccountId lock', () => {
+  const ruleInput = {
+    matchAccountId: 'acc-1', scheduledPaymentCents: 100_000,
+    principalCategoryId: 'cat-principal', interestCategoryId: 'cat-interest',
+  }
+
+  it('locks the match account inside the upsert transaction', async () => {
+    const rule = await upsertPaymentRule('owner', 'debt-1', ruleInput)
+    expect(accountsMock.lockOwnedAccounts).toHaveBeenCalledWith(expect.anything(), 'owner', ['acc-1'])
+    expect(state.ruleUpserts).toBe(1)
+    expect(rule).toMatchObject({ debtId: 'debt-1', matchAccountId: 'acc-1', scheduledPayment: '1000.00' })
+  })
+
+  it('refuses with 404 and upserts nothing when the match account is missing or foreign', async () => {
+    accountsMock.lockOwnedAccounts.mockRejectedValue(missing())
+    await expect(upsertPaymentRule('owner', 'debt-1', ruleInput))
+      .rejects.toMatchObject({ status: 404, message: 'Record not found.' })
+    expect(state.ruleUpserts).toBe(0)
   })
 })

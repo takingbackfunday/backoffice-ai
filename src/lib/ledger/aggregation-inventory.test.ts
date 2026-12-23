@@ -24,6 +24,7 @@ import { describe, expect, it } from 'vitest'
 type Classification = 'migrated' | 'display-only' | 'amount/time-only' | 'exempt'
 
 const REGISTRY: Record<string, { classification: Classification; reason: string }> = {
+  'lib/accounts.ts': { classification: 'amount/time-only', reason: 'counts parent transactions as deletion blockers, including zero-value rows' },
   'lib/mcp/saved-rule-simulation.ts': { classification: 'exempt', reason: 'bounded comparison of transaction-level rule winners and actions; no category or project totals' },
   'app/api/debug/invoice-matching/route.ts': { classification: 'exempt', reason: 'debug route' },
   'app/api/pivot/route.ts': { classification: 'migrated', reason: 'reads the "LedgerLine" view' },

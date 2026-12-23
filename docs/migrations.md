@@ -150,3 +150,26 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
   installed on `Invoice`/`InvoicePayment`, and backfill counts recorded
   (NULL=3, personal=5, freelance=3; unresolved legacy owners left NULL).
 - No application deploy/push or Fly flag changes were part of this step.
+
+## Bank account management — pending owner approval
+
+1. Rehearse on a disposable copy, check migration status and confirm a recovery
+   point. Schedule a quiet window for table locks and FK validation scans.
+   Apply tracked migrations in order: `20261223000100_account_archive` adds
+   nullable `Account.archivedAt` (existing accounts remain active);
+   `20261223000200_restrict_account_deletion` replaces five cascading FKs.
+   `ImportBatch` already restricts deletion. Verify all six inbound Account
+   FKs are validated and `ON DELETE RESTRICT`, then verify guards and SQL.
+   Validation runs after the FK swap commits. If it fails, inspect the installed
+   constraints and resolve the validation error before resuming deployment.
+2. Drain old writers and in-flight jobs before serving the new release. Keep
+   lifecycle mutations inaccessible until every writer uses the account locks,
+   including background jobs and MCP. A mixed-version rolling deploy alone
+   is unsafe: arrays and JSON references have no FK. If drain is unavailable,
+   stage guarded writers first and withhold lifecycle routes/UI until cutover.
+3. Smoke-test with an approved test owner: archived history and exports, a
+   rejected stale upload, restore, and deletion of an unused test account.
+   Check contention and timeouts (lifecycle transactions allow up to 65 s).
+   On rollback, stop mutations and retain the column and restrictive keys.
+   Keep archive-aware writers while archived rows exist. Restoring application
+   code cannot recover deleted accounts; use the approved recovery procedure.

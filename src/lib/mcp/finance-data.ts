@@ -2,6 +2,8 @@ import type { Prisma } from '@/generated/prisma/client'
 import { buildDuplicateHash } from '@/lib/dedup'
 import { money } from '@/lib/money'
 import { prisma } from '@/lib/prisma'
+import { requireActiveAccount } from '@/lib/accounts'
+import { acquirePeriodLockGate, assertDatesUnlocked } from '@/lib/period-locks/guard'
 import { z } from 'zod/v4'
 import { HAS_SPLITS } from '@/lib/ledger/splits'
 import { SplitServiceError } from '@/lib/ledger/splits-service'
@@ -26,14 +28,27 @@ export async function paged<T>({ page, limit }: Page, query: (window: { skip: nu
 }
 
 export const accountSelect = {
-  id: true, name: true, type: true, currency: true, institutionSchemaId: true, lastImportAt: true,
+  id: true, name: true, type: true, currency: true, institutionSchemaId: true, lastImportAt: true, archivedAt: true,
 } satisfies Prisma.AccountSelect
 
 type AccountRow = Prisma.AccountGetPayload<{ select: typeof accountSelect }>
 
-/** Prisma returns `lastImportAt` as a Date; the account output schema expects an ISO string or null. */
+/**
+ * Serialize only the MCP account keys. Prisma returns `lastImportAt` as a
+ * Date; the account output schema expects an ISO string or null. Lifecycle
+ * fields (`archivedAt`, `updatedAt`) are never emitted — archived state is
+ * exposed only as `isActive`.
+ */
 export function serializeAccount(row: AccountRow) {
-  return { ...row, lastImportAt: row.lastImportAt?.toISOString() ?? null }
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    currency: row.currency,
+    institutionSchemaId: row.institutionSchemaId,
+    lastImportAt: row.lastImportAt?.toISOString() ?? null,
+    isActive: row.archivedAt === null,
+  }
 }
 
 /**
@@ -298,15 +313,20 @@ async function transactionData(userId: string, input: Partial<TransactionInput>)
 
 export async function createTransaction(userId: string, input: TransactionInput & { accountId: string }) {
   const { accountId, ...fields } = input
-  if (!await prisma.account.findFirst({ where: { id: accountId, userId }, select: { id: true } })) {
-    throw new FinanceInputError('Account not found.')
-  }
   const data = await transactionData(userId, fields)
   const duplicateHash = buildDuplicateHash({ accountId, date: fields.date, amount: money(fields.amount).toString(), description: fields.description })
-  return serializeTransaction(userId, await prisma.transaction.create({
-    data: { ...data, accountId, date: data.date!, amount: data.amount!, description: fields.description, duplicateHash, rawData: {} },
-    select: transactionSelect,
-  }))
+  return prisma.$transaction(async tx => {
+    // Period gate before the account lock (SDD §2): the gate serializes
+    // against lock changes, then requireActiveAccount locks the account row
+    // and rejects archived/missing/foreign destinations inside the same tx.
+    await acquirePeriodLockGate(tx, userId, false)
+    await assertDatesUnlocked(tx, userId, [data.date!])
+    await requireActiveAccount(tx, userId, accountId)
+    return serializeTransaction(userId, await tx.transaction.create({
+      data: { ...data, accountId, date: data.date!, amount: data.amount!, description: fields.description, duplicateHash, rawData: {} },
+      select: transactionSelect,
+    }))
+  })
 }
 
 export async function updateTransaction(userId: string, transactionId: string, fields: Partial<TransactionInput>) {

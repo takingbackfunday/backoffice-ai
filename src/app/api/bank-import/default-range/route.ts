@@ -5,6 +5,7 @@ import { addDays, computeDefaultRange, isIsoDate } from '@/lib/bank-import/date-
 import { getLastTxnDate } from '@/lib/bank-import/sessions'
 import { bankImportEnabledForUser, withBankImportFlag } from '@/lib/bank-import/flags'
 import { prisma } from '@/lib/prisma'
+import { assertActiveAccount } from '@/lib/accounts'
 
 export const GET = withBankImportFlag(authedRoute({
   handler: async ({ userId, request }) => {
@@ -22,6 +23,7 @@ export const GET = withBankImportFlag(authedRoute({
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId }, include: { institution: true } })
     if (!account) return notFound('Account not found')
+    assertActiveAccount(account)
     const bankKey = resolveBankKey(account.institution.name)
     const bank = bankKey && getBank(bankKey)
     if (!bank) return badRequest("This bank isn't supported yet")

@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   prefFindUnique: vi.fn(),
   matchInvoices: vi.fn(),
   matchReceipts: vi.fn(),
+  acquireGate: vi.fn(),
+  requireActiveAccount: vi.fn(),
+  runTransaction: vi.fn(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
@@ -21,9 +24,17 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   payee: { findFirst: mocks.payeeFindFirst },
   project: { findFirst: mocks.projectFindFirst },
   userPreference: { findUnique: mocks.prefFindUnique },
+  $transaction: mocks.runTransaction,
 } }))
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: mocks.matchInvoices }))
 vi.mock('@/lib/receipt-matching', () => ({ matchReceiptTransactions: mocks.matchReceipts }))
+vi.mock('@/lib/period-locks/guard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/period-locks/guard')>()),
+  acquirePeriodLockGate: mocks.acquireGate,
+}))
+vi.mock('@/lib/accounts', () => ({ requireActiveAccount: mocks.requireActiveAccount }))
+
+import { DomainError, missing } from '@/lib/domain/errors'
 
 import { GET, POST } from './route'
 
@@ -34,6 +45,8 @@ const post = (body: Record<string, unknown>) => POST(new Request('http://localho
 const manualBody = (extra: Record<string, unknown> = {}) => ({
   accountId: 'acct-1', date: '2026-01-15', amount: -12.5, description: 'Coffee', ...extra,
 })
+
+let txClient: Record<string, unknown>
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -57,6 +70,18 @@ beforeEach(() => {
     projectId: (data.projectId as string | undefined) ?? null,
     project: data.projectId ? { id: data.projectId as string, userId: 'user-1' } : null,
   }))
+  mocks.acquireGate.mockResolvedValue(undefined)
+  mocks.requireActiveAccount.mockResolvedValue({
+    id: 'acct-1', name: 'Checking', currency: 'USD', archivedAt: null,
+  })
+  txClient = {
+    category: { findFirst: mocks.categoryFindFirst },
+    payee: { findFirst: mocks.payeeFindFirst },
+    project: { findFirst: mocks.projectFindFirst },
+    userPreference: { findUnique: mocks.prefFindUnique },
+    transaction: { create: mocks.txCreate },
+  }
+  mocks.runTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(txClient))
 })
 
 describe('GET /api/transactions project filter', () => {
@@ -226,6 +251,80 @@ describe('POST /api/transactions assignment alias', () => {
     })
     const response = await post(manualBody({ workspaceId: 'proj-1' }))
     expect(response.status).toBe(409)
+    expect(mocks.txCreate).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/transactions account filter', () => {
+  it.each(['?accountId=', '?accountId=a&accountId=b', '?accountName=', '?accountName=a&accountName=b'])(
+    'rejects malformed %s instead of broadening to all transactions',
+    async (qs) => {
+      const response = await get(qs)
+      expect(response.status).toBe(400)
+      expect(mocks.txCount).not.toHaveBeenCalled()
+      expect(mocks.txFindMany).not.toHaveBeenCalled()
+    },
+  )
+
+  it('filters by account ID only, owner-scoped, with no archive condition', async () => {
+    const response = await get('?accountId=acct-1')
+    expect(response.status).toBe(200)
+    const where = mocks.txFindMany.mock.calls[0][0].where
+    expect(where).toMatchObject({ account: { userId: 'user-1' }, accountId: 'acct-1' })
+    expect(JSON.stringify(where)).not.toContain('archivedAt')
+    expect(mocks.txCount.mock.calls[0][0].where).toEqual(where)
+  })
+
+  it('scopes a foreign account ID so it can match nothing', async () => {
+    const response = await get('?accountId=acct-foreign')
+    expect(response.status).toBe(200)
+    expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
+      account: { userId: 'user-1' }, accountId: 'acct-foreign',
+    })
+  })
+
+  it('keeps the legacy accountName filter working without an accountId', async () => {
+    const response = await get('?accountName=Checking')
+    expect(response.status).toBe(200)
+    expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
+      account: { userId: 'user-1', name: 'Checking' },
+    })
+  })
+})
+
+describe('POST /api/transactions active-account guard', () => {
+  it('acquires the period gate before locking the account, then creates inside the transaction', async () => {
+    const response = await post(manualBody())
+    expect(response.status).toBe(201)
+    expect(mocks.acquireGate).toHaveBeenCalledWith(txClient, 'user-1', false)
+    expect(mocks.requireActiveAccount).toHaveBeenCalledWith(txClient, 'user-1', 'acct-1')
+    expect(mocks.acquireGate.mock.invocationCallOrder[0])
+      .toBeLessThan(mocks.requireActiveAccount.mock.invocationCallOrder[0])
+    expect(mocks.requireActiveAccount.mock.invocationCallOrder[0])
+      .toBeLessThan(mocks.txCreate.mock.invocationCallOrder[0])
+    await expect(response.json()).resolves.toMatchObject({ data: { id: 'tx-new' } })
+    expect(mocks.matchInvoices).toHaveBeenCalledWith('user-1', ['tx-new'])
+  })
+
+  it('rejects an archived account with 409 ACCOUNT_ARCHIVED and creates nothing', async () => {
+    mocks.requireActiveAccount.mockRejectedValue(
+      new DomainError('Restore this account in Bank Accounts first.', 409, 'ACCOUNT_ARCHIVED'))
+    const response = await post(manualBody())
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({
+      data: null, error: 'Restore this account in Bank Accounts first.', code: 'ACCOUNT_ARCHIVED',
+    })
+    expect(mocks.txCreate).not.toHaveBeenCalled()
+    expect(mocks.matchInvoices).not.toHaveBeenCalled()
+  })
+
+  it('rejects a missing or foreign account with the shared 404 and creates nothing', async () => {
+    mocks.requireActiveAccount.mockRejectedValue(missing())
+    const response = await post(manualBody())
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toMatchObject({
+      data: null, error: 'Record not found.', code: 'NOT_FOUND',
+    })
     expect(mocks.txCreate).not.toHaveBeenCalled()
   })
 })

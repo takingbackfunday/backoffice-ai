@@ -4,6 +4,8 @@ import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 import type { ReconciliationMeta } from '../reconciliation-notices'
 import type { AssignmentProject } from '@/lib/assignments'
 import type { BusinessType } from '@/lib/business-type'
+import { useUploadStore } from '@/stores/upload-store'
+import { ACCOUNT_ARCHIVED_MESSAGE, isAccountArchivedError } from '../account-destinations'
 
 export function useImportPreview({
   reviewId,
@@ -11,12 +13,15 @@ export function useImportPreview({
   isValid,
   accountId,
   files,
+  onAccountArchived,
 }: {
   mapping: Partial<CsvMapping>
   isValid: boolean
   accountId: string | null
   reviewId?: string
   files: UploadFile[]
+  /** Called when the preview target turned out archived (409): drop it from destinations. */
+  onAccountArchived?: (accountId: string) => void
 }) {
   const [previewRows, setPreviewRows] = useState<PreviewRow[]>([])
   const [projects, setProjects] = useState<AssignmentProject[]>([])
@@ -68,6 +73,15 @@ export function useImportPreview({
         const json = await res.json()
         if (controller.signal.aborted) return
         if (!res.ok || json.error) {
+          if (isAccountArchivedError(res.status, json)) {
+            // Preview opened before the account was archived: clear the stale
+            // selection and drop the destination. Never pick a replacement.
+            setPreviewError(ACCOUNT_ARCHIVED_MESSAGE)
+            setPreviewRows([])
+            useUploadStore.setState({ accountId: null })
+            onAccountArchived?.(accountId)
+            return
+          }
           setPreviewError(json.error ?? 'Failed to preview. Check your column mapping.')
           setPreviewRows([])
           return
@@ -92,7 +106,7 @@ export function useImportPreview({
       controller.abort()
       if (debounceRef.current) clearTimeout(debounceRef.current)
     }
-  }, [mapping, isValid, accountId, files, revision, reviewId])
+  }, [mapping, isValid, accountId, files, revision, reviewId, onAccountArchived])
 
   return {
     previewRows,
