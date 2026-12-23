@@ -14,6 +14,13 @@ export type CoverageTier = 'observed' | 'source-declared' | 'reconciled' | 'mism
 
 export const taxCloseCoverageLabel = 'Covered in Tax Close by bank reconciliation, owner attestation, or both'
 
+export type CoverageEvidence = 'full' | 'unverified' | 'mismatched'
+
+export function coverageEvidence(a: { statementIntervalTier?: CoverageTier | string }): CoverageEvidence {
+  return a.statementIntervalTier === 'mismatched' ? 'mismatched'
+    : a.statementIntervalTier === 'source-declared' || a.statementIntervalTier === 'reconciled' ? 'full' : 'unverified'
+}
+
 export type StatementIntervalSource = 'header' | 'statement-period'
 
 export interface StatementIntervalCoverage {

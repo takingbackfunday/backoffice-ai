@@ -162,7 +162,7 @@ describe('Property read tools per-currency and overdue math (T05/T16)', () => {
     expect(mocks.getRentStatus).toHaveBeenCalledWith(expect.anything(), 'user-1', {
       periodMonth: '2026-12', scope: { accountIds: ['acc-1'], periodStart: '2026-12-01', periodEnd: '2026-12-31' },
     })
-    expect(JSON.parse(raw)).toMatchObject({ reviewLink: '/review?start=1', reviewMarkdownLink: '[Open review](/review?start=1)' })
+    expect(JSON.parse(raw)).toMatchObject({ reviewLink: '/review?start=1', reviewMarkdownLink: '[Review](/review?start=1)' })
   })
 
   it('list_properties groups monthly revenue by lease currency', async () => {
@@ -208,8 +208,9 @@ describe('Finance read tools per-currency totals (T16)', () => {
     expect(mocks.getObservedCoverage).toHaveBeenCalledWith(expect.anything(), 'user-1', scope)
     expect(data.totals[0]).toMatchObject({ currency: 'USD', net: '-60.00' })
     expect(data.coverage[0].latestTxDateInPeriod).toBe('2026-12-10')
+    expect(data.coverage[0].evidence).toBe('unverified')
     expect(data.reviewLink).toBe('/review/review-1')
-    expect(data.reviewMarkdownLink).toBe('[Open review](/review/review-1)')
+    expect(data.reviewMarkdownLink).toBe('[Review](/review/review-1)')
     expect(JSON.stringify(data)).not.toContain('$')
   })
 })

@@ -3,8 +3,8 @@ import { day, ownedAccounts, range, type Scope, type Tx } from './scope'
 import { statementIntervalCoverageEnabled } from './review-pilot'
 import type { CoverageTier, StatementIntervalCoverage } from './coverage-tier'
 
-export type { CoverageTier, StatementIntervalCoverage, StatementIntervalSource } from './coverage-tier'
-export { tierNote } from './coverage-tier'
+export type { CoverageEvidence, CoverageTier, StatementIntervalCoverage, StatementIntervalSource } from './coverage-tier'
+export { coverageEvidence, tierNote } from './coverage-tier'
 
 export const reconciliationNote = 'Observed from bank records. Statement reconciliation is separate in Tax Close.'
 
@@ -123,7 +123,16 @@ export function resolveCoverageTier(
   if (periods.length > 0 && periods.every((status) => status === 'RECONCILED' || status === 'OWNER_ATTESTED')) {
     return { tier: 'reconciled', statementInterval: { tier: 'reconciled', periodStart: scope.periodStart, periodEnd: scope.periodEnd, source: 'statement-period' }, unknown: false }
   }
-  const declared = evidence.headers.filter((h) => covers(h, scope)).sort(byInterval)[0]
+  // Union of headers: adjacent means next start <= previous end + 1 day.
+  const merged: TierInterval[] = []
+  for (const h of [...evidence.headers].sort(byInterval)) {
+    const last = merged[merged.length - 1]
+    const nextEndPlusOne = last ? new Date(Date.parse(last.periodEnd) + 86_400_000).toISOString().slice(0, 10) : null
+    if (last && nextEndPlusOne && h.periodStart <= nextEndPlusOne) {
+      if (h.periodEnd > last.periodEnd) last.periodEnd = h.periodEnd
+    } else merged.push({ ...h })
+  }
+  const declared = merged.filter((h) => covers(h, scope)).sort(byInterval)[0]
   if (declared) {
     return { tier: 'source-declared', statementInterval: { tier: 'source-declared', ...declared, source: 'header' }, unknown: false }
   }

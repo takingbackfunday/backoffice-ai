@@ -726,7 +726,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       const unit = result.units[0]
       const place = option ? `${option.propertyName} · ${option.unitLabel}`
         : unit ? `${unit.propertyName} · ${unit.unitLabel}` : null
-      const label = place ? `Review ${place}${candidate ? ' credit' : ''}` : 'Open review'
+      const label = place ? `Review ${place}${candidate ? ' credit' : ''}` : 'Review'
       const reviewLink = reviewPath(reviewId ?? null, reviewId ? itemKey : null)
       const reviewLinkMarkdown = reviewMarkdownLink(label, reviewId ?? null, reviewId ? itemKey : null)
       return JSON.stringify({

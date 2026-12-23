@@ -17,6 +17,7 @@
 import { z } from 'zod/v4'
 import { prisma } from '@/lib/prisma'
 import { DomainError } from '@/lib/domain/errors'
+import { coverageEvidence } from '@/lib/domain/coverage-tier'
 import { getObservedCoverage } from '@/lib/domain/observed-coverage'
 import { listReviews, reviewDetail } from '@/lib/domain/review-service'
 import { reviewScope } from '@/lib/domain/scope'
@@ -79,6 +80,7 @@ function serializeReviewRow(review: {
   updatedAt: Date
 }) {
   const day = (value: string | Date) => (typeof value === 'string' ? value : value.toISOString().slice(0, 10))
+  const completedAt = review.completedAt instanceof Date ? review.completedAt.toISOString() : review.completedAt
   return {
     id: review.id,
     periodStart: day(review.periodStart),
@@ -86,7 +88,8 @@ function serializeReviewRow(review: {
     periodLabel: review.periodLabel,
     accountIds: review.accountIds,
     status: review.status,
-    completedAt: review.completedAt instanceof Date ? review.completedAt.toISOString() : review.completedAt,
+    completedAt,
+    lastReviewedAt: completedAt,
     updatedAt: review.updatedAt instanceof Date ? review.updatedAt.toISOString() : review.updatedAt,
   }
 }
@@ -99,6 +102,7 @@ export async function listReviewsTool(userId: string, _input: z.output<typeof li
       accounts: result.accounts.map(({ id, name, currency }) => ({ id, name, currency })),
       reviews: result.reviews.map(serializeReviewRow),
       suggested: result.suggested,
+      statusNote: 'status is as of lastReviewedAt; call get_review for current status.',
     }
   } catch (cause) {
     throw asFinanceError(cause)
@@ -145,7 +149,7 @@ export async function getObservedCoverageTool(userId: string, input: z.output<ty
       }
       scope = { accountIds: distinct, periodStart: input.periodStart, periodEnd: input.periodEnd }
     }
-    const coverage = await getObservedCoverage(prisma, userId, scope)
+    const coverage = (await getObservedCoverage(prisma, userId, scope)).map(row => ({ ...row, evidence: coverageEvidence(row) }))
     return {
       periodStart: scope.periodStart,
       periodEnd: scope.periodEnd,

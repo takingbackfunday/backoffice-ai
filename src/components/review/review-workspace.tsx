@@ -117,7 +117,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         <ReviewStartPanel current={{
           id: review.id, periodStart: review.periodStart, periodEnd: review.periodEnd,
           periodLabel: review.periodLabel, accountIds: review.accountIds,
-        }} onSaved={async () => { setEditingScope(false); await refresh() }} />
+        }} hasReceipts={review.receipts.length > 0} onSaved={async () => { setEditingScope(false); await refresh() }} />
       ) : (
         <>
           <ReviewCoverageCard coverage={review.coverage} reviewId={review.id} />

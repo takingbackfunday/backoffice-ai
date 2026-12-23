@@ -205,7 +205,9 @@ const item = PatchReviewItemBodySchema.extend({
 }).strip()
 export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   id, status, businessType: z.enum(['personal', 'freelance', 'property']), preparedVersion: id, canComplete: z.boolean(),
-  gapCount: z.number(), statementMismatchCount: z.number().int().optional(), openItems: z.number(), deferred: z.number(), categories: named.array(), receipts: ReceiptSchema.array(),
+  gapCount: z.number(), statementMismatchCount: z.number().int().optional(), openItems: z.number(), deferred: z.number(),
+  dismissed: z.number().optional(), lastReviewedAt: text.nullable().optional(), changedSinceReview: z.boolean().optional(),
+  categories: named.array(), receipts: ReceiptSchema.array(),
   importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional() }),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
     undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
@@ -218,7 +220,8 @@ export const ReviewDetailSchema = CreateReviewBodySchema.extend({
     statementIntervalTier: z.enum(['observed', 'source-declared', 'reconciled', 'mismatched']).optional(),
     statementInterval: z.object({ tier: z.enum(['observed', 'source-declared', 'reconciled', 'mismatched']),
       periodStart: text, periodEnd: text, source: z.enum(['header', 'statement-period']) }).nullable().optional(),
-    statementIntervalUnknown: z.boolean().optional() }).array(),
+    statementIntervalUnknown: z.boolean().optional(),
+    evidence: z.enum(['full', 'unverified', 'mismatched']).optional() }).array(),
   totals: z.object({ currency: text, transactionCount: z.number(), truncated: z.boolean(), inflow: amount, outflow: amount,
     net: amount, assignedInflow: amount, assignedOutflow: amount, personalNet: amount, overheadNet: amount, undecidedLines: z.number(),
     undecidedInflow: amount, undecidedOutflow: amount }).array(),

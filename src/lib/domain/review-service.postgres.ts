@@ -98,7 +98,9 @@ it('resumes only unchanged dispositions across late imports, reports gaps, and n
     await setReviewItem(db, userId, id, { itemKey, itemType, version, disposition: 'DEFERRED' })
   }
   expect((await finish()).status).toBe('COMPLETED_WITH_OPEN_ITEMS')
-  expect(await read()).toMatchObject({ deferred: 3, openItems: 3, gapCount: 1, status: 'COMPLETED_WITH_OPEN_ITEMS' })
+  // Flag off: every tier is undefined, so all three accounts are unverified.
+  expect(await read()).toMatchObject({ deferred: 3, openItems: 3, gapCount: 3, dismissed: 0, status: 'COMPLETED_WITH_OPEN_ITEMS' })
+  expect((await read()).coverage.every(c => c.evidence === 'unverified')).toBe(true)
   const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'Late.csv', rowCount: 1 } })
   await db.transaction.create({ data: { ...credit, duplicateHash: randomUUID(), importBatchId: batch.id } })
   await expect(linkReviewImport(db, other.userId, other.reviewId, batch.id)).rejects.toMatchObject({ status: 404 })
@@ -110,7 +112,11 @@ it('resumes only unchanged dispositions across late imports, reports gaps, and n
 })
 
 it('invalidates a pending payment on deferral, and finishes only with current data and known dispositions', async () => {
-  const { userId, reviewId, invoice, row, base, project } = await rental()
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, reviewId, invoice, row, base, project, checking } = await rental()
+  const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'December.csv', rowCount: 1 } })
+  await db.importStatementHeader.create({ data: { importBatchId: batch.id, accountId: checking.id,
+    periodStart: new Date('2026-12-01'), periodEnd: new Date('2026-12-31'), currency: 'USD', source: 'csv' } })
   const input = { purpose: 'RENT' as const, transactionId: row.id, invoiceId: invoice.id }
   const { expectedVersion, previewVersion } = RentPreviewSchema.parse(await previewRentDecision(db, userId, reviewId, input))
   const read = () => reviewDetail(db, userId, reviewId)
@@ -121,6 +127,9 @@ it('invalidates a pending payment on deferral, and finishes only with current da
   const state = (await read()).queue.exceptions[0]
   await setReviewItem(db, userId, reviewId, { itemKey, itemType, version: state.version, disposition: 'DISMISSED' })
   await db.transaction.create({ data: { ...base, projectId: project.id, amount: -35, category: 'Fees', date: new Date('2026-12-31'), duplicateHash: randomUUID() } })
+  // DISMISSED never blocks a clean finish; full source-declared evidence covers the scope.
+  expect(await read()).toMatchObject({ dismissed: 1, openItems: 0, gapCount: 0, canComplete: true })
+  expect((await read()).coverage[0].evidence).toBe('full')
   expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
   await db.invoiceLineItem.create({ data: { invoiceId: invoice.id, description: 'Fee', unitPrice: 1, quantity: 1, chargeType: 'OTHER' } })
   expect(await read()).toMatchObject({ status: 'IN_PROGRESS', openItems: 1 })
@@ -192,8 +201,9 @@ it('forces open-item completion for a statement mismatch without absorbing a tra
 
   await db.transaction.update({ where: { id: row.id }, data: { date: new Date('2026-11-10') } })
   const trailing = await reviewDetail(db, userId, reviewId)
-  expect(trailing).toMatchObject({ openItems: 0, gapCount: 1, statementMismatchCount: 1, canComplete: false })
-  expect(trailing.coverage[0]).toMatchObject({ statementIntervalTier: 'mismatched', hasTrailingGap: true })
+  // Mismatched evidence is its own count, never an unverified gap.
+  expect(trailing).toMatchObject({ openItems: 0, gapCount: 0, statementMismatchCount: 1, canComplete: false })
+  expect(trailing.coverage[0]).toMatchObject({ statementIntervalTier: 'mismatched', evidence: 'mismatched', hasTrailingGap: true })
 })
 
 it('absorbs trailing gaps with source-declared and reconciled statement coverage', async () => {
@@ -206,7 +216,7 @@ it('absorbs trailing gaps with source-declared and reconciled statement coverage
 
   const declared = await reviewDetail(db, userId, reviewId)
   expect(declared).toMatchObject({ openItems: 0, gapCount: 0, statementMismatchCount: 0, canComplete: true })
-  expect(declared.coverage[0]).toMatchObject({ statementIntervalTier: 'source-declared', hasTrailingGap: true })
+  expect(declared.coverage[0]).toMatchObject({ statementIntervalTier: 'source-declared', evidence: 'full', hasTrailingGap: true })
 
   await createStatementPeriod(userId, checking.id, period, 'RECONCILED')
   const reconciled = await reviewDetail(db, userId, reviewId)
@@ -244,10 +254,149 @@ it('keeps archived accounts in review scope and prior-year suggestions', async (
   await db.account.update({ where: { id: archived.id }, data: { archivedAt: new Date() } })
   const { id } = await createReview(db, userId, { ...scope, accountIds: [checking.id, archived.id] })
   expect((await reviewDetail(db, userId, id)).accountIds).toEqual(expect.arrayContaining([archived.id]))
-  await patchReview(db, userId, id, { status: 'COMPLETED' })
+  const finished = await patchReview(db, userId, id, { status: 'COMPLETED' })
+  const finishedVersion = (await db.financialReview.findUnique({ where: { id }, select: { preparedVersion: true } }))?.preparedVersion
   const listed = await listReviews(db, userId)
   expect(listed.accounts.map(a => a.id)).toContain(archived.id)
   expect(listed.suggested.accountIds).toContain(archived.id)
   const narrowed = await patchReview(db, userId, id, { accountIds: [checking.id] })
   expect(narrowed.accountIds).toEqual([checking.id])
+  // Reopening by scope change preserves the last reviewed date and preparedVersion.
+  expect(narrowed.status).toBe('IN_PROGRESS')
+  expect((await db.financialReview.findUnique({ where: { id }, select: { preparedVersion: true } }))?.preparedVersion).toBe(finishedVersion)
+  expect(narrowed.completedAt?.getTime()).toBe(finished.completedAt?.getTime())
+})
+
+it('lets a quiet account with union header evidence finish clean and preserves lastReviewedAt across reopen', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, checking, reviewId } = await statementReviewFixture()
+  const read = () => reviewDetail(db, userId, reviewId)
+  const quiet = await read()
+  expect(quiet).toMatchObject({ gapCount: 1, canComplete: false, lastReviewedAt: null, changedSinceReview: false, dismissed: 0 })
+  expect(quiet.coverage[0]).toMatchObject({ evidence: 'unverified', hasZeroRowsInPeriod: true })
+
+  for (const [periodStart, periodEnd] of [['2026-11-01', '2026-11-15'], ['2026-11-16', '2026-11-30']] as const) {
+    const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: `${periodStart}.csv`, rowCount: 0 } })
+    await db.importStatementHeader.create({ data: { importBatchId: batch.id, accountId: checking.id,
+      periodStart: new Date(periodStart), periodEnd: new Date(periodEnd), currency: 'USD', source: 'csv' } })
+  }
+  const covered = await read()
+  expect(covered).toMatchObject({ gapCount: 0, canComplete: true })
+  expect(covered.coverage[0]).toMatchObject({ evidence: 'full', statementIntervalTier: 'source-declared', rowCountInPeriod: 0,
+    statementInterval: { periodStart: '2026-11-01', periodEnd: '2026-11-30' } })
+  expect(ReviewDetailSchema.parse(JSON.parse(JSON.stringify(covered)))).toMatchObject({ dismissed: 0, lastReviewedAt: null, changedSinceReview: false })
+
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  expect(finished.status).toBe('COMPLETED')
+  const afterFinish = await read()
+  expect(afterFinish).toMatchObject({ status: 'COMPLETED', changedSinceReview: false })
+  expect(afterFinish.lastReviewedAt).toBe(finished.completedAt?.toISOString())
+
+  await categorizedPersonalRow(checking.id, userId, '2026-11-10')
+  const changed = await read()
+  expect(changed).toMatchObject({ status: 'IN_PROGRESS', changedSinceReview: true, canComplete: true })
+  expect(changed.lastReviewedAt).toBe(finished.completedAt?.toISOString())
+})
+
+it('counts dismissed separately, preserves lastReviewedAt on reopen, and still suggests from a once-finished review', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, checking, reviewId } = await statementReviewFixture()
+  const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'November.csv', rowCount: 1 } })
+  await db.importStatementHeader.create({ data: { importBatchId: batch.id, accountId: checking.id,
+    periodStart: new Date('2026-11-01'), periodEnd: new Date('2026-11-30'), currency: 'USD', source: 'csv' } })
+  await db.transaction.create({ data: { accountId: checking.id, date: new Date('2026-11-10'), rawData: {}, description: 'Coffee',
+    amount: '-5.00', duplicateHash: randomUUID() } })
+  const read = () => reviewDetail(db, userId, reviewId)
+  const open = await read()
+  expect(open).toMatchObject({ openItems: 1, canComplete: false })
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  expect(finished.status).toBe('COMPLETED_WITH_OPEN_ITEMS')
+
+  const item = (await read()).queue.exceptions[0]
+  await setReviewItem(db, userId, reviewId, { itemKey: item.itemKey, itemType: item.itemType, version: item.version, disposition: 'DISMISSED' })
+  const reopenedDetail = await read()
+  expect(reopenedDetail).toMatchObject({ status: 'IN_PROGRESS', dismissed: 1, openItems: 0, gapCount: 0, canComplete: true, changedSinceReview: true })
+  expect(reopenedDetail.lastReviewedAt).toBe(finished.completedAt?.toISOString())
+  expect((await listReviews(db, userId)).suggested).toMatchObject({ periodStart: '2026-12-01', periodEnd: '2026-12-31', accountIds: [checking.id] })
+  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
+})
+
+it('allows unchanged scope and label-only renames after a receipt, and rejects actual scope changes', async () => {
+  const { userId, reviewId, checking, commit } = await groupFixture()
+  await commit()
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  expect(finished.status).toBe('COMPLETED_WITH_OPEN_ITEMS')
+  const scope = { periodStart: '2026-12-01', periodEnd: '2026-12-31', accountIds: [checking.id] }
+  const storedVersion = (await db.financialReview.findUnique({ where: { id: reviewId }, select: { preparedVersion: true } }))?.preparedVersion
+  expect(storedVersion).toBeTruthy()
+
+  const renamed = await patchReview(db, userId, reviewId, { ...scope, periodLabel: 'Renamed December' })
+  expect(renamed).toMatchObject({ periodLabel: 'Renamed December', status: 'COMPLETED_WITH_OPEN_ITEMS' })
+  expect(renamed.completedAt?.getTime()).toBe(finished.completedAt?.getTime())
+  expect((await db.financialReview.findUnique({ where: { id: reviewId }, select: { preparedVersion: true } }))?.preparedVersion)
+    .toBe(storedVersion)
+  const detail = await reviewDetail(db, userId, reviewId)
+  expect(detail).toMatchObject({ periodLabel: 'Renamed December', changedSinceReview: false })
+  expect(detail.lastReviewedAt).toBe(finished.completedAt?.toISOString())
+
+  expect((await patchReview(db, userId, reviewId, { periodLabel: 'Again' })).periodLabel).toBe('Again')
+  await db.account.update({ where: { id: checking.id }, data: { archivedAt: new Date() } })
+  expect((await patchReview(db, userId, reviewId, { ...scope, periodLabel: 'Archived rename' })).periodLabel).toBe('Archived rename')
+
+  const bank = await db.institutionSchema.findFirst({ where: { name: userId } })
+  const extra = await db.account.create({ data: { userId, name: 'Extra', currency: 'USD', type: 'CHECKING', institutionSchemaId: bank!.id } })
+  await expect(patchReview(db, userId, reviewId, { periodStart: '2026-11-01' })).rejects.toMatchObject({ status: 409 })
+  await expect(patchReview(db, userId, reviewId, { periodEnd: '2026-12-30' })).rejects.toMatchObject({ status: 409 })
+  await expect(patchReview(db, userId, reviewId, { accountIds: [checking.id, extra.id] })).rejects.toMatchObject({ status: 409 })
+  await expect(patchReview(db, userId, reviewId, { accountIds: [extra.id] })).rejects.toMatchObject({ status: 409 })
+})
+
+it('preserves completedAt when a receipt reopens a finished review', async () => {
+  const f = await groupFixture()
+  await f.commit()
+  const finished = await patchReview(db, f.userId, f.reviewId, { status: 'COMPLETED' })
+  const finishedVersion = (await db.financialReview.findUnique({ where: { id: f.reviewId }, select: { preparedVersion: true } }))?.preparedVersion
+  const remaining = (await reviewDetail(db, f.userId, f.reviewId)).queue.groups[0]
+  const select = { transactionIds: remaining.rows.map(r => r.id), targetCategoryId: f.category.id }
+  const preview = await previewCategoryGroup(db, f.userId, f.reviewId, select)
+  await commitCategoryGroup(db, f.userId, f.reviewId, { ...select, previewVersion: preview.previewVersion,
+    expectedVersions: preview.expectedVersions, idempotencyKey: randomUUID() })
+  const after = await db.financialReview.findUnique({ where: { id: f.reviewId } })
+  expect(after).toMatchObject({ status: 'IN_PROGRESS', preparedVersion: finishedVersion })
+  expect(after?.completedAt?.getTime()).toBe(finished.completedAt?.getTime())
+})
+
+it('reports no changes since review after a pure reopen, and changes after a new row', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, checking, reviewId } = await statementReviewFixture()
+  const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'November.csv', rowCount: 1 } })
+  await db.importStatementHeader.create({ data: { importBatchId: batch.id, accountId: checking.id,
+    periodStart: new Date('2026-11-01'), periodEnd: new Date('2026-11-30'), currency: 'USD', source: 'csv' } })
+  await categorizedPersonalRow(checking.id, userId, '2026-11-10')
+  const read = () => reviewDetail(db, userId, reviewId)
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  expect(finished.status).toBe('COMPLETED')
+  const finishedVersion = (await read()).preparedVersion
+  expect(await read()).toMatchObject({ status: 'COMPLETED', changedSinceReview: false })
+
+  const reopened = await patchReview(db, userId, reviewId, { status: 'IN_PROGRESS' })
+  expect(reopened.status).toBe('IN_PROGRESS')
+  expect(reopened.completedAt?.getTime()).toBe(finished.completedAt?.getTime())
+  expect((await db.financialReview.findUnique({ where: { id: reviewId }, select: { preparedVersion: true } }))?.preparedVersion).toBe(finishedVersion)
+  const pure = await read()
+  expect(pure).toMatchObject({ status: 'IN_PROGRESS', changedSinceReview: false })
+  expect(pure.lastReviewedAt).toBe(finished.completedAt?.toISOString())
+
+  // A label-only patch carrying status must reopen (not take the label-only path), still with no data change.
+  const refFinished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  expect(refFinished.status).toBe('COMPLETED')
+  const labelled = await patchReview(db, userId, reviewId, { periodLabel: 'Renamed November', status: 'IN_PROGRESS' })
+  expect(labelled).toMatchObject({ periodLabel: 'Renamed November', status: 'IN_PROGRESS' })
+  expect(labelled.completedAt?.getTime()).toBe(refFinished.completedAt?.getTime())
+  expect(await read()).toMatchObject({ periodLabel: 'Renamed November', changedSinceReview: false })
+
+  await categorizedPersonalRow(checking.id, userId, '2026-11-20')
+  const changed = await read()
+  expect(changed).toMatchObject({ changedSinceReview: true, status: 'IN_PROGRESS' })
+  expect(changed.lastReviewedAt).toBe(refFinished.completedAt?.toISOString())
 })

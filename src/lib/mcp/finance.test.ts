@@ -1338,14 +1338,15 @@ describe('finance MCP', () => {
         accountIds: ['acc-1'], status: 'IN_PROGRESS',
         completedAt: null, updatedAt: new Date('2026-11-30T10:00:00.000Z'),
       }],
-      suggested: { periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: '2026-12', accountIds: ['acc-1'] },
+      suggested: { periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026', accountIds: ['acc-1'] },
     })
     const listed = await rpcBodyForTool('list_reviews', {})
     expect(listed.result.isError).not.toBe(true)
     expect(listed.result.structuredContent).toMatchObject({
       accounts: [{ id: 'acc-1', name: 'Checking', currency: 'USD' }],
-      reviews: [{ id: 'rev-1', periodStart: '2026-11-01', status: 'IN_PROGRESS', updatedAt: '2026-11-30T10:00:00.000Z' }],
-      suggested: { periodStart: '2026-12-01', periodLabel: '2026-12' },
+      reviews: [{ id: 'rev-1', periodStart: '2026-11-01', status: 'IN_PROGRESS', lastReviewedAt: null, updatedAt: '2026-11-30T10:00:00.000Z' }],
+      suggested: { periodStart: '2026-12-01', periodLabel: 'December 2026' },
+      statusNote: 'status is as of lastReviewedAt; call get_review for current status.',
     })
     expect(mocks.mockListReviews).toHaveBeenCalledWith(expect.anything(), userId)
 
@@ -1382,7 +1383,7 @@ describe('finance MCP', () => {
     expect(coverage.result.isError).not.toBe(true)
     expect(coverage.result.structuredContent).toMatchObject({
       periodStart: '2026-11-01', accountIds: ['acc-1'],
-      items: [{ statementIntervalTier: 'source-declared', statementInterval: { source: 'header' } }],
+      items: [{ statementIntervalTier: 'source-declared', evidence: 'full', statementInterval: { source: 'header' } }],
     })
     expect(coverage.result.structuredContent.coverage).toEqual(coverage.result.structuredContent.items)
     expect(mocks.mockGetObservedCoverage).toHaveBeenCalledWith(expect.anything(), userId, { accountIds: ['acc-1'], periodStart: '2026-11-01', periodEnd: '2026-11-30' })

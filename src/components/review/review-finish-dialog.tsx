@@ -2,6 +2,7 @@
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import type { ReviewDetail } from '@/lib/domain/review-schemas'
+import { finishOpenReasons, hasChangesSinceReview, lastReviewedLabel, statementSummary, transactionSummaryLine } from './format'
 import { button, primary } from './styles'
 
 export function FinishReviewDialog({ review, busy, error, onCancel, onConfirm }: {
@@ -12,18 +13,28 @@ export function FinishReviewDialog({ review, busy, error, onCancel, onConfirm }:
   onConfirm: () => void | Promise<void>
 }) {
   const withOpen = !review.canComplete
-  const mismatches = review.statementMismatchCount
-    ?? review.coverage.filter(a => a.statementIntervalTier === 'mismatched').length
+  const mismatches = statementSummary(review).mismatched
   const undecidedOpen = (review.queue.undecided ?? []).filter(item => item.disposition === 'OPEN').length
+  const reasons = finishOpenReasons(review, undecidedOpen)
+  const reviewedLabel = lastReviewedLabel(review)
   return (
     <Dialog open onOpenChange={open => { if (!open && !busy) onCancel() }}>
       <DialogContent className="max-h-[90dvh] w-[calc(100%-2rem)] space-y-4 overflow-auto text-sm [overflow-wrap:anywhere]">
         <DialogTitle>Finish review?</DialogTitle>
         <DialogDescription>{review.periodLabel} · {review.periodStart} – {review.periodEnd}</DialogDescription>
-        <p>
-          Still open: {review.openItems} · Deferred: {review.deferred} · Date gaps: {review.gapCount} · Recorded changes: {review.receipts.filter(r => !r.reversesReceiptId && !r.reversedByReceipt).length}
-          {mismatches > 0 && <> · Statement mismatches: {mismatches}</>}
-        </p>
+        {hasChangesSinceReview(review) && <p role="status">Changes since review</p>}
+        {reviewedLabel && <p>{reviewedLabel}</p>}
+        <p>Transactions: {transactionSummaryLine(review)}</p>
+        <p>Statements: {statementSummary(review).line}</p>
+        <p>Recorded changes: {review.receipts.filter(r => !r.reversesReceiptId && !r.reversedByReceipt).length}</p>
+        {withOpen && reasons.length > 0 && (
+          <div>
+            <p>Finish with open items because:</p>
+            <ul className="list-disc ps-5">
+              {reasons.map(reason => <li key={reason}>{reason}</li>)}
+            </ul>
+          </div>
+        )}
         {mismatches > 0 && (
           <p role="alert" className="text-amber-900">
             Tax Close reports {mismatches === 1 ? 'a statement mismatch' : `${mismatches} statement mismatches`}. Finishing now will save this review as finished with open items until the mismatch is resolved in Tax Close.
@@ -37,7 +48,7 @@ export function FinishReviewDialog({ review, busy, error, onCancel, onConfirm }:
         ) : withOpen ? (
           <p>This review will be saved as finished with open items. You can reopen it later from Review.</p>
         ) : (
-          <p>All groups and date gaps are handled. Finishing saves the current checked state.</p>
+          <p>All imported entries handled and statements covered. Finishing saves the current checked state.</p>
         )}
         {error && <p role="alert" className="text-destructive">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">

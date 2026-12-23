@@ -650,7 +650,7 @@ const reviewStatus = z.enum(['IN_PROGRESS', 'COMPLETED', 'COMPLETED_WITH_OPEN_IT
 const financialReview = z.object({
   id: text, periodStart: day, periodEnd: day, periodLabel: text,
   accountIds: z.array(text), status: reviewStatus,
-  completedAt: timestamp.nullable(), updatedAt: timestamp,
+  completedAt: timestamp.nullable(), lastReviewedAt: timestamp.nullable(), updatedAt: timestamp,
 })
 const suggestedScope = z.object({
   periodStart: day, periodEnd: day, periodLabel: text, accountIds: z.array(text),
@@ -669,6 +669,7 @@ const reviewCoverageRow = z.object({
     source: z.enum(['header', 'statement-period']),
   }).nullable().optional(),
   statementIntervalUnknown: z.boolean().optional(),
+  evidence: z.enum(['full', 'unverified', 'mismatched']),
 })
 const reviewReceiptRow = z.object({
   id: text, actionType: text, summary: text, createdAt: timestamp,
@@ -1003,13 +1004,15 @@ export const toolOutputs: Record<string, z.ZodType> = {
     accounts: z.array(reviewAccount),
     reviews: z.array(financialReview),
     suggested: suggestedScope,
+    statusNote: text,
   }),
   get_review: z.looseObject({
     id: text, status: reviewStatus,
     periodStart: day, periodEnd: day, periodLabel: text, accountIds: z.array(text),
     businessType: z.enum(['personal', 'freelance', 'property']),
     preparedVersion: text, canComplete: z.boolean(),
-    openItems: z.number().int(), deferred: z.number().int(), gapCount: z.number().int(),
+    openItems: z.number().int(), deferred: z.number().int(), dismissed: z.number().int().optional(),
+    lastReviewedAt: timestamp.nullable().optional(), changedSinceReview: z.boolean().optional(), gapCount: z.number().int(),
     statementMismatchCount: z.number().int().optional(),
     coverage: z.array(reviewCoverageRow),
     totals: z.array(reviewTotalsRow),

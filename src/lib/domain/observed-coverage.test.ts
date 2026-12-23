@@ -33,6 +33,30 @@ describe('resolveCoverageTier', () => {
     expect(partial.statementInterval).toMatchObject({ tier: 'observed', source: 'header' })
   })
 
+  it('upgrades to source-declared when adjacent headers union covers the scope', () => {
+    const adjacent = { headers: [{ periodStart: '2026-12-01', periodEnd: '2026-12-15' }, { periodStart: '2026-12-16', periodEnd: '2026-12-31' }], statementMonths: {} }
+    expect(resolveCoverageTier(scope, adjacent)).toEqual({ tier: 'source-declared', unknown: false,
+      statementInterval: { tier: 'source-declared', periodStart: '2026-12-01', periodEnd: '2026-12-31', source: 'header' } })
+  })
+
+  it('upgrades to source-declared when overlapping headers union covers the scope', () => {
+    const overlapping = { headers: [{ periodStart: '2026-11-28', periodEnd: '2026-12-10' }, { periodStart: '2026-12-05', periodEnd: '2027-01-02' }], statementMonths: {} }
+    const resolved = resolveCoverageTier(scope, overlapping)
+    expect(resolved.tier).toBe('source-declared')
+    expect(resolved.statementInterval).toMatchObject({ periodStart: '2026-11-28', periodEnd: '2027-01-02', source: 'header' })
+  })
+
+  it('stays observed when the header union has a one-day gap', () => {
+    const gapped = { headers: [{ periodStart: '2026-12-01', periodEnd: '2026-12-15' }, { periodStart: '2026-12-17', periodEnd: '2026-12-31' }], statementMonths: {} }
+    expect(resolveCoverageTier(scope, gapped).tier).toBe('observed')
+  })
+
+  it('resolves the header union regardless of input order', () => {
+    const headers = [{ periodStart: '2026-12-16', periodEnd: '2026-12-31' }, { periodStart: '2026-12-01', periodEnd: '2026-12-15' }]
+    expect(resolveCoverageTier(scope, { headers, statementMonths: {} })).toEqual(resolveCoverageTier(scope, { headers: [...headers].reverse(), statementMonths: {} }))
+    expect(resolveCoverageTier(scope, { headers, statementMonths: {} }).tier).toBe('source-declared')
+  })
+
   it('treats a header that ends before the scope as unknown (no overlap)', () => {
     const before = { headers: [{ periodStart: '2026-11-01', periodEnd: '2026-11-30' }], statementMonths: {} }
     expect(resolveCoverageTier(scope, before)).toEqual({ tier: 'observed', statementInterval: null, unknown: true })

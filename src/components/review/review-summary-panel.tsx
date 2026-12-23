@@ -5,7 +5,7 @@ import { useState } from 'react'
 import type { ReceiptData, ReviewDetail, ReviewItem } from '@/lib/domain/review-schemas'
 import type { ReviewActions } from './hooks/use-financial-review'
 import { ReviewCorrectionDialog } from './review-correction-dialog'
-import { actionLabels, receiptNeedsCorrection, receiptStamp } from './format'
+import { actionLabels, hasChangesSinceReview, lastReviewedLabel, receiptNeedsCorrection, receiptStamp, statementSummary, transactionSummaryLine, transactionsLeft } from './format'
 import { button, card } from './styles'
 
 export function ReviewSummaryPanel({
@@ -20,8 +20,12 @@ export function ReviewSummaryPanel({
 }) {
   const [correcting, setCorrecting] = useState<ReceiptData | null>(null)
   const changes = review.receipts.filter(receipt => receiptNeedsCorrection(receipt)).length
-  const mismatches = review.statementMismatchCount
-    ?? review.coverage.filter(a => a.statementIntervalTier === 'mismatched').length
+  const statements = statementSummary(review)
+  const mismatches = statements.mismatched
+  const unverified = statements.unverified
+  const left = transactionsLeft(review)
+  const changedSinceReview = hasChangesSinceReview(review)
+  const reviewedLabel = lastReviewedLabel(review)
   const firstOpen = [...review.queue.exceptions, ...review.queue.groups, ...(review.queue.undecided ?? [])]
     .find(item => item.disposition === 'OPEN')
 
@@ -30,12 +34,14 @@ export function ReviewSummaryPanel({
     nextInput = <button type="button" className={button} onClick={onEditScope}>Narrow dates or accounts</button>
   } else if (mismatches > 0) {
     nextInput = <Link className={button} href="/tax-close">Resolve statement mismatch in Tax Close</Link>
-  } else if (review.gapCount > 0) {
+  } else if (unverified > 0) {
     nextInput = <Link className={button} href={`/upload?reviewId=${encodeURIComponent(review.id)}`}>Add missing files</Link>
   } else if (firstOpen) {
     nextInput = <button type="button" className={button} onClick={() => onSelectNext(firstOpen)}>Review next: {firstOpen.reason}</button>
   } else if (review.status === 'IN_PROGRESS') {
-    nextInput = <button type="button" className={button} onClick={onFinish}>Finish review</button>
+    nextInput = <button type="button" className={button} onClick={onFinish}>{review.canComplete ? 'Finish review' : 'Finish with open items'}</button>
+  } else if (changedSinceReview) {
+    nextInput = <p>Changes since review. Reopen it to check the latest work.</p>
   } else {
     nextInput = <p>Review finished. Reopen it to make more changes.</p>
   }
@@ -44,18 +50,22 @@ export function ReviewSummaryPanel({
     <>
       <section aria-labelledby="summary-heading" className={card}>
         <h2 id="summary-heading" className="text-lg font-semibold">Summary</h2>
+        {changedSinceReview && <p role="status">Changes since review</p>}
+        {reviewedLabel && <p>{reviewedLabel}</p>}
+        <p>Transactions: {transactionSummaryLine(review)}</p>
+        <p>Statements: {statements.line}</p>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div className="rounded-lg border p-2"><p className="text-muted-foreground">Changes recorded</p><p className="text-base font-semibold">{changes}</p></div>
-          <div className="rounded-lg border p-2"><p className="text-muted-foreground">Still open</p><p className="text-base font-semibold">{review.openItems}</p></div>
+          <div className="rounded-lg border p-2"><p className="text-muted-foreground">Still open</p><p className="text-base font-semibold">{left}</p></div>
           <div className="rounded-lg border p-2"><p className="text-muted-foreground">Deferred</p><p className="text-base font-semibold">{review.deferred}</p></div>
-          <div className="rounded-lg border p-2"><p className="text-muted-foreground">Date gaps</p><p className="text-base font-semibold">{review.gapCount}</p></div>
+          <div className="rounded-lg border p-2"><p className="text-muted-foreground">Coverage unverified</p><p className="text-base font-semibold">{unverified}</p></div>
         </div>
         <div className="space-y-1">
           <h3 className="font-medium">Next input</h3>
           {nextInput}
-          {review.status !== 'IN_PROGRESS' && (review.gapCount > 0 || mismatches > 0 || review.openItems > 0) && (
+          {review.status !== 'IN_PROGRESS' && (unverified > 0 || mismatches > 0 || review.openItems > 0) && (
             <p role="status" className="text-amber-800">
-              This review has open items{review.gapCount > 0 ? ' or date gaps' : ''}{mismatches > 0 ? `, with ${mismatches} statement mismatch${mismatches === 1 ? '' : 'es'} to resolve in Tax Close` : ''}. You can resume it at any time.
+              This review has open items{unverified > 0 ? ' or coverage unverified' : ''}{mismatches > 0 ? `, with ${mismatches} statement mismatch${mismatches === 1 ? '' : 'es'} to resolve in Tax Close` : ''}. You can resume it at any time.
             </p>
           )}
         </div>

@@ -3,7 +3,9 @@ import { lockOwnedAccounts } from '@/lib/accounts'
 import { getUserBusinessType } from '@/lib/business-type'
 import { summarize } from './currency-summary'
 import { DomainError, invalid, missing, stale } from './errors'
+import { coverageEvidence } from './coverage-tier'
 import { getObservedCoverage } from './observed-coverage'
+import { generatedPeriodLabel } from './period-label'
 import { serializable } from './receipts'
 import { prepareReview } from './review-grouping'
 import { broadBatchEnabled, freelancerEnabled, spendingFxEnabled } from './review-pilot'
@@ -23,7 +25,7 @@ export async function listReviews(db: Tx, userId: string, today = new Date()) {
   const end = new Date(start)
   end.setUTCMonth(end.getUTCMonth() + 1, 0)
   return { accounts, reviews: reviews.map(r => ({ ...r, periodStart: day(r.periodStart), periodEnd: day(r.periodEnd) })),
-    suggested: { periodStart: day(start), periodEnd: day(end), periodLabel: day(start).slice(0, 7),
+    suggested: { periodStart: day(start), periodEnd: day(end), periodLabel: generatedPeriodLabel(day(start), day(end)),
       accountIds: last?.accountIds.filter(id => accounts.some(a => a.id === id)) ?? [] } }
 }
 
@@ -42,27 +44,28 @@ export function createReview(db: PrismaClient, userId: string, input: ScopeInput
 
 async function snapshot(db: Tx, userId: string, reviewId: string) {
   const { review, rows, scope, businessType, queue } = await prepareReview(db, userId, reviewId)
-  const coverage = await getObservedCoverage(db, userId, scope)
-  const unresolved = [...queue.groups, ...queue.exceptions, ...queue.undecided].filter(i => i.disposition === 'DEFERRED' || i.disposition === 'OPEN')
-  const effectiveGap = (a: (typeof coverage)[number]) => a.hasZeroRowsInPeriod ||
-    (a.hasTrailingGap && a.statementIntervalTier !== 'source-declared' && a.statementIntervalTier !== 'reconciled')
-  const gaps = coverage.filter(effectiveGap)
-  const statementMismatches = coverage.filter(a => a.statementIntervalTier === 'mismatched')
-  const statementMismatchCount = statementMismatches.length
-  const canComplete = !queue.truncated && !unresolved.length && !gaps.length && !statementMismatches.length
+  const coverage = (await getObservedCoverage(db, userId, scope)).map(a => ({ ...a, evidence: coverageEvidence(a) }))
+  const items = [...queue.groups, ...queue.exceptions, ...queue.undecided]
+  const unresolved = items.filter(i => i.disposition === 'DEFERRED' || i.disposition === 'OPEN')
+  const gapCount = coverage.filter(a => a.evidence === 'unverified').length
+  const statementMismatchCount = coverage.filter(a => a.evidence === 'mismatched').length
+  const canComplete = !queue.truncated && !unresolved.length && coverage.every(a => a.evidence === 'full')
   const coverageFingerprint = coverage.map(a => ({
     accountId: a.accountId,
     hasZeroRowsInPeriod: a.hasZeroRowsInPeriod,
     hasTrailingGap: a.hasTrailingGap,
-    effectiveGap: effectiveGap(a),
+    evidence: a.evidence,
     statementIntervalTier: a.statementIntervalTier,
     statementInterval: a.statementInterval,
     statementIntervalUnknown: a.statementIntervalUnknown,
   }))
   const preparedVersion = fingerprint([scope, businessType, queue, coverageFingerprint])
-  const status = review.completedAt && review.preparedVersion !== preparedVersion ? 'IN_PROGRESS' : review.status
+  const status = review.status !== 'IN_PROGRESS' && review.preparedVersion !== preparedVersion ? 'IN_PROGRESS' : review.status
+  const lastReviewedAt = review.completedAt?.toISOString() ?? null
+  const changedSinceReview = !!review.completedAt && review.preparedVersion !== preparedVersion
   return { review, rows, businessType, queue, coverage, scope, preparedVersion, status, canComplete,
-    openItems: unresolved.length, gapCount: gaps.length, statementMismatchCount,
+    openItems: unresolved.length, gapCount, statementMismatchCount, dismissed: items.filter(i => i.disposition === 'DISMISSED').length,
+    lastReviewedAt, changedSinceReview,
     deferred: unresolved.filter(i => i.disposition === 'DEFERRED').length }
 }
 
@@ -78,7 +81,7 @@ export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
     totals: summarize(rows, result.businessType, result.queue.truncated) }
 }
 
-const reopened = { status: 'IN_PROGRESS', completedAt: null, preparedVersion: null } as const
+const reopened = { status: 'IN_PROGRESS' } as const
 export function patchReview(db: PrismaClient, userId: string, reviewId: string, input: ReviewPatch) {
   return serializable(db, async tx => {
     const { review, scope } = await reviewScope(tx, userId, reviewId)
@@ -95,12 +98,17 @@ export function patchReview(db: PrismaClient, userId: string, reviewId: string, 
       } })
     }
     const next = { ...scope, periodLabel: review.periodLabel, ...input }
+    const scopeUnchanged = next.periodStart === scope.periodStart && next.periodEnd === scope.periodEnd &&
+      next.accountIds.length === scope.accountIds.length && next.accountIds.every(id => scope.accountIds.includes(id))
+    if (scopeUnchanged && input.periodLabel !== undefined && input.status === undefined && input.preparedVersion === undefined) {
+      return tx.financialReview.update({ where, select: reviewSelect, data: { periodLabel: next.periodLabel } })
+    }
     await ownedAccounts(tx, userId, next)
     await lockOwnedAccounts(tx, userId, next.accountIds)
     if (review.importLinks.some(l => !next.accountIds.includes(l.importBatch.accountId))) {
       throw invalid('Keep accounts with linked imports or start a separate review.')
     }
-    if ((input.periodStart || input.periodEnd || input.accountIds) && await tx.reviewReceipt.count({ where: { reviewId, userId } })) {
+    if (!scopeUnchanged && await tx.reviewReceipt.count({ where: { reviewId, userId } })) {
       throw new DomainError('Start a separate review to change the scope of recorded decisions.')
     }
     return tx.financialReview.update({ where, select: reviewSelect, data: { ...scopeData(next), ...reopened } })

@@ -38,7 +38,7 @@ export function withReceipt(db: PrismaClient, userId: string, key: string, reque
     const { before, after, ...change } = await run(tx)
     if (change.reviewId) {
       await reviewScope(tx, userId, change.reviewId)
-      await tx.financialReview.update({ where: { id: change.reviewId, userId }, data: { status: 'IN_PROGRESS', completedAt: null, preparedVersion: null } })
+      await tx.financialReview.update({ where: { id: change.reviewId, userId }, data: { status: 'IN_PROGRESS' } })
     }
     return tx.reviewReceipt.create({ data: {
       ...change, userId, idempotencyKey: key, beforeState: json(before), afterState: json({ ...after, requestHash }),
