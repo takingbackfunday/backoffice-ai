@@ -9,6 +9,7 @@ type SortDir = 'asc' | 'desc'
 interface ColumnFilters {
   description?: string
   accountName?: string
+  accountId?: string
   amountMin?: string
   amountMax?: string
   payeeName?: string
@@ -60,9 +61,12 @@ export function useNlSearch(opts: {
       // Server emits both spellings: canonical `projectId` wins whenever the
       // key is present (explicit null = no project filter), legacy fills gaps.
       const projectId = resolveFilterProjectId(f)
+      // A new NL search replaces the current scope (including any deep-linked
+      // accountId); an emitted accountId is canonical over accountName.
       const nextFilters: ColumnFilters = {
         description: f.description || undefined,
-        accountName: f.accountName || undefined,
+        accountId: f.accountId || undefined,
+        accountName: f.accountId ? undefined : f.accountName || undefined,
         payeeName: f.payeeName || undefined,
         categoryId: f.categoryId || undefined,
         projectId,

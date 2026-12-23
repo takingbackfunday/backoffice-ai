@@ -18,6 +18,10 @@ import { BulkDeleteBar } from './toolbar/bulk-delete-bar'
 import { NlSearchBar } from './toolbar/nl-search-bar'
 import { DateFilterHeader } from './headers/date-filter-header'
 import { FilterableSortHeader } from './headers/filterable-sort-header'
+import {
+  accountFilterOptions, isAccountActive, newEntryAccountOptions,
+  type TransactionAccountOption,
+} from './transaction-account'
 
 interface Props {
   initialRows?: TransactionWithRelations[]
@@ -25,7 +29,7 @@ interface Props {
   initialProjects?: Project[]
   initialCategoryGroups?: CategoryGroup[]
   initialPayees?: Payee[]
-  initialAccounts?: { id: string; name: string }[]
+  initialAccounts?: TransactionAccountOption[]
   aiSuggestionsEnabled?: boolean
   splitsEnabled?: boolean
   initialFilters?: import('./hooks/use-transaction-data').ColumnFilters
@@ -36,7 +40,7 @@ interface Props {
 export function TransactionTable({ initialRows, initialTotal, initialProjects, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo }: Props) {
   const data = useTransactionData({ initialRows, initialTotal, initialFilters, initialDateFrom, initialDateTo })
 
-  const [accounts, setAccounts] = useState<{ id: string; name: string }[]>(initialAccounts ?? [])
+  const [accounts, setAccounts] = useState<TransactionAccountOption[]>(initialAccounts ?? [])
   const [loadedProjects, setProjects] = useState<Project[]>([])
   const projects = initialProjects ?? loadedProjects
   const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>(initialCategoryGroups ?? [])
@@ -102,10 +106,15 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
   // Split drawer (only reachable when LEDGER_SPLITS_ENABLED is on)
   const [splitDrawerRow, setSplitDrawerRow] = useState<TransactionWithRelations | null>(null)
 
-  // Account options for filter
-  const accountOptions = Array.from(
-    new Map(data.localRows.map((r) => [r.account.name, r.account.name])).entries()
-  ).map(([name]) => ({ value: name, label: name }))
+  // Account filter options come from the full owned account list (keyed by
+  // ID, archived accounts included and labelled) — not from the names that
+  // happen to be on the current page. Until that list loads, fall back to
+  // the distinct accounts present in the visible rows.
+  const accountOptions = accountFilterOptions(
+    accounts.length > 0
+      ? accounts
+      : [...new Map(data.localRows.map((r) => [r.account.id, r.account])).values()],
+  )
 
   // Load lookups (skip if passed from server)
   useEffect(() => {
@@ -119,6 +128,16 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
     if (initialAccounts) return
     fetch('/api/accounts').then((r) => r.json()).then((j) => { if (!j.error) setAccounts(j.data ?? []) }).catch(() => {})
   }, [initialAccounts])
+
+  // Arriving via an account deep link pre-selects that account for a manual
+  // entry — only while it is still an active destination, never substituting
+  // a different account for an archived one.
+  useEffect(() => {
+    const filterAccountId = data.filters.accountId
+    if (!addingRow || newRow.accountId || !filterAccountId) return
+    if (!accounts.some((a) => a.id === filterAccountId && isAccountActive(a))) return
+    setNewRow((r) => (r.accountId ? r : { ...r, accountId: filterAccountId }))
+  }, [addingRow, accounts, data.filters.accountId, newRow.accountId])
 
   function handleApplyComplete() {
     data.refetch()
@@ -295,7 +314,7 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
                 setNewRow={setNewRow}
                 savingNew={savingNew}
                 newRowError={newRowError}
-                accounts={accounts}
+                accounts={newEntryAccountOptions(accounts, newRow.accountId)}
                 payees={payees}
                 setPayees={setPayees}
                 categoryGroups={categoryGroups}

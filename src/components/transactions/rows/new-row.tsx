@@ -8,6 +8,10 @@ import { TextCell } from '../cells/text-cell'
 import { ProjectCell } from '../cells/project-cell'
 import { CategoryCell } from '../cells/category-cell'
 import { PayeeCell } from '../cells/payee-cell'
+import {
+  accountOptionLabel, isAccountActive,
+  type TransactionAccountOption,
+} from '../transaction-account'
 
 export function NewRow({
   newRow,
@@ -27,7 +31,8 @@ export function NewRow({
   setNewRow: React.Dispatch<React.SetStateAction<{ accountId: string; date: string; amount: string; description: string; categoryId: string; payeeId: string; projectId: string; notes: string }>>
   savingNew: boolean
   newRowError: string | null
-  accounts: { id: string; name: string }[]
+  /** Destination options (active accounts, plus any stale archived selection). */
+  accounts: TransactionAccountOption[]
   payees: Payee[]
   setPayees: React.Dispatch<React.SetStateAction<Payee[]>>
   categoryGroups: CategoryGroup[]
@@ -63,7 +68,9 @@ export function NewRow({
           className="w-full rounded border border-blue-400 bg-white px-1 py-0 text-xs outline-none focus:ring-1 focus:ring-blue-400"
         >
           <option value="">— Select —</option>
-          {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          {accounts.map((a) => (
+            <option key={a.id} value={a.id} disabled={!isAccountActive(a)}>{accountOptionLabel(a)}</option>
+          ))}
         </select>
       </td>
       {/* Description */}

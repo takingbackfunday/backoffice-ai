@@ -1,7 +1,7 @@
 import { authedRoute } from '@/lib/api-handler'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
-import { ok, created, badRequest, notFound } from '@/lib/api-response'
+import { ok, created, badRequest } from '@/lib/api-response'
 import { assignmentSelect, assertAssignmentAllowed, getUserBusinessType } from '@/lib/business-type'
 import { buildDuplicateHash } from '@/lib/dedup'
 import { parseAmount } from '@/lib/amount'
@@ -9,6 +9,9 @@ import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
 import { projectFilter, withProjectAlias, withOwnedProjectRelation } from '@/lib/project-fields'
 import { transactionProjectScope } from '@/lib/transaction-project-scope'
+import { requireActiveAccount } from '@/lib/accounts'
+import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
+import { DomainError } from '@/lib/domain/errors'
 import type { Prisma } from '@/generated/prisma/client'
 
 const SORT_FIELDS = ['date', 'amount', 'description', 'category'] as const
@@ -21,7 +24,18 @@ export const GET = authedRoute({
     if (!filter.ok) return badRequest(filter.error)
     const page = Math.max(1, parseInt(searchParams.get('page') ?? '1'))
     const pageSize = Math.min(200, Math.max(1, parseInt(searchParams.get('pageSize') ?? '50')))
-    const accountId = searchParams.get('accountId') ?? undefined
+    // A present-but-empty or repeated account filter is malformed: reject it
+    // rather than letting it broaden into an unfiltered list. A well-formed
+    // ID (owned or not, archived or not) filters history exactly as given.
+    const accountIds = searchParams.getAll('accountId')
+    if (accountIds.length > 1 || (accountIds.length === 1 && !accountIds[0].trim())) {
+      return badRequest('Choose a single account filter.')
+    }
+    const accountId = accountIds[0] ?? undefined
+    const accountNames = searchParams.getAll('accountName')
+    if (accountNames.length > 1 || (accountNames.length === 1 && !accountNames[0].trim())) {
+      return badRequest('Choose a single account filter.')
+    }
     const projectId = filter.projectId
     const dateFrom = searchParams.get('dateFrom') ?? undefined
     const dateTo = searchParams.get('dateTo') ?? undefined
@@ -134,46 +148,55 @@ export const POST = authedRoute<void, z.infer<typeof manual>>({
       return badRequest('accountId, date, amount and description are required')
     }
 
-    const account = await prisma.account.findUnique({ where: { id: accountId } })
-    if (!account || account.userId !== userId) return notFound('Account not found')
-    if (categoryId && !await prisma.category.findFirst({ where: { id: categoryId, userId } })) return notFound('Category not found')
-    if (payeeId && !await prisma.payee.findFirst({ where: { id: payeeId, userId } })) return notFound('Payee not found')
-
-    if (projectId) {
-      const project = await prisma.project.findFirst({
-        where: { id: projectId, userId },
-        select: assignmentSelect,
-      })
-      if (!project) return badRequest('Project not found or does not belong to you')
-      assertAssignmentAllowed(await getUserBusinessType(userId), project)
-    }
-
     const parsedAmount = typeof amount === 'number' ? amount : parseAmount(String(amount), false)
     if (parsedAmount == null || !Number.isFinite(parsedAmount)) return badRequest('Invalid amount')
 
     const duplicateHash = buildDuplicateHash({ accountId, date, amount: parsedAmount, description })
 
     try {
-      const transaction = await prisma.transaction.create({
-        data: {
-          accountId,
-          date: new Date(date),
-          amount: parsedAmount,
-          description,
-          duplicateHash,
-          rawData: {},
-          ...(categoryId ? { categoryId } : {}),
-          ...(payeeId ? { payeeId } : {}),
-          ...(projectId ? { projectId } : {}),
-          ...(notes ? { notes } : {}),
-        },
-        include: {
-          account: { include: { institution: true } },
-          project: true,
-          categoryRef: { include: { group: true } },
-          payee: true,
-        },
+      // One writing transaction, in lock order: period gate first, then the
+      // account row locks FOR UPDATE inside requireActiveAccount. A missing
+      // or foreign account fails as NOT_FOUND; an archived one as
+      // ACCOUNT_ARCHIVED (409) — either way nothing is created.
+      const transaction = await prisma.$transaction(async (tx) => {
+        await acquirePeriodLockGate(tx, userId, false)
+        await requireActiveAccount(tx, userId, accountId)
+        if (categoryId && !await tx.category.findFirst({ where: { id: categoryId, userId } })) {
+          throw new DomainError('Category not found', 404, 'NOT_FOUND')
+        }
+        if (payeeId && !await tx.payee.findFirst({ where: { id: payeeId, userId } })) {
+          throw new DomainError('Payee not found', 404, 'NOT_FOUND')
+        }
+        if (projectId) {
+          const project = await tx.project.findFirst({
+            where: { id: projectId, userId },
+            select: assignmentSelect,
+          })
+          if (!project) throw new DomainError('Project not found or does not belong to you', 400, 'INVALID_REQUEST')
+          assertAssignmentAllowed(await getUserBusinessType(userId, tx), project)
+        }
+        return tx.transaction.create({
+          data: {
+            accountId,
+            date: new Date(date),
+            amount: parsedAmount,
+            description,
+            duplicateHash,
+            rawData: {},
+            ...(categoryId ? { categoryId } : {}),
+            ...(payeeId ? { payeeId } : {}),
+            ...(projectId ? { projectId } : {}),
+            ...(notes ? { notes } : {}),
+          },
+          include: {
+            account: { include: { institution: true } },
+            project: true,
+            categoryRef: { include: { group: true } },
+            payee: true,
+          },
+        })
       })
+      // Matching runs after commit, outside the writing transaction.
       await Promise.allSettled([
         matchInvoicePayments(userId, [transaction.id]),
         matchReceiptTransactions(userId, [transaction.id]),
