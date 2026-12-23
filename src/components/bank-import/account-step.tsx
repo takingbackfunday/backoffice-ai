@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { accountLabels } from '@/lib/account-labels'
 
 export interface BankImportAccount {
   id: string
@@ -45,12 +46,9 @@ export function AccountStep({ initialAccountId, staleAccountId, onContinue }: {
           // account for a fetch.
           setInitialMissing(true)
           setSelectedId('')
-        } else {
-          const chosen = initial ?? data[0]
-          if (chosen) {
-            setSelectedId(chosen.id)
-            setAccountHint(chosen.bankAccountHint ?? '')
-          }
+        } else if (initial) {
+          setSelectedId(initial.id)
+          setAccountHint(initial.bankAccountHint ?? '')
         }
       })
       .catch((cause) => {
@@ -61,6 +59,7 @@ export function AccountStep({ initialAccountId, staleAccountId, onContinue }: {
   }, [initialAccountId, staleAccountId])
 
   const selected = accounts.find((account) => account.id === selectedId)
+  const labels = accountLabels(accounts, a => `${a.bankName} · ${a.name} · ${a.currency}`)
   const hintEnabled = selected?.askAccountHint ?? false
 
   function selectAccount(id: string) {
@@ -88,7 +87,7 @@ export function AccountStep({ initialAccountId, staleAccountId, onContinue }: {
           <label key={account.id} className={`flex cursor-pointer items-start gap-3 rounded-md border p-3 ${selectedId === account.id ? 'border-foreground bg-muted/50' : 'border-border'}`}>
             <input type="radio" name="bank-import-account" value={account.id} checked={selectedId === account.id} onChange={() => selectAccount(account.id)} />
             <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium">{account.bankName} · {account.name}</span>
+              <span className="block text-sm font-medium">{labels.get(account.id)}</span>
               <span className="block text-xs text-muted-foreground">
                 Last transaction: {account.lastTxnDate ? new Date(`${account.lastTxnDate}T00:00:00`).toLocaleDateString() : 'No transactions yet'}
               </span>

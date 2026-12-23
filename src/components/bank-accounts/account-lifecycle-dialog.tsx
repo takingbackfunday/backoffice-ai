@@ -9,12 +9,12 @@ import type { AccountData } from './bank-accounts-client'
 export interface AccountBlocker { label: string; count: number }
 export interface AccountImpact {
   id: string; name: string; updatedAt: string; archivedAt: string | null
-  blockers: AccountBlocker[]; pendingImport: boolean
+  blockers: AccountBlocker[]; pendingImport: boolean; captureId?: string
 }
 export type LifecycleDialogState =
   | { kind: 'rename'; account: AccountData }
   | { kind: 'archive'; account: AccountData }
-  | { kind: 'pending'; account: AccountData }
+  | { kind: 'pending'; account: AccountData; captureId?: string }
   | { kind: 'delete'; account: AccountData; phase: 'loading' | 'error' | 'review'; review?: AccountImpact; error?: string }
 export type LifecycleAction =
   | { type: 'rename'; account: AccountData; name: string }
@@ -52,10 +52,8 @@ function Footers({ busy, cancelDisabled, onCancel, cancelLabel = 'Cancel', prima
 
 /** The single shared confirmation dialog for rename / archive / delete review. */
 export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, onSubmit, onRetryReview }: Props) {
-  const [draft, setDraft] = useState<{ key: string; value: string } | null>(null)
+  const [draftName, setDraft] = useState<string | null>(null)
   const account = state?.account ?? null
-  const renameKey = state?.kind === 'rename' ? `${state.kind}:${account!.id}` : null
-  const draftName = renameKey && draft?.key === renameKey ? draft.value : null
   // Cancel stays available while a delete review loads, so a slow check can be abandoned.
   const loading = state?.kind === 'delete' && state.phase === 'loading'
   const cancelDisabled = busy && !loading
@@ -82,7 +80,7 @@ export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, o
       <div className="space-y-3">
         <label className="block text-sm font-medium" htmlFor="account-rename-name">Account name</label>
         <input id="account-rename-name" type="text" className="w-full rounded-md border px-3 py-2 text-sm" value={value} autoFocus
-          onChange={(e) => setDraft({ key: renameKey ?? '', value: e.target.value })} />
+          maxLength={200} onChange={(e) => setDraft(e.target.value)} />
         <p className="text-xs text-muted-foreground">
           Rules that match an account name may work differently on future imports.{' '}
           <a className="underline underline-offset-2" href="/rules">Rules</a>
@@ -99,14 +97,14 @@ export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, o
     body = (
       <div className="space-y-3">
         <p>Finish or discard the bank import for {account.name} ({ref}) first. Nothing will be imported or deleted until you do.</p>
-        <p><a className="underline underline-offset-2" href="/upload">Go to the bank import</a></p>
+        <p><a className="underline underline-offset-2" href={state.captureId ? `/upload?bankImport=${encodeURIComponent(state.captureId)}` : '/upload'}>Go to the bank import</a></p>
       </div>
     )
     footer = footers({ cancelLabel: null, primaryLabel: 'Done', onPrimary: onCancel })
   } else if (state?.kind === 'delete' && account) {
-    title = `Delete ${account.name}?`
+    title = `Delete ${state.review?.name ?? account.name}?`
     if (state.phase === 'loading') {
-      body = <p>Checking what depends on this account…</p>
+      body = <p role="status">Checking what depends on this account…</p>
       footer = footers({ primaryLabel: null })
     } else if (state.phase === 'error') {
       body = <div className="space-y-2"><p>{state.error ?? 'Could not check what depends on this account.'}</p><p>The account has not been deleted.</p></div>

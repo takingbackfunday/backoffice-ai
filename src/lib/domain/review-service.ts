@@ -14,7 +14,7 @@ const reviewSelect = { id: true, periodStart: true, periodEnd: true, periodLabel
   accountIds: true, completedAt: true, updatedAt: true } as const
 
 export async function listReviews(db: Tx, userId: string, today = new Date()) {
-  const accounts = await db.account.findMany({ where: { userId }, select: { id: true, name: true, currency: true }, orderBy: { name: 'asc' } })
+  const accounts = await db.account.findMany({ where: { userId }, select: { id: true, name: true, currency: true, archivedAt: true }, orderBy: { name: 'asc' } })
   const reviews = await db.financialReview.findMany({ where: { userId }, select: reviewSelect, orderBy: { updatedAt: 'desc' } })
   const last = reviews.filter(r => r.completedAt).sort((a, b) => b.periodEnd.getTime() - a.periodEnd.getTime())[0]
   const start = last ? new Date(last.periodEnd) : new Date(today)

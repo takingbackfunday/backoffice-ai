@@ -5,6 +5,7 @@ import { Header } from '@/components/layout/header'
 import { TaxCloseClient } from '@/components/tax-close/tax-close-client'
 import { prisma } from '@/lib/prisma'
 import { listTaxCloses } from '@/lib/tax-close/service'
+import { scopeOptions } from '@/lib/account-labels'
 
 export default async function TaxClosePage() {
   const { userId } = await auth()
@@ -14,7 +15,7 @@ export default async function TaxClosePage() {
     listTaxCloses(userId),
     prisma.account.findMany({
       where: { userId },
-      select: { id: true, name: true, currency: true },
+      select: { id: true, name: true, currency: true, archivedAt: true },
       orderBy: { name: 'asc' },
     }),
     prisma.project.findMany({
@@ -32,7 +33,7 @@ export default async function TaxClosePage() {
         <main className="flex-1 p-6" role="main">
           <TaxCloseClient
             initialCloses={closes}
-            accounts={accounts}
+            accounts={scopeOptions(accounts)}
             projects={projects}
           />
         </main>

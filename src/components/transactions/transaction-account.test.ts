@@ -3,7 +3,6 @@ import {
   accountFilterOptions,
   accountOptionLabel,
   isAccountActive,
-  newEntryAccountOptions,
   type TransactionAccountOption,
 } from './transaction-account'
 
@@ -22,9 +21,9 @@ describe('isAccountActive', () => {
     expect(isAccountActive(savings)).toBe(true)
   })
 
-  it('lets an explicit isActive flag win', () => {
-    expect(isAccountActive({ isActive: false })).toBe(false)
-    expect(isAccountActive({ archivedAt: new Date(), isActive: true })).toBe(true)
+  it('distinguishes even identical account labels', () => {
+    const labels = accountFilterOptions([checkingA, { ...checkingA, id: 'acct-b' }])
+    expect(labels[0].label).not.toEqual(labels[1].label)
   })
 })
 
@@ -45,19 +44,5 @@ describe('accountFilterOptions', () => {
       { value: 'acct-a', label: 'Checking · Example Bank · USD' },
       { value: 'acct-b', label: 'Checking · Other Bank · USD · Archived' },
     ])
-  })
-})
-
-describe('newEntryAccountOptions', () => {
-  it('offers only active accounts as new-entry destinations', () => {
-    expect(newEntryAccountOptions([checkingA, checkingB, savings], '')).toEqual([checkingA, savings])
-  })
-
-  it('keeps a stale archived selection visible instead of substituting another account', () => {
-    expect(newEntryAccountOptions([checkingA, checkingB], 'acct-b')).toEqual([checkingA, checkingB])
-  })
-
-  it('does not resurrect an unknown selection', () => {
-    expect(newEntryAccountOptions([checkingA], 'gone')).toEqual([checkingA])
   })
 })

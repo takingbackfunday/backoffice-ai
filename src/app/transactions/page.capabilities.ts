@@ -10,10 +10,11 @@ export const capability: PageCapability = {
     'Split a transaction into ledger lines with their own amounts, categories and projects',
     'Bulk delete duplicate or unwanted transactions',
     'Create a categorisation rule from an edited row',
-    'Filter by account or project',
+    'Filter by account ID (including archived accounts) or project',
+    'Record a new transaction in an active account',
   ],
   deepLinks: {},
   reads: ['Transaction', 'TransactionSplit', 'Category', 'Payee', 'Project', 'CategorizationRule'],
   writes: ['Transaction', 'TransactionSplit', 'CategorizationRule'],
-  relatedRoutes: ['/upload', '/rules', '/accounts'],
+  relatedRoutes: ['/upload', '/rules', '/bank-accounts'],
 }

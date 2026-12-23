@@ -70,9 +70,9 @@ export function ColumnMapper({
   useEffect(() => {
     if (loadingAccounts || !accountId) return
     if (resolveActiveAccountId(accountId, destinationAccounts)) return
-    useUploadStore.setState({ accountId: null })
+    setAccountId('')
     setClearedSelection(true)
-  }, [loadingAccounts, accountId, destinationAccounts])
+  }, [loadingAccounts, accountId, destinationAccounts, setAccountId])
 
   const handleAccountArchived = useCallback((id: string) => {
     setAccounts((prev) => prev.filter((a) => a.id !== id))

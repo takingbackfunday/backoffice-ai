@@ -19,7 +19,7 @@ import { NlSearchBar } from './toolbar/nl-search-bar'
 import { DateFilterHeader } from './headers/date-filter-header'
 import { FilterableSortHeader } from './headers/filterable-sort-header'
 import {
-  accountFilterOptions, isAccountActive, newEntryAccountOptions,
+  accountFilterOptions, isAccountActive,
   type TransactionAccountOption,
 } from './transaction-account'
 
@@ -124,20 +124,25 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
     if (!initialPayees) fetch('/api/payees').then((r) => r.json()).then((j) => { if (!j.error) setPayees(j.data ?? []) }).catch(() => {})
   }, [initialProjects, initialCategoryGroups, initialPayees])
 
+  async function refreshAccounts() {
+    const response = await fetch('/api/accounts', { cache: 'no-store' })
+    const result = await response.json()
+    if (response.ok && Array.isArray(result.data)) setAccounts(result.data)
+  }
+
   useEffect(() => {
-    if (initialAccounts) return
-    fetch('/api/accounts').then((r) => r.json()).then((j) => { if (!j.error) setAccounts(j.data ?? []) }).catch(() => {})
+    if (!initialAccounts) void refreshAccounts().catch(() => {})
   }, [initialAccounts])
 
   // Arriving via an account deep link pre-selects that account for a manual
   // entry — only while it is still an active destination, never substituting
   // a different account for an archived one.
-  useEffect(() => {
+  function startEntry() {
     const filterAccountId = data.filters.accountId
-    if (!addingRow || newRow.accountId || !filterAccountId) return
-    if (!accounts.some((a) => a.id === filterAccountId && isAccountActive(a))) return
-    setNewRow((r) => (r.accountId ? r : { ...r, accountId: filterAccountId }))
-  }, [addingRow, accounts, data.filters.accountId, newRow.accountId])
+    const target = accounts.find(a => a.id === filterAccountId && isAccountActive(a))
+    setNewRow(r => ({ ...r, accountId: target?.id ?? '' }))
+    setAddingRow(true)
+  }
 
   function handleApplyComplete() {
     data.refetch()
@@ -172,7 +177,16 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
         }),
       })
       const json = await res.json()
-      if (json.error) { setNewRowError(json.error); setSavingNew(false); return }
+      if (json.error) {
+        if (json.code === 'ACCOUNT_ARCHIVED' || json.code === 'NOT_FOUND') {
+          setNewRow(r => ({ ...r, accountId: '' }))
+          setAccounts(prev => prev.filter(a => a.id !== newRow.accountId))
+          await refreshAccounts().catch(() => {})
+        }
+        setNewRowError(json.error)
+        setSavingNew(false)
+        return
+      }
       // The current filters, sort and page determine whether this row belongs
       // in the view. Re-read instead of optimistically showing a non-match.
       data.refetch()
@@ -225,7 +239,7 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
           onConfirmBulkDelete={bulk.confirmBulkDelete}
           onExitSelectMode={bulk.exitSelectMode}
           onSetSelectMode={bulk.setSelectMode}
-          onSetAddingRow={setAddingRow}
+          onSetAddingRow={startEntry}
           addingRow={addingRow}
           onCreateInvoice={bulkCreate.openPicker}
         />
@@ -314,7 +328,7 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
                 setNewRow={setNewRow}
                 savingNew={savingNew}
                 newRowError={newRowError}
-                accounts={newEntryAccountOptions(accounts, newRow.accountId)}
+                accounts={accounts}
                 payees={payees}
                 setPayees={setPayees}
                 categoryGroups={categoryGroups}

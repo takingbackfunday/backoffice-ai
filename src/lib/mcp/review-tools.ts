@@ -96,7 +96,7 @@ export async function listReviewsTool(userId: string, _input: z.output<typeof li
   try {
     const result = await listReviews(prisma, userId)
     return {
-      accounts: result.accounts,
+      accounts: result.accounts.map(({ id, name, currency }) => ({ id, name, currency })),
       reviews: result.reviews.map(serializeReviewRow),
       suggested: result.suggested,
     }

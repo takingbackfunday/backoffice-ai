@@ -112,6 +112,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
     if (resolveActiveAccountId(initialAccountId, accounts)) {
       setAccountId(initialAccountId)
     } else {
+      setAccountId('')
       setStaleDeepLink(true)
     }
   }, [initialAccountId, accountsLoaded, accounts, setAccountId])

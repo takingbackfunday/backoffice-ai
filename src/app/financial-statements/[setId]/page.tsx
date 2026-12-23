@@ -4,6 +4,7 @@ import { Header } from '@/components/layout/header'
 import { Sidebar } from '@/components/layout/sidebar'
 import { StatementsRail } from '@/components/financial-statements/statements-rail'
 import { prisma } from '@/lib/prisma'
+import { scopeOptions } from '@/lib/account-labels'
 import { financialStatementsEnabled } from '@/lib/financial-statements/config'
 import { FinancialStatementsError, financialStatements } from '@/lib/financial-statements/service'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
@@ -25,7 +26,7 @@ export default async function FinancialStatementsSetPage({ params }: { params: P
   const [accounts, projects] = await Promise.all([
     prisma.account.findMany({
       where: { userId },
-      select: { id: true, name: true, currency: true, type: true },
+      select: { id: true, name: true, currency: true, type: true, archivedAt: true },
       orderBy: { name: 'asc' },
     }),
     prisma.project.findMany({
@@ -43,7 +44,7 @@ export default async function FinancialStatementsSetPage({ params }: { params: P
         <main className="flex-1 p-6" role="main">
           <StatementsRail
             initial={initial}
-            accounts={accounts.map(account => ({
+            accounts={scopeOptions(accounts).map(account => ({
               id: account.id, name: account.name, currency: account.currency,
               kind: account.type === 'CREDIT_CARD' ? 'CREDIT_CARD' : 'CASH',
             }))}

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { MoreHorizontal } from 'lucide-react'
 import { PortalDropdown } from '@/components/ui/portal-dropdown'
 import { useOutsideClick } from '@/hooks/use-outside-click'
@@ -11,6 +11,7 @@ const itemClass = 'flex w-full items-center text-left text-sm px-3 py-2 min-h-[4
 
 interface Props {
   account: AccountData
+  disabled: boolean
   onRename: (account: AccountData) => void
   onArchive: (account: AccountData) => void
   onRestore: (account: AccountData) => void
@@ -18,7 +19,7 @@ interface Props {
 }
 
 /** One accessible "…" menu per row: click or ArrowDown opens, arrows/Home/End move, Escape closes + refocuses. */
-export function AccountActionsMenu({ account, onRename, onArchive, onRestore, onDelete }: Props) {
+export function AccountActionsMenu({ account, disabled, onRename, onArchive, onRestore, onDelete }: Props) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -27,27 +28,13 @@ export function AccountActionsMenu({ account, onRename, onArchive, onRestore, on
 
   useOutsideClick(triggerRef, () => setOpen(false), { enabled: open, ignoreSelector: '[data-portal-dropdown]' })
 
-  useEffect(() => {
-    if (!open) return
-    // PortalDropdown mounts its children once the anchor rect lands, a frame or two later — retry until focusable.
-    let raf = 0
-    let tries = 0
-    const attempt = () => {
-      const el = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')
-      if (el) el.focus()
-      else if (++tries < 30) raf = requestAnimationFrame(attempt)
-    }
-    raf = requestAnimationFrame(attempt)
-    return () => cancelAnimationFrame(raf)
-  }, [open])
-
   function close(refocus = false) {
     setOpen(false)
     if (refocus) triggerRef.current?.focus()
   }
 
   function choose(action: () => void) {
-    setOpen(false)
+    close(true)
     action()
   }
 
@@ -74,6 +61,7 @@ export function AccountActionsMenu({ account, onRename, onArchive, onRestore, on
     <div className="relative shrink-0">
       <button
         ref={triggerRef}
+        disabled={disabled}
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -85,7 +73,10 @@ export function AccountActionsMenu({ account, onRename, onArchive, onRestore, on
         <MoreHorizontal className="w-4 h-4" aria-hidden />
       </button>
       <PortalDropdown anchorRef={triggerRef} open={open} align="right" className="min-w-48 rounded-md border bg-background shadow-lg p-1 z-50">
-        <div ref={menuRef} role="menu" aria-label={label} className="flex flex-col" onKeyDown={onMenuKeyDown}>
+        <div ref={node => {
+          menuRef.current = node
+          node?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+        }} role="menu" aria-label={label} className="flex flex-col" onKeyDown={onMenuKeyDown}>
           {archived && (
             <a role="menuitem" className={itemClass} href={`/transactions?accountId=${account.id}`} onClick={() => setOpen(false)}>
               View transactions

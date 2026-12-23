@@ -14,7 +14,7 @@ export interface AccountData {
   institution: { name: string }
 }
 interface Props { accounts: AccountData[]; onboarding: boolean; bankImportEnabled: boolean }
-interface Body { error?: string; code?: string; data?: unknown }
+interface Body { error?: string; code?: string; data?: unknown; captureId?: string }
 
 async function readBody(response: Response): Promise<Body> {
   try { return (await response.json()) as Body } catch { return {} }
@@ -26,12 +26,16 @@ function parseReview(data: unknown, expectedId: string): AccountImpact | null {
   const r = data as Record<string, unknown>
   if (r.id !== expectedId || typeof r.name !== 'string' || !r.name || typeof r.updatedAt !== 'string' || !r.updatedAt) return null
   if (!(r.archivedAt === null || typeof r.archivedAt === 'string') || typeof r.pendingImport !== 'boolean' || !Array.isArray(r.blockers)) return null
-  const blockers = r.blockers.map((b) => (b && typeof b === 'object' ? b as Record<string, unknown> : null))
-  if (blockers.some((b) => !b || typeof b.label !== 'string' || typeof b.count !== 'number' || !Number.isFinite(b.count))) return null
+  const blockers: AccountImpact['blockers'] = []
+  for (const b of r.blockers) {
+    if (!b || typeof b.label !== 'string' || !Number.isSafeInteger(b.count) || b.count <= 0) return null
+    blockers.push({ label: b.label, count: b.count })
+  }
   return {
     id: r.id as string, name: r.name, updatedAt: r.updatedAt, archivedAt: r.archivedAt as string | null,
     pendingImport: r.pendingImport,
-    blockers: (blockers as Array<{ label: string; count: number }>).filter((b) => b.count > 0),
+    captureId: typeof r.captureId === 'string' ? r.captureId : undefined,
+    blockers,
   }
 }
 
@@ -95,13 +99,13 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
         router.refresh()
         return
       }
-      const message = response.ok ? 'Unexpected response from the server. Nothing was saved.' : (body.error ?? 'Could not save this account. Please try again.')
+      const message = response.ok ? 'Could not verify the change. Refresh this page.' : (body.error ?? 'Could not save this account. Please try again.')
       if (response.status === 412) {
         closeDialog()
         setNotice({ text: 'This account changed elsewhere. The list has been refreshed — please try again.' })
         router.refresh()
       } else if (body.code === 'ACCOUNT_PENDING_IMPORT') {
-        setDialog({ kind: 'pending', account })
+        setDialog({ kind: 'pending', account, captureId: body.captureId })
       } else fail(message, surface)
     } catch {
       fail('Could not save this account. Please try again.', surface)
@@ -141,7 +145,7 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
           error: !response.ok ? (body.error ?? 'Could not check what depends on this account.')
             : 'The account review was unexpected. Nothing was deleted — please retry.',
         })
-      } else if (review.pendingImport) setDialog({ kind: 'pending', account })
+      } else if (review.pendingImport) setDialog({ kind: 'pending', account, captureId: review.captureId })
       else {
         setDialog({ kind: 'delete', account, phase: 'review', review })
         if (refreshed) setDialogNotice('Information changed — review refreshed.')
@@ -176,7 +180,7 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
 
   return (
     <>
-      {onboarding && <OnboardingBanner step={2} message="Add your first bank account or credit card to start importing transactions." onSkip={handleSkip} />}
+      {onboarding && !showAllArchived && <OnboardingBanner step={2} message="Add your first bank account or credit card to start importing transactions." onSkip={handleSkip} />}
       <div className="flex items-center justify-between mb-4 gap-3">
         <p className="text-sm text-muted-foreground">Accounts are used to group transactions. Each account belongs to an institution.</p>
         <a href={addHref} className="shrink-0 rounded-md bg-[#3C3489] px-4 py-1.5 text-sm font-medium text-[#EEEDFE] hover:bg-[#2d2770] transition-colors" data-testid="add-account-btn">+ Add account</a>
@@ -184,20 +188,18 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
       {notice && (
         <p className="mb-4 flex flex-wrap items-center gap-2 text-sm" role="status">
           <span>{notice.text}</span>
-          {noticeAccount && <button type="button" className="underline underline-offset-2" onClick={() => restoreAccount(noticeAccount)}>Restore</button>}
+          {noticeAccount?.archivedAt && <button type="button" disabled={busy} className="underline underline-offset-2" onClick={() => restoreAccount(noticeAccount)}>Restore</button>}
           <button type="button" className="text-xs text-muted-foreground underline-offset-2 hover:underline" onClick={() => setNotice(null)}>Dismiss</button>
         </p>
       )}
       {archivedCount > 0 && (
         <label className="mb-4 flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={effectiveShowArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+          <input type="checkbox" checked={effectiveShowArchived} disabled={showAllArchived} onChange={(e) => setShowArchived(e.target.checked)} />
           Show archived ({archivedCount})
         </label>
       )}
       {accounts.length === 0 ? (
         <p className="text-sm text-muted-foreground rounded-lg border border-dashed px-4 py-8 text-center">No accounts yet. Add one to start importing transactions.</p>
-      ) : visible.length === 0 ? (
-        <p className="text-sm text-muted-foreground rounded-lg border border-dashed px-4 py-8 text-center">No active accounts. Show archived accounts above to restore or delete one.</p>
       ) : (
         <ul className="flex flex-col gap-2" data-testid="accounts-list">
           {visible.map((a) => (
@@ -212,7 +214,7 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
               <div className="flex flex-wrap items-center justify-end gap-3">
                 <span className="text-xs text-muted-foreground">{a.lastImportAt ? `Last import: ${new Date(a.lastImportAt).toLocaleDateString()}` : 'Never imported'}</span>
                 {bankImportEnabled && a.archivedAt === null && <BankAccountImportActions account={a} />}
-                <AccountActionsMenu account={a}
+                <AccountActionsMenu account={a} disabled={busy}
                   onRename={(account) => openDialog({ kind: 'rename', account })}
                   onArchive={(account) => openDialog({ kind: 'archive', account })}
                   onRestore={(account) => restoreAccount(account)}
@@ -222,7 +224,7 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
           ))}
         </ul>
       )}
-      <AccountLifecycleDialog state={dialog} busy={busy} error={dialogError} notice={dialogNotice}
+      <AccountLifecycleDialog key={dialog?.kind ?? 'closed'} state={dialog} busy={busy} error={dialogError} notice={dialogNotice}
         onCancel={closeDialog} onSubmit={submitAction} onRetryReview={(account) => void loadReview(account, false)} />
     </>
   )

@@ -70,12 +70,11 @@ export const useUploadStore = create<UploadStore>((set, get) => ({
     }
   },
 
-  setProfileHit: (profileHit) => {
-    set({ profileHit })
-    if (profileHit?.accountId) {
-      set({ accountId: profileHit.accountId })
-    }
-  },
+  // A remembered default must never replace an explicit destination or a
+  // cleared selection ('') that requires the owner to choose again.
+  setProfileHit: (profileHit) => set(state => ({
+    profileHit, accountId: state.accountId ?? profileHit?.accountId ?? null,
+  })),
 
   clearProfileHit: () => set({ profileHit: null }),
 

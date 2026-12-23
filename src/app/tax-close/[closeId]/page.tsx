@@ -7,6 +7,7 @@ import { TaxCloseDetailClient } from '@/components/tax-close/tax-close-detail-cl
 import { BulkAllocationPreview } from '@/components/tax-close/bulk-allocation-preview'
 import { ScheduleEPanel } from '@/components/tax-close/schedule-e-panel'
 import { prisma } from '@/lib/prisma'
+import { scopeOptions } from '@/lib/account-labels'
 import { getCloseStatus, TaxCloseServiceError } from '@/lib/tax-close/service'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 
@@ -27,7 +28,7 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
   const [accounts, projects, batches] = await Promise.all([
     prisma.account.findMany({
       where: { userId },
-      select: { id: true, name: true },
+      select: { id: true, name: true, archivedAt: true },
       orderBy: { name: 'asc' },
     }),
     prisma.project.findMany({
@@ -47,7 +48,7 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
         <main className="flex-1 p-6" role="main">
           <TaxCloseDetailClient
             initialStatus={status}
-            accounts={accounts}
+            accounts={scopeOptions(accounts)}
             projects={projects}
           />
           {velocityEnabled && <BulkAllocationPreview closeId={closeId} projects={projects} />}
