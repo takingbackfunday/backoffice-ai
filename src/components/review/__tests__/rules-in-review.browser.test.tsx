@@ -48,7 +48,9 @@ async function buildDrawerHarness(rulesEnabled = true) {
           return { id: 'rcpt-1', actionType: 'CATEGORY_BATCH_APPLY', summary: '3 entries categorized',
             createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: approval.body.idempotencyKey,
             targetIds: approval.body.transactionIds, reversesReceiptId: null, reversedByReceipt: null,
-            beforeState: {}, afterState: {} }
+            beforeState: {}, afterState: approval.body.offerRule
+              ? { ruleOffer: { status: 'pending', keyword: approval.body.offerRule.keyword, excludedIds: approval.body.offerRule.excludedIds ?? [] } }
+              : {} }
         },
         patch: async () => true,
       }
@@ -83,7 +85,9 @@ async function buildBusinessDrawerHarness() {
           return { id: 'rcpt-1', actionType: 'CATEGORY_BATCH_APPLY', summary: 'entries categorized',
             createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: approval.body.idempotencyKey,
             targetIds: approval.body.transactionIds, reversesReceiptId: null, reversedByReceipt: null,
-            beforeState: {}, afterState: { undecidedAssignmentCount: 0 } }
+            beforeState: {}, afterState: { undecidedAssignmentCount: 0, ...(approval.body.offerRule
+              ? { ruleOffer: { status: 'pending', keyword: approval.body.offerRule.keyword, excludedIds: approval.body.offerRule.excludedIds ?? [] } }
+              : {}) } }
         },
         patch: async () => true,
       }
@@ -147,7 +151,9 @@ async function buildBigBusinessHarness(count: number) {
             })
             return { id: 'rcpt-batch', actionType: 'CATEGORY_BATCH_APPLY', summary: ids.length + ' entries categorized',
               createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: approval.body.idempotencyKey,
-              targetIds: ids, reversesReceiptId: null, reversedByReceipt: null, beforeState: {}, afterState: {} }
+              targetIds: ids, reversesReceiptId: null, reversedByReceipt: null, beforeState: {}, afterState: approval.body.offerRule
+                ? { ruleOffer: { status: 'pending', keyword: approval.body.offerRule.keyword, excludedIds: approval.body.offerRule.excludedIds ?? [] } }
+                : {} }
           },
           patch: async () => true,
         }

@@ -786,4 +786,247 @@ describe('review workspace in Chrome', () => {
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })
+
+  it('saved disposition with a failed reload says saved, blocks decisions and refreshes without replaying the PATCH', { timeout: 30_000 }, async () => {
+    const row = {
+      id: 'd1', date: '2026-11-28', description: 'Dup Charge', amount: '-60.00', account: 'Checking', currency: 'USD',
+      personalLines: 0, assignment: 'Unassigned', projectId: null, category: null, legacy: false,
+      split: false, linked: false, locked: false,
+      version: { updatedAt: '2026-12-01T00:00:00.000Z', splitRevision: 0 },
+    }
+    let disposition = 'OPEN'
+    let failReload = false
+    const patches: Array<Record<string, unknown>> = []
+    const detailFor = () => ({
+      ...detail,
+      canComplete: false,
+      openItems: disposition === 'OPEN' ? 1 : 0,
+      deferred: disposition === 'DEFERRED' ? 1 : 0,
+      queue: {
+        groups: [],
+        exceptions: [{
+          itemKey: 'overlap:1', itemType: 'OVERLAP_AMBIGUOUS', disposition, version: 'v1', note: null,
+          rowCount: 1, totalAmount: '-60.00', currency: 'USD',
+          reason: 'Possible repeated bank entry.', rows: [row],
+        }],
+        undecided: [], personal: [], alreadyCategorized: [], total: 1, truncated: false, warning: null,
+      },
+    })
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') {
+          if (failReload) return route.fulfill({ status: 500, json: { error: 'Reload unavailable' } })
+          return route.fulfill({ json: { data: detailFor() } })
+        }
+        if (path === '/api/reviews/r1/items' && request.method() === 'PATCH') {
+          const body = request.postDataJSON() as Record<string, unknown>
+          patches.push(body)
+          disposition = String(body.disposition)
+          return route.fulfill({ json: { data: { id: 'r1' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      await page.locator('article', { hasText: 'Dup Charge' }).getByRole('button', { name: 'Review entry' }).click()
+      await page.getByRole('heading', { name: 'Review bank entry' }).waitFor()
+
+      // The disposition PATCH saves, but the reload after it fails.
+      failReload = true
+      await page.getByRole('button', { name: 'Skip for now' }).click()
+      const savedAlert = page.getByRole('alert').filter({ hasText: 'Saved, but the review could not be reloaded' }).first()
+      await savedAlert.waitFor()
+      expect(await page.getByText(/Nothing was applied/).count()).toBe(0)
+      // The drawer is closed, so the refresh control is reachable before any
+      // further decision; it gains focus for keyboard users.
+      expect(await page.getByRole('heading', { name: 'Review bank entry' }).count()).toBe(0)
+      const refreshButton = page.getByRole('button', { name: 'Refresh review' })
+      await refreshButton.waitFor()
+      expect(await refreshButton.isEnabled()).toBe(true)
+      await expect.poll(async () => page.evaluate(() => document.activeElement?.textContent)).toBe('Refresh review')
+      // No further decisions on stale state, and exactly one PATCH was sent.
+      const card = page.locator('article', { hasText: 'Dup Charge' })
+      expect(await card.getByRole('button', { name: /Defer item/ }).isDisabled()).toBe(true)
+      expect(await card.getByRole('button', { name: /Dismiss item/ }).isDisabled()).toBe(true)
+      expect(patches).toHaveLength(1)
+      expect(patches[0]).toMatchObject({ itemKey: 'overlap:1', disposition: 'DEFERRED' })
+
+      // Refreshing while the reload still fails keeps the saved message and
+      // still does not replay the PATCH.
+      await refreshButton.click()
+      await savedAlert.waitFor()
+      expect(patches).toHaveLength(1)
+
+      // Once the reload succeeds the saved disposition shows and decisions resume.
+      failReload = false
+      await page.getByRole('button', { name: 'Refresh review' }).click()
+      await page.getByRole('alert').filter({ hasText: 'Saved, but the review could not be reloaded' }).waitFor({ state: 'hidden' })
+      await card.getByText('Deferred', { exact: true }).waitFor()
+      expect(await card.getByRole('button', { name: /Reopen item/ }).isEnabled()).toBe(true)
+      expect(patches).toHaveLength(1)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('saved finish with a failed reload says saved, blocks refinish and refreshes without replaying the PATCH', { timeout: 30_000 }, async () => {
+    let completed = false
+    let failReload = false
+    const patches: Array<Record<string, unknown>> = []
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') {
+          if (failReload) return route.fulfill({ status: 500, json: { error: 'Reload unavailable' } })
+          return route.fulfill({ json: { data: { ...detail, status: completed ? 'COMPLETED' : 'IN_PROGRESS' } } })
+        }
+        if (path === '/api/reviews/r1' && request.method() === 'PATCH') {
+          const body = request.postDataJSON() as Record<string, unknown>
+          patches.push(body)
+          if (body.status === 'COMPLETED') completed = true
+          return route.fulfill({ json: { data: { id: 'r1' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      await page.getByRole('button', { name: 'Finish review' }).first().click()
+      await page.getByRole('heading', { name: 'Finish review?' }).waitFor()
+
+      // The finish PATCH saves, but the reload after it fails.
+      failReload = true
+      await page.getByRole('dialog').getByRole('button', { name: 'Finish review' }).click()
+      await page.getByRole('alert').filter({ hasText: 'Saved, but the review could not be reloaded' }).first().waitFor()
+      expect(await page.getByRole('heading', { name: 'Finish review?' }).count()).toBe(0)
+      const refreshButton = page.getByRole('button', { name: 'Refresh review' })
+      await refreshButton.waitFor()
+      expect(await refreshButton.isEnabled()).toBe(true)
+      // Finishing again is blocked on stale state; exactly one PATCH was sent.
+      expect(await page.getByRole('button', { name: 'Finish review' }).first().isDisabled()).toBe(true)
+      expect(patches).toEqual([{ status: 'COMPLETED', preparedVersion: 'pv-ready' }])
+
+      await refreshButton.click()
+      await page.getByRole('alert').filter({ hasText: 'Saved, but the review could not be reloaded' }).first().waitFor()
+      expect(patches).toHaveLength(1)
+
+      failReload = false
+      await page.getByRole('button', { name: 'Refresh review' }).click()
+      await page.getByRole('alert').filter({ hasText: 'Saved, but the review could not be reloaded' }).waitFor({ state: 'hidden' })
+      await page.getByText('Finished', { exact: false }).first().waitFor()
+      await page.getByRole('button', { name: 'Reopen review' }).waitFor()
+      expect(await page.getByRole('button', { name: 'Reopen review' }).isEnabled()).toBe(true)
+      expect(patches).toHaveLength(1)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('truncated scope with no open rows in the first 10,000 shows a partial check and narrow-scope CTA, never all-clear', { timeout: 30_000 }, async () => {
+    const truncatedDetail = {
+      ...detail,
+      canComplete: false,
+      openItems: 0, deferred: 0, dismissed: 0,
+      queue: {
+        groups: [], exceptions: [], undecided: [], personal: [], alreadyCategorized: detail.queue.alreadyCategorized,
+        total: 10000, truncated: true, warning: null,
+      },
+    }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: truncatedDetail } })
+        if (path === '/api/reviews' && request.method() === 'GET') {
+          return route.fulfill({ json: { data: {
+            accounts: [{ id: 'a1', name: 'Checking', currency: 'USD', institution: 'Bank', type: 'CURRENT', archived: false }],
+            reviews: [],
+            suggested: { periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: generatedPeriodLabel('2026-11-01', '2026-11-30') },
+          } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+
+      // Partial, not all-clear, everywhere the old all-clear claims lived.
+      await page.getByText('Partial check: no open decisions in the first 10,000 records').waitFor()
+      await page.getByText('Transactions: Handled in first 10,000 records — partial check').first().waitFor()
+      await page.getByText(/10000 bank records checked — partial/).waitFor()
+      expect(await page.getByText('No decisions left', { exact: true }).count()).toBe(0)
+      expect(await page.getByText(/All imported entries handled/).count()).toBe(0)
+      expect(await page.getByText(/Imported entries handled/).count()).toBe(0)
+      expect(await page.getByText(/accounted for/).count()).toBe(0)
+
+      // The finish dialog agrees: partial alert and no way to confirm.
+      await page.getByRole('button', { name: 'Finish review' }).first().click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByText('Only the first 10,000 bank records were checked. Narrow the dates or accounts before finishing.').waitFor()
+      expect(await dialog.getByRole('button', { name: 'Finish with open items' }).isDisabled()).toBe(true)
+      await dialog.getByRole('button', { name: 'Cancel' }).click()
+
+      // The narrow-scope CTA opens the scope editor.
+      await page.getByRole('button', { name: 'Narrow dates or accounts' }).first().click()
+      await page.getByLabel(/Start date/).waitFor()
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('already finished quiet review does not prompt to finish again', { timeout: 30_000 }, async () => {
+    const finishedDetail = { ...detail, status: 'COMPLETED' }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: finishedDetail } })
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      await page.getByText('Finished', { exact: false }).first().waitFor()
+
+      expect(await page.getByRole('button', { name: 'Finish review' }).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Finish with open items' }).count()).toBe(0)
+      expect(await page.getByText(/You can finish the review when you are ready/).count()).toBe(0)
+      await page.getByText('Review finished. Reopen it to make more changes.').first().waitFor()
+      expect(await page.getByRole('button', { name: 'Reopen review' }).isEnabled()).toBe(true)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
 })

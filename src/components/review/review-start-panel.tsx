@@ -162,8 +162,7 @@ function ScopeForm({ list, initial, reviewId, hasReceipts, onSaved, resumeReview
   const archivedSuggested = suggestedAccounts.filter(a => a.archived).length
   const silentSuggested = (preview?.accounts ?? []).filter(a => a.suggested && a.previous && a.rowCount === 0).length
   const notIncluded = preview ? list.accounts.filter(a => !ids.includes(a.id)) : []
-  const selectedRecords = ids.reduce((sum, id) => sum + (previewById.get(id)?.rowCount ?? 0), 0)
-  const showEmpty = isNew && !previewLoading && !previewError && Boolean(preview) && selectedRecords === 0
+  const showEmpty = isNew && !previewLoading && !previewError && preview?.accounts.every(a => a.rowCount === 0)
   const exactMatchReview = isNew && ids.length > 0 ? list.reviews.find(r =>
     r.periodStart === start && r.periodEnd === end && sameIds(r.accountIds, ids)) : undefined
   // Same destination as the promoted "Resume review" link above: showing a

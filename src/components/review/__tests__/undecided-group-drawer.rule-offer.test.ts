@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pendingRuleOfferKeyword } from '../undecided-group-drawer'
+import { pendingRuleOfferKeyword } from '../pending-rule-offer'
 
 describe('pendingRuleOfferKeyword', () => {
   it('returns the keyword only for a pending stored offer', () => {

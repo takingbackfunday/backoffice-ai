@@ -13,18 +13,33 @@ export type ReviewActions = {
 }
 export const approvalKey = () => crypto.randomUUID()
 
+const SAVED_STALE_MESSAGE = 'Saved, but the review could not be reloaded. Refresh before continuing — do not retry this change or make another decision yet.'
+
 export function useFinancialReview(id: string) {
   const base = `/api/reviews/${encodeURIComponent(id)}`
   const [review, setReview] = useState<ReviewDetail>()
   const [receipt, setReceipt] = useState<ReceiptData>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  // True only between a write that succeeded server-side and a later successful
+  // reload. While true the local review is stale: no PATCH/approve may replay.
+  const [savedStale, setSavedStale] = useState(false)
+  const savedStaleRef = useRef(false)
   const locked = useRef(false)
   const unresolved = useRef<string | null>(null)
+
+  const markSavedStale = useCallback(() => {
+    savedStaleRef.current = true
+    setSavedStale(true)
+    setError(SAVED_STALE_MESSAGE)
+  }, [])
 
   const reload = useCallback(async (expectedKey = unresolved.current) => {
     const data = await reviewRequest(base, ReviewDetailSchema)
     setReview(data)
+    // A successful reload is fresh authoritative state again.
+    savedStaleRef.current = false
+    setSavedStale(false)
     const saved = expectedKey ? data.receipts.find(r => r.idempotencyKey === expectedKey) : undefined
     if (saved) setReceipt(saved)
     return saved
@@ -40,15 +55,26 @@ export function useFinancialReview(id: string) {
     finally { locked.current = false; setBusy(false) }
   }, [])
 
-  const refresh = useCallback(async () => { await run(async () => { await reload() }) }, [run, reload])
+  const refresh = useCallback(async () => {
+    await run(async () => { await reload() })
+    // A failed manual refresh while stale must not replace the saved message
+    // with a generic error (the change did save; only the reload failed).
+    // Refresh only ever GETs — it never replays the saved PATCH.
+    if (savedStaleRef.current) setError(SAVED_STALE_MESSAGE)
+  }, [run, reload])
   useEffect(() => { void refresh() }, [refresh])
 
   const approve: ReviewActions['approve'] = approval => run(async () => {
+    if (savedStaleRef.current) { setError(SAVED_STALE_MESSAGE); return undefined }
     // A disconnected confirmation is never resubmitted until we can inspect receipts.
     if (unresolved.current) {
       const existing = await reload()
-      if (existing) { unresolved.current = null; return existing }
       unresolved.current = null
+      if (existing) {
+        if (existing.idempotencyKey === approval.body.idempotencyKey) return existing
+        setError('Your previous change was saved. Check its receipt before confirming this new change.')
+        return undefined
+      }
     }
     unresolved.current = approval.body.idempotencyKey
     let saved: ReceiptData | undefined
@@ -66,7 +92,8 @@ export function useFinancialReview(id: string) {
       return undefined
     } catch {
       if (saved) {
-        setError('Receipt saved, but the review could not reload. Refresh before continuing.')
+        unresolved.current = null
+        markSavedStale()
         return saved
       }
       setError('Could not reload receipts. Reconnect and refresh before retrying.')
@@ -75,17 +102,32 @@ export function useFinancialReview(id: string) {
   })
 
   const patch: ReviewActions['patch'] = async (body, path = '') => {
+    // Never replay a PATCH that already saved while its reload is outstanding:
+    // the caller still holds the pre-save version, so resubmitting it can only
+    // conflict or loop. The saved message (and a manual refresh) stay put.
+    if (savedStaleRef.current) { setError(SAVED_STALE_MESSAGE); return false }
     const result = await run(async () => {
       await reviewRequest(base + path, ReviewRefSchema, body, 'PATCH')
-      await reload()
+      try {
+        await reload()
+      } catch {
+        // The PATCH saved; only the reload failed. Report "saved" (not the
+        // generic PATCH-failure error), block further decisions until a
+        // manual refresh succeeds, and return false so callers do not
+        // advance/close as if they were showing fresh state.
+        markSavedStale()
+        return false
+      }
       return true
     })
     return result === true
   }
 
   return {
-    review, receipt, clearReceipt: () => setReceipt(undefined),
-    clearError: () => setError(''), refresh, error,
+    review, receipt, savedStale, clearReceipt: () => setReceipt(undefined),
+    // Dismissing an error must not clear the saved-but-stale state: it stays
+    // until a reload succeeds, otherwise stale buttons reopen decisions.
+    clearError: () => { if (!savedStaleRef.current) setError('') }, refresh, error,
     actions: { base, busy, approve, patch },
   }
 }

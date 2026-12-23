@@ -74,6 +74,8 @@ export interface ReviewSummaryLike {
   gapCount: number
   statementMismatchCount?: number
   coverage: readonly ReviewCoverageLike[]
+  /** When true only the first 10,000 records were checked — never claim all-clear. */
+  queue?: { truncated?: boolean }
 }
 
 export function transactionsLeft(review: Pick<ReviewSummaryLike, 'openItems' | 'deferred'>) {
@@ -86,6 +88,13 @@ export function transactionSummaryLine(review: ReviewSummaryLike) {
   if (left > 0) parts.push(`${left} left`)
   if (review.deferred > 0) parts.push(`${review.deferred} later`)
   if ((review.dismissed ?? 0) > 0) parts.push(`${review.dismissed} dismissed`)
+  if (review.queue?.truncated) {
+    // Only the first 10,000 records were checked: an empty queue in that slice
+    // says nothing about the rest, so never report everything as handled.
+    return parts.length
+      ? `${parts.join(' · ')} · partial (first 10,000 records only)`
+      : 'Handled in first 10,000 records — partial check'
+  }
   return parts.length ? parts.join(' · ') : 'Imported entries handled'
 }
 

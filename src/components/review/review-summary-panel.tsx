@@ -40,7 +40,12 @@ export function ReviewSummaryPanel({
 
   let nextInput: React.ReactNode
   if (review.queue.truncated) {
-    nextInput = <button type="button" className={button} onClick={onEditScope}>Narrow dates or accounts</button>
+    nextInput = (
+      <p>
+        Partial check: only the first 10,000 records were checked. Narrow the scope to check the rest.{' '}
+        <button type="button" className={button} onClick={onEditScope}>Narrow dates or accounts</button>
+      </p>
+    )
   } else if (mismatches > 0) {
     nextInput = <Link className={button} href="/tax-close">Resolve statement mismatch in Tax Close</Link>
   } else if (unverified > 0) {
@@ -70,7 +75,7 @@ export function ReviewSummaryPanel({
         <p>Statements: {statements.line}</p>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div className="rounded-lg border p-2"><p className="text-muted-foreground">Changes recorded</p><p className="text-base font-semibold">{changes}</p></div>
-          <div className="rounded-lg border p-2"><p className="text-muted-foreground">Still open</p><p className="text-base font-semibold">{left}</p></div>
+          <div className="rounded-lg border p-2"><p className="text-muted-foreground">{review.queue.truncated ? 'Open in first 10,000' : 'Still open'}</p><p className="text-base font-semibold">{left}</p></div>
           <div className="rounded-lg border p-2"><p className="text-muted-foreground">Deferred</p><p className="text-base font-semibold">{review.deferred}</p></div>
           <div className="rounded-lg border p-2"><p className="text-muted-foreground">Coverage unverified</p><p className="text-base font-semibold">{unverified}</p></div>
         </div>

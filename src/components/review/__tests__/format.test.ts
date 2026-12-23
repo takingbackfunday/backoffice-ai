@@ -27,6 +27,16 @@ describe('review summary lines', () => {
     expect(transactionSummaryLine({ ...base, openItems: 2, deferred: 0, dismissed: 0 })).toBe('2 left')
   })
 
+  it('never claims all handled for a truncated scope, even with an empty first 10,000', () => {
+    const truncated = { queue: { truncated: true } }
+    expect(transactionSummaryLine({ ...base, openItems: 0, deferred: 0, dismissed: 0, ...truncated }))
+      .toBe('Handled in first 10,000 records — partial check')
+    expect(transactionSummaryLine({ ...base, openItems: 0, deferred: 0, dismissed: 0, ...truncated }))
+      .not.toContain('Imported entries handled')
+    expect(transactionSummaryLine({ ...base, openItems: 3, deferred: 1, dismissed: 0, ...truncated }))
+      .toBe('2 left · 1 later · partial (first 10,000 records only)')
+  })
+
   it('summarizes statements from evidence counts', () => {
     expect(statementSummaryLine(base)).toBe('2 of 5 accounts covered · 2 coverage unverified · 1 mismatched')
     expect(statementSummaryLine({ ...base, coverage: [{ evidence: 'full' as const }] })).toBe('1 of 1 account covered')

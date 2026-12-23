@@ -11,6 +11,7 @@ import { fmtMoney, sum } from '@/lib/money'
 import { BATCH_LIMIT, batchPosition, chunkBatches } from './batches'
 import { RuleCheckSummary, ruleCheckCoversSelection, summarizeRuleCheck, type RuleCheckState } from './rule-check-summary'
 import { RuleOfferPanel } from './rule-offer-panel'
+import { pendingRuleOfferKeyword } from './pending-rule-offer'
 import { choiceLabel } from './assignment-batch-dialog'
 import { button, field, primary } from './styles'
 import { getTerminology, type BusinessType } from '@/lib/terminology'
@@ -94,7 +95,7 @@ export function CategoryGroupDrawer({
   const [ruleCheck, setRuleCheck] = useState<RuleCheckState | null>(null)
   const [ruleCheckAttempt, setRuleCheckAttempt] = useState(0)
   const [offerChecked, setOfferChecked] = useState(false)
-  const [submittedOfferKeyword, setSubmittedOfferKeyword] = useState<string | null>(null)
+  const [offerRequested, setOfferRequested] = useState(false)
   const [offerResolved, setOfferResolved] = useState(false)
   const ruleCheckSeqRef = useRef(0)
   // A manual pick suppresses auto-preselect only for the exact selection it
@@ -292,7 +293,9 @@ export function CategoryGroupDrawer({
       && ruleCheckCoversSelection(ruleCheck.data, selectedIds)
       && summarizeRuleCheck(ruleCheck.data, selectedIds).kind === 'none'
     const offerKeyword = checkMatchesSelection ? ruleCheck.data.suggestedKeyword : null
-    const shownExcludedIds = batchRows.filter(row => excludedIds.has(row.id)).map(row => row.id)
+    // All outstanding unselected group rows across batches, not just this
+    // page (the server independently derives/verifies the same set).
+    const excludedForOffer = pendingRows.filter(row => excludedIds.has(row.id)).map(row => row.id)
     const saved = await actions.approve({
       url: `${actions.base}/category-batch/commit`,
       body: {
@@ -300,13 +303,13 @@ export function CategoryGroupDrawer({
         ...(commitProjectId ? { projectId: commitProjectId } : {}),
         expectedVersions: preview.expectedVersions, previewVersion: preview.previewVersion,
         idempotencyKey,
-        ...(offerKeyword ? { offerRule: { keyword: offerKeyword, excludedIds: shownExcludedIds } } : {}),
+        ...(offerKeyword ? { offerRule: { keyword: offerKeyword, excludedIds: excludedForOffer } } : {}),
       },
     })
     if (saved) {
       setReceiptProjectName(appliedProjectName)
       setAppliedIds(previous => new Set([...previous, ...saved.targetIds, ...selectedIds]))
-      setSubmittedOfferKeyword(offerKeyword)
+      setOfferRequested(Boolean(offerKeyword))
       setOfferResolved(false)
       setReceipt(saved)
     }
@@ -351,7 +354,7 @@ export function CategoryGroupDrawer({
       clearAutoProject()
       setReceipt(null)
       setReceiptProjectName(null)
-      setSubmittedOfferKeyword(null)
+      setOfferRequested(false)
       setOfferResolved(false)
       setOfferChecked(false)
       setRuleCheck(null)
@@ -369,7 +372,9 @@ export function CategoryGroupDrawer({
       else if (onNext) onNext()
       else onClose()
     }
-    const showOfferPanel = rulesEnabled && Boolean(submittedOfferKeyword)
+    // Only a pending offer stored on the saved receipt earns the panel.
+    const savedOfferKeyword = pendingRuleOfferKeyword(receipt.afterState)
+    const showOfferPanel = rulesEnabled && Boolean(savedOfferKeyword)
     return (
       <ReviewSheet title="Category receipt" description={item.reason} onClose={onClose}>
         <div role="status" className="space-y-2 rounded-lg border bg-muted/30 p-3">
@@ -384,14 +389,15 @@ export function CategoryGroupDrawer({
             and excluded from business measures. Choose an assignment or defer them in Review.
           </p>
         )}
-        {showOfferPanel && submittedOfferKeyword && (
+        {rulesEnabled && offerRequested && !savedOfferKeyword && <p role="status" className="rounded-lg border bg-muted/30 p-3 text-muted-foreground">No future-import rule was offered. The entries may no longer qualify. Your category is saved.</p>}
+        {showOfferPanel && savedOfferKeyword && (
           <RuleOfferPanel
             reviewId={reviewId}
             receiptId={receipt.id}
             businessType={businessType}
             projectName={receiptProjectName}
             projectChoices={showProjectPicker ? projectChoices : undefined}
-            keyword={submittedOfferKeyword}
+            keyword={savedOfferKeyword}
             onResolved={async () => { setOfferResolved(true); await onOfferResolved?.() }}
             onLater={advanceAfterReceipt}
           />

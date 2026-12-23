@@ -28,7 +28,11 @@ type RuleOfferSummary = NonNullable<ReviewDetail['ruleOffers']>[number]
 import { actions as actionRow, button, card, primary, statuses } from './styles'
 
 export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string }) {
-  const { review, refresh, error, clearError, actions } = useFinancialReview(id)
+  const { review, refresh, error, clearError, actions, savedStale } = useFinancialReview(id)
+  // While a saved PATCH has not reloaded, local state is stale: every decision
+  // surface stays disabled until a manual refresh succeeds (GET only, no replay).
+  const blocked = savedStale
+  const blockedActions = blocked ? { ...actions, busy: true } : actions
   const [selected, setSelected] = useState<ReviewItem | null>(null)
   const [deepLinkSnapshot, setDeepLinkSnapshot] = useState<ReviewItem | null>(null)
   const [deepLinkOpen, setDeepLinkOpen] = useState(true)
@@ -56,6 +60,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
     previousDrawerKeyRef.current = key
     const frame = requestAnimationFrame(() => {
       if (key) {
+        suppressFocusRestoreRef.current = false
         const title = document.querySelector<HTMLElement>('[data-review-sheet-title]')
         title?.focus({ preventScroll: true })
         title?.scrollIntoView({ block: 'start' })
@@ -82,10 +87,37 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
     }
   }, [deepLinkOpen, itemKey, review, selected])
 
+  // A saved PATCH whose reload failed: move focus to the Refresh control in
+  // the saved banner. The decision surfaces themselves are closed during
+  // render below (and unmounted), so their stale buttons/picks cannot be
+  // reused and nothing unconfirmed is persisted or replayed after refresh.
+  useEffect(() => {
+    if (!savedStale) return
+    suppressFocusRestoreRef.current = true
+    const frame = requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.getElementById('review-refresh-stale')?.focus()
+    }))
+    return () => cancelAnimationFrame(frame)
+  }, [savedStale])
+
   if (!review) {
     return error
       ? <p role="alert">{error} <button type="button" className={button} onClick={() => void refresh()}>Retry</button></p>
       : <p role="status">Loading review…</p>
+  }
+
+  // Render-phase clearing (same pattern as the deep-link snapshot below):
+  // while saved-but-stale, close every decision surface and drop unconfirmed
+  // batch picks before commit, so no stale drawer/dialog is ever shown.
+  if (blocked) {
+    if (editingScope) setEditingScope(false)
+    if (selected) setSelected(null)
+    if (deepLinkOpen) setDeepLinkOpen(false)
+    if (finishing) setFinishing(false)
+    if (batchOpen) setBatchOpen(false)
+    if (openRuleOfferId) setOpenRuleOfferId(null)
+    if (batchIds.size > 0) setBatchIds(new Set())
+    if (batchLimitMessage) setBatchLimitMessage('')
   }
 
   const allItems = [...review.queue.exceptions, ...review.queue.groups, ...(review.queue.undecided ?? [])]
@@ -97,6 +129,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   })
   const nextOpen = ordered.find(item => item.disposition === 'OPEN')
   const firstDeferred = ordered.find(item => item.disposition === 'DEFERRED')
+  const truncated = review.queue.truncated
   const statements = statementSummary(review)
   const accountsNeedingChecking = statements.unverified + statements.mismatched
   const liveSelected = selected
@@ -122,9 +155,11 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   const isGroupedUndecided = drawerSource?.itemType === 'UNDECIDED_ASSIGNMENT' && drawerSource.rowCount > 1
 
   async function disposition(item: ReviewItem, next: 'OPEN' | 'DEFERRED' | 'DISMISSED') {
+    if (blocked) return
     await actions.patch({ itemKey: item.itemKey, itemType: item.itemType, disposition: next, version: item.version }, '/items')
   }
   function openItem(item: ReviewItem, opener?: HTMLElement) {
+    if (blocked) return
     clearError()
     orderSnapshotRef.current = ordered
     openerRef.current = opener ?? null
@@ -136,6 +171,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
     setDeepLinkOpen(false)
   }
   function advanceFrom(item: ReviewItem) {
+    if (blocked) return
     const next = nextOpenAfterPosition(orderSnapshotRef.current, item, ordered)
     if (next) {
       clearError()
@@ -181,6 +217,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   const activeBatchIds = [...batchIds].filter(id => undecidedRowIds.has(id))
   const selectedBatchIds = new Set(activeBatchIds)
   function toggleBatch(id: string) {
+    if (blocked) return
     if (!batchIds.has(id) && activeBatchIds.length >= BATCH_LIMIT) {
       setBatchLimitMessage(`At most ${BATCH_LIMIT} entries can be assigned at once. Deselect an entry before selecting another.`)
       return
@@ -193,6 +230,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
     })
   }
   function toggleBatchMany(ids: string[], select: boolean) {
+    if (blocked) return false
     if (select) {
       const additions = ids.filter(id => !batchIds.has(id)).length
       if (activeBatchIds.length + additions > BATCH_LIMIT) {
@@ -217,7 +255,17 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       return next
     })
   }
+  function openFinishing() {
+    // Already-finished reviews (COMPLETED / COMPLETED_WITH_OPEN_ITEMS) never prompt to finish again.
+    if (blocked || review?.status !== 'IN_PROGRESS') return
+    setFinishing(true)
+  }
+  function openScopeEditor() {
+    if (blocked) return
+    setEditingScope(true)
+  }
   async function finish() {
+    if (blocked) return
     const saved = await actions.patch({ status: 'COMPLETED', preparedVersion: review!.preparedVersion })
     if (saved) setFinishing(false)
   }
@@ -233,24 +281,29 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         </div>
         <div className={actionRow}>
           <Link className={button} href="/review">All reviews</Link>
-          <button type="button" className={button} onClick={() => setEditingScope(open => !open)}>
+          <button type="button" className={button} disabled={blocked} onClick={() => setEditingScope(open => !open)}>
             {editingScope ? 'Close scope editor' : 'Edit dates and accounts'}
           </button>
           {review.status === 'IN_PROGRESS' ? (
-            <button type="button" className={button} onClick={() => setFinishing(true)}>Finish review</button>
+            <button type="button" className={button} disabled={blocked} onClick={openFinishing}>Finish review</button>
           ) : (
-            <button type="button" className={button} disabled={actions.busy}
+            <button type="button" className={button} disabled={blockedActions.busy}
               onClick={() => void actions.patch({ status: 'IN_PROGRESS' })}>Reopen review</button>
           )}
         </div>
       </header>
 
-      {error && (
+      {error && (savedStale ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/50 bg-destructive/5 p-3 text-destructive">
+          <span>{error}</span>
+          <button id="review-refresh-stale" type="button" className={button} disabled={actions.busy} onClick={() => void refresh()}>Refresh review</button>
+        </div>
+      ) : (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/50 bg-destructive/5 p-3 text-destructive">
           <span>{error}</span>
           <button type="button" className={button} onClick={clearError}>Dismiss</button>
         </div>
-      )}
+      ))}
 
       {editingScope ? (
         <ReviewStartPanel current={{
@@ -261,7 +314,11 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         <>
           <section aria-label="Review progress" className={card}>
             <p role="status" aria-live="polite" className="text-lg font-semibold">
-              {counts.open > 0 ? `${counts.open} ${counts.open === 1 ? 'decision' : 'decisions'} left` : 'No decisions left'}
+              {counts.open > 0
+                ? `${counts.open} ${counts.open === 1 ? 'decision' : 'decisions'} left${truncated ? ' in the first 10,000 records' : ''}`
+                : truncated
+                  ? 'Partial check: no open decisions in the first 10,000 records'
+                  : 'No decisions left'}
               {counts.deferred > 0 && <> · {counts.deferred} Later</>}
               {counts.dismissed > 0 && <> · {counts.dismissed} dismissed</>}
             </p>
@@ -275,16 +332,27 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
               </p>
             )}
             {nextOpen ? (
-              <button id="review-next-action" type="button" className={primary} disabled={actions.busy} onClick={event => openItem(nextOpen, event.currentTarget)}>
+              <button id="review-next-action" type="button" className={primary} disabled={blockedActions.busy} onClick={event => openItem(nextOpen, event.currentTarget)}>
                 Review next: {queueItemDescription(nextOpen)}
               </button>
             ) : firstDeferred ? (
               <div className={actionRow}>
-                <button id="review-next-action" type="button" className={primary} disabled={actions.busy} onClick={event => openItem(firstDeferred, event.currentTarget)}>
+                <button id="review-next-action" type="button" className={primary} disabled={blockedActions.busy} onClick={event => openItem(firstDeferred, event.currentTarget)}>
                   Review later items
                 </button>
-                <button type="button" className={button} onClick={() => setFinishing(true)}>Finish with open items</button>
+                {truncated ? (
+                  <button type="button" className={button} disabled={blocked} onClick={openScopeEditor}>Narrow dates or accounts</button>
+                ) : review.status === 'IN_PROGRESS' ? (
+                  <button type="button" className={button} disabled={blocked} onClick={openFinishing}>Finish with open items</button>
+                ) : null}
               </div>
+            ) : truncated ? (
+              <p role="status" className="flex flex-wrap items-center gap-2 text-amber-800">
+                <span>Partial check: only the first 10,000 records were checked, so the rest is unchecked. Narrow the scope to check it.</span>
+                <button type="button" className={button} disabled={blocked} onClick={openScopeEditor}>Narrow dates or accounts</button>
+              </p>
+            ) : review.status !== 'IN_PROGRESS' ? (
+              <p className="text-muted-foreground">Review finished. Reopen it to make more changes.</p>
             ) : (
               <p className="text-muted-foreground">All imported entries handled. You can finish the review when you are ready.</p>
             )}
@@ -307,11 +375,11 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
                         {pendingOfferLabel(offer.projectName)} on this change: {offer.projectName}
                       </p>
                     )}
-                    <button type="button" className={button} aria-expanded={openRuleOfferId === offer.receiptId}
+                    <button type="button" className={button} disabled={blocked} aria-expanded={openRuleOfferId === offer.receiptId}
                       onClick={() => setOpenRuleOfferId(current => current === offer.receiptId ? null : offer.receiptId)}>
                       {openRuleOfferId === offer.receiptId ? 'Hide offer' : `Review offer: ${offer.keyword}`}
                     </button>
-                    {openRuleOfferId === offer.receiptId && (
+                    {openRuleOfferId === offer.receiptId && !blocked && (
                       <RuleOfferPanel
                         reviewId={review.id}
                         receiptId={offer.receiptId}
@@ -338,20 +406,20 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
                 {activeBatchIds.length >= BATCH_LIMIT && ` (the maximum of ${BATCH_LIMIT} for one batch)`}
               </span>
               <div className={actionRow}>
-                <button type="button" className={button} disabled={actions.busy} onClick={() => { setBatchIds(new Set()); setBatchLimitMessage('') }}>Clear selection</button>
-                <button type="button" className={primary} disabled={actions.busy} onClick={() => { clearError(); setBatchOpen(true) }}>
+                <button type="button" className={button} disabled={blockedActions.busy} onClick={() => { setBatchIds(new Set()); setBatchLimitMessage('') }}>Clear selection</button>
+                <button type="button" className={primary} disabled={blockedActions.busy} onClick={() => { if (!blocked) { clearError(); setBatchOpen(true) } }}>
                   Assign selected…
                 </button>
               </div>
             </div>
           )}
-          <ReviewQueueList review={review} busy={actions.busy} onSelect={openItem}
-            onDisposition={disposition} onChanged={refresh}
+          <ReviewQueueList review={review} busy={blockedActions.busy} onSelect={openItem}
+            onDisposition={disposition} onChanged={refresh} onNarrowScope={openScopeEditor}
             selectedIds={broadBatch ? selectedBatchIds : undefined}
             onToggleSelect={broadBatch ? toggleBatch : undefined}
             onToggleSelectMany={broadBatch ? toggleBatchMany : undefined} />
-          <ReviewSummaryPanel review={review} actions={actions} error={error}
-            onSelectNext={openItem} onEditScope={() => setEditingScope(true)} onFinish={() => setFinishing(true)}
+          <ReviewSummaryPanel review={review} actions={blockedActions} error={error}
+            onSelectNext={openItem} onEditScope={openScopeEditor} onFinish={openFinishing}
             receiptsOpen={receiptsOpen} onReceiptsOpenChange={setReceiptsOpen} />
           <ReviewCoverageCard coverage={review.coverage} reviewId={review.id} />
           <ReviewTotals totals={review.totals} />
@@ -374,40 +442,40 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         </>
       )}
 
-      {drawerItem?.itemType === 'RENT_CREDIT_EXCEPTION' && (
+      {!blocked && drawerItem?.itemType === 'RENT_CREDIT_EXCEPTION' && (
         <RentDecisionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
-          businessType={review.businessType} actions={actions} error={error} onChanged={refresh} onClose={closeDrawer}
+          businessType={review.businessType} actions={blockedActions} error={error} onChanged={refresh} onClose={closeDrawer}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
-      {drawerItem && (drawerItem.itemType === 'CATEGORY_GROUP' || drawerItem.itemType === 'OUTLIER_TX') && (
+      {!blocked && drawerItem && (drawerItem.itemType === 'CATEGORY_GROUP' || drawerItem.itemType === 'OUTLIER_TX') && (
         <CategoryGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           categories={review.categories} businessType={review.businessType} projectChoices={review.projectChoices}
-          actions={actions} error={error} onClose={closeDrawer}
+          actions={blockedActions} error={error} onClose={closeDrawer}
           rulesEnabled={rulesEnabled} onOfferResolved={refresh}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
-      {drawerItem && isGroupedUndecided && (
+      {!blocked && drawerItem && isGroupedUndecided && (
         <UndecidedGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           businessType={review.businessType} projectChoices={review.projectChoices}
-          actions={actions} error={error} onClose={closeDrawer}
+          actions={blockedActions} error={error} onClose={closeDrawer}
           rulesEnabled={rulesEnabled} onOfferResolved={refresh}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
-      {drawerItem && !isGroupedUndecided && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (
+      {!blocked && drawerItem && !isGroupedUndecided && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (
         <ReviewExceptionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
-          businessType={review.businessType} actions={actions} error={error}
+          businessType={review.businessType} actions={blockedActions} error={error}
           onChanged={refresh} onClose={closeDrawer}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
 
-      {finishing && (
+      {finishing && !blocked && (
         <FinishReviewDialog review={review} busy={actions.busy} error={error}
           onCancel={() => { clearError(); setFinishing(false) }} onConfirm={finish} />
       )}
 
-      {batchOpen && broadBatch && (
+      {batchOpen && broadBatch && !blocked && (
         <AssignmentBatchDialog reviewId={review.id} businessType={review.businessType} selectedIds={activeBatchIds}
-          actions={actions} onDeselect={deselectBatch}
+          actions={blockedActions} onDeselect={deselectBatch}
           onDone={() => { setBatchOpen(false); setBatchIds(new Set()); clearError() }}
           onClose={() => { setBatchOpen(false); clearError() }}
           onViewReceipt={() => { setBatchOpen(false); setBatchIds(new Set()); viewReceipt() }} />

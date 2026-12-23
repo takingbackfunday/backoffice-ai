@@ -148,7 +148,7 @@ function RowCard({ row, reviewId, businessType, onChanged, busy, showLegacyLink 
 }
 
 export function ReviewQueueList({
-  review, busy, onSelect, onDisposition, onChanged, selectedIds, onToggleSelect, onToggleSelectMany,
+  review, busy, onSelect, onDisposition, onChanged, selectedIds, onToggleSelect, onToggleSelectMany, onNarrowScope,
 }: {
   review: ReviewDetail
   busy: boolean
@@ -159,6 +159,8 @@ export function ReviewQueueList({
   onToggleSelect?: (transactionId: string) => void
   /** Select/deselect every row of a grouped item at once; false = limit refused. */
   onToggleSelectMany?: (transactionIds: string[], select: boolean) => boolean
+  /** Opens the scope editor; shown as the narrow-scope CTA on a truncated, empty queue. */
+  onNarrowScope?: () => void
 }) {
   const { queue } = review
   const ordered = orderedQueueItems([...queue.exceptions, ...queue.groups, ...(queue.undecided ?? [])])
@@ -171,12 +173,19 @@ export function ReviewQueueList({
     <section aria-labelledby="queue-heading" className={`${card} max-sm:space-y-2 max-sm:p-3`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="queue-heading" tabIndex={-1} className="text-lg font-semibold outline-none">Review queue</h2>
-        <span className="text-muted-foreground">{queue.total} {queue.total === 1 ? 'bank record' : 'bank records'} accounted for</span>
+        <span className="text-muted-foreground">{queue.total} {queue.total === 1 ? 'bank record' : 'bank records'} {queue.truncated ? 'checked — partial (first 10,000 only)' : 'accounted for'}</span>
       </div>
       {queue.warning && <p role="alert" className="rounded border border-amber-500 p-2 text-amber-900">{queue.warning}</p>}
 
       {activeItems.length === 0 ? (
-        <p className="text-muted-foreground">No open groups or exceptions in this period.</p>
+        queue.truncated ? (
+          <p role="status" className="flex flex-wrap items-center gap-2 text-muted-foreground">
+            <span>No open groups or exceptions in the first 10,000 records checked — the rest is unchecked.</span>
+            {onNarrowScope && <button type="button" className={button} disabled={busy} onClick={onNarrowScope}>Narrow dates or accounts</button>}
+          </p>
+        ) : (
+          <p className="text-muted-foreground">No open groups or exceptions in this period.</p>
+        )
       ) : (
         <div className="space-y-2 sm:space-y-3">
           <h3 className="font-medium">Needs a decision ({openCount})</h3>
