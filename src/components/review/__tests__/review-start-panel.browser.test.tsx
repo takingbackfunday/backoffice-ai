@@ -203,7 +203,7 @@ describe('review start panel in Chrome', () => {
     } finally { await browser.close() }
   })
 
-  it('resets selection when the month changes, keeps manual choices until then, and resumes an exact scope', { timeout: 30_000 }, async () => {
+  it('resets selection when the month changes, keeps manual choices until then, and does not duplicate the promoted resume for an exact scope', { timeout: 30_000 }, async () => {
     const js = await bundle(`
       import { createRoot } from 'react-dom/client'
       import { ReviewStartPanel } from '@/components/review/review-start-panel'
@@ -244,16 +244,24 @@ describe('review start panel in Chrome', () => {
       await page.getByLabel('Month', { exact: true }).fill('2026-12')
       await waitUntil(async () => (await checking.isChecked()) && (await savings.isChecked()) && (await card.isChecked()) && !(await travel.isChecked()))
 
-      // November suggestion exactly matches the unfinished November review.
+      // November suggestion exactly matches the unfinished November review,
+      // which the promoted link above already resumes: no duplicate control
+      // in the form, and no POST.
       await page.getByLabel('Month', { exact: true }).fill('2026-11')
-      const resumeButton = page.getByRole('button', { name: 'Resume review' })
-      await resumeButton.waitFor()
       await waitUntil(async () => (await checking.isChecked()) && (await savings.isChecked()) && !(await card.isChecked()))
-      await resumeButton.click()
-      await waitUntil(async () => state.posts.length === 1)
-      expect(JSON.parse(state.posts[0])).toEqual({
-        periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: 'November 2026', accountIds: ['a1', 'a2'],
-      })
+      await page.getByRole('link', { name: 'unfinished review above' }).waitFor()
+      expect(await page.getByRole('button', { name: 'Resume review' }).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Open review' }).count()).toBe(0)
+      const resumeLink = page.getByRole('link', { name: /Resume review — November 2026/ })
+      expect(await resumeLink.count()).toBe(1)
+      expect(await resumeLink.getAttribute('href')).toBe('/review/r-open')
+      expect(state.posts).toEqual([])
+
+      // A different scope is still reachable: changing the selection brings
+      // back a plain Start review for the new scope.
+      await savings.click()
+      await page.getByRole('button', { name: 'Start review' }).waitFor()
+      expect(state.posts).toEqual([])
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })
@@ -406,7 +414,7 @@ describe('review start panel in Chrome', () => {
     } finally { await browser.close() }
   })
 
-  it('says Open review (not Resume review) when the exact-match review is finished', { timeout: 30_000 }, async () => {
+  it('names the distinct finished review that matches the scope', { timeout: 30_000 }, async () => {
     const js = await bundle(`
       import { createRoot } from 'react-dom/client'
       import { ReviewStartPanel } from '@/components/review/review-start-panel'
@@ -418,13 +426,15 @@ describe('review start panel in Chrome', () => {
       await page.getByRole('heading', { name: 'December 2026' }).waitFor()
       await page.locator('summary', { hasText: 'Change month or accounts' }).click()
       await page.getByLabel('Month', { exact: true }).fill('2026-10')
-      await page.getByRole('button', { name: 'Open review' }).waitFor()
+      const openExact = page.getByRole('button', { name: 'Open October 2026' })
+      await openExact.waitFor()
       const checking = page.getByLabel(/Checking/)
       const savings = page.getByLabel(/Savings/)
       await waitUntil(async () => (await checking.isChecked()) && !(await savings.isChecked()))
-      expect(await page.getByRole('button', { name: 'Open review' }).isVisible()).toBe(true)
+      expect(await openExact.isVisible()).toBe(true)
+      expect(await page.getByRole('button', { name: 'Open review', exact: true }).count()).toBe(0)
       expect(await page.getByRole('button', { name: 'Resume review' }).count()).toBe(0)
-      await page.getByRole('button', { name: 'Open review' }).click()
+      await openExact.click()
       await waitUntil(async () => state.posts.length === 1)
       expect(JSON.parse(state.posts[0])).toEqual({
         periodStart: '2026-10-01', periodEnd: '2026-10-31', periodLabel: 'October 2026', accountIds: ['a1'],

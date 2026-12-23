@@ -59,12 +59,12 @@ export function ReviewStartPanel({ current, hasReceipts, onSaved }: { current?: 
       <h1 className="text-2xl font-semibold">Review</h1>
       {resumeReview && <section className={card} aria-label="Unfinished review">
         <p className="font-medium">Unfinished review</p>
-        <Link className={primary + ' w-full'} href={`/review/${resumeReview.id}`}>
+        <Link id="resume-review" className={primary + ' w-full [overflow-wrap:anywhere]'} href={`/review/${resumeReview.id}`}>
           Resume review — {resumeReview.periodLabel} · {resumeReview.periodStart} – {resumeReview.periodEnd} · {resumeReview.accountIds.length} {plural(resumeReview.accountIds.length, 'account', 'accounts')}
         </Link>
       </section>}
     </>}
-    <ScopeForm list={list} initial={current ?? { ...list.suggested, accountIds: [] }} reviewId={current?.id} hasReceipts={hasReceipts} onSaved={onSaved} />
+    <ScopeForm list={list} initial={current ?? { ...list.suggested, accountIds: [] }} reviewId={current?.id} hasReceipts={hasReceipts} onSaved={onSaved} resumeReviewId={!current ? resumeReview?.id : undefined} />
     {!current && <>
       {otherReviews.length > 0 && <details className={`group ${card}`}>
         <summary className={disclosureSummary}><ChevronDown aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-180" />Other reviews</summary>
@@ -75,8 +75,8 @@ export function ReviewStartPanel({ current, hasReceipts, onSaved }: { current?: 
   </>
 }
 
-function ScopeForm({ list, initial, reviewId, hasReceipts, onSaved }: {
-  list: ReviewList; initial: ScopeInput; reviewId?: string; hasReceipts?: boolean; onSaved?: () => void | Promise<void>
+function ScopeForm({ list, initial, reviewId, hasReceipts, onSaved, resumeReviewId }: {
+  list: ReviewList; initial: ScopeInput; reviewId?: string; hasReceipts?: boolean; onSaved?: () => void | Promise<void>; resumeReviewId?: string
 }) {
   const router = useRouter()
   const isNew = !reviewId
@@ -166,7 +166,9 @@ function ScopeForm({ list, initial, reviewId, hasReceipts, onSaved }: {
   const showEmpty = isNew && !previewLoading && !previewError && Boolean(preview) && selectedRecords === 0
   const exactMatchReview = isNew && ids.length > 0 ? list.reviews.find(r =>
     r.periodStart === start && r.periodEnd === end && sameIds(r.accountIds, ids)) : undefined
-  const exactMatch = Boolean(exactMatchReview)
+  // Same destination as the promoted "Resume review" link above: showing a
+  // second Resume/Open control for it in the form would be redundant.
+  const duplicateResume = Boolean(exactMatchReview && resumeReviewId && exactMatchReview.id === resumeReviewId)
   const heading = label.trim() || generatedPeriodLabel(start, end)
 
   const hints = Object.fromEntries(list.accounts.map(a => {
@@ -199,7 +201,7 @@ function ScopeForm({ list, initial, reviewId, hasReceipts, onSaved }: {
 
   return <form className={card} onSubmit={async e => {
     e.preventDefault()
-    if (busy || previewLoading) return
+    if (busy || previewLoading || duplicateResume) return
     setBusy(true)
     setError('')
     try {
@@ -257,10 +259,16 @@ function ScopeForm({ list, initial, reviewId, hasReceipts, onSaved }: {
       {accountFieldset(false)}
     </>}
     {error && <p role="alert">{error}</p>}
-    {showEmpty ? (
+    {duplicateResume ? (
+      <p role="status">This scope matches your <a className="underline" href="#resume-review">unfinished review above</a>.</p>
+    ) : showEmpty && !exactMatchReview ? (
       ids.length > 0 && <button className={button} disabled={busy || previewLoading || !label.trim()}>{busy ? 'Saving…' : 'Start anyway'}</button>
     ) : (
-      <button className={primary} disabled={busy || previewLoading || !ids.length || !label.trim() || !start || !end || end < start}>{busy ? 'Saving…' : locked ? 'Save name' : reviewId ? 'Save scope' : exactMatch ? (exactMatchReview?.status === 'IN_PROGRESS' ? 'Resume review' : 'Open review') : 'Start review'}</button>
+      <button className={`${primary} max-w-full [overflow-wrap:anywhere]`} disabled={busy || previewLoading || !ids.length || !label.trim() || !start || !end || end < start}>
+        {busy ? 'Saving…' : locked ? 'Save name' : reviewId ? 'Save scope' : exactMatchReview
+          ? `${exactMatchReview.status === 'IN_PROGRESS' ? 'Resume' : 'Open'} ${exactMatchReview.periodLabel}`
+          : 'Start review'}
+      </button>
     )}
   </form>
 }

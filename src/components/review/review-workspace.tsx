@@ -224,7 +224,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
 
   return (
     <div className="min-w-0 space-y-5">
-      <header className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <header className="flex min-w-0 flex-col gap-3 2xl:flex-row 2xl:items-start 2xl:justify-between">
         <div className="min-w-0 space-y-1">
           <p className="text-muted-foreground">Financial review</p>
           <h1 className="text-2xl font-semibold">{review.periodLabel}</h1>

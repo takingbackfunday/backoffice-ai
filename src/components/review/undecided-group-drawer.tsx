@@ -310,8 +310,8 @@ export function UndecidedGroupDrawer({
       <p className="text-muted-foreground">
         {isBatchedGroup
           ? <>Batch {displayBatch} of {totalBatchCount} · showing {batchRows.length} of {pendingRows.length} remaining entries.</>
-          : <>{pendingRows.length} {pendingRows.length === 1 ? 'entry' : 'entries'} · {moneyText(item.currency, item.totalAmount)}.</>}
-        {' '}{selectedIds.length} selected · {moneyText(item.currency, selectedTotal)} selected. Uncheck any entry that should not receive this assignment.
+          : null}
+        {' '}{selectedIds.length} of {batchRows.length} selected · {moneyText(item.currency, selectedTotal)}. Uncheck any entry that should not receive this assignment.
       </p>
       {isBatchedGroup && (
         <div className="flex flex-wrap items-center gap-2">

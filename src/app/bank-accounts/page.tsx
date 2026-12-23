@@ -39,8 +39,11 @@ export default async function BankAccountsPage({
   return (
     <div className="flex min-h-screen">
       <Sidebar />
-      <div className="flex flex-1 flex-col">
-        <Header title="Bank Accounts & Cards" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Header>
+          <span className="hidden font-semibold md:inline">Bank Accounts &amp; Cards</span>
+          <a href="/transactions" className="inline-flex min-h-11 items-center text-sm underline md:hidden">Transactions</a>
+        </Header>
         <main className="flex-1 p-6 max-w-4xl" role="main">
           <BankAccountsClient
             accounts={serialized}

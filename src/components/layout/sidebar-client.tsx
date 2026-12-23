@@ -194,7 +194,7 @@ export function SidebarClient({ businessType, reviewEnabled, globalIaV2 }: Sideb
       className={cn(
         'flex-shrink-0 border-r bg-background flex flex-col py-6 transition-all duration-200 h-screen sticky top-0 overflow-y-auto shadow-[4px_0_16px_-4px_rgba(0,0,0,0.08)]',
         collapsed ? 'w-14' : 'w-56',
-        pathname.startsWith('/review') && 'max-md:hidden'
+        (reviewChildActive || pathname === '/upload' || pathname === '/bank-accounts') && 'max-md:hidden'
       )}
       aria-label="Main navigation"
       data-testid="sidebar"

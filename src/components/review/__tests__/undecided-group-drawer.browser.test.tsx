@@ -165,7 +165,7 @@ describe('undecided group drawer in Chrome', () => {
       await openDrawer(page, js)
 
       // Small groups show the selected count and total too, not just batches.
-      await page.getByText(/3 selected · USD -180\.00 selected/).waitFor()
+      await page.getByText(/3 of 3 selected · USD -180\.00/).waitFor()
       // Nothing is preselected and every row starts checked.
       expect(await page.evaluate(() => document.querySelectorAll('input[type="radio"]:checked').length)).toBe(0)
       expect(await page.getByRole('button', { name: 'Apply assignment' }).isDisabled()).toBe(true)
@@ -218,7 +218,7 @@ describe('undecided group drawer in Chrome', () => {
       await openDrawer(page, js)
 
       await page.getByLabel('Include Bright Cleaning 3 on 2026-12-03').uncheck()
-      await page.getByText(/2 selected · USD -120\.00 selected/).waitFor()
+      await page.getByText(/2 of 3 selected · USD -120\.00/).waitFor()
       await page.getByLabel('Oak').check()
       const offer = page.getByLabel(/Offer to save this for future imports/)
       await offer.waitFor()

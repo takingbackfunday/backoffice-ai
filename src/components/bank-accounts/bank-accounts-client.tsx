@@ -212,7 +212,7 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
                 <p className="text-xs text-muted-foreground">{a.institution.name} · {a.type.replace(/_/g, ' ')} · {a.currency} · {accountRef(a.id)}</p>
               </div>
               <div className="flex flex-wrap items-center justify-end gap-3">
-                <span className="text-xs text-muted-foreground">{a.lastImportAt ? `Last import: ${new Date(a.lastImportAt).toLocaleDateString()}` : 'Never imported'}</span>
+                <span className="text-xs text-muted-foreground">{a.lastImportAt ? `Last import: ${a.lastImportAt.slice(0, 10)} UTC` : 'Never imported'}</span>
                 {bankImportEnabled && a.archivedAt === null && <BankAccountImportActions account={a} />}
                 <AccountActionsMenu account={a} disabled={busy}
                   onRename={(account) => openDialog({ kind: 'rename', account })}

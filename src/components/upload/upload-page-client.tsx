@@ -255,9 +255,12 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   return (
     <div className="flex min-h-screen">
       {sidebar}
-      <div className="flex flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col">
         <Header title="Import transactions" />
-        <main className="flex-1 p-6 flex flex-col" role="main">
+        <main className="flex min-w-0 flex-1 flex-col p-4 md:p-6" role="main">
+          {!reviewId && <Link href={reviewEnabled ? '/review' : '/transactions'} className="mb-2 inline-flex min-h-11 items-center text-sm underline md:hidden">
+            {reviewEnabled ? 'Review' : 'Transactions'}
+          </Link>}
           {assignments && <AssignmentUpgrade {...assignments} />}
           {reviewId && <p className="mb-4 text-sm">Adding files to <Link className="underline" href={`/review/${reviewId}`}>{reviewLabel}</Link>. Choose an account in this review.</p>}
 
