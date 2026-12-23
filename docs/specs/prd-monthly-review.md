@@ -169,6 +169,8 @@ Validate against fresh data on finish. If anything changed, refresh and ask agai
 
 ## 4. Delivery plan and existing building blocks
 
+The [MCP extension proposal](./monthly-review-mcp-extension.md) covers live versus stored status, bounded decision lists and confirmation for potential future writes. Launch keeps the MCP handoff read-only.
+
 | Release | Scope | Exit criterion |
 |---|---|---|
 | 1 — Trust | Coverage and finish semantics (including quiet accounts with full-period evidence), historical status, date labels, rename after receipt | Sparse and stale reviews cannot appear clean. |
