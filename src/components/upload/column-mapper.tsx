@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useUploadStore } from '@/stores/upload-store'
 import type { AssignmentContext } from '@/components/assignment-upgrade'
 import { AssignmentOptions } from '@/components/assignment-options'
@@ -27,6 +27,7 @@ import { useImportPreview } from './hooks/use-import-preview'
 import { useImportSubmit } from './hooks/use-import-submit'
 import { useMappingValidation } from './hooks/use-mapping-validation'
 import { ProfileHitBanner } from './profile-hit-banner'
+import { activeAccountDestinations, resolveActiveAccountId, staleSelectionMessage } from './account-destinations'
 
 export function ColumnMapper({
   reviewId,
@@ -34,8 +35,10 @@ export function ColumnMapper({
   accounts: initialAccounts = [],
   loadingAccounts = false,
   onAccountCreated,
+  onAccountArchived,
+  staleDeepLink = false,
   onStartOver,
-}: { reviewId?: string; assignments?: AssignmentContext; accounts?: Account[]; loadingAccounts?: boolean; onAccountCreated?: (account: Account) => void; onStartOver: () => void | Promise<void> }) {
+}: { reviewId?: string; assignments?: AssignmentContext; accounts?: Account[]; loadingAccounts?: boolean; onAccountCreated?: (account: Account) => void; onAccountArchived?: (accountId: string) => void; staleDeepLink?: boolean; onStartOver: () => void | Promise<void> }) {
   const { files, accountId, profileHit, profileStatus, setAccountId, clearProfileHit } = useUploadStore()
   const csvHeaders = files[0]?.headers ?? []
   const source = files[0]?.source ?? 'csv'
@@ -55,6 +58,41 @@ export function ColumnMapper({
 
   const [accounts, setAccounts] = useState<Account[]>(initialAccounts)
   useEffect(() => { setAccounts(initialAccounts) }, [initialAccounts])
+
+  // Active accounts only are upload destinations (also inside a review, whose
+  // scope may contain accounts archived since the review was created).
+  const destinationAccounts = useMemo(() => activeAccountDestinations(accounts), [accounts])
+  const [clearedSelection, setClearedSelection] = useState(false)
+
+  // Clear a stale selection — deep-link, saved-profile default, or an account
+  // archived in another tab — once the destination list is known. Never pick
+  // a replacement; the owner chooses again and the preview reloads for it.
+  useEffect(() => {
+    if (loadingAccounts || !accountId) return
+    if (resolveActiveAccountId(accountId, destinationAccounts)) return
+    useUploadStore.setState({ accountId: null })
+    setClearedSelection(true)
+  }, [loadingAccounts, accountId, destinationAccounts])
+
+  const handleAccountArchived = useCallback((id: string) => {
+    setAccounts((prev) => prev.filter((a) => a.id !== id))
+    setClearedSelection(true)
+    onAccountArchived?.(id)
+  }, [onAccountArchived])
+
+  const handleAccountIdChange = (id: string) => {
+    if (id) setClearedSelection(false)
+    setAccountId(id)
+  }
+
+  const profileAccountStale = !loadingAccounts && !!profileHit?.accountId &&
+    !destinationAccounts.some((a) => a.id === profileHit.accountId)
+  const staleAccountMessage = staleSelectionMessage({
+    accountId,
+    profileAccountStale,
+    deepLinkStale: staleDeepLink,
+    clearedSelection,
+  })
 
   const [mapping, setMapping] = useState<Partial<CsvMapping>>(() => guessMapping([]))
   const [candidates, setCandidates] = useState<Record<MappedField, { col: string; score: number }[]>>({
@@ -90,10 +128,10 @@ export function ColumnMapper({
     previewLoading,
     previewError,
     outside,
-  } = useImportPreview({ mapping, isValid, accountId, files, reviewId })
+  } = useImportPreview({ mapping, isValid, accountId, files, reviewId, onAccountArchived: handleAccountArchived })
   const { projects, businessType } = assignments ?? { projects: previewProjects, businessType: previewType }
 
-  const { importing, importError, submit: handleImport } = useImportSubmit({
+  const { importing, importError, importErrorCode, submit: handleImport } = useImportSubmit({
     reviewId,
     accountId,
     files,
@@ -103,6 +141,7 @@ export function ColumnMapper({
     source,
     unreadableCount: skippedCount,
     defaults, perFile,
+    onAccountArchived: handleAccountArchived,
   })
   const {
     validation,
@@ -218,11 +257,12 @@ export function ColumnMapper({
       {/* Left: account selector + mapping controls */}
       <div className="w-full flex-shrink-0 flex flex-col gap-4 lg:w-72">
         <AccountRail
-          accounts={accounts}
+          accounts={destinationAccounts}
           loadingAccounts={loadingAccounts}
           accountId={accountId}
           preselectedFromProfile={!!profileHit?.accountId && accountId === profileHit.accountId}
-          onAccountIdChange={setAccountId}
+          staleAccountMessage={staleAccountMessage}
+          onAccountIdChange={handleAccountIdChange}
           onAccountCreated={(a) => { setAccounts((prev) => [...prev, a]); onAccountCreated?.(a) }}
         />
 
@@ -314,8 +354,11 @@ export function ColumnMapper({
             data-testid="cancel-import-btn">
             Start over
           </button>
-          {importError && <p className="text-sm text-red-600" role="alert">{importError}{' '}
-            <button type="button" className="underline" onClick={refreshPreview}>Refresh preview and reset choices</button></p>}
+          {importError && <p className="text-sm text-red-600" role="alert">{importError}
+            {importErrorCode !== 'ACCOUNT_ARCHIVED' && <>
+              {' '}<button type="button" className="underline" onClick={refreshPreview}>Refresh preview and reset choices</button>
+            </>}
+          </p>}
         </div>
       </div>
 

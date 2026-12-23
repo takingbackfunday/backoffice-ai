@@ -24,8 +24,11 @@ export default async function UploadPage({
     select: { accountIds: true, periodLabel: true } }) : null
   if (reviewId && (!review || (accountId && !review.accountIds.includes(accountId)))) notFound()
 
+  // Upload destinations are active accounts only — including inside a review,
+  // whose scope may contain accounts archived since it was created. Archived
+  // accounts remain valid history elsewhere; they are just not loaded here.
   const [assignments, accounts] = await Promise.all([assignmentContext(userId), prisma.account.findMany({
-    where: { userId, ...(review && { id: { in: review.accountIds } }) },
+    where: { userId, archivedAt: null, ...(review && { id: { in: review.accountIds } }) },
     include: { institution: true },
     orderBy: { createdAt: 'desc' },
   })])
@@ -41,11 +44,16 @@ export default async function UploadPage({
         id: a.id,
         name: a.name,
         currency: a.currency,
+        type: a.type,
+        archivedAt: a.archivedAt?.toISOString() ?? null,
         institution: { name: a.institution.name },
       }))}
       onboarding={onboarding === '1'}
       bankImportId={bankImport}
       bankImportEnabled={bankImportEnabledForUser(userId)}
+      // Raw link target: the client preselects it only if still active and
+      // otherwise shows a stale-selection message (archived ids are absent
+      // from the filtered account list loaded above).
       initialAccountId={accountId}
     />
   )

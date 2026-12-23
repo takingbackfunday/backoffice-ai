@@ -3,6 +3,7 @@ import { selectedForImport } from '@/lib/import-preview'
 import { useUploadStore } from '@/stores/upload-store'
 import type { CsvMapping } from '@/lib/csv-processor'
 import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
+import { ACCOUNT_ARCHIVED_MESSAGE, isAccountArchivedError } from '../account-destinations'
 
 export function useImportSubmit({
   reviewId,
@@ -14,6 +15,7 @@ export function useImportSubmit({
   source,
   unreadableCount,
   defaults, perFile,
+  onAccountArchived,
 }: {
   accountId: string | null
   reviewId?: string
@@ -25,15 +27,19 @@ export function useImportSubmit({
   unreadableCount: number
   defaults: Record<number, string>
   perFile: FilePreviewMeta[]
+  /** Called when the commit target turned out archived (409): drop it from destinations. */
+  onAccountArchived?: (accountId: string) => void
 }) {
   const setLastImport = useUploadStore((s) => s.setLastImport)
   const setStep = useUploadStore((s) => s.setStep)
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
+  const [importErrorCode, setImportErrorCode] = useState<string | null>(null)
   const submit = async () => {
     if (importing || !accountId || !previewRows.some(selectedForImport)) return
     setImporting(true)
     setImportError(null)
+    setImportErrorCode(null)
     try {
       // Include skipped rows to preserve occurrence positions. Bank exports can
       // have identical filenames, so group by server-supplied file index.
@@ -78,6 +84,15 @@ export function useImportSubmit({
       })
       const json = await res.json()
       if (!res.ok || json.error) {
+        if (isAccountArchivedError(res.status, json)) {
+          // A preview opened before archive cannot commit afterwards (A4).
+          // Clear the stale destination; never substitute another account.
+          setImportError(ACCOUNT_ARCHIVED_MESSAGE)
+          setImportErrorCode('ACCOUNT_ARCHIVED')
+          useUploadStore.setState({ accountId: null })
+          onAccountArchived?.(accountId)
+          return
+        }
         setImportError(json.error ?? 'Import failed. Please try again.')
         return
       }
@@ -100,5 +115,5 @@ export function useImportSubmit({
     }
   }
 
-  return { importing, importError, submit }
+  return { importing, importError, importErrorCode, submit }
 }

@@ -1,13 +1,15 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { NewAccountForm, type Account } from './new-account-form'
+import { accountOptionLabels, activeAccountDestinations } from './account-destinations'
 
 export function AccountRail({
   accounts,
   loadingAccounts,
   accountId,
   preselectedFromProfile,
+  staleAccountMessage,
   onAccountIdChange,
   onAccountCreated,
 }: {
@@ -15,14 +17,17 @@ export function AccountRail({
   loadingAccounts: boolean
   accountId: string | null
   preselectedFromProfile: boolean
+  /** Shown when a previously selected/default account was cleared as unavailable. */
+  staleAccountMessage?: string | null
   onAccountIdChange: (id: string) => void
   onAccountCreated?: (account: Account) => void
 }) {
   const [showNewAccount, setShowNewAccount] = useState(false)
-
-  useEffect(() => {
-    if (!loadingAccounts && accounts.length === 1 && !accountId) onAccountIdChange(accounts[0].id)
-  }, [accounts, loadingAccounts, accountId, onAccountIdChange])
+  // Only active accounts are upload destinations. No account is auto-selected:
+  // a sole (or replacement) account must be chosen explicitly, so clearing a
+  // stale selection can never silently land money in a different account.
+  const destinations = useMemo(() => activeAccountDestinations(accounts), [accounts])
+  const labels = useMemo(() => accountOptionLabels(destinations), [destinations])
 
   return (
     <div>
@@ -50,9 +55,11 @@ export function AccountRail({
         />
       ) : loadingAccounts ? (
         <p className="text-xs text-muted-foreground">Loading accounts…</p>
-      ) : accounts.length === 0 ? (
+      ) : destinations.length === 0 ? (
         <div>
-          <p className="text-xs text-muted-foreground mb-1">No accounts yet.</p>
+          <p className="text-xs text-muted-foreground mb-1">
+            No active accounts available for upload. Create one, or restore an archived account in Bank Accounts.
+          </p>
           <button
             type="button"
             onClick={() => setShowNewAccount(true)}
@@ -70,13 +77,16 @@ export function AccountRail({
           data-testid="account-select"
         >
           <option value="">— select account —</option>
-          {accounts.map((a) => (
+          {destinations.map((a) => (
             <option key={a.id} value={a.id}>
-              {a.name} · {a.institution.name} · {a.currency}
+              {labels.get(a.id) ?? a.name}
             </option>
           ))}
         </select>
-        {preselectedFromProfile && (
+        {staleAccountMessage && (
+          <p className="mt-1 text-[10px] text-amber-700" role="status">{staleAccountMessage}</p>
+        )}
+        {preselectedFromProfile && !staleAccountMessage && (
           <p className="mt-1 text-[10px] text-muted-foreground">Pre-selected from your last import of this file format.</p>
         )}
         </>
