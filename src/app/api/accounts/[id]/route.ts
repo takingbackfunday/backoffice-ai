@@ -1,0 +1,35 @@
+import { z } from 'zod'
+import { authedRoute } from '@/lib/api-handler'
+import { ok } from '@/lib/api-response'
+import { changeAccount } from '@/lib/accounts'
+import { prisma } from '@/lib/prisma'
+import { DomainError } from '@/lib/domain/errors'
+
+const paramsSchema = z.object({ id: z.string().min(1) }).strict()
+type Params = z.infer<typeof paramsSchema>
+const expectedUpdatedAt = z.string().datetime({ precision: 3 })
+const bodySchema = z.union([
+  z.object({ name: z.string().trim().min(1).max(200), expectedUpdatedAt }).strict(),
+  z.object({ archived: z.boolean(), expectedUpdatedAt }).strict(),
+])
+
+async function logged<T>(action: string, userId: string, id: string, run: () => Promise<T>) {
+  const context = { action, userId, id }
+  try {
+    const result = await run()
+    console.info('account', { ...context, outcome: 'success' })
+    return result
+  } catch (error) {
+    console.info('account', { ...context, outcome: error instanceof DomainError ? error.code : 'failed' })
+    if (error instanceof DomainError) throw error
+    throw new DomainError('Could not complete the account request. Try again.', 500, 'ACCOUNT_ERROR')
+  }
+}
+
+export const PATCH = authedRoute<Params, z.infer<typeof bodySchema>>({
+  paramsSchema, bodySchema,
+  handler: async ({ userId, params: { id }, body }) => {
+    const action = 'name' in body ? 'rename' : body.archived ? 'archive' : 'restore'
+    return ok(await logged(action, userId, id, () => changeAccount(prisma, userId, id, body, body.expectedUpdatedAt)))
+  },
+})
