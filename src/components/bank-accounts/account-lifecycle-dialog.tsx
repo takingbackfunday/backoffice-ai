@@ -1,29 +1,25 @@
 'use client'
 
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { accountRef } from './account-ref'
 import type { AccountData } from './bank-accounts-client'
 
-export interface AccountBlocker {
-  label: string
-  count: number
-}
-
+export interface AccountBlocker { label: string; count: number }
 export interface AccountImpact {
-  id: string
-  name: string
-  updatedAt: string
-  archivedAt: string | null
-  blockers: AccountBlocker[]
-  pendingImport: boolean
+  id: string; name: string; updatedAt: string; archivedAt: string | null
+  blockers: AccountBlocker[]; pendingImport: boolean
 }
-
 export type LifecycleDialogState =
   | { kind: 'rename'; account: AccountData }
   | { kind: 'archive'; account: AccountData }
   | { kind: 'pending'; account: AccountData }
   | { kind: 'delete'; account: AccountData; phase: 'loading' | 'error' | 'review'; review?: AccountImpact; error?: string }
+export type LifecycleAction =
+  | { type: 'rename'; account: AccountData; name: string }
+  | { type: 'archive'; account: AccountData; expectedUpdatedAt: string; displayName: string }
+  | { type: 'delete'; account: AccountData; expectedUpdatedAt: string }
 
 interface Props {
   state: LifecycleDialogState | null
@@ -31,182 +27,113 @@ interface Props {
   error: string | null
   notice: string | null
   onCancel: () => void
-  onRename: (account: AccountData, name: string) => void
-  onArchive: (account: AccountData, expectedUpdatedAt: string) => void
-  onDelete: (account: AccountData, expectedUpdatedAt: string) => void
+  onSubmit: (action: LifecycleAction) => void
   onRetryReview: (account: AccountData) => void
 }
 
-function blockerSentence(name: string, blockers: AccountBlocker[]): string {
-  const parts = blockers.map((b) => `${b.count} ${b.label}`)
-  return `${name} is in use: ${parts.join(', ')}. Deleting it would break those records.`
+function Footers({ busy, cancelDisabled, onCancel, cancelLabel = 'Cancel', primaryLabel, onPrimary, destructive, primaryDisabled, submit }: {
+  busy: boolean; cancelDisabled: boolean; onCancel: () => void
+  cancelLabel?: string | null; primaryLabel?: string | null; onPrimary?: () => void
+  destructive?: boolean; primaryDisabled?: boolean; submit?: boolean
+}) {
+  return (
+    <>
+      {cancelLabel && (
+        <Button type="button" variant="outline" disabled={cancelDisabled} onClick={onCancel}>{cancelLabel}</Button>
+      )}
+      {primaryLabel && (
+        <Button type={submit ? 'submit' : 'button'} variant={destructive ? 'destructive' : 'default'} disabled={busy || primaryDisabled} onClick={submit ? undefined : onPrimary}>
+          {primaryLabel}
+        </Button>
+      )}
+    </>
+  )
 }
 
 /** The single shared confirmation dialog for rename / archive / delete review. */
-export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, onRename, onArchive, onDelete, onRetryReview }: Props) {
+export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, onSubmit, onRetryReview }: Props) {
   const [draft, setDraft] = useState<{ key: string; value: string } | null>(null)
-  const renameKey = state?.kind === 'rename' ? `${state.kind}:${state.account.id}` : null
-  const draftName = renameKey && draft?.key === renameKey ? draft.value : null
-  const open = state !== null
   const account = state?.account ?? null
-  const archived = !!account && account.archivedAt !== null
-
-  function close(next: boolean) {
-    if (!next && !busy) onCancel()
-  }
+  const renameKey = state?.kind === 'rename' ? `${state.kind}:${account!.id}` : null
+  const draftName = renameKey && draft?.key === renameKey ? draft.value : null
+  // Cancel stays available while a delete review loads, so a slow check can be abandoned.
+  const loading = state?.kind === 'delete' && state.phase === 'loading'
+  const cancelDisabled = busy && !loading
+  const ref = account ? accountRef(account.id) : ''
 
   function submitRename(event: FormEvent) {
     event.preventDefault()
-    if (!state || state.kind !== 'rename' || busy) return
+    if (state?.kind !== 'rename' || busy) return
     const name = (draftName ?? state.account.name).trim()
-    if (!name || name === state.account.name) return
-    onRename(state.account, name)
+    if (name && name !== state.account.name) onSubmit({ type: 'rename', account: state.account, name })
   }
 
   let title = ''
   let body: ReactNode = null
   let footer: ReactNode = null
+  const footers = (props: Omit<ComponentProps<typeof Footers>, 'busy' | 'cancelDisabled' | 'onCancel'>) => (
+    <Footers {...props} busy={busy} cancelDisabled={cancelDisabled} onCancel={onCancel} />
+  )
 
   if (state?.kind === 'rename' && account) {
-    title = `Rename ${account.name}`
+    title = `Rename ${account.name} (${ref})`
     const value = draftName ?? account.name
-    const unchanged = value.trim() === account.name || value.trim() === ''
     body = (
       <div className="space-y-3">
-        <label className="block text-sm font-medium" htmlFor="account-rename-name">
-          Account name
-        </label>
-        <input
-          id="account-rename-name"
-          type="text"
-          className="w-full rounded-md border px-3 py-2 text-sm"
-          value={value}
-          autoFocus
-          onChange={(event) => setDraft({ key: renameKey ?? '', value: event.target.value })}
-        />
+        <label className="block text-sm font-medium" htmlFor="account-rename-name">Account name</label>
+        <input id="account-rename-name" type="text" className="w-full rounded-md border px-3 py-2 text-sm" value={value} autoFocus
+          onChange={(e) => setDraft({ key: renameKey ?? '', value: e.target.value })} />
         <p className="text-xs text-muted-foreground">
           Rules that match an account name may work differently on future imports.{' '}
-          <a className="underline underline-offset-2" href="/rules">
-            Rules
-          </a>
+          <a className="underline underline-offset-2" href="/rules">Rules</a>
         </p>
       </div>
     )
-    footer = (
-      <>
-        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={busy || unchanged}>
-          {busy ? 'Saving…' : 'Save name'}
-        </Button>
-      </>
-    )
+    footer = footers({ primaryLabel: busy ? 'Saving…' : 'Save name', submit: true, primaryDisabled: !value.trim() || value.trim() === account.name })
   } else if (state?.kind === 'archive' && account) {
     title = `Archive ${account.name}?`
-    body = <p>Hide {account.name} from new entries and imports? Its transactions will still appear in reports.</p>
-    footer = (
-      <>
-        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="button" disabled={busy} onClick={() => onArchive(account, account.updatedAt)}>
-          {busy ? 'Archiving…' : 'Archive'}
-        </Button>
-      </>
-    )
+    body = <p>Hide {account.name} ({ref}) from new entries and imports? Its transactions will still appear in reports.</p>
+    footer = footers({ primaryLabel: busy ? 'Archiving…' : 'Archive', onPrimary: () => onSubmit({ type: 'archive', account, expectedUpdatedAt: account.updatedAt, displayName: account.name }) })
   } else if (state?.kind === 'pending' && account) {
     title = 'Bank import in progress'
     body = (
       <div className="space-y-3">
-        <p>Finish or discard the bank import for {account.name} first. Nothing will be imported or deleted until you do.</p>
-        <p>
-          <a className="underline underline-offset-2" href="/upload">
-            Go to the bank import
-          </a>
-        </p>
+        <p>Finish or discard the bank import for {account.name} ({ref}) first. Nothing will be imported or deleted until you do.</p>
+        <p><a className="underline underline-offset-2" href="/upload">Go to the bank import</a></p>
       </div>
     )
-    footer = (
-      <Button type="button" disabled={busy} onClick={onCancel}>
-        Done
-      </Button>
-    )
+    footer = footers({ cancelLabel: null, primaryLabel: 'Done', onPrimary: onCancel })
   } else if (state?.kind === 'delete' && account) {
     title = `Delete ${account.name}?`
     if (state.phase === 'loading') {
       body = <p>Checking what depends on this account…</p>
-      footer = (
-        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
-          Cancel
-        </Button>
-      )
+      footer = footers({ primaryLabel: null })
     } else if (state.phase === 'error') {
-      body = (
-        <div className="space-y-2">
-          <p>{state.error ?? 'Could not check what depends on this account.'}</p>
-          <p>The account has not been deleted.</p>
-        </div>
-      )
-      footer = (
-        <>
-          <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button type="button" disabled={busy} onClick={() => onRetryReview(account)}>
-            Retry
-          </Button>
-        </>
-      )
+      body = <div className="space-y-2"><p>{state.error ?? 'Could not check what depends on this account.'}</p><p>The account has not been deleted.</p></div>
+      footer = footers({ primaryLabel: 'Retry', onPrimary: () => onRetryReview(account) })
     } else if (state.review) {
       const review = state.review
-      const blocked = review.blockers.length > 0
-      if (blocked) {
+      const reviewedRef = accountRef(review.id)
+      if (review.blockers.length > 0) {
+        const reviewedArchived = review.archivedAt !== null
+        title = `Delete ${review.name} (${reviewedRef})?`
         body = (
           <div className="space-y-2">
-            <p>{blockerSentence(review.name, review.blockers)}</p>
-            {!archived && (
-              <p>
-                Archiving instead hides it from new entries and imports; its transactions still appear in reports.
-              </p>
-            )}
+            <p>{review.name} ({reviewedRef}) is in use: {review.blockers.map((b) => `${b.count} ${b.label}`).join(', ')}. Deleting it would break those records.</p>
+            {!reviewedArchived && <p>Archiving instead hides it from new entries and imports; its transactions still appear in reports.</p>}
           </div>
         )
-        footer = archived ? (
-          <Button type="button" disabled={busy} onClick={onCancel}>
-            Done
-          </Button>
-        ) : (
-          <>
-            <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
-              Cancel
-            </Button>
-            <Button type="button" disabled={busy} onClick={() => onArchive(account, review.updatedAt)}>
-              {busy ? 'Archiving…' : 'Archive instead'}
-            </Button>
-          </>
-        )
+        footer = reviewedArchived
+          ? footers({ cancelLabel: null, primaryLabel: 'Done', onPrimary: onCancel })
+          : footers({ primaryLabel: busy ? 'Archiving…' : 'Archive instead', onPrimary: () => onSubmit({ type: 'archive', account, expectedUpdatedAt: review.updatedAt, displayName: review.name }) })
       } else {
         body = (
           <div className="space-y-2">
-            <p>
-              Permanently delete {review.name} at {account.institution.name}? This can&apos;t be undone.
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {account.institution.name} · {account.type.replace(/_/g, ' ')} · {account.currency}
-            </p>
+            <p>Permanently delete {review.name} ({reviewedRef}) at {account.institution.name}? This can&apos;t be undone.</p>
+            <p className="text-xs text-muted-foreground">{account.institution.name} · {account.type.replace(/_/g, ' ')} · {account.currency} · {reviewedRef}</p>
           </div>
         )
-        footer = (
-          <>
-            <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
-              Cancel
-            </Button>
-            <Button type="button" variant="destructive" disabled={busy} onClick={() => onDelete(account, review.updatedAt)}>
-              {busy ? 'Deleting…' : 'Delete account'}
-            </Button>
-          </>
-        )
+        footer = footers({ primaryLabel: busy ? 'Deleting…' : 'Delete account', destructive: true, onPrimary: () => onSubmit({ type: 'delete', account, expectedUpdatedAt: review.updatedAt }) })
       }
     }
   }
@@ -217,36 +144,19 @@ export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, o
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription className="sr-only">{title}</DialogDescription>
       </DialogHeader>
-      {notice && (
-        <p className="text-sm text-muted-foreground" role="status">
-          {notice}
-        </p>
-      )}
+      {notice && <p className="text-sm text-muted-foreground" role="status">{notice}</p>}
       {body}
-      {error && (
-        <p className="text-sm text-destructive" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
       {footer && <DialogFooter>{footer}</DialogFooter>}
     </>
   )
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) close(next)
-      }}
-    >
+    <Dialog open={state !== null} onOpenChange={(next) => { if (!next && !cancelDisabled) onCancel() }}>
       <DialogContent>
-        {state?.kind === 'rename' ? (
-          <form className="space-y-4" onSubmit={submitRename}>
-            {inner}
-          </form>
-        ) : (
-          <div className="space-y-4">{inner}</div>
-        )}
+        {state?.kind === 'rename'
+          ? <form className="space-y-4" onSubmit={submitRename}>{inner}</form>
+          : <div className="space-y-4">{inner}</div>}
       </DialogContent>
     </Dialog>
   )

@@ -3,6 +3,7 @@ import { chromium } from 'playwright-core'
 import { describe, expect, it } from 'vitest'
 
 const T1 = '2026-12-18T10:00:00.000Z'
+const T1R = '2026-12-18T10:30:00.000Z'
 const T1B = '2026-12-18T11:00:00.000Z'
 const T1C = '2026-12-18T12:00:00.000Z'
 const T2 = '2026-12-18T13:00:00.000Z'
@@ -83,6 +84,7 @@ interface ApiLog {
 }
 
 type Handlers = {
+  getDelayMs?: number
   onGetImpact: (id: string, getCount: number) => { status?: number; body: unknown }
   onPatch: (id: string, body: Record<string, unknown>) => { status?: number; body: unknown }
   onDelete: (id: string, url: string, deleteCount: number) => { status?: number; body?: unknown }
@@ -107,6 +109,7 @@ async function openPage(handlers: Handlers) {
     if (accountMatch) {
       const id = accountMatch[1]
       if (request.method() === 'GET') {
+        if (handlers.getDelayMs) await new Promise((resolve) => setTimeout(resolve, handlers.getDelayMs))
         log.gets.push(id)
         const count = (getCounts.get(id) ?? 0) + 1
         getCounts.set(id, count)
@@ -158,16 +161,30 @@ describe('bank accounts management UI', () => {
       // Archived account hidden until the toggle; toggle only rendered because one exists.
       await page.getByLabel('Show archived (1)').waitFor()
       expect(await page.getByText('Example Bank').count()).toBe(0)
+      // Identical names carry the short ID reference in the row.
+      expect(await page.getByText(/· #acc-1/).count()).toBe(1)
 
-      // Escape closes the menu and returns focus to the trigger.
-      await page.getByRole('button', { name: 'Actions for Checking at Chase' }).click()
+      // Keyboard: ArrowDown on the trigger opens to the first item, arrows/Home/End move, Escape refocuses.
+      const focusedText = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? '')
+      await page.getByRole('button', { name: 'Actions for Checking (#acc-1) at Chase' }).focus()
+      await page.keyboard.press('ArrowDown')
       await page.getByRole('menuitem', { name: 'Rename' }).waitFor()
+      await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'Rename')
+      expect(await focusedText()).toBe('Rename')
+      await page.keyboard.press('ArrowDown')
+      expect(await focusedText()).toBe('Archive')
+      await page.keyboard.press('End')
+      expect(await focusedText()).toBe('Delete account…')
+      await page.keyboard.press('ArrowDown')
+      expect(await focusedText()).toBe('Rename')
+      await page.keyboard.press('Home')
+      expect(await focusedText()).toBe('Rename')
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => document.querySelectorAll('[role="menuitem"]').length === 0)
-      expect(await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('Actions for Checking at Chase')
+      expect(await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('Actions for Checking (#acc-1) at Chase')
 
       // Rename: rules caveat visible, cancel sends no PATCH (A5).
-      await page.getByRole('button', { name: 'Actions for Checking at Chase' }).click()
+      await page.getByRole('button', { name: 'Actions for Checking (#acc-1) at Chase' }).click()
       await page.getByRole('menuitem', { name: 'Rename' }).click()
       const nameInput = page.getByLabel('Account name')
       await nameInput.waitFor()
@@ -179,16 +196,16 @@ describe('bank accounts management UI', () => {
       expect(await page.locator('a[href="/transactions?accountId=acc-1"]').innerText()).toBe('Checking')
 
       // Archive: cancel sends no PATCH (A3 cancel).
-      await page.getByRole('button', { name: 'Actions for Checking at Chase' }).click()
+      await page.getByRole('button', { name: 'Actions for Checking (#acc-1) at Chase' }).click()
       await page.getByRole('menuitem', { name: 'Archive' }).click()
       await page.getByText('Its transactions will still appear in reports.').waitFor()
       await page.getByRole('button', { name: 'Cancel' }).click()
       expect(log.patches).toEqual([])
 
       // Delete: review is fetched on demand, cancel sends no DELETE (A1 cancel).
-      await page.getByRole('button', { name: 'Actions for Mistake at Chase' }).click()
+      await page.getByRole('button', { name: 'Actions for Mistake (#acc-3) at Chase' }).click()
       await page.getByRole('menuitem', { name: 'Delete account…' }).click()
-      await page.getByText("Permanently delete Mistake at Chase? This can't be undone.").waitFor()
+      await page.getByText("Permanently delete Mistake (#acc-3) at Chase? This can't be undone.").waitFor()
       expect(log.gets).toEqual(['acc-3'])
       await page.getByRole('button', { name: 'Cancel' }).click()
       await page.waitForFunction(() => !document.body.innerText.includes("can't be undone"))
@@ -209,7 +226,7 @@ describe('bank accounts management UI', () => {
                 data: {
                   id,
                   name: 'Checking',
-                  updatedAt: T1,
+                  updatedAt: T1R,
                   archivedAt: null,
                   blockers: [
                     { label: 'tax closes', count: 1 },
@@ -234,7 +251,7 @@ describe('bank accounts management UI', () => {
     })
     try {
       // Confirm delete: only Mistake disappears, Add account remains (A1).
-      await page.getByRole('button', { name: 'Actions for Mistake at Chase' }).click()
+      await page.getByRole('button', { name: 'Actions for Mistake (#acc-3) at Chase' }).click()
       await page.getByRole('menuitem', { name: 'Delete account…' }).click()
       await page.getByRole('button', { name: 'Delete account', exact: true }).click()
       await page.waitForFunction(
@@ -246,14 +263,21 @@ describe('bank accounts management UI', () => {
       await page.getByText('Mistake deleted.').waitFor()
 
       // Blocked delete explains why, without unrelated detail, and offers Archive instead (A2).
-      await page.getByRole('button', { name: 'Actions for Checking at Chase' }).click()
+      await page.getByRole('button', { name: 'Actions for Checking (#acc-1) at Chase' }).click()
       await page.getByRole('menuitem', { name: 'Delete account…' }).click()
-      await page.getByText(/Checking is in use: 1 tax closes, 2 imports\. Deleting it would break those records\./).waitFor()
+      await page.getByText(/Checking \(#acc-1\) is in use: 1 tax closes, 2 imports\. Deleting it would break those records\./).waitFor()
       await page.getByText(/Archiving instead hides it from new entries and imports/).waitFor()
       expect(log.deletes).toHaveLength(1)
       await page.getByRole('button', { name: 'Archive instead' }).click()
       await page.getByRole('button', { name: 'Restore' }).waitFor()
-      expect(log.patches).toEqual([{ id: 'acc-1', body: { archived: true, expectedUpdatedAt: T1 } }])
+      // Archive uses the reviewed revision (T1R), not the row's stale one (T1).
+      expect(log.patches).toEqual([{ id: 'acc-1', body: { archived: true, expectedUpdatedAt: T1R } }])
+      // Last active account archived: archived rows show immediately, toggle reflects it.
+      expect(await page.evaluate(() => document.querySelectorAll('a[href="/transactions?accountId=acc-1"]').length)).toBe(1)
+      expect(await page.getByText('Show archived (2)').count()).toBeGreaterThan(0)
+      expect(
+        await page.evaluate(() => (document.querySelector('input[type="checkbox"]') as HTMLInputElement | null)?.checked ?? false),
+      ).toBe(true)
       expect(
         await page.evaluate(() => (window as unknown as { __refreshes?: number }).__refreshes ?? 0),
       ).toBeGreaterThanOrEqual(1)
@@ -262,12 +286,12 @@ describe('bank accounts management UI', () => {
       await page.getByRole('button', { name: 'Restore' }).click()
       await page.getByText('Checking restored.').waitFor()
       expect(log.patches[1]).toEqual({ id: 'acc-1', body: { archived: false, expectedUpdatedAt: T1B } })
-      await page.getByRole('button', { name: 'Actions for Checking at Chase' }).waitFor()
+      await page.getByRole('button', { name: 'Actions for Checking (#acc-1) at Chase' }).waitFor()
 
       // Archived row offers View transactions / Restore / Delete, never Rename (A3/A5).
       await page.getByLabel('Show archived (1)').click()
       await page.getByText('Example Bank').waitFor()
-      await page.getByRole('button', { name: 'Actions for Checking at Example Bank' }).click()
+      await page.getByRole('button', { name: 'Actions for Checking (#acc-2) at Example Bank' }).click()
       expect(await page.getByRole('menuitem', { name: 'View transactions' }).getAttribute('href')).toBe(
         '/transactions?accountId=acc-2',
       )
@@ -308,25 +332,75 @@ describe('bank accounts management UI', () => {
     })
     try {
       // A dependency lands during confirmation: DELETE answers 412, UI refetches and shows why (A6).
-      await page.getByRole('button', { name: 'Actions for Mistake at Chase' }).click()
+      await page.getByRole('button', { name: 'Actions for Mistake (#acc-3) at Chase' }).click()
       await page.getByRole('menuitem', { name: 'Delete account…' }).click()
       await page.getByRole('button', { name: 'Delete account', exact: true }).click()
       await page.getByText('Information changed — review refreshed.').waitFor()
-      await page.getByText(/Mistake is in use: 1 imports\. Deleting it would break those records\./).waitFor()
+      await page.getByText(/Mistake \(#acc-3\) is in use: 1 imports\. Deleting it would break those records\./).waitFor()
       expect(log.gets.filter((id) => id === 'acc-3')).toHaveLength(2)
       expect(log.deletes).toHaveLength(1)
       await page.getByRole('button', { name: 'Cancel' }).click()
-      await page.getByRole('button', { name: 'Actions for Mistake at Chase' }).waitFor()
+      await page.getByRole('button', { name: 'Actions for Mistake (#acc-3) at Chase' }).waitFor()
 
       // Pending import: no delete offered, only a link back to the import flow (A4).
       await page.getByLabel('Show archived (1)').click()
-      await page.getByRole('button', { name: 'Actions for Checking at Example Bank' }).click()
+      await page.getByRole('button', { name: 'Actions for Checking (#acc-2) at Example Bank' }).click()
       await page.getByRole('menuitem', { name: 'Delete account…' }).click()
-      await page.getByText('Finish or discard the bank import for Checking first.').waitFor()
+      await page.getByText('Finish or discard the bank import for Checking (#acc-2) first.').waitFor()
       expect(await page.getByRole('link', { name: 'Go to the bank import' }).getAttribute('href')).toBe('/upload')
       expect(await page.getByRole('button', { name: 'Delete account', exact: true }).count()).toBe(0)
       await page.getByRole('button', { name: 'Done' }).click()
       await page.waitForFunction(() => !document.body.innerText.includes('Finish or discard'))
+      expect(errors).toEqual([])
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('never enables Delete for a malformed review (missing blockers, wrong id); Retry re-checks', { timeout: 30_000 }, async () => {
+    const { browser, page, errors, log } = await openPage({
+      onGetImpact: (id) =>
+        id === 'acc-1'
+          ? { body: { data: { id, name: 'Checking', updatedAt: T1, archivedAt: null, pendingImport: false } } }
+          : { body: { data: { id: 'acc-999', name: 'Mistake', updatedAt: T3, archivedAt: null, blockers: [], pendingImport: false } } },
+      onPatch: () => ({ body: { data: {} } }),
+      onDelete: () => ({ status: 204 }),
+    })
+    try {
+      for (const trigger of ['Actions for Checking (#acc-1) at Chase', 'Actions for Mistake (#acc-3) at Chase']) {
+        await page.getByRole('button', { name: trigger }).click()
+        await page.getByRole('menuitem', { name: 'Delete account…' }).click()
+        await page.getByText(/review was unexpected\. Nothing was deleted/).waitFor()
+        expect(await page.getByRole('button', { name: 'Delete account', exact: true }).count()).toBe(0)
+        await page.getByRole('button', { name: 'Retry' }).click()
+        await page.getByText(/review was unexpected\. Nothing was deleted/).waitFor()
+        await page.getByRole('button', { name: 'Cancel' }).click()
+        await page.waitForFunction(() => !document.body.innerText.includes('Nothing was deleted'))
+      }
+      expect(log.deletes).toEqual([])
+      expect(errors).toEqual([])
+    } finally {
+      await browser.close()
+    }
+  })
+
+  it('cancels while the review is loading and the late response never reopens the dialog', { timeout: 30_000 }, async () => {
+    const { browser, page, errors, log } = await openPage({
+      getDelayMs: 1500,
+      onGetImpact: () => ({ body: eligible('acc-3', 'Mistake', T3) }),
+      onPatch: () => ({ body: { data: {} } }),
+      onDelete: () => ({ status: 204 }),
+    })
+    try {
+      await page.getByRole('button', { name: 'Actions for Mistake (#acc-3) at Chase' }).click()
+      await page.getByRole('menuitem', { name: 'Delete account…' }).click()
+      await page.getByText('Checking what depends on this account…').waitFor()
+      await page.getByRole('button', { name: 'Cancel' }).click()
+      await page.waitForFunction(() => !document.body.innerText.includes('Checking what depends'))
+      await page.waitForTimeout(2000)
+      expect(await page.getByText('Checking what depends').count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Delete account', exact: true }).count()).toBe(0)
+      expect(log.deletes).toEqual([])
       expect(errors).toEqual([])
     } finally {
       await browser.close()
