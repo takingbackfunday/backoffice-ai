@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import { db, owner, rental } from './postgres-fixture'
-import { ReviewDetailSchema, ReviewListSchema, RentPreviewSchema } from './review-schemas'
-import { createReview, linkReviewImport, listReviews, patchReview, reviewDetail, setReviewItem } from './review-service'
+import { ReviewDetailSchema, ReviewListSchema, RentPreviewSchema, ScopePreviewSchema } from './review-schemas'
+import { createReview, linkReviewImport, listReviews, patchReview, previewScope, reviewDetail, reviewImportedRows, setReviewItem } from './review-service'
+import { assertActiveAccount } from '@/lib/accounts'
 import { commitCategoryGroup, previewCategoryGroup } from './category-batch'
 import { previewCorrection, reverseReviewReceipt } from './corrections'
 import { commitRentDecision, previewRentDecision } from './rent-deposit-commit'
@@ -258,7 +259,10 @@ it('keeps archived accounts in review scope and prior-year suggestions', async (
   const finishedVersion = (await db.financialReview.findUnique({ where: { id }, select: { preparedVersion: true } }))?.preparedVersion
   const listed = await listReviews(db, userId)
   expect(listed.accounts.map(a => a.id)).toContain(archived.id)
-  expect(listed.suggested.accountIds).toContain(archived.id)
+  expect(listed.accounts.find(a => a.id === archived.id)).toMatchObject({ archived: true, type: 'CHECKING',
+    institution: expect.any(String) })
+  expect(listed.accounts.find(a => a.id === archived.id)?.name).toContain('· Archived')
+  expect(listed.suggested).not.toHaveProperty('accountIds')
   const narrowed = await patchReview(db, userId, id, { accountIds: [checking.id] })
   expect(narrowed.accountIds).toEqual([checking.id])
   // Reopening by scope change preserves the last reviewed date and preparedVersion.
@@ -317,7 +321,10 @@ it('counts dismissed separately, preserves lastReviewedAt on reopen, and still s
   const reopenedDetail = await read()
   expect(reopenedDetail).toMatchObject({ status: 'IN_PROGRESS', dismissed: 1, openItems: 0, gapCount: 0, canComplete: true, changedSinceReview: true })
   expect(reopenedDetail.lastReviewedAt).toBe(finished.completedAt?.toISOString())
-  expect((await listReviews(db, userId)).suggested).toMatchObject({ periodStart: '2026-12-01', periodEnd: '2026-12-31', accountIds: [checking.id] })
+  expect((await listReviews(db, userId, new Date('2027-01-15T00:00:00Z'))).suggested)
+    .toEqual({ periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026' })
+  expect((await previewScope(db, userId, { periodStart: '2026-12-01', periodEnd: '2026-12-31' }))
+    .accounts.find(a => a.id === checking.id)).toMatchObject({ rowCount: 0, previous: true, suggested: true })
   expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
 })
 
@@ -399,4 +406,112 @@ it('reports no changes since review after a pure reopen, and changes after a new
   const changed = await read()
   expect(changed).toMatchObject({ changedSinceReview: true, status: 'IN_PROGRESS' })
   expect(changed.lastReviewedAt).toBe(refFinished.completedAt?.toISOString())
+})
+
+it('previews scope without creating a review and suggests a silent archived previous account', async () => {
+  const { userId, checking, account, base, reviewId } = await owner('personal')
+  await db.financialReview.delete({ where: { id: reviewId } })
+  const archived = await account('Old Checking')
+  const silent = await account('Quiet Savings')
+  await db.account.update({ where: { id: archived.id }, data: { archivedAt: new Date() } })
+  await db.financialReview.create({ data: { userId, periodStart: new Date('2026-11-01'), periodEnd: new Date('2026-11-30'),
+    periodLabel: 'November 2026', accountIds: [checking.id, archived.id, silent.id] } })
+  await db.transaction.create({ data: { ...base, date: new Date('2026-12-05'), duplicateHash: randomUUID() } })
+  const before = await db.financialReview.count({ where: { userId } })
+  const preview = ScopePreviewSchema.parse(await previewScope(db, userId, { periodStart: '2026-12-01', periodEnd: '2026-12-31' }))
+  expect(preview.accounts).toHaveLength(3)
+  expect(preview.accounts.find(a => a.id === archived.id)).toEqual({ id: archived.id, rowCount: 0, previous: true, suggested: true })
+  expect(preview.accounts.find(a => a.id === silent.id)).toMatchObject({ rowCount: 0, previous: true, suggested: true })
+  expect(preview.accounts.find(a => a.id === checking.id)).toMatchObject({ rowCount: 1, previous: true, suggested: true })
+  expect(await db.financialReview.count({ where: { userId } })).toBe(before)
+  await expect(previewScope(db, userId, { periodStart: '2026-12-31', periodEnd: '2026-12-01' })).rejects.toMatchObject({ status: 400 })
+  await expect(previewScope(db, userId, { periodStart: '2026-13-01', periodEnd: '2026-12-31' })).rejects.toMatchObject({ status: 400 })
+})
+
+it('treats a full-month review for the previewed period itself as comparable', async () => {
+  const { userId, checking, account, reviewId } = await owner('personal')
+  await db.financialReview.delete({ where: { id: reviewId } })
+  const archived = await account('Old Checking')
+  await db.account.update({ where: { id: archived.id }, data: { archivedAt: new Date() } })
+  const onlyNov = await account('November Only')
+  await db.financialReview.create({ data: { userId, periodStart: new Date('2026-11-01'), periodEnd: new Date('2026-11-30'),
+    periodLabel: 'November 2026', accountIds: [checking.id, onlyNov.id] } })
+  await db.financialReview.create({ data: { userId, periodStart: new Date('2026-12-01'), periodEnd: new Date('2026-12-31'),
+    periodLabel: 'December 2026', accountIds: [checking.id, archived.id] } })
+  const preview = await previewScope(db, userId, { periodStart: '2026-12-01', periodEnd: '2026-12-31' })
+  expect(preview.accounts.find(a => a.id === archived.id)).toEqual({ id: archived.id, rowCount: 0, previous: true, suggested: true })
+  expect(preview.accounts.find(a => a.id === onlyNov.id)).toMatchObject({ rowCount: 0, previous: false, suggested: false })
+  expect(preview.accounts.find(a => a.id === checking.id)).toMatchObject({ previous: true })
+})
+
+it('keeps the suggested month on the previous calendar month after a custom review', async () => {
+  const { userId, checking, account, reviewId } = await owner('personal')
+  await db.financialReview.delete({ where: { id: reviewId } })
+  const prev = await account('Previous')
+  await db.financialReview.create({ data: { userId, periodStart: new Date('2026-09-01'), periodEnd: new Date('2026-09-30'),
+    periodLabel: 'September 2026', accountIds: [prev.id] } })
+  await db.financialReview.create({ data: { userId, periodStart: new Date('2026-10-15'), periodEnd: new Date('2026-11-14'),
+    periodLabel: 'Custom', accountIds: [checking.id] } })
+  const listed = await listReviews(db, userId, new Date('2026-12-15T00:00:00Z'))
+  expect(listed.suggested).toEqual({ periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: 'November 2026' })
+  const preview = await previewScope(db, userId, { periodStart: '2026-12-01', periodEnd: '2026-12-31' })
+  expect(preview.accounts.find(a => a.id === prev.id)).toMatchObject({ previous: true, suggested: true })
+  expect(preview.accounts.find(a => a.id === checking.id)).toMatchObject({ previous: false })
+})
+
+it('reuses the most recently updated review with the exact same scope', async () => {
+  const { userId, checking, account, scope } = await owner('personal')
+  const extra = await account('Extra')
+  const input = { ...scope, accountIds: [checking.id, extra.id] }
+  const first = await createReview(db, userId, input)
+  await new Promise(resolve => setTimeout(resolve, 5))
+  const second = await db.financialReview.create({ data: { userId, periodStart: new Date(input.periodStart),
+    periodEnd: new Date(input.periodEnd), periodLabel: 'Second', accountIds: [extra.id, checking.id],
+    status: 'COMPLETED_WITH_OPEN_ITEMS' } })
+  const before = await db.financialReview.count({ where: { userId } })
+  const reused = await createReview(db, userId, { ...input, accountIds: [extra.id, checking.id], periodLabel: 'Third' })
+  expect(reused).toMatchObject({ id: second.id, periodLabel: 'Second', status: 'COMPLETED_WITH_OPEN_ITEMS' })
+  expect(await db.financialReview.count({ where: { userId } })).toBe(before)
+  const other = await createReview(db, userId, { ...input, accountIds: [extra.id] })
+  expect(other.id).not.toBe(first.id)
+  expect(other.id).not.toBe(second.id)
+})
+
+it('disambiguates same-name accounts in list and detail labels', async () => {
+  const { userId, checking, base } = await owner('personal')
+  const bank = await db.institutionSchema.create({ data: { name: 'Bank B', country: 'US', csvMapping: {} } })
+  const dup = await db.account.create({ data: { userId, name: 'Checking', currency: 'EUR', type: 'SAVINGS',
+    institutionSchemaId: bank.id } })
+  const { id } = await createReview(db, userId, { periodStart: '2026-12-01', periodEnd: '2026-12-31',
+    periodLabel: 'December 2026', accountIds: [checking.id, dup.id] })
+  await db.transaction.createMany({ data: [
+    { ...base, duplicateHash: randomUUID(), date: new Date('2026-12-03'), description: 'Alpha' },
+    { ...base, accountId: dup.id, duplicateHash: randomUUID(), date: new Date('2026-12-04'), description: 'Beta' },
+  ] })
+  const byId = new Map((await listReviews(db, userId)).accounts.map(a => [a.id, a]))
+  expect(byId.get(checking.id)?.name).toBe(`Checking · ${userId} · Checking · USD · ref ${checking.id.slice(-6)}`)
+  expect(byId.get(dup.id)).toMatchObject({ institution: 'Bank B', type: 'SAVINGS', currency: 'EUR', archived: false })
+  expect(byId.get(dup.id)?.name).toBe(`Checking · Bank B · Savings · EUR · ref ${dup.id.slice(-6)}`)
+  const detail = await reviewDetail(db, userId, id)
+  const expected = [byId.get(checking.id)!.name, byId.get(dup.id)!.name].sort()
+  expect(detail.coverage.map(c => c.accountName).sort()).toEqual(expected)
+  const rows = [...detail.queue.exceptions, ...detail.queue.groups].flatMap(item => item.rows)
+  expect(rows.map(r => r.account).sort()).toEqual(expected)
+  expect((await reviewDetail(db, userId, id)).preparedVersion).toBe(detail.preparedVersion)
+})
+
+it('labels imported-row reviews as limited and rejects archived import destinations', async () => {
+  const f = await owner('personal')
+  const batch = await db.importBatch.create({ data: { accountId: f.checking.id, filename: 'Nov.csv', rowCount: 2 } })
+  await db.transaction.createMany({ data: [
+    { ...f.base, importBatchId: batch.id, date: new Date('2026-11-01'), duplicateHash: randomUUID() },
+    { ...f.base, importBatchId: batch.id, date: new Date('2026-11-30'), duplicateHash: randomUUID() },
+  ] })
+  const { id } = await reviewImportedRows(db, f.userId, [batch.id])
+  const stored = await db.financialReview.findUnique({ where: { id }, select: { periodLabel: true, accountIds: true } })
+  expect(stored).toMatchObject({ periodLabel: 'Imported · November 2026', accountIds: [f.checking.id] })
+  const archived = await db.account.update({ where: { id: f.checking.id }, data: { archivedAt: new Date() } })
+  let caught: unknown
+  try { assertActiveAccount(archived) } catch (err) { caught = err }
+  expect(caught).toMatchObject({ status: 409, code: 'ACCOUNT_ARCHIVED' })
 })

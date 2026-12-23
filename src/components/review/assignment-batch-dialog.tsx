@@ -11,6 +11,7 @@ import { getTerminology } from '@/lib/terminology'
 import type { BusinessType } from '@/lib/business-type'
 import type { ReviewActions } from './hooks/use-financial-review'
 import { moneyText } from './format'
+import { BATCH_LIMIT } from './batches'
 import { actions as actionRow, button, primary } from './styles'
 
 type BatchChoice = AssignmentBatchChoices['choices'][number]
@@ -24,7 +25,7 @@ function choiceLabel(choice: BatchChoice, businessType: BusinessType) {
 }
 
 export function AssignmentBatchDialog({
-  reviewId, businessType, selectedIds, actions, onDeselect, onDone, onClose,
+  reviewId, businessType, selectedIds, actions, onDeselect, onDone, onClose, onViewReceipt,
 }: {
   reviewId: string
   businessType: BusinessType
@@ -33,7 +34,9 @@ export function AssignmentBatchDialog({
   onDeselect: (ids: string[]) => void
   onDone: () => void
   onClose: () => void
+  onViewReceipt?: () => void
 }) {
+  const overLimit = selectedIds.length > BATCH_LIMIT
   const base = `/api/reviews/${encodeURIComponent(reviewId)}/assignment-batch`
   const [choices, setChoices] = useState<AssignmentBatchChoices | null>(null)
   const [choicesError, setChoicesError] = useState('')
@@ -46,6 +49,15 @@ export function AssignmentBatchDialog({
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<ReceiptData | null>(null)
   const selectedKey = selectedIds.join(',')
+  // Clear the previous preview synchronously when the selection changes, so
+  // confirm can never pair new ids with the old previewVersion/key.
+  const [previousSelectedKey, setPreviousSelectedKey] = useState(selectedKey)
+  if (previousSelectedKey !== selectedKey) {
+    setPreviousSelectedKey(selectedKey)
+    if (preview) setPreview(null)
+    if (idempotencyKey) setIdempotencyKey(null)
+    if (previewError) setPreviewError('')
+  }
 
   useEffect(() => {
     let active = true
@@ -58,6 +70,11 @@ export function AssignmentBatchDialog({
 
   useEffect(() => {
     if (receipt) return
+    if (overLimit) {
+      setLoadingPreview(false)
+      setPreview(null)
+      return
+    }
     if (choiceId === undefined || selectedIds.length === 0) {
       setLoadingPreview(false)
       setPreview(null)
@@ -77,7 +94,7 @@ export function AssignmentBatchDialog({
     return () => { active = false }
     // selectedKey tracks selection membership without depending on array identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, choiceId, selectedKey, previewAttempt, receipt])
+  }, [base, choiceId, selectedKey, previewAttempt, receipt, overLimit])
 
   function changeChoice(id: string | null) {
     setPreview(null)
@@ -87,7 +104,9 @@ export function AssignmentBatchDialog({
   }
 
   async function confirm() {
-    if (!preview || !idempotencyKey || loadingPreview || preview.blockedRows.length > 0 || preview.eligibleCount === 0 || actions.busy) return
+    if (overLimit) return
+    if (!preview || preview.totalSelected !== selectedIds.length) return
+    if (!idempotencyKey || loadingPreview || preview.blockedRows.length > 0 || preview.eligibleCount === 0 || actions.busy) return
     const saved = await actions.approve({
       url: `${base}/commit`,
       body: {
@@ -105,7 +124,7 @@ export function AssignmentBatchDialog({
   const other = allChoices.filter(choice => choice.projectId !== null && choice.role !== 'STANDARD')
   const none = allChoices.filter(choice => choice.projectId === null)
   const blockedIds = preview?.blockedRows.map(row => row.id) ?? []
-  const canConfirm = !!preview && !loadingPreview && !!idempotencyKey && preview.blockedRows.length === 0
+  const canConfirm = !overLimit && !!preview && !loadingPreview && !!idempotencyKey && preview.blockedRows.length === 0
     && preview.eligibleCount > 0 && !actions.busy
 
   const radioGroup = (legend: string, list: BatchChoice[]) => list.length > 0 && (
@@ -136,6 +155,7 @@ export function AssignmentBatchDialog({
               <p>The assignment was saved and a receipt was recorded. You can correct it from the receipts list.</p>
             </div>
             <div className={actionRow}>
+              {onViewReceipt && <button type="button" className={button} onClick={onViewReceipt}>View receipt</button>}
               <button type="button" className={primary} onClick={onDone}>Done</button>
             </div>
           </>
@@ -146,6 +166,11 @@ export function AssignmentBatchDialog({
               {selectedIds.length} {selectedIds.length === 1 ? 'entry' : 'entries'} selected. Choose one destination; nothing
               changes until you confirm the preview.
             </DialogDescription>
+            {overLimit && (
+              <p role="alert" className="text-destructive">
+                At most {BATCH_LIMIT} entries can be assigned at once. {selectedIds.length} entries are selected — deselect some entries in the queue, then try again.
+              </p>
+            )}
             {choicesError && (
               <p role="alert" className="text-destructive">{choicesError}{' '}
                 <button type="button" className={button} onClick={() => setChoicesAttempt(n => n + 1)}>Retry</button>

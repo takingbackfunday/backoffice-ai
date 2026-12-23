@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { useAssignmentConfirmation } from '@/components/transactions/hooks/use-assignment-confirmation'
-import { AssignmentPreviewSchema, type AssignmentPreview } from '@/lib/domain/review-schemas'
+import { AssignmentPreviewSchema, type AssignmentPreview, type ReceiptData } from '@/lib/domain/review-schemas'
 import { reviewError, reviewRequest } from '@/lib/domain/review-client'
 import { getTerminology } from '@/lib/terminology'
 import type { BusinessType } from '@/lib/business-type'
@@ -27,7 +27,7 @@ export function ReviewAssignmentControl({
   reviewId: string
   row: { id: string; description: string; assignment: string; split: boolean }
   businessType: BusinessType
-  onChanged: () => void | Promise<void>
+  onChanged: (receipt?: ReceiptData) => void | Promise<void>
   busy?: boolean
   label?: string
 }) {

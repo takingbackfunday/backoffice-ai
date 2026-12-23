@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { RentPreviewSchema, type ReceiptData, type RentPreview, type ReviewItem } from '@/lib/domain/review-schemas'
 import { reviewError, reviewRequest } from '@/lib/domain/review-client'
 import type { BusinessType } from '@/lib/business-type'
@@ -12,7 +12,7 @@ import { chargeStatusLabels, emptyRentSelection, optionKey, rentCommitBody, rent
 import { button, primary, actions as actionRow } from './styles'
 
 export function RentDecisionDrawer({
-  reviewId, item, businessType, actions, error, onChanged, onClose,
+  reviewId, item, businessType, actions, error, onChanged, onClose, onNext, onViewReceipt,
 }: {
   reviewId: string
   item: ReviewItem
@@ -21,6 +21,8 @@ export function RentDecisionDrawer({
   error: string
   onChanged: () => void | Promise<void>
   onClose: () => void
+  onNext?: () => void
+  onViewReceipt?: () => void
 }) {
   const candidate = item.candidate
   const options = candidate?.options ?? []
@@ -31,12 +33,15 @@ export function RentDecisionDrawer({
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null)
   const [confirmedRefundable, setConfirmedRefundable] = useState(false)
   const [receipt, setReceipt] = useState<ReceiptData | null>(null)
+  const previewSeqRef = useRef(0)
   const row = item.rows[0]
   const selectedOption = options.find(option => optionKey(option) === selection.optionKey)
   const issue = selectedOption ? rentSelectionIssue(selectedOption, selection) : 'Choose a property and unit.'
   const needsAssignment = candidate?.status === 'NEEDS_ASSIGNMENT'
 
   function resetPreview() {
+    previewSeqRef.current += 1
+    setLoadingPreview(false)
     setPreview(null)
     setIdempotencyKey(null)
     setPreviewError('')
@@ -53,19 +58,24 @@ export function RentDecisionDrawer({
   }
   async function loadPreview() {
     if (!candidate || !selectedOption || !selection.purpose || issue || loadingPreview || actions.busy) return
+    const seq = ++previewSeqRef.current
     setLoadingPreview(true)
     setPreviewError('')
     try {
       const data = await reviewRequest(`/api/reviews/${encodeURIComponent(reviewId)}/rent-decision/preview`, RentPreviewSchema,
         rentPreviewBody(candidate.transactionId, selectedOption, selection.purpose, selection.invoiceId))
+      if (seq !== previewSeqRef.current) return
       setPreview(data)
       setIdempotencyKey(crypto.randomUUID())
       setConfirmedRefundable(false)
     } catch (e) {
+      if (seq !== previewSeqRef.current) return
       setPreview(null)
       setIdempotencyKey(null)
       setPreviewError(reviewError(e))
-    } finally { setLoadingPreview(false) }
+    } finally {
+      if (seq === previewSeqRef.current) setLoadingPreview(false)
+    }
   }
   async function confirm() {
     if (!preview || !idempotencyKey || !selection.purpose || actions.busy) return
@@ -78,8 +88,11 @@ export function RentDecisionDrawer({
   }
   async function setDisposition(disposition: 'OPEN' | 'DEFERRED' | 'DISMISSED') {
     if (actions.busy) return
-    await actions.patch({ itemKey: item.itemKey, itemType: item.itemType, disposition, version: item.version }, '/items')
+    const saved = await actions.patch({ itemKey: item.itemKey, itemType: item.itemType, disposition, version: item.version }, '/items')
+    // Reopening stays on the item; only defer/dismiss advance.
+    if (saved && disposition !== 'OPEN' && onNext) onNext()
   }
+  const possibleRepeat = item.reason.includes('Possible repeat')
 
   if (receipt) {
     return (
@@ -88,7 +101,14 @@ export function RentDecisionDrawer({
           <p className="font-medium">{receipt.summary}</p>
           <p>No one was contacted. The bank record is unchanged, and you can correct this from the receipts list.</p>
         </div>
-        <div className="flex justify-end"><button type="button" className={primary} onClick={onClose}>Done</button></div>
+        <div className="flex flex-wrap justify-end gap-2">
+          {onViewReceipt && <button type="button" className={button} onClick={onViewReceipt}>View receipt</button>}
+          {onNext ? (
+            <button type="button" className={primary} onClick={onNext}>Next</button>
+          ) : (
+            <button type="button" className={primary} onClick={onClose}>Done</button>
+          )}
+        </div>
       </ReviewSheet>
     )
   }
@@ -96,15 +116,20 @@ export function RentDecisionDrawer({
   return (
     <ReviewSheet title="Rent or refundable deposit?" description={item.reason} onClose={onClose}
       footer={<>
-        <button type="button" className={button} disabled={actions.busy} onClick={onClose}>Not now</button>
+        <button type="button" className={button} disabled={actions.busy} onClick={onClose}>Back</button>
         <button type="button" className={button} disabled={actions.busy} onClick={() => setDisposition(item.disposition === 'DEFERRED' ? 'OPEN' : 'DEFERRED')}>
-          {item.disposition === 'DEFERRED' ? 'Reopen item' : 'Defer for later'}
+          {item.disposition === 'DEFERRED' ? 'Reopen item' : 'Skip for now'}
         </button>
         {item.disposition !== 'DISMISSED' && <button type="button" className={button} disabled={actions.busy} onClick={() => setDisposition('DISMISSED')}>Dismiss</button>}
       </>}>
       <p className="text-muted-foreground">
         {row.date} · {row.account} · {moneyText(row.currency, row.amount)} · {row.description} · Assigned to {row.assignment}
       </p>
+      {possibleRepeat && (
+        <p role="alert" className="rounded border border-amber-500 p-2 text-amber-900">
+          Possible repeat: this credit may repeat an earlier bank entry. Check carefully before recording a payment or deposit.
+        </p>
+      )}
       {item.disposition !== 'OPEN' && (
         <p role="status" className="rounded border p-2">This item is {dispositionLabels[item.disposition]?.toLowerCase() ?? item.disposition.toLowerCase()}.</p>
       )}
@@ -203,6 +228,7 @@ export function RentDecisionDrawer({
             </p>
           )}
           {preview.warnings.map(code => <p key={code} className="text-amber-800">{conflictText(code)}</p>)}
+          {possibleRepeat && <p className="text-amber-800">Possible repeat — check this credit again before confirming.</p>}
           {selection.purpose === 'REFUNDABLE_DEPOSIT' && (
             <label className="flex min-h-11 cursor-pointer items-center gap-2">
               <input type="checkbox" className="size-5 shrink-0" checked={confirmedRefundable}
@@ -216,7 +242,7 @@ export function RentDecisionDrawer({
           </button>
         </div>
       )}
-      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {error && <p role="alert" className="text-destructive">{error} Nothing was recorded and your selection is unchanged. Fix the problem above, then try again.</p>}
       <div className={actionRow}>
         <span className="text-muted-foreground">Nothing is posted until confirmation. A credit never records a payment or deposit on its own.</span>
       </div>

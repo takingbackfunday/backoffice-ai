@@ -84,10 +84,12 @@ describe('review workspace in Chrome', () => {
       await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
       await page.addScriptTag({ content: js })
       await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      await page.getByText('Already categorized (1)').click()
       await page.getByText('Coffee').waitFor()
       await page.getByText('Transactions: Imported entries handled').waitFor()
       await page.getByText('Statements: 1 of 1 accounts covered').waitFor()
       await page.getByRole('heading', { name: 'Statements' }).waitFor()
+      await page.locator('#coverage summary').click()
       await page.locator('#coverage').getByText('Covered', { exact: true }).waitFor()
       await page.getByRole('button', { name: 'Finish review' }).first().click()
       await page.getByRole('heading', { name: 'Finish review?' }).waitFor()
@@ -136,6 +138,7 @@ describe('review workspace in Chrome', () => {
       await page.addScriptTag({ content: js })
       await page.getByRole('heading', { name: 'December 2026' }).waitFor()
       const coverage = page.locator('#coverage')
+      await coverage.locator('summary').click()
       await coverage.getByRole('alert').filter({ hasText: 'Tax Close reports a mismatch' }).waitFor()
       await coverage.getByText('Statement mismatch', { exact: true }).waitFor()
       const coverageTaxCloseLink = coverage.getByRole('link', { name: 'Resolve in Tax Close' })
@@ -212,6 +215,7 @@ describe('review workspace in Chrome', () => {
       await page.getByRole('heading', { name: 'November 2026' }).waitFor()
       const coverage = page.locator('#coverage')
       await coverage.getByRole('heading', { name: 'Statements' }).waitFor()
+      await coverage.locator('summary').click()
       await coverage.getByText('No bank records in this period; statement evidence covers it.').waitFor()
       expect(await coverage.getByText('Check that this account was imported').count()).toBe(0)
       await coverage.getByText('Observed in period: 2026-11-30 – 2026-11-30.').waitFor()
@@ -268,9 +272,9 @@ describe('review workspace in Chrome', () => {
         if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: receiptDetail } })
         if (path === '/api/reviews' && request.method() === 'GET') {
           return route.fulfill({ json: { data: {
-            accounts: [{ id: 'a1', name: 'Checking', currency: 'USD' }],
+            accounts: [{ id: 'a1', name: 'Checking', currency: 'USD', institution: 'Bank', type: 'CURRENT', archived: false }],
             reviews: [],
-            suggested: { periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: generatedPeriodLabel('2026-11-01', '2026-11-30'), accountIds: ['a1'] },
+            suggested: { periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: generatedPeriodLabel('2026-11-01', '2026-11-30') },
           } } })
         }
         if (path === '/api/reviews/r1' && request.method() === 'PATCH') {
@@ -296,6 +300,165 @@ describe('review workspace in Chrome', () => {
       await expect.poll(() => patches).toContainEqual({
         periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: 'Renamed November', accountIds: ['a1'],
       })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('guides one ordered queue with counts, a statement warning and focus restore', { timeout: 30_000 }, async () => {
+    const row = (id: string, description: string, date: string) => ({
+      id, date, description, amount: '-60.00', account: 'Checking', currency: 'USD',
+      personalLines: 0, assignment: 'Unassigned', projectId: null, category: null, legacy: false,
+      split: false, linked: false, locked: false,
+      version: { updatedAt: '2026-12-01T00:00:00.000Z', splitRevision: 0 },
+    })
+    const queueItem = (over: Record<string, unknown>) => ({
+      disposition: 'OPEN', version: 'v1', note: null, rowCount: 1, totalAmount: '-60.00', currency: 'USD',
+      reason: 'Needs a decision.', ...over,
+    })
+    const guidedDetail = {
+      ...detail,
+      canComplete: false,
+      openItems: 6, deferred: 1, dismissed: 1, gapCount: 1,
+      queue: {
+        groups: [queueItem({
+          itemKey: 'group:1', itemType: 'CATEGORY_GROUP', rowCount: 3, totalAmount: '-180.00',
+          rows: [row('g1', 'Bright Cleaning', '2026-11-03'), row('g2', 'Bright Cleaning', '2026-11-10'), row('g3', 'Bright Cleaning', '2026-11-17')],
+        })],
+        exceptions: [
+          queueItem({ itemKey: 'tx:1', itemType: 'OUTLIER_TX', rows: [row('o1', 'Coffee Solo', '2026-11-02')] }),
+          queueItem({ itemKey: 'overlap:1', itemType: 'OVERLAP_AMBIGUOUS', reason: 'Possible repeated bank entry.', rows: [row('d1', 'Rent', '2026-11-28')] }),
+          queueItem({ itemKey: 'rent:1', itemType: 'RENT_CREDIT_EXCEPTION', rows: [row('r1', 'Rent November', '2026-11-01')] }),
+          queueItem({ itemKey: 'tx:2', itemType: 'OUTLIER_TX', disposition: 'DEFERRED', rows: [row('o2', 'Later Coffee', '2026-11-04')] }),
+          queueItem({ itemKey: 'tx:3', itemType: 'OUTLIER_TX', disposition: 'DISMISSED', rows: [row('o3', 'Dismissed Coffee', '2026-11-05')] }),
+        ],
+        undecided: [queueItem({ itemKey: 'undecided:1', itemType: 'UNDECIDED_ASSIGNMENT', rows: [row('u1', 'Supplies', '2026-11-06')] })],
+        personal: [], alreadyCategorized: [], total: 8, truncated: false, warning: null,
+      },
+      coverage: [{ ...detail.coverage[0], evidence: 'unverified' }],
+    }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: guidedDetail } })
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      // Header counts come first: OPEN only as decisions left, Later and dismissed separate.
+      await page.getByText(/5 decisions left · 1 Later · 1 dismissed/).first().waitFor()
+      await page.getByText(/1 account · 2026-12-01 – 2026-12-31/).waitFor()
+      const nextAction = page.getByRole('button', { name: /Review next: possible duplicate/ })
+      await nextAction.waitFor()
+      // The queue stays browsable: any item can be handled first, ahead of the guided order.
+      await page.getByRole('button', { name: 'Choose category' }).first().click()
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByRole('button', { name: 'Cancel' }).click()
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor({ state: 'hidden' })
+      // Closing returns focus to the queue card button that opened the drawer.
+      await expect.poll(async () => page.evaluate(() => document.activeElement?.textContent)).toBe('Choose category')
+      // The guided next item opens its drawer; Back closes it without a decision.
+      await nextAction.click()
+      await page.getByRole('heading', { name: 'Review bank entry' }).waitFor()
+      await page.getByRole('button', { name: 'Back' }).click()
+      await page.getByRole('heading', { name: 'Review bank entry' }).waitFor({ state: 'hidden' })
+      await expect.poll(async () => page.evaluate(() => document.activeElement?.id)).toBe('review-next-action')
+      // Statement evidence is a warning beside the work, never a gate on it.
+      await page.getByText(/Statements: 1 account needs checking/).waitFor()
+      await page.getByRole('button', { name: 'View', exact: true }).click()
+      await page.locator('#coverage [role="status"]').filter({ hasText: 'Coverage unverified' }).waitFor()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('advances to the item after the handled one and keeps reopened items open', { timeout: 30_000 }, async () => {
+    const row = (id: string, description: string, date: string) => ({
+      id, date, description, amount: '-60.00', account: 'Checking', currency: 'USD',
+      personalLines: 0, assignment: 'Unassigned', projectId: null, category: null, legacy: false,
+      split: false, linked: false, locked: false,
+      version: { updatedAt: '2026-12-01T00:00:00.000Z', splitRevision: 0 },
+    })
+    type LooseItem = { itemKey: string; itemType: string; disposition: string; [key: string]: unknown }
+    const queueItem = (over: Record<string, unknown>): LooseItem => ({
+      disposition: 'OPEN', version: 'v1', note: null, rowCount: 1, totalAmount: '-60.00', currency: 'USD',
+      reason: 'Needs a decision.', ...over,
+    } as unknown as LooseItem)
+    const patches: Array<Record<string, unknown>> = []
+    const items: LooseItem[] = [
+      queueItem({ itemKey: 'overlap:1', itemType: 'OVERLAP_AMBIGUOUS', reason: 'Possible repeated bank entry.', rows: [row('d1', 'Dup Charge', '2026-11-28')] }),
+      queueItem({ itemKey: 'rent:1', itemType: 'RENT_CREDIT_EXCEPTION', reason: 'Compare rent and refundable deposit.', rows: [row('r1', 'Rent November', '2026-11-01')] }),
+      queueItem({ itemKey: 'group:1', itemType: 'CATEGORY_GROUP', rowCount: 2, totalAmount: '-120.00', rows: [row('g1', 'Bright Cleaning', '2026-11-03'), row('g2', 'Bright Cleaning', '2026-11-10')] }),
+      queueItem({ itemKey: 'overlap:2', itemType: 'OVERLAP_AMBIGUOUS', disposition: 'DEFERRED', reason: 'Possible repeated bank entry.', rows: [row('d2', 'Later Dup', '2026-11-29')] }),
+    ]
+    const detailFor = () => {
+      const open = items.filter(i => i.disposition === 'OPEN').length
+      const deferred = items.filter(i => i.disposition === 'DEFERRED').length
+      return {
+        ...detail,
+        canComplete: false,
+        openItems: open + deferred, deferred, dismissed: 0,
+        queue: {
+          groups: items.filter(i => i.itemType === 'CATEGORY_GROUP'),
+          exceptions: items.filter(i => i.itemType !== 'CATEGORY_GROUP'),
+          undecided: [], personal: [], alreadyCategorized: [], total: 5, truncated: false, warning: null,
+        },
+      }
+    }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: detailFor() } })
+        if (path === '/api/reviews/r1/items' && request.method() === 'PATCH') {
+          const body = request.postDataJSON() as Record<string, unknown>
+          patches.push(body)
+          const target = items.find(i => i.itemKey === body.itemKey)
+          if (target) target.disposition = String(body.disposition)
+          return route.fulfill({ json: { data: { id: 'r1' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+
+      // Handle the middle rent item first: skipping it must advance to the
+      // category group after it, not back to the first OPEN item.
+      await page.locator('article', { hasText: 'rent or deposit' }).getByRole('button', { name: 'Compare rent' }).click()
+      await page.getByRole('heading', { name: 'Rent or refundable deposit?' }).waitFor()
+      await page.getByRole('button', { name: 'Skip for now' }).click()
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      expect(patches).toContainEqual(expect.objectContaining({ itemKey: 'rent:1', disposition: 'DEFERRED' }))
+      await page.getByRole('button', { name: 'Cancel' }).click()
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor({ state: 'hidden' })
+
+      // Reopening a deferred item stays on that item instead of advancing.
+      await page.locator('article', { hasText: 'Later Dup' }).getByRole('button', { name: 'Review entry' }).click()
+      await page.getByRole('heading', { name: 'Review bank entry' }).waitFor()
+      await page.getByText('Status: Deferred').waitFor()
+      await page.getByRole('button', { name: 'Reopen item' }).click()
+      await page.getByText('Status: Open').waitFor()
+      expect(await page.getByRole('heading', { name: 'Review bank entry' }).isVisible()).toBe(true)
+      expect(patches).toContainEqual(expect.objectContaining({ itemKey: 'overlap:2', disposition: 'OPEN' }))
+      await page.getByRole('button', { name: 'Back' }).click()
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })

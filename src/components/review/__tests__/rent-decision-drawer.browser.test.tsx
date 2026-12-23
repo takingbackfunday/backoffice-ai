@@ -48,7 +48,7 @@ const item = {
     personalLines: 0, assignment: 'Oak', projectId: 'proj-1', category: null, legacy: false, split: false,
     linked: false, locked: false, version: { updatedAt: '2026-12-10T00:00:00.000Z', splitRevision: 0 },
   }],
-  reason: 'Compare rent and refundable deposit.', rowCount: 1, totalAmount: '1200.00', currency: 'USD',
+  reason: 'Possible repeat. Compare rent and refundable deposit.', rowCount: 1, totalAmount: '1200.00', currency: 'USD',
   candidate: { status: 'COMPARE', transactionId: 'tx-1', options: [option] },
 }
 
@@ -125,6 +125,7 @@ describe('T07 rent decision drawer in Chrome', () => {
       await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:100!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
       await page.addScriptTag({ content: js.outputFiles[0].text })
       await page.getByRole('heading', { name: 'Rent or refundable deposit?' }).waitFor()
+      await page.getByText(/Possible repeat: this credit may repeat/).waitFor()
       expect(await page.evaluate(() => (window as unknown as { __calls: unknown[] }).__calls)).toEqual([])
 
       await page.getByLabel(/Oak · Apartment 2/).check()
@@ -147,12 +148,12 @@ describe('T07 rent decision drawer in Chrome', () => {
       expect(await depositConfirm.isEnabled()).toBe(true)
 
       // Decline / defer are non-financial actions.
-      await page.getByRole('button', { name: 'Defer for later' }).click()
+      await page.getByRole('button', { name: 'Skip for now' }).click()
       await page.getByText('This item is deferred.').waitFor()
       expect(await page.evaluate(() => (window as unknown as { __calls: { kind: string }[] }).__calls.filter(call => call.kind === 'approve'))).toEqual([])
       const calls = await page.evaluate(() => (window as unknown as { __calls: { kind: string; path?: string; body?: { disposition?: string } }[] }).__calls)
       expect(calls.find(call => call.kind === 'patch')).toMatchObject({ path: '/items', body: { disposition: 'DEFERRED' } })
-      await page.getByRole('button', { name: 'Not now' }).click()
+      await page.getByRole('button', { name: 'Back' }).click()
       expect(await page.evaluate(() => (window as unknown as { __calls: { kind: string }[] }).__calls.some(call => call.kind === 'close'))).toBe(true)
 
       // Reopen a fresh drawer to verify preview -> confirm -> receipt.
@@ -170,6 +171,66 @@ describe('T07 rent decision drawer in Chrome', () => {
         body: { purpose: 'RENT', transactionId: 'tx-1', invoiceId: 'inv-1', itemKey: 'rent_credit:tx-1', previewVersion: 'pv-RENT' },
       })
       expect(typeof approvals[0].body?.idempotencyKey).toBe('string')
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('ignores a late preview response for a purpose the owner already changed away from', { timeout: 30_000 }, async () => {
+    const js = await build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
+      stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+        import { createRoot } from 'react-dom/client'
+        import { RentDecisionDrawer } from '@/components/review/rent-decision-drawer'
+        const item = ${JSON.stringify(item)}
+        window.__calls = []
+        const actions = {
+          base: '/api/reviews/r1', busy: false,
+          approve: async approval => {
+            window.__calls.push({ kind: 'approve', url: approval.url, body: approval.body })
+            return { ...${JSON.stringify(receipt)}, idempotencyKey: approval.body.idempotencyKey }
+          },
+          patch: async () => true,
+        }
+        createRoot(document.getElementById('root')).render(
+          <RentDecisionDrawer reviewId="r1" item={item} businessType="property" actions={actions} error="" onChanged={() => {}} onClose={() => {}} />
+        )
+      ` } })
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/rent-decision/preview') {
+          const body = request.postDataJSON() as Record<string, unknown>
+          if (body.purpose === 'RENT') await new Promise(resolve => setTimeout(resolve, 1200))
+          return route.fulfill({ json: { data: previewFor(String(body.purpose)) } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:100!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Rent or refundable deposit?' }).waitFor()
+
+      await page.getByLabel(/Oak · Apartment 2/).check()
+      await page.getByLabel('Record rent payment · USD 1200.00').check()
+      await page.getByRole('button', { name: 'Preview', exact: true }).click()
+      // Change the purpose while the rent preview is still in flight.
+      await page.getByLabel('Record refundable deposit · rent unchanged').check()
+      await page.waitForTimeout(1800)
+      expect(await page.getByText('3. Confirm').count()).toBe(0)
+
+      await page.getByRole('button', { name: 'Preview', exact: true }).click()
+      await page.getByText('3. Confirm').waitFor()
+      expect(await page.getByRole('button', { name: 'Confirm rent payment' }).count()).toBe(0)
+      expect(await page.getByRole('button', { name: 'Confirm refundable deposit' }).isVisible()).toBe(true)
+      expect(await page.evaluate(() => (window as unknown as { __calls: unknown[] }).__calls)).toEqual([])
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })

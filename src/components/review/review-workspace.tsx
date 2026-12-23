@@ -1,13 +1,16 @@
 'use client'
 
 import Link from 'next/link'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReviewItem } from '@/lib/domain/review-schemas'
 import { AssignmentBatchDialog } from './assignment-batch-dialog'
+import { BATCH_LIMIT } from './batches'
 import { CategoryGroupDrawer } from './category-group-drawer'
+import { transactionsLeft, statementSummary } from './format'
 import { useFinancialReview } from './hooks/use-financial-review'
 import { FinishReviewDialog } from './review-finish-dialog'
 import { InvoiceFollowupDrawer } from './invoice-followup-drawer'
+import { nextOpenAfterPosition, orderedQueueItems, queueCounts, queueItemDescription } from './queue-order'
 import { RentDecisionDrawer } from './rent-decision-drawer'
 import { ReviewCoverageCard } from './review-coverage-card'
 import { ReviewExceptionDrawer } from './review-exception-drawer'
@@ -16,7 +19,7 @@ import { ReviewStartPanel } from './review-start-panel'
 import { ReviewSummaryPanel } from './review-summary-panel'
 import { ReviewTotals } from './review-totals'
 import { SpendingFxPanel } from './spending-fx-panel'
-import { actions as actionRow, button, primary, statuses } from './styles'
+import { actions as actionRow, button, card, primary, statuses } from './styles'
 
 export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string }) {
   const { review, refresh, error, clearError, actions } = useFinancialReview(id)
@@ -26,7 +29,50 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   const [finishing, setFinishing] = useState(false)
   const [batchIds, setBatchIds] = useState<Set<string>>(new Set())
   const [batchOpen, setBatchOpen] = useState(false)
+  const [batchLimitMessage, setBatchLimitMessage] = useState('')
   const [followupOpen, setFollowupOpen] = useState(false)
+  const [receiptsOpen, setReceiptsOpen] = useState(false)
+  const previousDrawerKeyRef = useRef<string | null>(null)
+  const suppressFocusRestoreRef = useRef(false)
+  const orderSnapshotRef = useRef<ReviewItem[]>([])
+  const openerRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    const key = selected
+      ? `${selected.itemType}:${selected.itemKey}`
+      : deepLinkOpen && itemKey
+        ? `deep:${itemKey}`
+        : null
+    const previous = previousDrawerKeyRef.current
+    if (key === previous) return
+    previousDrawerKeyRef.current = key
+    const frame = requestAnimationFrame(() => {
+      if (key) {
+        const title = document.querySelector<HTMLElement>('[data-review-sheet-title]')
+        title?.focus({ preventScroll: true })
+        title?.scrollIntoView({ block: 'start' })
+      } else if (previous) {
+        if (suppressFocusRestoreRef.current) {
+          suppressFocusRestoreRef.current = false
+          return
+        }
+        const opener = openerRef.current
+        const target = opener?.isConnected
+          ? opener
+          : document.getElementById('review-next-action') ?? document.getElementById('queue-heading')
+        target?.focus()
+      }
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [selected, deepLinkOpen, itemKey])
+
+  useEffect(() => {
+    if (deepLinkOpen && itemKey && review && !selected) {
+      orderSnapshotRef.current = orderedQueueItems([
+        ...review.queue.exceptions, ...review.queue.groups, ...(review.queue.undecided ?? []),
+      ])
+    }
+  }, [deepLinkOpen, itemKey, review, selected])
 
   if (!review) {
     return error
@@ -35,6 +81,16 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   }
 
   const allItems = [...review.queue.exceptions, ...review.queue.groups, ...(review.queue.undecided ?? [])]
+  const ordered = orderedQueueItems(allItems)
+  const counts = queueCounts(ordered, {
+    open: transactionsLeft(review),
+    deferred: review.deferred,
+    dismissed: review.dismissed ?? 0,
+  })
+  const nextOpen = ordered.find(item => item.disposition === 'OPEN')
+  const firstDeferred = ordered.find(item => item.disposition === 'DEFERRED')
+  const statements = statementSummary(review)
+  const accountsNeedingChecking = statements.unverified + statements.mismatched
   const liveSelected = selected
     ? allItems.find(item => item.itemKey === selected.itemKey && item.itemType === selected.itemType)
     : undefined
@@ -46,15 +102,58 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   async function disposition(item: ReviewItem, next: 'OPEN' | 'DEFERRED' | 'DISMISSED') {
     await actions.patch({ itemKey: item.itemKey, itemType: item.itemType, disposition: next, version: item.version }, '/items')
   }
-  function openItem(item: ReviewItem) {
+  function openItem(item: ReviewItem, opener?: HTMLElement) {
     clearError()
+    orderSnapshotRef.current = ordered
+    openerRef.current = opener ?? null
     setSelected(item)
+  }
+  function closeDrawer() {
+    clearError()
+    setSelected(null)
+    setDeepLinkOpen(false)
+  }
+  function advanceFrom(item: ReviewItem) {
+    const next = nextOpenAfterPosition(orderSnapshotRef.current, item, ordered)
+    if (next) {
+      clearError()
+      openerRef.current = null
+      setSelected(next)
+    } else {
+      closeDrawer()
+    }
+  }
+  function viewReceipt() {
+    openerRef.current = null
+    suppressFocusRestoreRef.current = true
+    setSelected(null)
+    setDeepLinkOpen(false)
+    setReceiptsOpen(true)
+    requestAnimationFrame(() => {
+      const heading = document.getElementById('receipts-heading')
+      heading?.scrollIntoView({ block: 'start' })
+      heading?.focus()
+    })
+  }
+  function openCoverage() {
+    const details = document.getElementById('coverage') as HTMLDetailsElement | null
+    if (details) details.open = true
+    requestAnimationFrame(() => {
+      const heading = document.getElementById('coverage-heading')
+      heading?.scrollIntoView({ block: 'start' })
+      heading?.focus()
+    })
   }
   const broadBatch = review.features.broadBatch
   const undecidedRowIds = new Set((review.queue.undecided ?? []).flatMap(item => item.rows.map(row => row.id)))
   const activeBatchIds = [...batchIds].filter(id => undecidedRowIds.has(id))
   const selectedBatchIds = new Set(activeBatchIds)
   function toggleBatch(id: string) {
+    if (!batchIds.has(id) && activeBatchIds.length >= BATCH_LIMIT) {
+      setBatchLimitMessage(`At most ${BATCH_LIMIT} entries can be assigned at once. Deselect an entry before selecting another.`)
+      return
+    }
+    setBatchLimitMessage('')
     setBatchIds(previous => {
       const next = new Set(previous)
       if (next.has(id)) next.delete(id); else next.add(id)
@@ -67,11 +166,6 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       for (const id of ids) next.delete(id)
       return next
     })
-  }
-  function closeDrawer() {
-    clearError()
-    setSelected(null)
-    setDeepLinkOpen(false)
   }
   async function finish() {
     const saved = await actions.patch({ status: 'COMPLETED', preparedVersion: review!.preparedVersion })
@@ -89,16 +183,11 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         </div>
         <div className={actionRow}>
           <Link className={button} href="/review">All reviews</Link>
-          {review.businessType === 'freelance' && review.features.freelancer && (
-            <button type="button" className={button} onClick={() => { clearError(); setFollowupOpen(true) }}>
-              Follow up on an invoice…
-            </button>
-          )}
           <button type="button" className={button} onClick={() => setEditingScope(open => !open)}>
             {editingScope ? 'Close scope editor' : 'Edit dates and accounts'}
           </button>
           {review.status === 'IN_PROGRESS' ? (
-            <button type="button" className={primary} onClick={() => setFinishing(true)}>Finish review</button>
+            <button type="button" className={button} onClick={() => setFinishing(true)}>Finish review</button>
           ) : (
             <button type="button" className={button} disabled={actions.busy}
               onClick={() => void actions.patch({ status: 'IN_PROGRESS' })}>Reopen review</button>
@@ -120,15 +209,47 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         }} hasReceipts={review.receipts.length > 0} onSaved={async () => { setEditingScope(false); await refresh() }} />
       ) : (
         <>
-          <ReviewCoverageCard coverage={review.coverage} reviewId={review.id} />
-          <ReviewTotals totals={review.totals} />
-          {review.features.spendingFx && <SpendingFxPanel reviewId={review.id} />}
+          <section aria-label="Review progress" className={card}>
+            <p role="status" aria-live="polite" className="text-lg font-semibold">
+              {counts.open > 0 ? `${counts.open} decisions left` : 'No decisions left'}
+              {counts.deferred > 0 && <> · {counts.deferred} Later</>}
+              {counts.dismissed > 0 && <> · {counts.dismissed} dismissed</>}
+            </p>
+            <p className="text-muted-foreground">
+              {review.periodLabel} · {review.accountIds.length} {review.accountIds.length === 1 ? 'account' : 'accounts'} · {review.periodStart} – {review.periodEnd}
+            </p>
+            {accountsNeedingChecking > 0 && (
+              <p role="status" className="flex flex-wrap items-center gap-2 text-amber-800">
+                <span>Statements: {accountsNeedingChecking} {accountsNeedingChecking === 1 ? 'account needs' : 'accounts need'} checking</span>
+                <button type="button" className={button} onClick={openCoverage}>View</button>
+              </p>
+            )}
+            {nextOpen ? (
+              <button id="review-next-action" type="button" className={primary} disabled={actions.busy} onClick={event => openItem(nextOpen, event.currentTarget)}>
+                Review next: {queueItemDescription(nextOpen)}
+              </button>
+            ) : firstDeferred ? (
+              <div className={actionRow}>
+                <button id="review-next-action" type="button" className={primary} disabled={actions.busy} onClick={event => openItem(firstDeferred, event.currentTarget)}>
+                  Review later items
+                </button>
+                <button type="button" className={button} onClick={() => setFinishing(true)}>Finish with open items</button>
+              </div>
+            ) : (
+              <p className="text-muted-foreground">All imported entries handled. You can finish the review when you are ready.</p>
+            )}
+            {batchLimitMessage && <p role="alert" className="text-destructive">{batchLimitMessage}</p>}
+          </section>
+
           {broadBatch && activeBatchIds.length > 0 && (
             <div role="region" aria-label="Batch assignment selection"
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-3">
-              <span>{activeBatchIds.length} {activeBatchIds.length === 1 ? 'entry' : 'entries'} selected</span>
+              <span>
+                {activeBatchIds.length} {activeBatchIds.length === 1 ? 'entry' : 'entries'} selected
+                {activeBatchIds.length >= BATCH_LIMIT && ` (the maximum of ${BATCH_LIMIT} for one batch)`}
+              </span>
               <div className={actionRow}>
-                <button type="button" className={button} disabled={actions.busy} onClick={() => setBatchIds(new Set())}>Clear selection</button>
+                <button type="button" className={button} disabled={actions.busy} onClick={() => { setBatchIds(new Set()); setBatchLimitMessage('') }}>Clear selection</button>
                 <button type="button" className={primary} disabled={actions.busy} onClick={() => { clearError(); setBatchOpen(true) }}>
                   Assign selected…
                 </button>
@@ -140,22 +261,44 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
             selectedIds={broadBatch ? selectedBatchIds : undefined}
             onToggleSelect={broadBatch ? toggleBatch : undefined} />
           <ReviewSummaryPanel review={review} actions={actions} error={error}
-            onSelectNext={openItem} onEditScope={() => setEditingScope(true)} onFinish={() => setFinishing(true)} />
+            onSelectNext={openItem} onEditScope={() => setEditingScope(true)} onFinish={() => setFinishing(true)}
+            receiptsOpen={receiptsOpen} onReceiptsOpenChange={setReceiptsOpen} />
+          <ReviewCoverageCard coverage={review.coverage} reviewId={review.id} />
+          <ReviewTotals totals={review.totals} />
+          {review.features.spendingFx && (
+            <details className="space-y-3">
+              <summary className="min-h-11 cursor-pointer">
+                <h2 className="inline text-lg font-semibold">Spending and FX</h2>
+              </summary>
+              <SpendingFxPanel reviewId={review.id} />
+            </details>
+          )}
+          {review.businessType === 'freelance' && review.features.freelancer && (
+            <div className="space-y-1">
+              <p className="text-muted-foreground">After your decisions, follow up on an unpaid invoice if you need to.</p>
+              <button type="button" className={button} onClick={() => { clearError(); setFollowupOpen(true) }}>
+                Follow up on an invoice…
+              </button>
+            </div>
+          )}
         </>
       )}
 
       {drawerItem?.itemType === 'RENT_CREDIT_EXCEPTION' && (
         <RentDecisionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
-          businessType={review.businessType} actions={actions} error={error} onChanged={refresh} onClose={closeDrawer} />
+          businessType={review.businessType} actions={actions} error={error} onChanged={refresh} onClose={closeDrawer}
+          onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
       {drawerItem && (drawerItem.itemType === 'CATEGORY_GROUP' || drawerItem.itemType === 'OUTLIER_TX') && (
         <CategoryGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
-          categories={review.categories} actions={actions} error={error} onClose={closeDrawer} />
+          categories={review.categories} actions={actions} error={error} onClose={closeDrawer}
+          onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
       {drawerItem && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (
         <ReviewExceptionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           businessType={review.businessType} actions={actions} error={error}
-          onChanged={async () => { await refresh(); closeDrawer() }} onClose={closeDrawer} />
+          onChanged={refresh} onClose={closeDrawer}
+          onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
 
       {finishing && (
@@ -167,7 +310,8 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         <AssignmentBatchDialog reviewId={review.id} businessType={review.businessType} selectedIds={activeBatchIds}
           actions={actions} onDeselect={deselectBatch}
           onDone={() => { setBatchOpen(false); setBatchIds(new Set()); clearError() }}
-          onClose={() => { setBatchOpen(false); clearError() }} />
+          onClose={() => { setBatchOpen(false); clearError() }}
+          onViewReceipt={() => { setBatchOpen(false); setBatchIds(new Set()); viewReceipt() }} />
       )}
 
       {followupOpen && review.businessType === 'freelance' && review.features.freelancer && (

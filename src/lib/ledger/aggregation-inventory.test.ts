@@ -37,6 +37,7 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'lib/dedup.ts': { classification: 'exempt', reason: 'bank row identities for import dedup only' },
   'lib/domain/observed-coverage.ts': { classification: 'amount/time-only', reason: 'observed dates and bank record counts include each parent once' },
   'lib/domain/records.ts': { classification: 'migrated', reason: 'loads complete split sets for line summaries and excludes split parents from payment candidates' },
+  'lib/domain/review-service.ts': { classification: 'amount/time-only', reason: 'previewScope counts parent bank records per account (split lines are not bank records and each parent counts once); no category/project totals are read' },
   'lib/domain/scope.ts': { classification: 'exempt', reason: 'owner-scoped row locks for commits, no aggregation' },
   'app/api/widgets/cashflow/route.ts': { classification: 'migrated', reason: 'line-aware cash flow' },
   'app/api/widgets/kpi/route.ts': { classification: 'migrated', reason: 'line-aware KPIs' },

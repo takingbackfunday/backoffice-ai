@@ -5,8 +5,11 @@ import { card } from './styles'
 export function ReviewTotals({ totals }: { totals: ReviewDetail['totals'] }) {
   if (!totals.length) return null
   return (
-    <section aria-labelledby="totals-heading" className={card}>
-      <h2 id="totals-heading" className="text-lg font-semibold">Bank totals by currency</h2>
+    <details className={card}>
+      <summary className="min-h-11 cursor-pointer">
+        <h2 id="totals-heading" className="inline text-lg font-semibold">Totals and activity</h2>
+      </summary>
+      <h3 className="font-medium">Bank totals by currency</h3>
       {totals.some(t => t.truncated) && (
         <p role="alert" className="text-amber-800">Only the first 10,000 bank records were counted. Totals are incomplete.</p>
       )}
@@ -33,6 +36,6 @@ export function ReviewTotals({ totals }: { totals: ReviewDetail['totals'] }) {
           </div>
         ))}
       </div>
-    </section>
+    </details>
   )
 }

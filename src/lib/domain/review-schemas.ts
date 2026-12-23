@@ -76,10 +76,18 @@ const named = z.object({ id, name: text })
 const status = z.enum(['IN_PROGRESS', 'COMPLETED', 'COMPLETED_WITH_OPEN_ITEMS'])
 export const ReviewSchema = CreateReviewBodySchema.extend({ id, status, completedAt: text.nullable(), updatedAt: text })
 export const ReviewListSchema = z.object({
-  accounts: named.extend({ currency: text }).array(), reviews: ReviewSchema.array(),
-  suggested: CreateReviewBodySchema.extend({ accountIds: id.array() }),
+  accounts: named.extend({ currency: text, institution: text, type: text, archived: z.boolean() }).array(),
+  reviews: ReviewSchema.array(),
+  suggested: CreateReviewBodySchema.pick({ periodStart: true, periodEnd: true, periodLabel: true }),
 })
 export type ReviewList = z.infer<typeof ReviewListSchema>
+export const ScopePreviewSchema = z.object({
+  periodStart: IsoDateSchema, periodEnd: IsoDateSchema,
+  accounts: z.array(z.object({
+    id, rowCount: z.number().int().nonnegative(), previous: z.boolean(), suggested: z.boolean(),
+  })),
+})
+export type ScopePreview = z.infer<typeof ScopePreviewSchema>
 export const ReceiptSchema = z.object({
   id, actionType: text, summary: text, createdAt: text, idempotencyKey: key, targetIds: id.array(),
   reversesReceiptId: id.nullable(), reversedByReceipt: z.object({ id }).nullable().optional(),

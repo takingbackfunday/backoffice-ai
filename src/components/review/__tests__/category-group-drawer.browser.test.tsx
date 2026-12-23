@@ -92,4 +92,181 @@ describe('category group drawer in Chrome', () => {
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })
+
+  it('applies oversized groups batch by batch as applied rows leave the item on reload', { timeout: 90_000 }, async () => {
+    const bigItem = bulkItem(1201)
+    const js = await buildBulkHarness(bigItem)
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(15_000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      const previewBodies: Array<{ transactionIds: string[] }> = []
+      await mockCategoryPreview(page, previewBodies)
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByText('Batch 1 of 3').first().waitFor()
+      // The footer stays reachable at the bottom of the sheet at 375px.
+      const applyBox = await page.getByRole('button', { name: 'Apply category' }).boundingBox()
+      expect(applyBox).not.toBeNull()
+      expect(applyBox!.y + applyBox!.height).toBeLessThanOrEqual(812)
+
+      await chooseCleaning(page)
+      await page.getByText(/500 of 500 entries · USD -30000\.00 → Cleaning/).waitFor()
+      expect(previewBodies.at(-1)?.transactionIds).toHaveLength(500)
+      expect(previewBodies.at(-1)?.transactionIds[0]).toBe('tx-1')
+      expect(previewBodies.at(-1)?.transactionIds.at(-1)).toBe('tx-500')
+
+      await page.getByRole('button', { name: 'Apply to 500 entries' }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      await page.getByRole('button', { name: 'Next batch' }).click()
+      await page.getByText('Batch 1 of 2').first().waitFor()
+      await page.getByText(/500 of 500 entries · USD -30000\.00 → Cleaning/).waitFor()
+      expect(previewBodies.at(-1)?.transactionIds).toHaveLength(500)
+      expect(previewBodies.at(-1)?.transactionIds[0]).toBe('tx-501')
+      expect(previewBodies.at(-1)?.transactionIds.at(-1)).toBe('tx-1000')
+
+      await page.getByRole('button', { name: 'Apply to 500 entries' }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      await page.getByRole('button', { name: 'Next batch' }).click()
+      await page.getByText('Batch 1 of 1').first().waitFor()
+      await page.getByText(/201 of 201 entries · USD -12060\.00 → Cleaning/).waitFor()
+      expect(previewBodies.at(-1)?.transactionIds).toHaveLength(201)
+      expect(previewBodies.at(-1)?.transactionIds[0]).toBe('tx-1001')
+
+      await page.getByRole('button', { name: 'Apply to 201 entries' }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      await page.getByRole('button', { name: 'Next' }).click()
+      const calls = await page.evaluate(() => (window as unknown as { __calls: Array<{ kind: string; body?: { transactionIds?: string[] } }> }).__calls)
+      expect(calls.some(c => c.kind === 'next')).toBe(true)
+      const approvals = calls.filter(c => c.kind === 'approve')
+      expect(approvals.map(a => a.body?.transactionIds?.length)).toEqual([500, 500, 201])
+      const appliedIds = approvals.flatMap(a => a.body?.transactionIds ?? [])
+      expect(new Set(appliedIds).size).toBe(1201)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('keeps unchecks across batch navigation and still offers earlier batches after applying a later one', { timeout: 90_000 }, async () => {
+    const bigItem = bulkItem(501)
+    const js = await buildBulkHarness(bigItem)
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(15_000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      const previewBodies: Array<{ transactionIds: string[] }> = []
+      await mockCategoryPreview(page, previewBodies)
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByText('Batch 1 of 2').first().waitFor()
+
+      await page.getByLabel('Include Bulk 1 on 2026-12-01').uncheck()
+      await page.getByRole('button', { name: 'Next batch' }).click()
+      await page.getByText('Batch 2 of 2').first().waitFor()
+      await chooseCleaning(page)
+      await page.getByText(/1 of 1 entries · USD -60\.00 → Cleaning/).waitFor()
+      expect(previewBodies.at(-1)?.transactionIds).toEqual(['tx-501'])
+
+      await page.getByRole('button', { name: 'Apply to 1 entry' }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      await page.getByRole('button', { name: 'Next batch' }).click()
+      await page.getByText(/499 of 500 entries · USD -29940\.00 → Cleaning/).waitFor()
+      expect(await page.getByLabel('Include Bulk 1 on 2026-12-01').isChecked()).toBe(false)
+      const ids = previewBodies.at(-1)?.transactionIds ?? []
+      expect(ids).toHaveLength(499)
+      expect(ids).not.toContain('tx-1')
+      expect(ids).not.toContain('tx-501')
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
 })
+
+function bulkItem(count: number) {
+  return {
+    itemKey: 'group:USD:bulk', itemType: 'CATEGORY_GROUP', disposition: 'OPEN', version: 'v1', note: null,
+    reason: 'Same payee or similar description.', rowCount: count, totalAmount: (-60 * count).toFixed(2), currency: 'USD',
+    rows: Array.from({ length: count }, (_, i) => ({
+      id: `tx-${i + 1}`, date: '2026-12-01', description: `Bulk ${i + 1}`, amount: '-60.00',
+      account: 'Checking', currency: 'USD', personalLines: 0, assignment: 'Client A', projectId: 'client-1',
+      category: null, legacy: false, split: false, linked: false, locked: false,
+      version: { updatedAt: '2026-12-10T00:00:00.000Z', splitRevision: 0 },
+    })),
+  }
+}
+
+async function buildBulkHarness(bigItem: ReturnType<typeof bulkItem>) {
+  return build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
+    stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+      import { useState } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { CategoryGroupDrawer } from '@/components/review/category-group-drawer'
+      const snapshot = ${JSON.stringify(bigItem)}
+      window.__calls = []
+      function Harness() {
+        const [liveItem, setLiveItem] = useState(snapshot)
+        const actions = {
+          base: '/api/reviews/r1', busy: false,
+          approve: async approval => {
+            window.__calls.push({ kind: 'approve', body: approval.body })
+            const ids = approval.body.transactionIds
+            setLiveItem(previous => {
+              const remaining = previous.rows.filter(row => !ids.includes(row.id))
+              if (remaining.length === 1) {
+                return { ...previous, itemKey: 'tx:' + remaining[0].id, itemType: 'OUTLIER_TX', rows: remaining, rowCount: 1, reason: 'Choose a category for this entry.' }
+              }
+              return { ...previous, rows: remaining, rowCount: remaining.length }
+            })
+            return { id: 'rcpt-batch', actionType: 'CATEGORY_BATCH_APPLY', summary: ids.length + ' entries categorized',
+              createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: approval.body.idempotencyKey,
+              targetIds: ids, reversesReceiptId: null, reversedByReceipt: null, beforeState: {}, afterState: {} }
+          },
+          patch: async () => true,
+        }
+        const drawerItem = liveItem.itemKey === snapshot.itemKey && liveItem.itemType === snapshot.itemType ? liveItem : snapshot
+        return (
+          <CategoryGroupDrawer key="drawer" reviewId="r1" item={drawerItem} categories={[{ id: 'cat-1', name: 'Cleaning' }]}
+            actions={actions} error=""
+            onClose={() => { window.__calls.push({ kind: 'close' }) }}
+            onNext={() => { window.__calls.push({ kind: 'next' }) }}
+            onViewReceipt={() => { window.__calls.push({ kind: 'view-receipt' }) }} />
+        )
+      }
+      createRoot(document.getElementById('root')).render(<Harness />)
+    ` } })
+}
+
+async function mockCategoryPreview(page: import('playwright-core').Page, previewBodies: Array<{ transactionIds: string[] }>) {
+  await page.route('**/*', async route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+    if (path === '/api/reviews/r1/category-batch/preview') {
+      const body = request.postDataJSON() as { transactionIds: string[]; targetCategoryId: string }
+      previewBodies.push(body)
+      return route.fulfill({ json: { data: {
+        itemKey: 'group:USD:bulk', previewVersion: `pv-${body.transactionIds.length}-${body.transactionIds[0] ?? 'none'}`,
+        eligibleCount: body.transactionIds.length, excludedCount: 0,
+        totalAmount: (-60 * body.transactionIds.length).toFixed(2), currency: 'USD',
+        targetCategoryId: body.targetCategoryId, targetCategoryName: 'Cleaning',
+        expectedVersions: Object.fromEntries(body.transactionIds.map(id => [id, { updatedAt: '2026-12-10T00:00:00.000Z', splitRevision: 0 }])),
+        blockedRows: [], rows: [], undecidedAssignmentCount: 0,
+      } } })
+    }
+    return route.fulfill({ json: { data: null } })
+  })
+}
+
+async function chooseCleaning(page: import('playwright-core').Page) {
+  await page.getByRole('button', { name: 'Choose a category' }).click()
+  await page.getByLabel('Search categories').fill('clean')
+  await page.getByLabel('Search categories').press('Enter')
+}

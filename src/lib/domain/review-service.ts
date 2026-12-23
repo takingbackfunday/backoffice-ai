@@ -9,24 +9,78 @@ import { generatedPeriodLabel } from './period-label'
 import { serializable } from './receipts'
 import { prepareReview } from './review-grouping'
 import { broadBatchEnabled, freelancerEnabled, spendingFxEnabled } from './review-pilot'
-import type { ItemInput, ReviewPatch, ScopeInput } from './review-schemas'
-import { day, fingerprint, ownedAccounts, reviewScope, type Tx } from './scope'
+import { IsoDateSchema, type ItemInput, type ReviewPatch, type ScopeInput } from './review-schemas'
+import { day, fingerprint, ownedAccounts, range, reviewScope, type Tx } from './scope'
 
 const reviewSelect = { id: true, periodStart: true, periodEnd: true, periodLabel: true, status: true,
   accountIds: true, completedAt: true, updatedAt: true } as const
 
+type LabelAccount = { id: string; name: string; currency: string; type: string; institution: string; archived: boolean }
+
+const formatAccountType = (type: string) =>
+  type ? `${type.charAt(0)}${type.slice(1).toLowerCase().replaceAll('_', ' ')}` : ''
+
+export function reviewAccountLabels(accounts: readonly LabelAccount[]) {
+  const nameCounts = new Map<string, number>()
+  for (const a of accounts) nameCounts.set(a.name, (nameCounts.get(a.name) ?? 0) + 1)
+  const labels = new Map(accounts.map(a => [a.id,
+    (nameCounts.get(a.name) ?? 0) > 1
+      ? `${a.name} · ${a.institution} · ${formatAccountType(a.type)} · ${a.currency} · ref ${a.id.slice(-6)}`
+      : a.name]))
+  const labelCounts = new Map<string, number>()
+  for (const label of labels.values()) labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1)
+  for (const a of accounts) {
+    let label = labels.get(a.id)!
+    if ((labelCounts.get(label) ?? 0) > 1) label = `${label} (${a.id})`
+    if (a.archived) label = `${label} · Archived`
+    labels.set(a.id, label)
+  }
+  return labels
+}
+
+function labelledAccounts(accounts: readonly LabelAccount[]) {
+  const labels = reviewAccountLabels(accounts)
+  return accounts.map(a => ({ ...a, name: labels.get(a.id)! }))
+}
+
+function isFullCalendarMonth(start: string, end: string) {
+  const [year, month, startDay] = start.split('-').map(Number)
+  if (!year || !month || month < 1 || month > 12 || startDay !== 1) return false
+  return day(new Date(Date.UTC(year, month, 0))) === end
+}
+
 export async function listReviews(db: Tx, userId: string, today = new Date()) {
-  const accounts = await db.account.findMany({ where: { userId }, select: { id: true, name: true, currency: true, archivedAt: true }, orderBy: { name: 'asc' } })
+  const accounts = await db.account.findMany({ where: { userId }, select: { id: true, name: true, currency: true, type: true,
+    archivedAt: true, institution: { select: { name: true } } }, orderBy: { name: 'asc' } })
   const reviews = await db.financialReview.findMany({ where: { userId }, select: reviewSelect, orderBy: { updatedAt: 'desc' } })
-  const last = reviews.filter(r => r.completedAt).sort((a, b) => b.periodEnd.getTime() - a.periodEnd.getTime())[0]
-  const start = last ? new Date(last.periodEnd) : new Date(today)
-  if (last) start.setUTCDate(start.getUTCDate() + 1)
-  start.setUTCDate(1)
-  const end = new Date(start)
-  end.setUTCMonth(end.getUTCMonth() + 1, 0)
-  return { accounts, reviews: reviews.map(r => ({ ...r, periodStart: day(r.periodStart), periodEnd: day(r.periodEnd) })),
-    suggested: { periodStart: day(start), periodEnd: day(end), periodLabel: generatedPeriodLabel(day(start), day(end)),
-      accountIds: last?.accountIds.filter(id => accounts.some(a => a.id === id)) ?? [] } }
+  const start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1))
+  const end = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0))
+  const options: LabelAccount[] = accounts.map(a => ({ id: a.id, name: a.name, currency: a.currency, type: a.type,
+    institution: a.institution.name, archived: a.archivedAt != null }))
+  return { accounts: labelledAccounts(options),
+    reviews: reviews.map(r => ({ ...r, periodStart: day(r.periodStart), periodEnd: day(r.periodEnd) })),
+    suggested: { periodStart: day(start), periodEnd: day(end), periodLabel: generatedPeriodLabel(day(start), day(end)) } }
+}
+
+export async function previewScope(db: Tx, userId: string, input: { periodStart: string; periodEnd: string }) {
+  if (!IsoDateSchema.safeParse(input.periodStart).success || !IsoDateSchema.safeParse(input.periodEnd).success ||
+    input.periodEnd < input.periodStart) throw invalid('Select a valid date range.')
+  const accounts = await db.account.findMany({ where: { userId }, select: { id: true }, orderBy: { name: 'asc' } })
+  const counts = await db.transaction.groupBy({ by: ['accountId'],
+    where: { accountId: { in: accounts.map(a => a.id) }, account: { userId },
+      date: range({ periodStart: input.periodStart, periodEnd: input.periodEnd, accountIds: [] }) }, _count: true })
+  const reviews = await db.financialReview.findMany({ where: { userId, periodStart: { lte: new Date(input.periodStart) } },
+    select: { periodStart: true, periodEnd: true, accountIds: true, updatedAt: true } })
+  const comparable = reviews
+    .filter(r => isFullCalendarMonth(day(r.periodStart), day(r.periodEnd)))
+    .sort((a, b) => b.periodEnd.getTime() - a.periodEnd.getTime() || b.updatedAt.getTime() - a.updatedAt.getTime())
+  const previousIds = new Set(comparable[0]?.accountIds ?? [])
+  const countById = new Map(counts.map(c => [c.accountId, c._count]))
+  return { periodStart: input.periodStart, periodEnd: input.periodEnd, accounts: accounts.map(a => {
+    const rowCount = countById.get(a.id) ?? 0
+    const previous = previousIds.has(a.id)
+    return { id: a.id, rowCount, previous, suggested: rowCount > 0 || previous }
+  }) }
 }
 
 function scopeData(input: ScopeInput) {
@@ -38,6 +92,12 @@ export function createReview(db: PrismaClient, userId: string, input: ScopeInput
     if (!await getUserBusinessType(userId, tx)) throw new DomainError('Choose how you use Backoffice before review.')
     await ownedAccounts(tx, userId, input)
     await lockOwnedAccounts(tx, userId, input.accountIds)
+    const candidates = await tx.financialReview.findMany({
+      where: { userId, periodStart: new Date(input.periodStart), periodEnd: new Date(input.periodEnd) },
+      select: reviewSelect, orderBy: { updatedAt: 'desc' } })
+    const existing = candidates.find(r => r.accountIds.length === input.accountIds.length &&
+      r.accountIds.every(id => input.accountIds.includes(id)))
+    if (existing) return existing
     return tx.financialReview.create({ data: { userId, ...scopeData(input) }, select: reviewSelect })
   })
 }
@@ -76,7 +136,20 @@ export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
       afterState: true, reversesReceiptId: true, reversedByReceipt: { select: { id: true } }, idempotencyKey: true },
     orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] })
   const categories = await db.category.findMany({ where: { userId }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
-  return { ...result, ...scope, periodLabel: review.periodLabel, preparedVersion, categories, receipts,
+  const owned = await db.account.findMany({ where: { userId }, select: { id: true, name: true, currency: true, type: true,
+    archivedAt: true, institution: { select: { name: true } } }, orderBy: { name: 'asc' } })
+  const labels = reviewAccountLabels(owned.map(a => ({ id: a.id, name: a.name, currency: a.currency, type: a.type,
+    institution: a.institution.name, archived: a.archivedAt != null })))
+  const rowLabel = new Map(rows.map(r => [r.id, labels.get(r.accountId) ?? r.account.name]))
+  const relabelRow = (row: { id: string; account: string }) =>
+    rowLabel.has(row.id) ? { ...row, account: rowLabel.get(row.id)! } : row
+  const queue = { ...result.queue,
+    groups: result.queue.groups.map(item => ({ ...item, rows: item.rows.map(relabelRow) })),
+    exceptions: result.queue.exceptions.map(item => ({ ...item, rows: item.rows.map(relabelRow) })),
+    undecided: result.queue.undecided.map(item => ({ ...item, rows: item.rows.map(relabelRow) })),
+    personal: result.queue.personal.map(relabelRow), alreadyCategorized: result.queue.alreadyCategorized.map(relabelRow) }
+  const coverage = result.coverage.map(c => ({ ...c, accountName: labels.get(c.accountId) ?? c.accountName }))
+  return { ...result, queue, coverage, ...scope, periodLabel: review.periodLabel, preparedVersion, categories, receipts,
     importBatchIds: review.importLinks.map(l => l.importBatchId), features: { broadBatch: broadBatchEnabled(), freelancer: freelancerEnabled(), spendingFx: spendingFxEnabled() },
     totals: summarize(rows, result.businessType, result.queue.truncated) }
 }
@@ -163,7 +236,7 @@ export function reviewImportedRows(db: PrismaClient, userId: string, batchIds: s
     await lockOwnedAccounts(tx, userId, scope.accountIds)
     const review = await tx.financialReview.findFirst({ where: { userId, ...scope, accountIds: { equals: scope.accountIds } },
       orderBy: { updatedAt: 'desc' }, select: { id: true } }) ?? await tx.financialReview.create({
-      data: { userId, ...scope, periodLabel: first === last ? first : `${first} – ${last}` }, select: { id: true },
+      data: { userId, ...scope, periodLabel: `Imported · ${generatedPeriodLabel(first, last)}`.slice(0, 60) }, select: { id: true },
     })
     for (const id of batchIds) await attachImport(tx, userId, review.id, id)
     return review

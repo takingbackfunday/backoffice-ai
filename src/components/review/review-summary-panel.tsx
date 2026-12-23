@@ -6,19 +6,28 @@ import type { ReceiptData, ReviewDetail, ReviewItem } from '@/lib/domain/review-
 import type { ReviewActions } from './hooks/use-financial-review'
 import { ReviewCorrectionDialog } from './review-correction-dialog'
 import { actionLabels, hasChangesSinceReview, lastReviewedLabel, receiptNeedsCorrection, receiptStamp, statementSummary, transactionSummaryLine, transactionsLeft } from './format'
+import { orderedQueueItems, queueItemDescription } from './queue-order'
 import { button, card } from './styles'
 
 export function ReviewSummaryPanel({
-  review, actions, error, onSelectNext, onEditScope, onFinish,
+  review, actions, error, onSelectNext, onEditScope, onFinish, receiptsOpen, onReceiptsOpenChange,
 }: {
   review: ReviewDetail
   actions: ReviewActions
   error: string
-  onSelectNext: (item: ReviewItem) => void
+  onSelectNext: (item: ReviewItem, opener?: HTMLElement) => void
   onEditScope: () => void
   onFinish: () => void
+  receiptsOpen?: boolean
+  onReceiptsOpenChange?: (open: boolean) => void
 }) {
   const [correcting, setCorrecting] = useState<ReceiptData | null>(null)
+  const [internalReceiptsOpen, setInternalReceiptsOpen] = useState(false)
+  const receiptsIsOpen = receiptsOpen ?? internalReceiptsOpen
+  function setReceiptsOpen(open: boolean) {
+    setInternalReceiptsOpen(open)
+    onReceiptsOpenChange?.(open)
+  }
   const changes = review.receipts.filter(receipt => receiptNeedsCorrection(receipt)).length
   const statements = statementSummary(review)
   const mismatches = statements.mismatched
@@ -26,7 +35,7 @@ export function ReviewSummaryPanel({
   const left = transactionsLeft(review)
   const changedSinceReview = hasChangesSinceReview(review)
   const reviewedLabel = lastReviewedLabel(review)
-  const firstOpen = [...review.queue.exceptions, ...review.queue.groups, ...(review.queue.undecided ?? [])]
+  const firstOpen = orderedQueueItems([...review.queue.exceptions, ...review.queue.groups, ...(review.queue.undecided ?? [])])
     .find(item => item.disposition === 'OPEN')
 
   let nextInput: React.ReactNode
@@ -37,7 +46,12 @@ export function ReviewSummaryPanel({
   } else if (unverified > 0) {
     nextInput = <Link className={button} href={`/upload?reviewId=${encodeURIComponent(review.id)}`}>Add missing files</Link>
   } else if (firstOpen) {
-    nextInput = <button type="button" className={button} onClick={() => onSelectNext(firstOpen)}>Review next: {firstOpen.reason}</button>
+    nextInput = (
+      <p>
+        Next: {queueItemDescription(firstOpen)}. Use <strong>Review next</strong> at the top to open it.{' '}
+        <button type="button" className="underline" onClick={event => onSelectNext(firstOpen, event.currentTarget)}>Open it now</button>
+      </p>
+    )
   } else if (review.status === 'IN_PROGRESS') {
     nextInput = <button type="button" className={button} onClick={onFinish}>{review.canComplete ? 'Finish review' : 'Finish with open items'}</button>
   } else if (changedSinceReview) {
@@ -72,8 +86,17 @@ export function ReviewSummaryPanel({
         {error && <p role="alert" className="text-destructive">{error}</p>}
       </section>
 
-      <section id="receipts" aria-labelledby="receipts-heading" className={card}>
-        <h2 id="receipts-heading" className="text-lg font-semibold">Receipts</h2>
+      <details
+        id="receipts"
+        aria-labelledby="receipts-heading"
+        className={card}
+        open={receiptsIsOpen}
+        onToggle={event => setReceiptsOpen(event.currentTarget.open)}
+      >
+        <summary className="min-h-11 cursor-pointer">
+          <h2 id="receipts-heading" tabIndex={-1} className="inline text-lg font-semibold outline-none">Receipts</h2>
+          <span className="text-muted-foreground"> ({review.receipts.length})</span>
+        </summary>
         {review.receipts.length === 0 ? <p className="text-muted-foreground">No changes recorded yet. Decisions and corrections will appear here.</p> : (
           <div className="space-y-2">
             {review.receipts.map(receipt => (
@@ -92,7 +115,7 @@ export function ReviewSummaryPanel({
             ))}
           </div>
         )}
-      </section>
+      </details>
 
       {correcting && (
         <ReviewCorrectionDialog key={correcting.id} receipt={correcting} actions={actions} error={error} onClose={() => setCorrecting(null)} />

@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => ({
   findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(), countTransactions: vi.fn(),
   findDebt: vi.fn(), listEscrowEntries: vi.fn(), findUserPreference: vi.fn(),
   financialReviewFindMany: vi.fn(), financialReviewFindFirst: vi.fn(), reviewReceiptFindMany: vi.fn(),
-  mockListReviews: vi.fn(), mockReviewDetail: vi.fn(), mockGetObservedCoverage: vi.fn(),
+  mockListReviews: vi.fn(), mockPreviewScope: vi.fn(), mockReviewDetail: vi.fn(), mockGetObservedCoverage: vi.fn(),
   changeAccount: vi.fn(), requireActiveAccount: vi.fn(), invalidateSnapshotCache: vi.fn(),
 }))
 vi.mock('@/lib/accounts', () => ({ changeAccount: mocks.changeAccount, requireActiveAccount: mocks.requireActiveAccount }))
@@ -49,6 +49,7 @@ vi.mock('@/lib/tax-close/allocation-batch-server', () => ({ allocationBatches: {
 vi.mock('@/lib/domain/review-service', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/domain/review-service')>()),
   listReviews: mocks.mockListReviews,
+  previewScope: mocks.mockPreviewScope,
   reviewDetail: mocks.mockReviewDetail,
 }))
 vi.mock('@/lib/domain/observed-coverage', async importOriginal => ({
@@ -1331,24 +1332,32 @@ describe('finance MCP', () => {
       .toEqual(['get_observed_coverage', 'get_review', 'get_review_receipts', 'list_reviews'])
 
     // list_reviews: domain result, Dates serialized, owner-scoped.
+    mocks.listAccounts.mockResolvedValue([{ id: 'acc-1', name: 'Checking' }])
     mocks.mockListReviews.mockResolvedValue({
-      accounts: [{ id: 'acc-1', name: 'Checking', currency: 'USD' }],
+      accounts: [{ id: 'acc-1', name: 'Checking · Bank · Checking · USD · ref abc123 · Archived', currency: 'USD' }],
       reviews: [{
         id: 'rev-1', periodStart: '2026-11-01', periodEnd: '2026-11-30', periodLabel: '2026-11',
         accountIds: ['acc-1'], status: 'IN_PROGRESS',
         completedAt: null, updatedAt: new Date('2026-11-30T10:00:00.000Z'),
       }],
-      suggested: { periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026', accountIds: ['acc-1'] },
+      suggested: { periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026' },
+    })
+    mocks.mockPreviewScope.mockResolvedValue({
+      periodStart: '2026-12-01', periodEnd: '2026-12-31',
+      accounts: [{ id: 'acc-1', rowCount: 1, previous: false, suggested: true }],
     })
     const listed = await rpcBodyForTool('list_reviews', {})
     expect(listed.result.isError).not.toBe(true)
     expect(listed.result.structuredContent).toMatchObject({
       accounts: [{ id: 'acc-1', name: 'Checking', currency: 'USD' }],
       reviews: [{ id: 'rev-1', periodStart: '2026-11-01', status: 'IN_PROGRESS', lastReviewedAt: null, updatedAt: '2026-11-30T10:00:00.000Z' }],
-      suggested: { periodStart: '2026-12-01', periodLabel: 'December 2026' },
+      suggested: { periodStart: '2026-12-01', periodLabel: 'December 2026', accountIds: ['acc-1'] },
       statusNote: 'status is as of lastReviewedAt; call get_review for current status.',
     })
     expect(mocks.mockListReviews).toHaveBeenCalledWith(expect.anything(), userId)
+    expect(mocks.mockPreviewScope).toHaveBeenCalledWith(expect.anything(), userId,
+      { periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026' })
+    expect(mocks.listAccounts).toHaveBeenCalledWith({ where: { userId }, select: { id: true, name: true } })
 
     // get_review: shared detail (domain omits the raw Prisma row + bank rows).
     mocks.mockReviewDetail.mockResolvedValue({

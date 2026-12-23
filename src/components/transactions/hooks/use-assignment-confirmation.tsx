@@ -16,7 +16,8 @@ const button = 'min-h-11 rounded-lg border px-4 text-sm font-medium disabled:opa
  * review-scoped reversal route. */
 export function useAssignmentConfirmation(opts: {
   reviewId?: string
-  onChanged?: () => void | Promise<void>
+  // Receives the saved receipt (including a reversal) when the server changed.
+  onChanged?: (receipt?: ReceiptData) => void | Promise<void>
 } = {}) {
   const { reviewId, onChanged } = opts
   const changed = useRef(onChanged)
@@ -53,7 +54,7 @@ export function useAssignmentConfirmation(opts: {
     const changedOnServer = !!receipt
     pending.resolve(!!receipt && !receipt.reversesReceiptId)
     setPending(undefined)
-    if (changedOnServer) void changed.current?.()
+    if (changedOnServer) void changed.current?.(receipt)
   }
   async function submit() {
     if (!pending || saving) return

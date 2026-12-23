@@ -19,7 +19,7 @@ import { prisma } from '@/lib/prisma'
 import { DomainError } from '@/lib/domain/errors'
 import { coverageEvidence } from '@/lib/domain/coverage-tier'
 import { getObservedCoverage } from '@/lib/domain/observed-coverage'
-import { listReviews, reviewDetail } from '@/lib/domain/review-service'
+import { listReviews, previewScope, reviewDetail } from '@/lib/domain/review-service'
 import { reviewScope } from '@/lib/domain/scope'
 import { FinanceInputError, id, paged, pagination } from './finance-data'
 
@@ -98,10 +98,14 @@ export async function listReviewsTool(userId: string, _input: z.output<typeof li
   void _input
   try {
     const result = await listReviews(prisma, userId)
+    const preview = await previewScope(prisma, userId, result.suggested)
+    const rawAccounts = await prisma.account.findMany({ where: { userId }, select: { id: true, name: true } })
+    const rawName = new Map(rawAccounts.map(a => [a.id, a.name]))
     return {
-      accounts: result.accounts.map(({ id, name, currency }) => ({ id, name, currency })),
+      accounts: result.accounts.map(({ id, name, currency }) => ({ id, name: rawName.get(id) ?? name, currency })),
       reviews: result.reviews.map(serializeReviewRow),
-      suggested: result.suggested,
+      suggested: { ...result.suggested,
+        accountIds: preview.accounts.filter(a => a.suggested).map(a => a.id) },
       statusNote: 'status is as of lastReviewedAt; call get_review for current status.',
     }
   } catch (cause) {
