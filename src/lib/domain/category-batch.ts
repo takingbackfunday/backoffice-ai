@@ -11,6 +11,9 @@ import { assignmentUndecided, prepareReview } from './review-grouping'
 import { withReceipt, type Change, type Receipt } from './receipts'
 import type { CategoryInput, CategoryCommit } from './review-schemas'
 import { importFact, isSpecificKeyword } from './review-rules'
+import { isBusiness } from '@/lib/assignments'
+import { getUserBusinessType } from '@/lib/business-type'
+import { assertPriorProjectsRestorable, batchCloseImpact, resolveTarget } from './broad-batch'
 import { reviewRulesEnabled } from './review-pilot'
 
 /** Read-only existing-rule dry-run (C5b): evaluate active CategorizationRules
@@ -46,6 +49,15 @@ export async function previewCategoryGroup(db: Tx, userId: string, reviewId: str
   if (!category) throw missing()
   const { scope, rows, queue, businessType } = await prepareReview(db, userId, reviewId)
   if (queue.truncated) throw new DomainError(queue.warning!)
+  // Optional atomic assignment (business types only). Omitted leaves every
+  // existing assignment alone; an explicit project must be an active,
+  // assignable destination — never the legacy UNATTRIBUTED project.
+  const hasProject = input.projectId !== undefined
+  let target: Awaited<ReturnType<typeof resolveTarget>> | null = null
+  if (hasProject) {
+    if (!isBusiness(businessType)) throw invalid('Only property and freelance accounts can assign a project with a category.')
+    target = await resolveTarget(db, userId, businessType, input.projectId!)
+  }
   const selected = rows.filter(r => ids.has(r.id))
   if (selected.length !== ids.size) {
     const owned = (await loadRows(db, userId, undefined, [...ids])).rows
@@ -71,14 +83,24 @@ export async function previewCategoryGroup(db: Tx, userId: string, reviewId: str
   const allocations = await db.allocationSet.findMany({ where: { userId, transactionId: { in: [...ids] }, isActive: true },
     select: { transactionId: true } })
   const protectedIds = new Set(allocations.map(a => a.transactionId))
+  // Changing an assignment additionally respects closed tax years, exactly as
+  // previewAssignmentBatch does; a category-only change is unaffected.
+  const protectedCloses = hasProject ? await db.taxClose.findMany({ where: { userId, status: { not: 'DRAFT' } },
+    select: { taxYear: true, accountIds: true } }) : []
+  const recordById = new Map(selected.map(r => [r.id, r]))
   const blockedRows = chosen.flatMap(r => {
+    const record = recordById.get(r.id)
     const reason = r.locked ? 'Locked period' : r.split ? 'Split transaction' : r.linked ? 'Linked transaction'
-      : r.personalLines ? 'Personal entry' : protectedIds.has(r.id) ? 'Active tax allocation' : null
+      : r.personalLines ? 'Personal entry' : protectedIds.has(r.id) ? 'Active tax allocation'
+      : hasProject && record && protectedCloses.some(c => c.accountIds.includes(record.accountId) && c.taxYear === record.date.getUTCFullYear())
+        ? 'Review the closed period before changing this assignment.' : null
     return reason ? [{ id: r.id, reason }] : []
   })
   const eligible = chosen.filter(r => !blockedRows.some(b => b.id === r.id))
   const eligibleIds = new Set(eligible.map(r => r.id))
-  const undecidedAssignmentCount = selected.filter(r => eligibleIds.has(r.id) && assignmentUndecided(r, businessType)).length
+  const eligibleRecords = selected.filter(r => eligibleIds.has(r.id))
+  const undecidedAssignmentCount = hasProject ? 0
+    : selected.filter(r => eligibleIds.has(r.id) && assignmentUndecided(r, businessType)).length
   const excludedCount = touched.reduce((sum, i) => sum + i.rows.length, 0) - ids.size
   const excludedIds = touched.flatMap(i => i.rows.map(r => r.id)).filter(rowId => !ids.has(rowId))
   const itemVersions = Object.fromEntries(touched.map(i => [i.itemKey, i.version]))
@@ -88,9 +110,19 @@ export async function previewCategoryGroup(db: Tx, userId: string, reviewId: str
     totalAmount: eligible.reduce((sum, r) => sum.plus(r.amount), money(0)).toFixed(2),
     expectedVersions: Object.fromEntries(chosen.map(r => [r.id, r.version])) }
   const dryRun = input.dryRun ? await ruleDryRun(db, userId, selected) : null
-  return { ...preview, previewVersion: fingerprint([scope, businessType, category, itemVersions, preview]),
+  const projectFields = hasProject && target ? {
+    targetProjectId: target.projectId, targetProjectName: target.name,
+    reassignCount: eligibleRecords.filter(r => r.projectId != null && r.projectId !== target.projectId
+      && r.project?.accountingRole !== 'UNATTRIBUTED').length,
+    impact: await batchCloseImpact(db, userId, eligibleRecords),
+    pendingSuggestionCount: selected.filter(r => r.invoicePaymentSuggestions.length > 0).length,
+  } : {}
+  return { ...preview, ...projectFields,
+    previewVersion: fingerprint(hasProject && target
+      ? [scope, businessType, category, itemVersions, preview, { projectId: target.projectId, role: target.role, name: target.name }, projectFields]
+      : [scope, businessType, category, itemVersions, preview]),
     ...(input.dryRun ? { ruleDryRun: dryRun } : {}),
-    rows: selected.map(r => ({ id: r.id, categoryId: r.categoryId, category: r.category })) }
+    rows: selected.map(r => ({ id: r.id, categoryId: r.categoryId, category: r.category, projectId: r.projectId })) }
 }
 
 export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: string, input: CategoryCommit) {
@@ -120,21 +152,27 @@ export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: 
         }
       }
     }
+    const targetProjectId = 'targetProjectId' in p ? p.targetProjectId : null
     const saved = await tx.transaction.updateManyAndReturn({
       where: { account: { userId }, id: { in: ids }, categoryId: null, splits: { none: {} } },
-      data: { categoryId: p.targetCategoryId, category: p.targetCategoryName },
+      // Category and project land in the same atomic update.
+      data: { categoryId: p.targetCategoryId, category: p.targetCategoryName,
+        ...(targetProjectId ? { projectId: targetProjectId } : {}) },
       select: { id: true, updatedAt: true, splitRevision: true },
     })
     if (saved.length !== ids.length) throw stale()
     await tx.reviewItemState.updateMany({ where: { reviewId, itemKey: { in: p.itemKeys } }, data: {
       disposition: 'RESOLVED', factsVersion: null, note: null,
     } })
+    const targetProjectName = 'targetProjectName' in p ? p.targetProjectName : null
     return { actionType: 'CATEGORY_BATCH_APPLY', reviewId, targetIds: ids,
-      summary: `${ids.length} entries · ${p.currency} ${p.totalAmount} → ${p.targetCategoryName}`,
+      summary: `${ids.length} entries · ${p.currency} ${p.totalAmount} → ${p.targetCategoryName}`
+        + (targetProjectId && targetProjectName ? ` · ${targetProjectName}` : ''),
       before: { rows: p.rows, versions: p.expectedVersions },
       after: { targetCategoryId: p.targetCategoryId, targetCategoryName: p.targetCategoryName, count: ids.length,
         currency: p.currency, totalAmount: p.totalAmount, excludedCount: p.excludedCount, itemKeys: p.itemKeys,
         undecidedAssignmentCount: p.undecidedAssignmentCount,
+        ...(targetProjectId ? { targetProjectId, targetProjectName } : {}),
         ...(ruleOffer ? { ruleOffer } : {}),
         versions: Object.fromEntries(saved.map(r => [r.id, version(r)])) } }
   })
@@ -148,16 +186,30 @@ export async function reverseCategoryBatch(tx: Tx, userId: string, receipt: Rece
   const { rows } = await loadRows(tx, userId, undefined, ids)
   if (rows.length !== ids.length) throw stale()
   const through = await lockedThrough(tx, userId)
-  const prior = receipt.beforeState as { rows: { id: string; category: string | null }[] }
-  const saved = receipt.afterState as { targetCategoryId: string; targetCategoryName: string; versions: CategoryCommit['expectedVersions'] }
+  const prior = receipt.beforeState as { rows: { id: string; category: string | null; projectId?: string | null }[] }
+  const saved = receipt.afterState as { targetCategoryId: string; targetCategoryName: string;
+    targetProjectId?: string | null; versions: CategoryCommit['expectedVersions'] }
+  // Receipts written before atomic assignment carry no target project and
+  // reverse exactly as before, never touching projectId.
+  const targetProjectId = typeof saved.targetProjectId === 'string' ? saved.targetProjectId : null
   if (await tx.allocationSet.count({ where: { userId, transactionId: { in: ids }, isActive: true } })) {
     throw new DomainError('Review the active tax allocation first.')
   }
+  const protectedCloses = targetProjectId ? await tx.taxClose.findMany({ where: { userId, status: { not: 'DRAFT' } },
+    select: { taxYear: true, accountIds: true } }) : []
   for (const row of rows) {
     checkScope(row, scope)
     checkVersion(row, saved.versions[row.id])
     if (through && day(row.date) <= through) throw new DomainError('The period is locked.', 409, 'PERIOD_LOCKED')
+    if (targetProjectId && protectedCloses.some(c => c.accountIds.includes(row.accountId) && c.taxYear === row.date.getUTCFullYear())) {
+      throw new DomainError('Review the closed period before changing this assignment.')
+    }
     if (row.splits.length || linked(row) || row.categoryId !== saved.targetCategoryId || row.categoryRef?.name !== saved.targetCategoryName) throw stale()
+    if (targetProjectId && row.projectId !== targetProjectId) throw stale()
+  }
+  if (targetProjectId) {
+    const businessType = await getUserBusinessType(userId, tx)
+    await assertPriorProjectsRestorable(tx, userId, businessType, prior.rows.map(r => r.projectId ?? null))
   }
   if (write) {
     // Most legacy strings are null; preserve even a whitespace-only original.
@@ -168,7 +220,21 @@ export async function reverseCategoryBatch(tx: Tx, userId: string, receipt: Rece
         data: { category, categoryId: null } })
       if (restored.count !== originalIds.length) throw stale()
     }
+    if (targetProjectId) {
+      const byProject = new Map<string | null, string[]>()
+      for (const row of prior.rows) byProject.set(row.projectId ?? null, [...(byProject.get(row.projectId ?? null) ?? []), row.id])
+      for (const [projectId, originalIds] of byProject) {
+        const restored = await tx.transaction.updateMany({
+          where: { account: { userId }, id: { in: originalIds }, projectId: targetProjectId },
+          data: { projectId },
+        })
+        if (restored.count !== originalIds.length) throw stale()
+      }
+    }
   }
   return { reviewId, targetIds: ids, actionType: 'CATEGORY_BATCH_REVERSE',
-    summary: `Remove ${saved.targetCategoryName} from ${ids.length} entries.`, before: saved, after: prior }
+    summary: targetProjectId
+      ? `Remove ${saved.targetCategoryName} from ${ids.length} entries and restore the previous assignments.`
+      : `Remove ${saved.targetCategoryName} from ${ids.length} entries.`,
+    before: saved, after: prior }
 }

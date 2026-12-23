@@ -34,7 +34,7 @@ export async function assignmentBatchChoices(db: Tx, userId: string, reviewId: s
   return { reviewId, businessType, choices }
 }
 
-async function resolveTarget(db: Tx, userId: string, businessType: BusinessType, projectId: string | null) {
+export async function resolveTarget(db: Tx, userId: string, businessType: BusinessType, projectId: string | null) {
   if (projectId === null) return { project: null, ...side(null, businessType === 'personal') }
   const project = await db.project.findFirst({ where: { id: projectId, userId, isActive: true }, select: assignmentSelect })
   if (!project) throw missing()
@@ -42,7 +42,7 @@ async function resolveTarget(db: Tx, userId: string, businessType: BusinessType,
   return { project, ...side(project, businessType === 'personal') }
 }
 
-async function batchCloseImpact(db: Tx, userId: string, rows: BankRecord[]) {
+export async function batchCloseImpact(db: Tx, userId: string, rows: BankRecord[]) {
   const closes = await db.taxClose.findMany({ where: { userId, status: 'DRAFT' }, select: { id: true, taxYear: true, accountIds: true } })
   const entries: { closeId: string; taxYear: number }[] = []
   for (const close of closes) {
@@ -129,6 +129,23 @@ export function commitAssignmentBatch(db: PrismaClient, userId: string, reviewId
   })
 }
 
+/** The exact prior destination must still be available. A legacy UNATTRIBUTED
+ * project is restorable only through the original receipt that recorded it. */
+export async function assertPriorProjectsRestorable(
+  tx: Tx, userId: string, businessType: BusinessType | null, priorProjectIds: (string | null | undefined)[],
+) {
+  const priorIds = [...new Set(priorProjectIds.filter((id): id is string => !!id))]
+  if (!priorIds.length) return
+  const projects = await tx.project.findMany({ where: { id: { in: priorIds }, userId, isActive: true }, select: assignmentSelect })
+  const byId = new Map(projects.map(p => [p.id, p]))
+  for (const id of priorIds) {
+    const project = byId.get(id)
+    if (!project || (project.accountingRole !== 'UNATTRIBUTED' && !canAssignProject(businessType, project))) {
+      throw new DomainError('The former destination is no longer available. Choose a new assignment instead.')
+    }
+  }
+}
+
 export async function reverseAssignmentBatch(tx: Tx, userId: string, receipt: Receipt, write: boolean): Promise<Change> {
   const { targetIds: ids, reviewId } = receipt
   if (!reviewId) throw missing()
@@ -156,19 +173,7 @@ export async function reverseAssignmentBatch(tx: Tx, userId: string, receipt: Re
     }
     if (row.splits.length || linked(row) || row.projectId !== saved.targetProjectId) throw stale()
   }
-  // The exact prior destination must still be available. A legacy UNATTRIBUTED
-  // project is restorable only through this original receipt.
-  const priorIds = [...new Set(prior.rows.map(r => r.projectId).filter((id): id is string => !!id))]
-  if (priorIds.length) {
-    const projects = await tx.project.findMany({ where: { id: { in: priorIds }, userId, isActive: true }, select: assignmentSelect })
-    const byId = new Map(projects.map(p => [p.id, p]))
-    for (const id of priorIds) {
-      const project = byId.get(id)
-      if (!project || (project.accountingRole !== 'UNATTRIBUTED' && !canAssignProject(businessType, project))) {
-        throw new DomainError('The former destination is no longer available. Choose a new assignment instead.')
-      }
-    }
-  }
+  await assertPriorProjectsRestorable(tx, userId, businessType, prior.rows.map(r => r.projectId))
   if (write) {
     const byProject = new Map<string | null, string[]>()
     for (const row of prior.rows) byProject.set(row.projectId, [...(byProject.get(row.projectId) ?? []), row.id])

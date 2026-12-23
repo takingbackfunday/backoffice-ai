@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useState } from 'react'
 import type { ReviewRow, RuleCheck, RuleWinner } from '@/lib/domain/review-schemas'
+import { getTerminology, type BusinessType } from '@/lib/terminology'
 import { button } from './styles'
 
 export type RuleCheckState =
@@ -53,6 +54,18 @@ export function summarizeRuleCheck(data: RuleCheck, selectedIds: string[]): Rule
   }
 }
 
+function businessFutureNote(winner: RuleWinner, singular: string): string | null {
+  const actions: string[] = []
+  if (winner.setsProject) {
+    actions.push(winner.projectName
+      ? `set ${singular} to ${winner.projectName}`
+      : singular === 'assignment' ? 'set an assignment' : `set a ${singular}`)
+  }
+  if (winner.setsPayee) actions.push('set a payee')
+  if (actions.length === 0) return null
+  return `On future imports, “${winner.ruleName}” would also ${actions.join(' and ')}.`
+}
+
 function projectPayeeNote(winner: RuleWinner): string | null {
   if (!winner.setsProject && !winner.setsPayee) return null
   const actions: string[] = []
@@ -66,11 +79,18 @@ function projectPayeeNote(winner: RuleWinner): string | null {
 }
 
 export function RuleCheckSummary({
-  state, rows, categoryId, reviewId, offerChecked, onOfferCheckedChange, onRetry, onSelectSubset,
+  state, rows, categoryId, projectId, autoPreselectedProject, projectChoices, businessType, reviewId, offerChecked, onOfferCheckedChange, onRetry, onSelectSubset,
 }: {
   state: RuleCheckState | null
   rows: ReviewRow[]
   categoryId: string
+  /** Owner's current project pick (business users only). */
+  projectId?: string
+  /** True only when the drawer auto-preselected this project from the rule
+   * (a manual pick of the same project must not be described as preselected). */
+  autoPreselectedProject?: boolean
+  projectChoices?: { projectId: string; name: string; role: string }[]
+  businessType?: BusinessType
   reviewId: string
   offerChecked: boolean
   onOfferCheckedChange: (checked: boolean) => void
@@ -100,6 +120,29 @@ export function RuleCheckSummary({
   const model = summarizeRuleCheck(data, selectedIds)
   const rowById = new Map(rows.map(row => [row.id, row]))
   const rulesHref = `/rules?returnTo=/review/${encodeURIComponent(reviewId)}`
+  const isBusiness = businessType ? businessType !== 'personal' : projectChoices !== undefined
+  const singular = getTerminology(businessType)?.entitySingular ?? 'project'
+  const termLabel = singular[0].toUpperCase() + singular.slice(1)
+  // Built-in destinations (Personal / overhead) are assignments, never a property/client.
+  function isBuiltinRole(role: string | null | undefined) {
+    return role === 'PERSONAL' || role === 'SHARED_OVERHEAD'
+  }
+  function winnerIsBuiltin(winner: RuleWinner) {
+    if (!winner.setsProject) return false
+    const byId = winner.projectId
+      ? (projectChoices ?? []).find(choice => choice.projectId === winner.projectId)
+      : undefined
+    const choice = byId ?? (winner.projectName
+      ? (projectChoices ?? []).find(c => c.name === winner.projectName)
+      : undefined)
+    return isBuiltinRole(choice?.role)
+  }
+  function winnerSingular(winner: RuleWinner) {
+    return winnerIsBuiltin(winner) ? 'assignment' : singular
+  }
+  function winnerLabel(winner: RuleWinner) {
+    return winnerIsBuiltin(winner) ? 'Assignment' : termLabel
+  }
 
   function groupRows(winner: RuleWinner) {
     return winner.transactionIds
@@ -117,20 +160,52 @@ export function RuleCheckSummary({
   if (model.kind === 'unanimous' && model.winner) {
     const winner = model.winner
     const overridden = Boolean(categoryId) && categoryId !== winner.categoryId
-    const note = projectPayeeNote(winner)
+    const ownerProjectId = projectId ?? ''
+    const ownerProjectName = ownerProjectId
+      ? ((projectChoices ?? []).find(choice => choice.projectId === ownerProjectId)?.name
+        ?? (winner.setsProject && winner.projectId === ownerProjectId ? winner.projectName : null))
+      : null
+    const projectMatchesWinner = winner.setsProject && Boolean(ownerProjectId)
+      && Boolean(winner.projectId) && winner.projectId === ownerProjectId
+    const preselectedProject = isBusiness && projectMatchesWinner && autoPreselectedProject === true
+    const winnerSingularTerm = winnerSingular(winner)
+    const winnerArticle = winnerSingularTerm === 'assignment' ? 'an assignment' : `a ${singular}`
+    const ownerIsBuiltin = ownerProjectId
+      ? isBuiltinRole((projectChoices ?? []).find(choice => choice.projectId === ownerProjectId)?.role)
+      : false
+    const projectFutureSentence = !isBusiness ? null
+      : winner.setsProject && !projectMatchesWinner
+        ? (ownerProjectId
+          ? `This selection will go to ${ownerProjectName ?? `the picked ${ownerIsBuiltin ? 'assignment' : singular}`}, but the next import will still get ${winner.projectName ?? winnerArticle} from “${winner.ruleName}”.`
+          : `The next import will still get ${winner.projectName ?? winnerArticle} from “${winner.ruleName}”.`)
+        : !winner.setsProject && ownerProjectId
+          ? `The next import will arrive without ${ownerIsBuiltin ? 'an assignment' : `a ${singular}`} from this rule, even though you picked ${ownerProjectName ?? 'one'} for these entries.`
+          : null
+    const note = isBusiness
+      ? (winner.setsPayee
+        ? `This applies the category only here. The rule's payee action is not applied here — on future imports it would also set a payee.`
+        : null)
+      : projectPayeeNote(winner)
     return (
       <div role="status" className="space-y-2 rounded-lg border bg-muted/30 p-3">
         <p className="font-medium">
           {winner.ruleName} matches {winner.transactionIds.length} of {selectedIds.length}
           {winner.categoryName ? ` → ${winner.categoryName}` : ''}
+          {isBusiness && winner.setsProject && winner.projectName ? ` · ${winnerLabel(winner)}: ${winner.projectName}` : ''}
         </p>
+        {preselectedProject && (
+          <p className="text-muted-foreground">
+            The rule&apos;s {winnerSingularTerm} was preselected{winner.projectName ? ` to ${winner.projectName}` : ''} — you can change it above.
+          </p>
+        )}
         {note && <p className="text-muted-foreground">{note}</p>}
-        {overridden && (
+        {(overridden || projectFutureSentence) && (
           <p>
             <strong>Just these entries.</strong>{' '}
-            {winner.categoryName
+            {overridden && (winner.categoryName
               ? <>The next import will still get {winner.categoryName} from “{winner.ruleName}”. </>
-              : <>The next import will still be matched by “{winner.ruleName}”. </>}
+              : <>The next import will still be matched by “{winner.ruleName}”. </>)}
+            {projectFutureSentence && <>{projectFutureSentence} </>}
             <Link className="underline" href={rulesHref}>Review existing rule</Link>
           </p>
         )}
@@ -152,7 +227,9 @@ export function RuleCheckSummary({
   }
 
   if (model.kind === 'partial') {
-    const notes = data.winners.map(projectPayeeNote).filter((note): note is string => Boolean(note))
+    const notes = isBusiness
+      ? data.winners.map(winner => businessFutureNote(winner, winnerSingular(winner))).filter((note): note is string => Boolean(note))
+      : data.winners.map(projectPayeeNote).filter((note): note is string => Boolean(note))
     const relevantWinners = data.winners.filter(winner => winner.transactionIds.some(id => selectedIds.includes(id)))
     return (
       <div role="status" className="space-y-3 rounded-lg border bg-muted/30 p-3">
@@ -162,7 +239,7 @@ export function RuleCheckSummary({
           {model.categoryCounts.length > 0 && ' · '}
           {model.unmatchedCount} unmatched
         </p>
-        {notes.map(note => <p key={note} className="text-muted-foreground">{note}</p>)}
+        {notes.map((note, index) => <p key={`${note}-${index}`} className="text-muted-foreground">{note}</p>)}
         {categoryId && relevantWinners.length > 0 && (
           <p>
             <strong>Just these entries.</strong>{' '}
@@ -172,6 +249,7 @@ export function RuleCheckSummary({
                 {index > 0 && ' and '}
                 “{winner.ruleName}” will still match {winner.transactionIds.filter(id => selectedIds.includes(id)).length}
                 {winner.categoryName ? ` → ${winner.categoryName}` : ''}
+                {isBusiness && winner.setsProject ? ` · ${winnerLabel(winner)}: ${winner.projectName ?? (winnerIsBuiltin(winner) ? 'an assignment' : `a ${singular}`)}` : ''}
               </span>
             ))}
             .{' '}
@@ -187,6 +265,7 @@ export function RuleCheckSummary({
                 <p className="font-medium">
                   “{winner.ruleName}” matches {entries.length} {entries.length === 1 ? 'entry' : 'entries'}
                   {winner.categoryName ? ` → ${winner.categoryName}` : ''}
+                  {isBusiness && winner.setsProject ? ` · ${winnerLabel(winner)}: ${winner.projectName ?? (winnerIsBuiltin(winner) ? 'an assignment' : `a ${singular}`)}` : ''}
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button type="button" className={button} aria-expanded={open} onClick={() => toggleInspect(winner.ruleId)}>

@@ -9,6 +9,7 @@ import {
   RuleOfferPreviewSchema,
   type RuleOfferPreviewReady,
 } from '@/lib/domain/review-schemas'
+import { getTerminology, type BusinessType } from '@/lib/terminology'
 import { button, field, primary } from './styles'
 
 export const RULE_OFFER_DEFAULT_PRIORITY = 40
@@ -67,10 +68,17 @@ export function validateRuleDraft(keyword: string, priorityDraft: string): strin
 
 export function RuleOfferPanel({
   reviewId, receiptId, keyword, priority = RULE_OFFER_DEFAULT_PRIORITY,
-  onResolved, onLater,
+  onResolved, onLater, businessType, projectName, projectChoices,
 }: {
   reviewId: string
   receiptId: string
+  businessType?: BusinessType
+  /** Project recorded on the category receipt, if any. Seeds the include-project
+   * checkbox so it survives a failing first preview. */
+  projectName?: string | null
+  /** Assignable destinations, used to tell built-ins (Personal / overhead)
+   * apart from property/client projects by name. */
+  projectChoices?: { projectId: string; name: string; role: string }[]
   /** Suggested keyword from the rule check / pending offer summary. */
   keyword: string
   priority?: number
@@ -94,6 +102,22 @@ export function RuleOfferPanel({
   const [changedNotice, setChangedNotice] = useState('')
   const [previewAttempt, setPreviewAttempt] = useState(0)
   const [lastApply, setLastApply] = useState<Record<string, unknown> | null>(null)
+  const [includeProject, setIncludeProjectState] = useState(true)
+  const [previewedIncludeProject, setPreviewedIncludeProject] = useState(true)
+  const [receiptProjectName, setReceiptProjectNameState] = useState<string | null>(projectName ?? null)
+  const includeProjectRef = useRef(true)
+  const receiptProjectRef = useRef<string | null>(projectName ?? null)
+  const terms = getTerminology(businessType)
+  const singular = terms?.entitySingular ?? 'project'
+  // Built-in destinations (Personal / overhead) are assignments, never a property/client.
+  function isBuiltinName(name: string | null | undefined) {
+    if (!name) return false
+    const role = (projectChoices ?? []).find(choice => choice.name === name)?.role
+    return role === 'PERSONAL' || role === 'SHARED_OVERHEAD'
+  }
+  function nameSingular(name: string | null | undefined) {
+    return isBuiltinName(name) ? 'assignment' : singular
+  }
   const requestSeq = useRef(0)
   const resolvedRef = useRef(false)
   const equivalentDeclineRef = useRef<string | null>(null)
@@ -102,6 +126,23 @@ export function RuleOfferPanel({
     if (resolvedRef.current) return
     resolvedRef.current = true
     onResolved?.(status)
+  }
+
+  function setIncludeProjectValue(value: boolean) {
+    includeProjectRef.current = value
+    setIncludeProjectState(value)
+  }
+  function toggleIncludeProject(checked: boolean) {
+    setIncludeProjectValue(checked)
+    // Re-preview so the apply body always matches the previewed includeProject.
+    // Clear the previous apply attempt synchronously so "Retry save" can never
+    // resend the pre-toggle body.
+    setLastApply(null)
+    setActionError('')
+    resolvedRef.current = false
+    setChangedNotice('')
+    setEditing(false)
+    setPreviewAttempt(n => n + 1)
   }
 
   // Decline an equivalent offer once so it stops being pending, while keeping
@@ -137,13 +178,22 @@ export function RuleOfferPanel({
     }
     setPhase({ kind: 'loading' })
     setDraftError('')
+    const requestedIncludeProject = includeProjectRef.current
     reviewRequest(`${base}/preview`, RuleOfferPreviewLooseSchema, {
       keyword: keywordDraft.trim(),
       priority: Number(priorityDraft),
+      ...(receiptProjectRef.current ? { includeProject: requestedIncludeProject } : {}),
     })
       .then(data => {
         if (!active || seq !== requestSeq.current) return
         if (data.status === 'ready') {
+          const effectiveReceiptProject = data.receiptProjectName ?? receiptProjectRef.current
+            ?? (requestedIncludeProject ? data.projectName ?? null : null)
+          if (effectiveReceiptProject) {
+            receiptProjectRef.current = effectiveReceiptProject
+            setReceiptProjectNameState(effectiveReceiptProject)
+          }
+          setPreviewedIncludeProject(requestedIncludeProject)
           setPhase({ kind: 'ready', preview: data })
           setKeywordDraft(data.keyword)
           setPriorityDraft(String(data.priority))
@@ -223,6 +273,7 @@ export function RuleOfferPanel({
       previewHash: preview.previewHash,
       expiresAt: preview.expiresAt,
       acknowledgeExcluded: needsAcknowledgement ? acknowledged : false,
+      ...(receiptProjectRef.current ? { includeProject: previewedIncludeProject } : {}),
     })
   }
 
@@ -251,6 +302,24 @@ export function RuleOfferPanel({
   const matchedIncomplete = ready !== null && ready.matchedSelectedCount < ready.selectedCount
   const saveDisabled = !ready || saving || matchedIncomplete || (excludedCount > 0 && !acknowledged)
   const equivalentResolved = phase.kind === 'equivalent' && phase.resolved
+
+  function renderIncludeProjectCheckbox() {
+    if (!receiptProjectName) return null
+    return (
+      <label className="flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border bg-background p-3">
+        <input type="checkbox" className="mt-1 size-5 shrink-0" checked={includeProject}
+          disabled={saving} onChange={event => toggleIncludeProject(event.target.checked)} />
+        <span className="min-w-0">
+          <span className="block font-medium">Also assign future imports to {receiptProjectName}</span>
+          <span className="block break-words text-muted-foreground">
+            {isBuiltinName(receiptProjectName)
+              ? 'Uncheck if future imports should not get this assignment.'
+              : `Uncheck if this merchant serves more than one ${singular}.`}
+          </span>
+        </span>
+      </label>
+    )
+  }
 
   function renderEditForm() {
     return (
@@ -295,7 +364,12 @@ export function RuleOfferPanel({
         </p>
       )}
 
-      {phase.kind === 'loading' && <p role="status">Checking the proposed rule…</p>}
+      {phase.kind === 'loading' && (
+        <div className="space-y-2">
+          <p role="status">Checking the proposed rule…</p>
+          {renderIncludeProjectCheckbox()}
+        </div>
+      )}
 
       {phase.kind === 'error' && (
         <div className="space-y-2">
@@ -303,6 +377,7 @@ export function RuleOfferPanel({
             <p className="text-destructive">The proposed rule preview could not be loaded. {phase.message}</p>
             <button type="button" className={button} onClick={rePreview}>Retry preview</button>
           </div>
+          {renderIncludeProjectCheckbox()}
           <p className="text-muted-foreground">You can fix the keyword or priority and preview again:</p>
           {renderEditForm()}
         </div>
@@ -357,6 +432,10 @@ export function RuleOfferPanel({
         <div className="space-y-2">
           <p>When description contains “{ready.keyword}”</p>
           <p>Set category to {ready.categoryName}</p>
+          {receiptProjectName && previewedIncludeProject && ready.projectName && (
+            <p className="break-words font-medium">Set {nameSingular(ready.projectName)} to {ready.projectName}</p>
+          )}
+          {renderIncludeProjectCheckbox()}
           <p className="text-muted-foreground">Future imports · All accounts · Priority {ready.priority}</p>
           <p>
             {ready.matchedSelectedCount} of {ready.selectedCount} selected
@@ -404,7 +483,11 @@ export function RuleOfferPanel({
                 <p key={`${item.ruleName}-${item.categoryName}`} className="text-muted-foreground">
                   Would replace “{item.ruleName}”{item.categoryName ? ` (${item.categoryName})` : ''} on {item.count}
                   {item.count === 1 ? ' example' : ' examples'}.
-                  {item.losesProject && (
+                  {item.changesProject && ready.projectName ? (
+                    <> Its project would change from {item.projectName ?? `its current ${nameSingular(item.projectName)}`} to {ready.projectName}.</>
+                  ) : item.changesProject ? (
+                    <> Its project would change{item.projectName ? ` from ${item.projectName}` : ''}.</>
+                  ) : item.losesProject && (
                     <> Its project assignment would no longer apply{item.projectName ? ` (${item.projectName})` : ''}.</>
                   )}
                 </p>

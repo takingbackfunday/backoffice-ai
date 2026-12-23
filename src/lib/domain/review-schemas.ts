@@ -27,6 +27,9 @@ export const AssignmentCommitBodySchema = z.object({
 }).strict()
 export const CategoryBatchPreviewBodySchema = z.object({
   transactionIds: ids.refine(a => a.length <= 500), targetCategoryId: id,
+  // Property/freelance only: also assign the selection, atomically with the
+  // category. Omitted leaves every existing assignment alone.
+  projectId: id.optional(),
   // Stage C C5b: read-only existing-rule dry-run. Evaluates active
   // CategorizationRules against the selection; never writes or creates rules.
   dryRun: z.boolean().optional(),
@@ -74,17 +77,22 @@ export const RuleCheckBodySchema = z.object({
 export const RuleOfferPreviewBodySchema = z.object({
   keyword: z.string().trim().min(1).max(120),
   priority: z.number().int().min(1).max(99).default(40),
+  // Whether the rule also sets the project recorded on the category receipt.
+  includeProject: z.boolean().default(true),
 }).strict()
 export const RuleOfferApplyBodySchema = z.object({
   keyword: z.string().trim().min(1).max(120),
   priority: z.number().int().min(1).max(99).default(40),
   previewVersion: id, previewHash: id, expiresAt: z.string().min(1),
   acknowledgeExcluded: z.boolean(),
+  includeProject: z.boolean().default(true),
 }).strict()
 export const RuleWinnerSchema = z.object({
   ruleId: id, ruleName: text, priority: z.number(), categoryId: id.nullable(),
   categoryName: text.nullable(), transactionIds: id.array(), setsProject: z.boolean(),
   projectName: text.nullable(), setsPayee: z.boolean(),
+  // Set only when setsProject is true.
+  projectId: id.nullable().optional(),
 })
 export const RuleCheckSchema = z.object({
   activeRuleCount: z.number(), evaluatedIds: id.array(), winners: RuleWinnerSchema.array(),
@@ -94,6 +102,8 @@ const ruleOfferExcludedRow = z.object({ id, date: IsoDateSchema, description: te
 const ruleOfferDisplaced = z.object({
   ruleName: text, categoryName: text.nullable(), projectName: text.nullable(),
   losesProject: z.boolean(), count: z.number(),
+  // The proposed rule sets a different project than the displaced rule did.
+  changesProject: z.boolean().optional(),
 })
 const ruleOfferCompeting = z.object({ ruleName: text, priority: z.number(), count: z.number() })
 export const RuleOfferPreviewSchema = z.discriminatedUnion('status', [
@@ -102,6 +112,9 @@ export const RuleOfferPreviewSchema = z.discriminatedUnion('status', [
     selectedCount: z.number(), matchedSelectedCount: z.number(), excludedMatches: ruleOfferExcludedRow.array(),
     displaced: ruleOfferDisplaced.array(), competing: ruleOfferCompeting.array(),
     previewVersion: id, previewHash: text, expiresAt: text,
+    // projectName: what the rule will set (null when none or left out).
+    // receiptProjectName: the project on the category receipt, if any.
+    projectName: text.nullable().optional(), receiptProjectName: text.nullable().optional(),
   }),
   z.object({ status: z.literal('equivalent'), ruleId: id, ruleName: text, isActive: z.boolean() }),
   z.object({ status: z.literal('saved'), ruleId: id, isActive: z.boolean(), keyword: text, differs: z.boolean() }),
@@ -180,6 +193,12 @@ export const CategoryPreviewSchema = z.object({
   currency: text, targetCategoryId: id, targetCategoryName: text, expectedVersions: z.record(RowVersionSchema),
   blockedRows: z.object({ id, reason: text }).array(),
   undecidedAssignmentCount: z.number(),
+  // Present when a projectId was requested.
+  targetProjectId: id.nullable().optional(), targetProjectName: text.nullable().optional(),
+  // Eligible entries whose existing, different assignment will be replaced.
+  reassignCount: z.number().optional(),
+  impact: z.object({ closeId: id, taxYear: z.number() }).array().optional(),
+  pendingSuggestionCount: z.number().optional(),
   // Read-only existing-rule dry-run (C5b dryRun:true). Informational only:
   // never writes, never creates rules, never infers a category or assignment.
   ruleDryRun: z.object({
@@ -280,7 +299,10 @@ export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional(), rules: z.boolean().optional() }),
   // Release 3: pending rule offers on category receipts (always emitted by the
   // server; optional here so older fixtures still parse).
-  ruleOffers: z.object({ receiptId: id, keyword: text, summary: text }).array().optional(),
+  ruleOffers: z.object({ receiptId: id, keyword: text, summary: text,
+    projectName: text.nullable().optional() }).array().optional(),
+  // Assignable destinations; emitted for property and freelance users only.
+  projectChoices: z.object({ projectId: id, name: text, role: text }).array().optional(),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
     undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
   coverage: z.object({ accountId: id, accountName: text, currency: text, rowCountInPeriod: z.number(),

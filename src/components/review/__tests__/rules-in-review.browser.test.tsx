@@ -61,6 +61,108 @@ async function buildDrawerHarness(rulesEnabled = true) {
     ` } })
 }
 
+const businessProjectChoices = [
+  { projectId: 'prop-1', name: '12 Oak St', role: 'STANDARD' },
+  { projectId: 'prop-2', name: '9 Pine Ave', role: 'STANDARD' },
+  { projectId: 'personal-1', name: 'Personal', role: 'PERSONAL' },
+]
+
+async function buildBusinessDrawerHarness() {
+  return build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser', plugins: [linkStub],
+    define: { 'process.env.NODE_ENV': '"production"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
+    stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+      import { createRoot } from 'react-dom/client'
+      import { CategoryGroupDrawer } from '@/components/review/category-group-drawer'
+      const item = ${JSON.stringify(item)}
+      window.__calls = []
+      const actions = {
+        base: '/api/reviews/r1', busy: false,
+        approve: async approval => {
+          window.__calls.push({ kind: 'approve', url: approval.url, body: approval.body })
+          return { id: 'rcpt-1', actionType: 'CATEGORY_BATCH_APPLY', summary: 'entries categorized',
+            createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: approval.body.idempotencyKey,
+            targetIds: approval.body.transactionIds, reversesReceiptId: null, reversedByReceipt: null,
+            beforeState: {}, afterState: { undecidedAssignmentCount: 0 } }
+        },
+        patch: async () => true,
+      }
+      createRoot(document.getElementById('root')).render(
+        <CategoryGroupDrawer reviewId="r1" item={item} categories={${JSON.stringify(categories)}}
+          businessType="property" projectChoices={${JSON.stringify(businessProjectChoices)}}
+          actions={actions} error="" rulesEnabled
+          onClose={() => { window.__calls.push({ kind: 'close' }) }}
+          onNext={() => { window.__calls.push({ kind: 'next' }) }} />
+      )
+    ` } })
+}
+
+function mockBusinessCategoryPreview(route: import('playwright-core').Route, body: { transactionIds: string[]; targetCategoryId: string; projectId?: string }) {
+  const names: Record<string, string> = Object.fromEntries(businessProjectChoices.map(c => [c.projectId, c.name]))
+  return route.fulfill({ json: { data: {
+    itemKey: item.itemKey, itemKeys: [item.itemKey], previewVersion: `pv-${body.transactionIds.length}-${body.targetCategoryId}-${body.projectId ?? 'none'}`,
+    eligibleCount: body.transactionIds.length, excludedCount: 3 - body.transactionIds.length,
+    totalAmount: (-60 * body.transactionIds.length).toFixed(2), currency: 'USD',
+    targetCategoryId: body.targetCategoryId, targetCategoryName: categoryNames[body.targetCategoryId] ?? 'Cleaning',
+    ...(body.projectId ? { targetProjectId: body.projectId, targetProjectName: names[body.projectId] ?? body.projectId, reassignCount: 0, impact: [], pendingSuggestionCount: 0 } : {}),
+    expectedVersions: Object.fromEntries(body.transactionIds.map(id => [id, { updatedAt: '2026-12-10T00:00:00.000Z', splitRevision: 0 }])),
+    blockedRows: [], undecidedAssignmentCount: body.projectId ? 0 : body.transactionIds.length,
+  } } })
+}
+
+function bigBusinessItem(count: number) {
+  return {
+    itemKey: 'group:USD:bulk', itemType: 'CATEGORY_GROUP', disposition: 'OPEN', version: 'v1', note: null,
+    reason: 'Same payee or similar description.', rowCount: count, totalAmount: (-60 * count).toFixed(2), currency: 'USD',
+    rows: Array.from({ length: count }, (_, i) => ({
+      id: `tx-${i + 1}`, date: '2026-12-01', description: `Bulk ${i + 1}`, amount: '-60.00',
+      account: 'Checking', currency: 'USD', personalLines: 0, assignment: 'Unassigned', projectId: null,
+      category: null, legacy: false, split: false, linked: false, locked: false,
+      version: { updatedAt: '2026-12-10T00:00:00.000Z', splitRevision: 0 },
+    })),
+  }
+}
+
+async function buildBigBusinessHarness(count: number) {
+  const bigItem = bigBusinessItem(count)
+  return build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser', plugins: [linkStub],
+    define: { 'process.env.NODE_ENV': '"production"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
+    stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+      import { useState } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { CategoryGroupDrawer } from '@/components/review/category-group-drawer'
+      const snapshot = ${JSON.stringify(bigItem)}
+      window.__calls = []
+      function Harness() {
+        const [liveItem, setLiveItem] = useState(snapshot)
+        const actions = {
+          base: '/api/reviews/r1', busy: false,
+          approve: async approval => {
+            window.__calls.push({ kind: 'approve', body: approval.body })
+            const ids = approval.body.transactionIds
+            setLiveItem(previous => {
+              const remaining = previous.rows.filter(row => !ids.includes(row.id))
+              return { ...previous, rows: remaining, rowCount: remaining.length, totalAmount: (-60 * remaining.length).toFixed(2) }
+            })
+            return { id: 'rcpt-batch', actionType: 'CATEGORY_BATCH_APPLY', summary: ids.length + ' entries categorized',
+              createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: approval.body.idempotencyKey,
+              targetIds: ids, reversesReceiptId: null, reversedByReceipt: null, beforeState: {}, afterState: {} }
+          },
+          patch: async () => true,
+        }
+        return (
+          <CategoryGroupDrawer key="drawer" reviewId="r1" item={liveItem} categories={${JSON.stringify(categories)}}
+            businessType="property" projectChoices={${JSON.stringify(businessProjectChoices)}}
+            actions={actions} error="" rulesEnabled
+            onClose={() => { window.__calls.push({ kind: 'close' }) }}
+            onNext={() => { window.__calls.push({ kind: 'next' }) }} />
+        )
+      }
+      createRoot(document.getElementById('root')).render(<Harness />)
+    ` } })
+}
+
 async function openDrawerPage(browser: import('playwright-core').Browser) {
   const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
   page.setDefaultTimeout(8000)
@@ -595,6 +697,500 @@ describe('rules in review (category drawer)', () => {
       await page.getByText('Rule saved with a different keyword “Bright Clean”.').waitFor()
       await page.getByText(/This rule is paused and will not run/).waitFor()
       expect(calls.applyBodies).toHaveLength(1)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: partial winners show their projects and never preselect; subset preselects both', { timeout: 30_000 }, async () => {
+    const js = await buildBusinessDrawerHarness()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const previewBodies: Array<Record<string, unknown>> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          const inSelection = (ids: string[]) => ids.filter(id => body.transactionIds.includes(id))
+          const winners = [
+            { ruleId: 'rule-1', ruleName: 'Cleaning suppliers', priority: 10, categoryId: 'cat-1', categoryName: 'Cleaning',
+              transactionIds: inSelection(['tx-1', 'tx-2']), setsProject: true, projectId: 'prop-1', projectName: '12 Oak St', setsPayee: false },
+            { ruleId: 'rule-2', ruleName: 'Repair crew', priority: 20, categoryId: 'cat-2', categoryName: 'Repairs',
+              transactionIds: inSelection(['tx-3']), setsProject: true, projectId: 'prop-2', projectName: '9 Pine Ave', setsPayee: false },
+          ].filter(w => w.transactionIds.length > 0)
+          return route.fulfill({ json: { data: { activeRuleCount: winners.length, evaluatedIds: body.transactionIds, winners, suggestedKeyword: null } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') {
+          const body = request.postDataJSON() as { transactionIds: string[]; targetCategoryId: string; projectId?: string }
+          previewBodies.push(body)
+          return mockBusinessCategoryPreview(route, body)
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByText(/Property: 12 Oak St/).first().waitFor()
+      await page.getByText(/Property: 9 Pine Ave/).first().waitFor()
+      const projectSelect = page.getByLabel(/Property \(optional\)/)
+      expect(await projectSelect.inputValue()).toBe('')
+      await page.getByRole('button', { name: 'Select just these 2 entries' }).click()
+      await page.getByText(/was preselected to 12 Oak St/).waitFor()
+      await page.getByText(/you can change it above/).waitFor()
+      expect(await projectSelect.inputValue()).toBe('prop-1')
+      await page.getByText(/2 of 3 entries · USD -120\.00 → Cleaning · 12 Oak St/).waitFor()
+      expect(previewBodies[0]).toMatchObject({ targetCategoryId: 'cat-1', projectId: 'prop-1' })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: manual project/category picks for a selection are not overwritten, auto project clears when not unanimous', { timeout: 30_000 }, async () => {
+    const js = await buildBusinessDrawerHarness()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const previewBodies: Array<Record<string, unknown>> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          // Delay the 2-row response so the owner can pick manually first.
+          if (body.transactionIds.length === 2) await new Promise(resolve => setTimeout(resolve, 1200))
+          if (body.transactionIds.length === 1) {
+            return route.fulfill({ json: { data: { activeRuleCount: 0, evaluatedIds: body.transactionIds, winners: [], suggestedKeyword: null } } })
+          }
+          return route.fulfill({ json: { data: {
+            activeRuleCount: 1, evaluatedIds: body.transactionIds,
+            winners: [{ ruleId: 'rule-1', ruleName: 'Cleaning suppliers', priority: 10, categoryId: 'cat-1',
+              categoryName: 'Cleaning', transactionIds: body.transactionIds, setsProject: true, projectId: 'prop-1', projectName: '12 Oak St', setsPayee: false }],
+            suggestedKeyword: null,
+          } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') {
+          const body = request.postDataJSON() as { transactionIds: string[]; targetCategoryId: string; projectId?: string }
+          previewBodies.push(body)
+          return mockBusinessCategoryPreview(route, body)
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      const projectSelect = page.getByLabel(/Property \(optional\)/)
+      await page.getByText(/was preselected to 12 Oak St/).waitFor()
+      expect(await projectSelect.inputValue()).toBe('prop-1')
+
+      // New 2-row selection: rule response is delayed. Pick manually first.
+      await page.getByLabel('Include Bright Cleaning 3 on 2026-12-03').uncheck()
+      await projectSelect.selectOption('prop-2')
+      await page.getByRole('button', { name: 'Choose a category' }).click()
+      await page.getByLabel('Search categories').fill('repairs')
+      await page.getByLabel('Search categories').press('Enter')
+      await page.getByText('Cleaning suppliers matches 2 of 2 → Cleaning').waitFor()
+      await page.getByText(/next import will still get 12 Oak St/).waitFor()
+      expect(await projectSelect.inputValue()).toBe('prop-2')
+      expect(previewBodies.filter(b => b.targetCategoryId === 'cat-1' && b.projectId === 'prop-1').at(-1)?.transactionIds).not.toEqual(['tx-1', 'tx-2'])
+
+      // Back to all three (unanimous again): auto-preselects both.
+      await page.getByLabel('Include Bright Cleaning 3 on 2026-12-03').check()
+      await page.getByText(/was preselected to 12 Oak St/).waitFor()
+      expect(await projectSelect.inputValue()).toBe('prop-1')
+      // Down to one row with no winner: auto project clears.
+      await page.getByLabel('Include Bright Cleaning 3 on 2026-12-03').uncheck()
+      await page.getByLabel('Include Bright Cleaning 2 on 2026-12-02').uncheck()
+      await page.waitForFunction(() => {
+        const sel = document.querySelector<HTMLSelectElement>('select')
+        return sel !== null && sel.value === ''
+      })
+      expect(await projectSelect.inputValue()).toBe('')
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: offer panel includeProject toggle re-previews, stays in error state, and apply sends previewed value', { timeout: 30_000 }, async () => {
+    const js = await buildBusinessDrawerHarness()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const offerPreviewBodies: Array<Record<string, unknown>> = []
+      const applyBodies: Array<Record<string, unknown>> = []
+      let offerPreviewIndex = 0
+      const baseReady = {
+        status: 'ready', keyword: 'Bright Cleaning', priority: 40, categoryName: 'Cleaning',
+        selectedCount: 3, matchedSelectedCount: 3, excludedMatches: [],
+        displaced: [{ ruleName: 'General services', categoryName: 'General', projectName: 'Old place', losesProject: false, changesProject: true, count: 2 }],
+        competing: [], previewHash: 'hash-1', expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        receiptProjectName: '12 Oak St',
+      }
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          return route.fulfill({ json: { data: { activeRuleCount: 0, evaluatedIds: body.transactionIds, winners: [], suggestedKeyword: 'Bright Cleaning' } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') return mockBusinessCategoryPreview(route, request.postDataJSON())
+        if (path === '/api/reviews/r1/rule-offers/rcpt-1/preview') {
+          const body = request.postDataJSON() as Record<string, unknown>
+          offerPreviewBodies.push(body)
+          offerPreviewIndex++
+          if (offerPreviewIndex === 2) return route.fulfill({ status: 500, json: { error: 'Preview unavailable.' } })
+          const include = body.includeProject !== false
+          return route.fulfill({ json: { data: { ...baseReady, projectName: include ? '12 Oak St' : null, previewVersion: `opv-${offerPreviewIndex}` } } })
+        }
+        if (path === '/api/reviews/r1/rule-offers/rcpt-1/apply') {
+          applyBodies.push(request.postDataJSON() as Record<string, unknown>)
+          return route.fulfill({ json: { data: { status: 'saved', ruleId: 'rule-new' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByLabel(/Offer to save this for future imports/).check()
+      await page.getByRole('button', { name: 'Choose a category' }).click()
+      await page.getByLabel('Search categories').fill('clean')
+      await page.getByLabel('Search categories').press('Enter')
+      await page.getByLabel(/Property \(optional\)/).selectOption('prop-1')
+      await page.getByText(/3 of 3 entries · USD -180\.00 → Cleaning · 12 Oak St/).waitFor()
+      await page.getByRole('button', { name: /Apply category and property to 3 entries/ }).click()
+
+      await page.getByText('Set category to Cleaning').waitFor()
+      await page.getByText('Set property to 12 Oak St').waitFor()
+      // Drawer seeds the panel with the applied project, so even the first
+      // preview carries includeProject.
+      expect(offerPreviewBodies[0]).toMatchObject({ includeProject: true })
+      await page.getByText(/Its project would change from Old place to 12 Oak St/).waitFor()
+      const includeBox = page.getByLabel(/Also assign future imports to 12 Oak St/)
+      expect(await includeBox.isChecked()).toBe(true)
+      await page.getByText(/Uncheck if this merchant serves more than one property/).waitFor()
+
+      // Uncheck -> re-preview fails: checkbox must remain reachable in error state.
+      await includeBox.uncheck()
+      await page.getByText(/could not be loaded\. Preview unavailable/).waitFor()
+      expect(offerPreviewBodies.at(-1)).toMatchObject({ includeProject: false })
+      expect(await includeBox.isChecked()).toBe(false)
+      // Re-check in error state -> successful re-preview with includeProject true.
+      await includeBox.check()
+      await page.getByText('Set property to 12 Oak St').waitFor()
+      expect(offerPreviewBodies.at(-1)).toMatchObject({ includeProject: true })
+
+      await page.getByRole('button', { name: 'Save rule' }).click()
+      await page.getByText('Rule saved.').waitFor()
+      expect(applyBodies).toHaveLength(1)
+      expect(applyBodies[0]).toMatchObject({ includeProject: true, previewVersion: `opv-${offerPreviewIndex}` })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: manually picking the rule project does not claim it was preselected', { timeout: 30_000 }, async () => {
+    const js = await buildBusinessDrawerHarness()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const previewBodies: Array<Record<string, unknown>> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          return route.fulfill({ json: { data: {
+            activeRuleCount: 1, evaluatedIds: body.transactionIds,
+            winners: [{ ruleId: 'rule-1', ruleName: 'Cleaning suppliers', priority: 10, categoryId: 'cat-1',
+              categoryName: 'Cleaning', transactionIds: body.transactionIds, setsProject: true, projectId: 'prop-1', projectName: '12 Oak St', setsPayee: false }],
+            suggestedKeyword: null,
+          } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') {
+          const body = request.postDataJSON() as { transactionIds: string[]; targetCategoryId: string; projectId?: string }
+          previewBodies.push(body)
+          return mockBusinessCategoryPreview(route, body)
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      const projectSelect = page.getByLabel(/Property \(optional\)/)
+      await page.getByText(/was preselected to 12 Oak St/).waitFor()
+      const previewsBefore = previewBodies.length
+      // Re-pick the very same project manually.
+      await projectSelect.selectOption('prop-1')
+      await expect.poll(() => previewBodies.length).toBeGreaterThan(previewsBefore)
+      expect(await page.getByText(/was preselected/).count()).toBe(0)
+      expect(await page.getByText(/next import will still get 12 Oak St/).count()).toBe(0)
+      await page.getByText(/Property: 12 Oak St/).first().waitFor()
+      expect(await projectSelect.inputValue()).toBe('prop-1')
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: toggling includeProject clears the failed apply so Retry save cannot send the old body', { timeout: 30_000 }, async () => {
+    const js = await buildBusinessDrawerHarness()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const applyBodies: Array<Record<string, unknown>> = []
+      const offerPreviewBodies: Array<Record<string, unknown>> = []
+      let applyAttempts = 0
+      const baseReady = {
+        status: 'ready', keyword: 'Bright Cleaning', priority: 40, categoryName: 'Cleaning',
+        selectedCount: 3, matchedSelectedCount: 3, excludedMatches: [], displaced: [], competing: [],
+        previewHash: 'hash-1', expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        receiptProjectName: '12 Oak St',
+      }
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          return route.fulfill({ json: { data: { activeRuleCount: 0, evaluatedIds: body.transactionIds, winners: [], suggestedKeyword: 'Bright Cleaning' } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') return mockBusinessCategoryPreview(route, request.postDataJSON())
+        if (path === '/api/reviews/r1/rule-offers/rcpt-1/preview') {
+          const body = request.postDataJSON() as Record<string, unknown>
+          offerPreviewBodies.push(body)
+          if (body.includeProject === false) await new Promise(resolve => setTimeout(resolve, 1000))
+          const include = body.includeProject !== false
+          return route.fulfill({ json: { data: { ...baseReady, projectName: include ? '12 Oak St' : null, previewVersion: include ? 'opv-1' : 'opv-2' } } })
+        }
+        if (path === '/api/reviews/r1/rule-offers/rcpt-1/apply') {
+          applyBodies.push(request.postDataJSON() as Record<string, unknown>)
+          applyAttempts++
+          if (applyAttempts === 1) return route.fulfill({ status: 500, json: { error: 'Saving timed out.' } })
+          return route.fulfill({ json: { data: { status: 'saved', ruleId: 'rule-new' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByLabel(/Offer to save this for future imports/).check()
+      await page.getByRole('button', { name: 'Choose a category' }).click()
+      await page.getByLabel('Search categories').fill('clean')
+      await page.getByLabel('Search categories').press('Enter')
+      await page.getByLabel(/Property \(optional\)/).selectOption('prop-1')
+      await page.getByRole('button', { name: /Apply category and property to 3 entries/ }).click()
+      await page.getByText('Set property to 12 Oak St').waitFor()
+      await page.getByRole('button', { name: 'Save rule' }).click()
+      await page.getByRole('button', { name: 'Retry save' }).waitFor()
+      expect(applyBodies[0]).toMatchObject({ includeProject: true })
+
+      const includeBox = page.getByLabel(/Also assign future imports to 12 Oak St/)
+      await includeBox.uncheck()
+      // Synchronously cleared: no retry of the pre-toggle body, even while the
+      // replacement preview (delayed 1s) is still in flight.
+      expect(await page.getByRole('button', { name: 'Retry save' }).count()).toBe(0)
+      expect(await page.getByText(/Saving timed out/).count()).toBe(0)
+      await page.getByText('Set category to Cleaning').waitFor()
+      expect(offerPreviewBodies.at(-1)).toMatchObject({ includeProject: false })
+      await page.getByRole('button', { name: 'Save rule' }).click()
+      await page.getByText('Rule saved.').waitFor()
+      expect(applyBodies).toHaveLength(2)
+      expect(applyBodies[1]).toMatchObject({ includeProject: false, previewVersion: 'opv-2' })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: auto-preselected picks do not carry into the next >500 chunk', { timeout: 30_000 }, async () => {
+    const js = await buildBigBusinessHarness(501)
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const previewBodies: Array<{ transactionIds: string[]; targetCategoryId: string; projectId?: string }> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          if (body.transactionIds.length === 1) await new Promise(resolve => setTimeout(resolve, 4000))
+          return route.fulfill({ json: { data: {
+            activeRuleCount: 1, evaluatedIds: body.transactionIds,
+            winners: [{ ruleId: 'rule-1', ruleName: 'Cleaning suppliers', priority: 10, categoryId: 'cat-1',
+              categoryName: 'Cleaning', transactionIds: body.transactionIds, setsProject: true, projectId: 'prop-1', projectName: '12 Oak St', setsPayee: false }],
+            suggestedKeyword: null,
+          } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') {
+          const body = request.postDataJSON() as { transactionIds: string[]; targetCategoryId: string; projectId?: string }
+          previewBodies.push(body)
+          return mockBusinessCategoryPreview(route, body)
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      const projectSelect = page.getByLabel(/Property \(optional\)/)
+      await page.getByText(/500 of 500 entries · USD -30000\.00 → Cleaning · 12 Oak St/).waitFor()
+      expect(await projectSelect.inputValue()).toBe('prop-1')
+
+      await page.getByRole('button', { name: /Apply category and property to 500 entries/ }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      const previewsBeforeNextBatch = previewBodies.length
+      await page.getByRole('button', { name: 'Next batch' }).click()
+      // Before the next chunk's (delayed) rule check returns, nothing auto carries.
+      expect(await projectSelect.inputValue()).toBe('')
+      expect(await page.getByRole('button', { name: 'Choose a category' }).count()).toBe(1)
+      expect(previewBodies.slice(previewsBeforeNextBatch).filter(b => b.transactionIds.join(',') === 'tx-501')).toHaveLength(0)
+
+      // Once that chunk's own check returns, it may preselect for itself.
+      await page.getByText(/was preselected to 12 Oak St/).waitFor()
+      expect(await projectSelect.inputValue()).toBe('prop-1')
+      await page.getByText(/1 of 1 entry · USD -60\.00 → Cleaning · 12 Oak St/).waitFor()
+      expect(previewBodies.at(-1)).toMatchObject({ transactionIds: ['tx-501'], targetCategoryId: 'cat-1', projectId: 'prop-1' })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: manual picks carry into the next >500 chunk and re-preview', { timeout: 30_000 }, async () => {
+    const js = await buildBigBusinessHarness(501)
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const previewBodies: Array<{ transactionIds: string[]; targetCategoryId: string; projectId?: string }> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          return route.fulfill({ json: { data: { activeRuleCount: 0, evaluatedIds: body.transactionIds, winners: [], suggestedKeyword: null } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') {
+          const body = request.postDataJSON() as { transactionIds: string[]; targetCategoryId: string; projectId?: string }
+          previewBodies.push(body)
+          return mockBusinessCategoryPreview(route, body)
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      const projectSelect = page.getByLabel(/Property \(optional\)/)
+      await page.getByRole('button', { name: 'Choose a category' }).click()
+      await page.getByLabel('Search categories').fill('repairs')
+      await page.getByLabel('Search categories').press('Enter')
+      await projectSelect.selectOption('prop-2')
+      await page.getByText(/500 of 500 entries · USD -30000\.00 → Repairs · 9 Pine Ave/).waitFor()
+
+      await page.getByRole('button', { name: /Apply category and property to 500 entries/ }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      await page.getByRole('button', { name: 'Next batch' }).click()
+      // Manual picks are kept and the carried pair re-previews for the new chunk.
+      expect(await projectSelect.inputValue()).toBe('prop-2')
+      await page.getByRole('button', { name: 'Repairs' }).waitFor()
+      await page.getByText(/1 of 1 entry · USD -60\.00 → Repairs · 9 Pine Ave/).waitFor()
+      expect(previewBodies.at(-1)).toMatchObject({ transactionIds: ['tx-501'], targetCategoryId: 'cat-2', projectId: 'prop-2' })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: a rule setting a built-in destination preselects an assignment, not a property', { timeout: 30_000 }, async () => {
+    const js = await buildBusinessDrawerHarness()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const previewBodies: Array<Record<string, unknown>> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          return route.fulfill({ json: { data: {
+            activeRuleCount: 1, evaluatedIds: body.transactionIds,
+            winners: [{ ruleId: 'rule-1', ruleName: 'Cleaning suppliers', priority: 10, categoryId: 'cat-1',
+              categoryName: 'Cleaning', transactionIds: body.transactionIds, setsProject: true, projectId: 'personal-1', projectName: 'Personal', setsPayee: false }],
+            suggestedKeyword: null,
+          } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') {
+          const body = request.postDataJSON() as { transactionIds: string[]; targetCategoryId: string; projectId?: string }
+          previewBodies.push(body)
+          return mockBusinessCategoryPreview(route, body)
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByText(/Assignment: Personal/).waitFor()
+      await page.getByText(/The rule's assignment was preselected to Personal/).waitFor()
+      expect(await page.getByText(/property was preselected/).count()).toBe(0)
+      expect(await page.getByText(/Property: Personal/).count()).toBe(0)
+      const projectSelect = page.getByLabel(/Property \(optional\)/)
+      expect(await projectSelect.inputValue()).toBe('personal-1')
+      expect(previewBodies[0]).toMatchObject({ targetCategoryId: 'cat-1', projectId: 'personal-1' })
+      await page.getByRole('button', { name: /Apply category and assignment to 3 entries/ }).waitFor()
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('business: offer panel calls a built-in receipt project an assignment with a neutral hint', { timeout: 30_000 }, async () => {
+    const js = await buildBusinessDrawerHarness()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const { page, errors } = await openDrawerPage(browser)
+      const applyBodies: Array<Record<string, unknown>> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          return route.fulfill({ json: { data: { activeRuleCount: 0, evaluatedIds: body.transactionIds, winners: [], suggestedKeyword: 'Bright Cleaning' } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') return mockBusinessCategoryPreview(route, request.postDataJSON())
+        if (path === '/api/reviews/r1/rule-offers/rcpt-1/preview') {
+          return route.fulfill({ json: { data: {
+            status: 'ready', keyword: 'Bright Cleaning', priority: 40, categoryName: 'Cleaning',
+            selectedCount: 3, matchedSelectedCount: 3, excludedMatches: [], displaced: [], competing: [],
+            previewVersion: 'opv-1', previewHash: 'hash-1', projectName: 'Personal', receiptProjectName: 'Personal',
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          } } })
+        }
+        if (path === '/api/reviews/r1/rule-offers/rcpt-1/apply') {
+          applyBodies.push(request.postDataJSON() as Record<string, unknown>)
+          return route.fulfill({ json: { data: { status: 'saved', ruleId: 'rule-new' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByLabel(/Offer to save this for future imports/).check()
+      await page.getByRole('button', { name: 'Choose a category' }).click()
+      await page.getByLabel('Search categories').fill('clean')
+      await page.getByLabel('Search categories').press('Enter')
+      await page.getByLabel(/Property \(optional\)/).selectOption('personal-1')
+      await page.getByRole('button', { name: /Apply category and assignment to 3 entries/ }).click()
+      await page.getByText('Set category to Cleaning').waitFor()
+      await page.getByText('Set assignment to Personal').waitFor()
+      expect(await page.getByText(/serves more than one/).count()).toBe(0)
+      await page.getByText(/Uncheck if future imports should not get this assignment/).waitFor()
+      const includeBox = page.getByLabel(/Also assign future imports to Personal/)
+      expect(await includeBox.isChecked()).toBe(true)
+      await page.getByRole('button', { name: 'Save rule' }).click()
+      await page.getByText('Rule saved.').waitFor()
+      expect(applyBodies[0]).toMatchObject({ includeProject: true })
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })

@@ -21,6 +21,8 @@ import { ReviewTotals } from './review-totals'
 import { RuleOfferPanel } from './rule-offer-panel'
 import { SpendingFxPanel } from './spending-fx-panel'
 
+import { getTerminology } from '@/lib/terminology'
+
 type RuleOfferSummary = NonNullable<ReviewDetail['ruleOffers']>[number]
 import { actions as actionRow, button, card, primary, statuses } from './styles'
 
@@ -150,6 +152,14 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   }
   const rulesEnabled = review.features.rules === true
   const pendingRuleOffers: RuleOfferSummary[] = rulesEnabled ? (review.ruleOffers ?? []) : []
+  const offerTermSingular = getTerminology(review.businessType)?.entitySingular ?? 'project'
+  const offerTermLabel = offerTermSingular[0].toUpperCase() + offerTermSingular.slice(1)
+  // Built-in destinations (Personal / overhead) are assignments, never a property/client.
+  const reviewProjectChoices = review.projectChoices ?? []
+  function pendingOfferLabel(projectName: string) {
+    const role = reviewProjectChoices.find(choice => choice.name === projectName)?.role
+    return role === 'PERSONAL' || role === 'SHARED_OVERHEAD' ? 'Assignment' : offerTermLabel
+  }
   const broadBatch = review.features.broadBatch
   const undecidedRowIds = new Set((review.queue.undecided ?? []).flatMap(item => item.rows.map(row => row.id)))
   const activeBatchIds = [...batchIds].filter(id => undecidedRowIds.has(id))
@@ -258,6 +268,11 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
                 {pendingRuleOffers.map(offer => (
                   <div key={offer.receiptId} className="min-w-0 space-y-2 rounded-lg border p-3">
                     <p className="font-medium">{offer.summary || `When description contains “${offer.keyword}”`}</p>
+                    {offer.projectName && (
+                      <p className="break-words text-muted-foreground">
+                        {pendingOfferLabel(offer.projectName)} on this change: {offer.projectName}
+                      </p>
+                    )}
                     <button type="button" className={button} aria-expanded={openRuleOfferId === offer.receiptId}
                       onClick={() => setOpenRuleOfferId(current => current === offer.receiptId ? null : offer.receiptId)}>
                       {openRuleOfferId === offer.receiptId ? 'Hide offer' : `Review offer: ${offer.keyword}`}
@@ -266,6 +281,9 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
                       <RuleOfferPanel
                         reviewId={review.id}
                         receiptId={offer.receiptId}
+                        businessType={review.businessType}
+                        projectName={offer.projectName ?? null}
+                        projectChoices={review.projectChoices}
                         keyword={offer.keyword}
                         onResolved={async () => { setOpenRuleOfferId(null); await refresh() }}
                         onLater={() => setOpenRuleOfferId(null)}
@@ -327,7 +345,8 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       )}
       {drawerItem && (drawerItem.itemType === 'CATEGORY_GROUP' || drawerItem.itemType === 'OUTLIER_TX') && (
         <CategoryGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
-          categories={review.categories} actions={actions} error={error} onClose={closeDrawer}
+          categories={review.categories} businessType={review.businessType} projectChoices={review.projectChoices}
+          actions={actions} error={error} onClose={closeDrawer}
           rulesEnabled={rulesEnabled} onOfferResolved={refresh}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}

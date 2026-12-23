@@ -16,7 +16,7 @@ import { actions as actionRow, button, primary } from './styles'
 
 type BatchChoice = AssignmentBatchChoices['choices'][number]
 
-function choiceLabel(choice: BatchChoice, businessType: BusinessType) {
+export function choiceLabel(choice: { projectId: string | null; name: string; role: string | null }, businessType: BusinessType) {
   if (choice.projectId === null) return businessType === 'personal' ? 'No project' : 'Unassigned'
   if (choice.role === 'PERSONAL') {
     return choice.name.toLowerCase() === 'personal' ? 'Mark as personal' : `Mark as personal · ${choice.name}`

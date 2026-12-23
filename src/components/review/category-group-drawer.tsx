@@ -11,15 +11,22 @@ import { fmtMoney, sum } from '@/lib/money'
 import { BATCH_LIMIT, batchPosition, chunkBatches } from './batches'
 import { RuleCheckSummary, ruleCheckCoversSelection, summarizeRuleCheck, type RuleCheckState } from './rule-check-summary'
 import { RuleOfferPanel } from './rule-offer-panel'
-import { button, primary } from './styles'
+import { choiceLabel } from './assignment-batch-dialog'
+import { button, field, primary } from './styles'
+import { getTerminology, type BusinessType } from '@/lib/terminology'
+
+export type ProjectChoice = { projectId: string; name: string; role: string }
 
 export function CategoryGroupDrawer({
   reviewId, item, categories, actions, error, onClose, onNext, onViewReceipt,
-  rulesEnabled: rulesEnabledProp, features, onOfferResolved,
+  rulesEnabled: rulesEnabledProp, features, onOfferResolved, businessType, projectChoices,
 }: {
   reviewId: string
   item: ReviewItem
   categories: { id: string; name: string }[]
+  /** Business users only: assignable projects; undefined renders no picker. */
+  businessType?: BusinessType
+  projectChoices?: ProjectChoice[]
   actions: ReviewActions
   error: string
   onClose: () => void
@@ -62,7 +69,13 @@ export function CategoryGroupDrawer({
     () => fmtMoney(sum(batchRows.filter(row => !excludedIds.has(row.id)).map(row => row.amount))),
     [batchRows, excludedIds],
   )
+  const showProjectPicker = projectChoices !== undefined && businessType !== 'personal'
+  const terms = showProjectPicker ? getTerminology(businessType) : null
+  const termSingular = terms?.entitySingular ?? 'project'
+  const termLabel = termSingular[0].toUpperCase() + termSingular.slice(1)
   const [categoryId, setCategoryId] = useState('')
+  const [projectId, setProjectId] = useState('')
+  const [receiptProjectName, setReceiptProjectName] = useState<string | null>(null)
   const [preview, setPreview] = useState<CategoryPreview | null>(null)
   const [previewError, setPreviewError] = useState('')
   const [loadingPreview, setLoadingPreview] = useState(false)
@@ -87,17 +100,30 @@ export function CategoryGroupDrawer({
   // A manual pick suppresses auto-preselect only for the exact selection it
   // was made for; a different subset/batch may preselect again.
   const userPickedForKeyRef = useRef<string | null>(null)
+  const userPickedProjectForKeyRef = useRef<string | null>(null)
   const autoCategoryIdRef = useRef<string | null>(null)
+  const autoProjectIdRef = useRef<string | null>(null)
   const categoryIdRef = useRef('')
+  const projectIdRef = useRef('')
 
   function applyCategoryId(id: string) {
     categoryIdRef.current = id
     setCategoryId(id)
   }
+  function applyProjectId(id: string) {
+    projectIdRef.current = id
+    setProjectId(id)
+  }
   function clearAutoCategory() {
     if (autoCategoryIdRef.current && categoryIdRef.current === autoCategoryIdRef.current) {
       applyCategoryId('')
       autoCategoryIdRef.current = null
+    }
+  }
+  function clearAutoProject() {
+    if (autoProjectIdRef.current && projectIdRef.current === autoProjectIdRef.current) {
+      applyProjectId('')
+      autoProjectIdRef.current = null
     }
   }
 
@@ -118,20 +144,42 @@ export function CategoryGroupDrawer({
         if (!active || seq !== ruleCheckSeqRef.current) return
         setRuleCheck({ status: 'ready', data, selectedIds: requestedIds })
         const model = summarizeRuleCheck(data, requestedIds)
-        if (model.kind === 'unanimous' && model.winner?.categoryId) {
-          if (userPickedForKeyRef.current !== requestedIds.join(',')) {
-            autoCategoryIdRef.current = model.winner.categoryId
-            applyCategoryId(model.winner.categoryId)
-          }
+        const requestedKey = requestedIds.join(',')
+        const winner = model.kind === 'unanimous' ? model.winner : null
+        const preselectCategory = winner?.categoryId && userPickedForKeyRef.current !== requestedKey
+          ? winner.categoryId : null
+        const winnerProjectId = winner?.setsProject && winner.projectId
+          && (projectChoices ?? []).some(choice => choice.projectId === winner.projectId)
+          ? winner.projectId : null
+        const preselectProject = winnerProjectId && userPickedProjectForKeyRef.current !== requestedKey
+          ? winnerProjectId : null
+        let clearedAuto = false
+        if (preselectCategory) {
+          autoCategoryIdRef.current = preselectCategory
         } else if (autoCategoryIdRef.current && categoryIdRef.current === autoCategoryIdRef.current) {
-          // No longer unanimous: an auto-preselected category must not linger.
+          // No longer unanimous with a category: an auto-preselected category must not linger.
           autoCategoryIdRef.current = null
           applyCategoryId('')
+          clearedAuto = true
+        } else {
+          autoCategoryIdRef.current = null
+        }
+        if (preselectProject) {
+          autoProjectIdRef.current = preselectProject
+        } else if (autoProjectIdRef.current && projectIdRef.current === autoProjectIdRef.current) {
+          autoProjectIdRef.current = null
+          applyProjectId('')
+          clearedAuto = true
+        } else {
+          autoProjectIdRef.current = null
+        }
+        // Set both in the same tick so the preview never fires with a half-updated pair.
+        if (preselectCategory) applyCategoryId(preselectCategory)
+        if (preselectProject) applyProjectId(preselectProject)
+        if (clearedAuto) {
           setPreview(null)
           setIdempotencyKey(null)
           setPreviewError('')
-        } else {
-          autoCategoryIdRef.current = null
         }
       })
       .catch(() => {
@@ -154,7 +202,7 @@ export function CategoryGroupDrawer({
     setLoadingPreview(true)
     setPreviewError('')
     reviewRequest(`/api/reviews/${encodeURIComponent(reviewId)}/category-batch/preview`, CategoryPreviewSchema,
-      { transactionIds: selectedIds, targetCategoryId: categoryId })
+      { transactionIds: selectedIds, targetCategoryId: categoryId, ...(showProjectPicker && projectId ? { projectId } : {}) })
       .then(data => {
         if (!active) return
         setPreview(data)
@@ -165,7 +213,7 @@ export function CategoryGroupDrawer({
     return () => { active = false }
     // selectedKey tracks selection membership without depending on array identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reviewId, categoryId, selectedKey, attempt, receipt])
+  }, [reviewId, categoryId, projectId, showProjectPicker, selectedKey, attempt, receipt])
 
   function resetPreview() {
     setPreview(null)
@@ -175,6 +223,7 @@ export function CategoryGroupDrawer({
   function selectionChanged() {
     resetPreview()
     clearAutoCategory()
+    clearAutoProject()
     setRuleCheck(null)
     setOfferChecked(false)
   }
@@ -209,6 +258,16 @@ export function CategoryGroupDrawer({
     applyCategoryId(id)
     if (sameCategory) setAttempt(n => n + 1)
   }
+  function changeProject(id: string) {
+    // Mirror changeCategory: re-picking the same value must invalidate the
+    // preview and force a fresh fetch instead of leaving a stale pair.
+    const sameProject = id === projectIdRef.current
+    resetPreview()
+    userPickedProjectForKeyRef.current = selectedIds.join(',')
+    autoProjectIdRef.current = null
+    applyProjectId(id)
+    if (sameProject) setAttempt(n => n + 1)
+  }
   function showBatch(index: number) {
     selectionChanged()
     setBatchIndex(Math.max(0, Math.min(index, batches.length - 1)))
@@ -216,6 +275,15 @@ export function CategoryGroupDrawer({
   async function confirm() {
     if (!preview || !idempotencyKey || loadingPreview || preview.blockedRows.length > 0 || actions.busy) return
     if (selectedIds.length > BATCH_LIMIT) return
+    // Never pair a stale preview with a new category/project pair.
+    if (preview.targetCategoryId !== categoryId) return
+    const previewProjectId = preview.targetProjectId ?? null
+    if (showProjectPicker && projectId && previewProjectId !== projectId) return
+    if (showProjectPicker && !projectId && previewProjectId) return
+    const commitProjectId = previewProjectId ?? (showProjectPicker && projectId ? projectId : null)
+    const appliedProjectName = commitProjectId
+      ? (preview.targetProjectName ?? (projectChoices ?? []).find(choice => choice.projectId === commitProjectId)?.name ?? null)
+      : null
     // The offer is only sent when the rule check is for exactly the current
     // selection and evaluated every selected row; a stale/incomplete check
     // never blocks the manual category apply, it just drops the offer.
@@ -229,12 +297,14 @@ export function CategoryGroupDrawer({
       url: `${actions.base}/category-batch/commit`,
       body: {
         transactionIds: selectedIds, targetCategoryId: categoryId,
+        ...(commitProjectId ? { projectId: commitProjectId } : {}),
         expectedVersions: preview.expectedVersions, previewVersion: preview.previewVersion,
         idempotencyKey,
         ...(offerKeyword ? { offerRule: { keyword: offerKeyword, excludedIds: shownExcludedIds } } : {}),
       },
     })
     if (saved) {
+      setReceiptProjectName(appliedProjectName)
       setAppliedIds(previous => new Set([...previous, ...saved.targetIds, ...selectedIds]))
       setSubmittedOfferKeyword(offerKeyword)
       setOfferResolved(false)
@@ -253,6 +323,19 @@ export function CategoryGroupDrawer({
   const title = item.itemType === 'OUTLIER_TX' ? 'Choose a category' : 'Choose one category for this group'
   const blocked = new Map((preview?.blockedRows ?? []).map(row => [row.id, row.reason]))
   const recoveryText = 'Nothing was applied and your selection is unchanged. Fix the problem above, then try again.'
+  const allProjectChoices = projectChoices ?? []
+  const standardChoices = allProjectChoices.filter(choice => choice.role === 'STANDARD')
+  const builtinChoices = allProjectChoices.filter(choice => choice.role === 'SHARED_OVERHEAD' || choice.role === 'PERSONAL')
+  const otherChoices = allProjectChoices.filter(choice => choice.role !== 'STANDARD' && choice.role !== 'SHARED_OVERHEAD' && choice.role !== 'PERSONAL')
+  const selectedProjectName = projectId
+    ? (preview?.targetProjectName ?? allProjectChoices.find(choice => choice.projectId === projectId)?.name ?? null)
+    : null
+  // Built-in destinations (Personal / overhead) are assignments, never a property/client.
+  const selectedProjectRole = projectId
+    ? allProjectChoices.find(choice => choice.projectId === projectId)?.role ?? null
+    : null
+  const selectedIsBuiltin = selectedProjectRole === 'PERSONAL' || selectedProjectRole === 'SHARED_OVERHEAD'
+  const applyTerm = selectedIsBuiltin ? 'assignment' : termSingular
 
   if (receipt) {
     const undecidedAfter = typeof receipt.afterState.undecidedAssignmentCount === 'number'
@@ -261,7 +344,13 @@ export function CategoryGroupDrawer({
     const pendingAfter = item.rows.filter(row => !appliedNow.has(row.id))
     const hasNextBatch = isBatchedGroup && pendingAfter.some(row => !excludedIds.has(row.id))
     function nextBatch() {
+      // Auto-preselected picks belong to the chunk just applied; they must not
+      // carry into the next chunk before its own rule check returns. Genuine
+      // manual picks (auto refs already null) are kept.
+      clearAutoCategory()
+      clearAutoProject()
       setReceipt(null)
+      setReceiptProjectName(null)
       setSubmittedOfferKeyword(null)
       setOfferResolved(false)
       setOfferChecked(false)
@@ -285,9 +374,11 @@ export function CategoryGroupDrawer({
       <ReviewSheet title="Category receipt" description={item.reason} onClose={onClose}>
         <div role="status" className="space-y-2 rounded-lg border bg-muted/30 p-3">
           <p className="font-medium">{receipt.summary}</p>
-          <p>The category was saved and a receipt was recorded. You can correct it from the receipts list.</p>
+          <p>{receiptProjectName
+            ? 'The category and assignment were saved and a receipt was recorded. You can correct them from the receipts list.'
+            : 'The category was saved and a receipt was recorded. You can correct it from the receipts list.'}</p>
         </div>
-        {undecidedAfter > 0 && (
+        {!receiptProjectName && undecidedAfter > 0 && (
           <p role="status" className="rounded border border-amber-500 p-2 text-amber-900">
             Assignment is unchanged. {undecidedAfter} {undecidedAfter === 1 ? 'entry is' : 'entries are'} still Unassigned
             and excluded from business measures. Choose an assignment or defer them in Review.
@@ -297,6 +388,9 @@ export function CategoryGroupDrawer({
           <RuleOfferPanel
             reviewId={reviewId}
             receiptId={receipt.id}
+            businessType={businessType}
+            projectName={receiptProjectName}
+            projectChoices={showProjectPicker ? projectChoices : undefined}
             keyword={submittedOfferKeyword}
             onResolved={async () => { setOfferResolved(true); await onOfferResolved?.() }}
             onLater={advanceAfterReceipt}
@@ -329,7 +423,9 @@ export function CategoryGroupDrawer({
         </button>
         <button type="button" className={button} onClick={onClose}>Cancel</button>
         <button type="button" className={primary} disabled={!preview || loadingPreview || !idempotencyKey || preview.blockedRows.length > 0 || preview.eligibleCount === 0 || actions.busy} onClick={confirm}>
-          {actions.busy ? 'Saving…' : preview ? `Apply to ${preview.eligibleCount} ${preview.eligibleCount === 1 ? 'entry' : 'entries'}` : 'Apply category'}
+          {actions.busy ? 'Saving…' : preview ? (showProjectPicker && projectId
+            ? `Apply category and ${applyTerm} to ${preview.eligibleCount} ${preview.eligibleCount === 1 ? 'entry' : 'entries'}`
+            : `Apply to ${preview.eligibleCount} ${preview.eligibleCount === 1 ? 'entry' : 'entries'}`) : 'Apply category'}
         </button>
       </>}>
       <p className="text-muted-foreground">
@@ -355,11 +451,52 @@ export function CategoryGroupDrawer({
           <ReviewCategoryPicker categories={categories} value={categoryId} onChange={changeCategory} disabled={actions.busy} />
         </div>
       </div>
+      {showProjectPicker && (
+        <div className="min-w-0 space-y-2">
+          <label className="block text-sm font-medium" htmlFor={`project-${item.itemKey}`}>
+            {termLabel} <span className="font-normal text-muted-foreground">(optional)</span>
+          </label>
+          <select id={`project-${item.itemKey}`} className={`${field} max-w-full`} value={projectId}
+            disabled={actions.busy} onChange={event => changeProject(event.target.value)}
+            aria-label={`${termLabel} (optional)`}>
+            <option value="">Leave for later</option>
+            {standardChoices.length > 0 && (
+              <optgroup label={terms?.sidebarSectionLabel ?? termLabel}>
+                {standardChoices.map(choice => (
+                  <option key={choice.projectId} value={choice.projectId}>
+                    {businessType ? choiceLabel(choice, businessType) : choice.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {(builtinChoices.length > 0 || otherChoices.length > 0) && (
+              <optgroup label="Other assignments">
+                {[...builtinChoices, ...otherChoices].map(choice => (
+                  <option key={choice.projectId} value={choice.projectId}>
+                    {businessType ? choiceLabel(choice, businessType) : choice.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+          {terms && standardChoices.length === 0 && (
+            <p>
+              <a className="inline-flex min-h-11 items-center underline" href={terms.addHref} target="_blank" rel="noreferrer">
+                + Add {terms.entitySingular}
+              </a>
+            </p>
+          )}
+        </div>
+      )}
       {rulesEnabled && (
         <RuleCheckSummary
           state={ruleCheck}
           rows={batchRows}
           categoryId={categoryId}
+          projectId={showProjectPicker ? projectId : undefined}
+          autoPreselectedProject={showProjectPicker && Boolean(projectId) && autoProjectIdRef.current === projectId}
+          projectChoices={showProjectPicker ? projectChoices : undefined}
+          businessType={businessType}
           reviewId={reviewId}
           offerChecked={offerChecked}
           onOfferCheckedChange={setOfferChecked}
@@ -399,15 +536,36 @@ export function CategoryGroupDrawer({
         <div role="status" className="space-y-1 rounded-lg border bg-muted/30 p-3">
           <p className="font-medium">
             {preview.eligibleCount} of {isBatchedGroup ? batchRows.length : pendingRows.length} {pendingRows.length === 1 ? 'entry' : 'entries'} · {moneyText(preview.currency, preview.totalAmount)} → {preview.targetCategoryName}
+            {showProjectPicker && (preview.targetProjectName ?? selectedProjectName) ? ` · ${preview.targetProjectName ?? selectedProjectName}` : ''}
           </p>
+          {showProjectPicker && (preview.reassignCount ?? 0) > 0 && (
+            <p className="text-muted-foreground">
+              {preview.reassignCount} already-assigned {(preview.reassignCount ?? 0) === 1 ? 'entry' : 'entries'} will move
+              {preview.targetProjectName ?? selectedProjectName ? ` to ${preview.targetProjectName ?? selectedProjectName}` : ''}.
+            </p>
+          )}
+          {preview.impact?.map(c => (
+            <p key={c.closeId} className="text-muted-foreground">Affected draft close: tax year {c.taxYear}</p>
+          ))}
+          {(preview.pendingSuggestionCount ?? 0) > 0 && (
+            <p className="text-muted-foreground">
+              Pending payment suggestions: {preview.pendingSuggestionCount}. Check them again after assigning.
+            </p>
+          )}
           <p className="text-muted-foreground">
             {preview.excludedCount} {preview.excludedCount === 1 ? 'entry' : 'entries'} excluded.
             {preview.blockedRows.length > 0 && ` ${preview.blockedRows.length} selected ${preview.blockedRows.length === 1 ? 'entry is' : 'entries are'} blocked — uncheck ${preview.blockedRows.length === 1 ? 'it' : 'them'} to continue.`}
           </p>
-          {preview.undecidedAssignmentCount > 0 && (
+          {preview.undecidedAssignmentCount > 0 && !projectId && (
             <p className="text-amber-900">
-              Category only: assignment stays Unassigned for {preview.undecidedAssignmentCount} selected
-              {preview.undecidedAssignmentCount === 1 ? ' entry' : ' entries'}. They remain open in Undecided assignment after this change.
+              {showProjectPicker ? (
+                <>Category only: assignment stays Unassigned for {preview.undecidedAssignmentCount} selected
+                  {preview.undecidedAssignmentCount === 1 ? ' entry' : ' entries'}. You can pick a {termSingular} above
+                  or leave it for later — they remain open in Undecided assignment after this change.</>
+              ) : (
+                <>Category only: assignment stays Unassigned for {preview.undecidedAssignmentCount} selected
+                  {preview.undecidedAssignmentCount === 1 ? ' entry' : ' entries'}. They remain open in Undecided assignment after this change.</>
+              )}
             </p>
           )}
         </div>

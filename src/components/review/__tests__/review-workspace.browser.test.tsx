@@ -509,4 +509,120 @@ describe('review workspace in Chrome', () => {
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })
+
+  it('pending offer shows the receipt property, and its panel checkbox survives a failing first preview', { timeout: 30_000 }, async () => {
+    const offerDetail = {
+      ...detail,
+      businessType: 'property',
+      features: { broadBatch: false, freelancer: false, spendingFx: false, rules: true },
+      ruleOffers: [{ receiptId: 'rcpt-9', keyword: 'Bright Cleaning', summary: 'Bright Cleaning → Cleaning', projectName: '12 Oak St' }],
+    }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      const previewBodies: Array<Record<string, unknown>> = []
+      const applyBodies: Array<Record<string, unknown>> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: offerDetail } })
+        if (path === '/api/reviews/r1/rule-offers/rcpt-9/preview') {
+          const body = request.postDataJSON() as Record<string, unknown>
+          previewBodies.push(body)
+          if (body.includeProject !== false) {
+            return route.fulfill({ status: 409, json: { error: 'Receipt project no longer available.' } })
+          }
+          return route.fulfill({ json: { data: {
+            status: 'ready', keyword: 'Bright Cleaning', priority: 40, categoryName: 'Cleaning',
+            selectedCount: 3, matchedSelectedCount: 3, excludedMatches: [], displaced: [], competing: [],
+            previewVersion: 'opv-no-project', previewHash: 'hash-9', projectName: null,
+            receiptProjectName: '12 Oak St',
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          } } })
+        }
+        if (path === '/api/reviews/r1/rule-offers/rcpt-9/apply') {
+          applyBodies.push(request.postDataJSON() as Record<string, unknown>)
+          return route.fulfill({ json: { data: { status: 'saved', ruleId: 'rule-new' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      await page.getByRole('heading', { name: 'Save for future imports?' }).waitFor()
+      await page.getByText('Bright Cleaning → Cleaning').waitFor()
+      await page.getByText('Property on this change: 12 Oak St').waitFor()
+
+      await page.getByRole('button', { name: 'Review offer: Bright Cleaning' }).click()
+      await page.getByText(/could not be loaded\. Receipt project no longer available/).waitFor()
+      expect(previewBodies[0]).toMatchObject({ includeProject: true })
+      const includeBox = page.getByLabel(/Also assign future imports to 12 Oak St/)
+      await includeBox.waitFor()
+      expect(await includeBox.isChecked()).toBe(true)
+
+      await includeBox.uncheck()
+      await page.getByText('Set category to Cleaning').waitFor()
+      expect(previewBodies.at(-1)).toMatchObject({ includeProject: false })
+      expect(await page.getByText('Set property to 12 Oak St').count()).toBe(0)
+
+      await page.getByRole('button', { name: 'Save rule' }).click()
+      // The workspace closes the panel as soon as the save resolves.
+      await expect.poll(() => applyBodies.length).toBe(1)
+      expect(applyBodies[0]).toMatchObject({ includeProject: false, previewVersion: 'opv-no-project' })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('pending offer with a built-in receipt project is labelled an assignment', { timeout: 30_000 }, async () => {
+    const offerDetail = {
+      ...detail,
+      businessType: 'property',
+      features: { broadBatch: false, freelancer: false, spendingFx: false, rules: true },
+      projectChoices: [
+        { projectId: 'prop-1', name: '12 Oak St', role: 'STANDARD' },
+        { projectId: 'personal-1', name: 'Personal', role: 'PERSONAL' },
+      ],
+      ruleOffers: [{ receiptId: 'rcpt-9', keyword: 'Bright Cleaning', summary: 'Bright Cleaning → Cleaning', projectName: 'Personal' }],
+    }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: offerDetail } })
+        if (path === '/api/reviews/r1/rule-offers/rcpt-9/preview') {
+          return route.fulfill({ json: { data: {
+            status: 'ready', keyword: 'Bright Cleaning', priority: 40, categoryName: 'Cleaning',
+            selectedCount: 3, matchedSelectedCount: 3, excludedMatches: [], displaced: [], competing: [],
+            previewVersion: 'opv-9', previewHash: 'hash-9', projectName: 'Personal', receiptProjectName: 'Personal',
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      await page.getByText('Assignment on this change: Personal').waitFor()
+      expect(await page.getByText('Property on this change: Personal').count()).toBe(0)
+      await page.getByRole('button', { name: 'Review offer: Bright Cleaning' }).click()
+      await page.getByText('Set assignment to Personal').waitFor()
+      expect(await page.getByText(/serves more than one/).count()).toBe(0)
+      await page.getByText(/Uncheck if future imports should not get this assignment/).waitFor()
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
 })

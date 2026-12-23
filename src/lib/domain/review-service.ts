@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@/generated/prisma/client'
 import { lockOwnedAccounts } from '@/lib/accounts'
-import { getUserBusinessType } from '@/lib/business-type'
+import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
+import { assignmentName, canAssignProject, isBusiness } from '@/lib/assignments'
 import { summarize } from './currency-summary'
 import { DomainError, invalid, missing, stale } from './errors'
 import { coverageEvidence } from './coverage-tier'
@@ -152,8 +153,16 @@ export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
   const coverage = result.coverage.map(c => ({ ...c, accountName: labels.get(c.accountId) ?? c.accountName }))
   const rulesEnabled = reviewRulesEnabled()
   const ruleOffers = rulesEnabled ? await pendingRuleOffers(db, userId, receipts) : []
+  // Atomic category+project choices exist only for business types; personal
+  // reviews omit the key entirely.
+  const projectChoices = isBusiness(result.businessType)
+    ? (await db.project.findMany({ where: { userId, isActive: true }, select: assignmentSelect }))
+      .filter(p => canAssignProject(result.businessType, p))
+      .map(p => ({ projectId: p.id, name: assignmentName(p), role: p.accountingRole }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.projectId.localeCompare(b.projectId))
+    : undefined
   return { ...result, queue, coverage, ...scope, periodLabel: review.periodLabel, preparedVersion, categories, receipts,
-    ruleOffers,
+    ruleOffers, ...(projectChoices ? { projectChoices } : {}),
     importBatchIds: review.importLinks.map(l => l.importBatchId), features: { broadBatch: broadBatchEnabled(), freelancer: freelancerEnabled(), spendingFx: spendingFxEnabled(), rules: rulesEnabled },
     totals: summarize(rows, result.businessType, result.queue.truncated) }
 }

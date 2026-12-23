@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { deriveSuggestedKeyword, importFact, isSpecificKeyword, reviewRuleUuid } from './review-rules'
+import { deriveSuggestedKeyword, importFact, isSpecificKeyword, reviewRuleUuid, ruleOfferSummary } from './review-rules'
 
 describe('deriveSuggestedKeyword', () => {
   it('finds the shared merchant phrase with numbers stripped', () => {
@@ -81,6 +81,13 @@ describe('importFact', () => {
     expect(fact.accountName).toBe('Checking')
     expect(fact.currency).toBe('USD')
     expect(fact.amount).toBe(-60)
+  })
+})
+
+describe('ruleOfferSummary', () => {
+  it('names only the keyword and category, never asserting a project assignment', () => {
+    expect(ruleOfferSummary('Bright Cleaning', 'Cleaning'))
+      .toBe('When description contains "Bright Cleaning", set category to Cleaning')
   })
 })
 

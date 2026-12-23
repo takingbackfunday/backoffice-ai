@@ -58,6 +58,7 @@ Bright Cleaning                              −$180.00
 ☑ Nov 17   Bright Cleaning                    −$60.00
 
 Category   [ Cleaning & maintenance ▾ ]
+Property   [ Choose, or leave for later ▾ ]   (property/freelance only)
 ☐ Offer to save this for future imports
 
 [ Skip for now ]                 [ Apply to 3 entries ]
@@ -113,7 +114,15 @@ Statements       6 accounts covered · 2 coverage unverified
 | No winner and a recurring merchant is identifiable | Offer an unchecked **Save for future imports** option. Do not generate rules from vague descriptions, mixed merchants or ambiguous exceptions. |
 | Check unavailable or required facts missing | Allow manual categorization. Say the check was unavailable; do not conclude no rule matched. |
 
-**Existing rules.** Check before the owner picks a category and refresh when the selection changes. Use the import engine's active order and first-match semantics (`loadUserRules`, `evaluateRules(…, 'first')`). Verify every selected row and return complete winner and category counts; matched/unmatched counts alone or a sample (today capped at 20) cannot establish unanimity. Evaluate with import-equivalent facts (today's dry-run passes `notes: null`, `tags: []`). Category application does not silently apply a rule's payee or project actions. Explain those separately when relevant. Name only owned project actions; unverifiable ones are masked in display DTOs while raw values remain bound into server-side hashes and counts.
+**Existing rules.** Check before the owner picks a category and refresh when the selection changes. Use the import engine's active order and first-match semantics (`loadUserRules`, `evaluateRules(…, 'first')`). Verify every selected row and return complete winner and category counts; matched/unmatched counts alone or a sample (today capped at 20) cannot establish unanimity. Evaluate with import-equivalent facts (today's dry-run passes `notes: null`, `tags: []`). Category application does not silently apply a rule's payee or project actions. A rule's project may be **preselected** for property and freelance owners (see *Projects* below); it is applied only through the visible picker and confirmation. Explain payee actions separately when relevant. Name only owned project actions; unverifiable ones are masked in display DTOs while raw values remain bound into server-side hashes and counts.
+
+**Projects (property and freelance only; personal owners see none of this).** Project assignment is part of categorizing and rule making, because a category-only decision or rule leaves entries unassigned and the queue grows as it is worked.
+
+- The category drawer has a Property/Client picker beside the category. One preview and one confirmation cover both; one receipt records both, and reversing it restores the prior category and project together.
+- The picker starts empty. **Leave for later** is always allowed, because one merchant may serve several properties. Never guess, and never clear an existing assignment by omission. Say how many already-assigned entries a choice would move.
+- When one existing rule wins every selected entry, preselect both its category and its project, editable before apply. Partial or mixed matches preselect neither.
+- A chosen project adds the assignment blocks (a non-DRAFT Tax Close account-year) to the category blocks. Blocked entries block the whole confirmation until unchecked.
+- A rule offer from a receipt with a project shows that project before saving, included by default with an explicit opt-out. Equivalence, displacement and preview hashes include the project.
 
 **New rules.** After a successful category apply, show the opted-in owner a concise proposed rule:
 
@@ -126,6 +135,9 @@ Future imports · All accounts · Priority 40
 Also matches 1 entry you excluded.              Inspect
 Would replace “General services” on 2 examples.
 Its project assignment would no longer apply.
+
+Set Property to 12 Oak Street            (property/freelance, from the receipt)
+☑ Also assign future imports to 12 Oak Street
 
 [ Keep one-time change ]   [ Edit ]   [ Save rule ]
 ```

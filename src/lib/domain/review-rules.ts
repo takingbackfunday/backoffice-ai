@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Prisma } from '@/generated/prisma/client'
 import { toDisplay } from '@/lib/money'
-import { assignableProjectIds } from '@/lib/assignments'
+import { assignableProjectIds, assignmentName, canAssignProject } from '@/lib/assignments'
 import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
 import { evaluateRules, type Rule } from '@/lib/rules/engine'
 import { hydrateUserRules } from '@/lib/rules/user-rules'
@@ -301,6 +301,7 @@ export async function checkReviewRules(
         ruleId: match.ruleId, ruleName: stored.name,
         priority: stored.priority, categoryId, categoryName,
         transactionIds: [row.id], setsProject, projectName, setsPayee: stored.payeeId != null,
+        projectId: setsProject ? stored.projectId : null,
       })
     }
   }
@@ -352,9 +353,16 @@ type OfferReceipt = {
   reversesReceiptId?: string | null; reversedByReceipt?: { id: string } | null
 }
 
+/** Owner-facing one-liner for a pending rule offer. The project (when the
+ *  receipt assigned one) is shown separately via `projectName`, since the
+ *  owner can still opt out of carrying it into the rule. */
+export function ruleOfferSummary(keyword: string, categoryName: string): string {
+  return `When description contains "${keyword}", set category to ${categoryName}`
+}
+
 export async function pendingRuleOffers(
   db: Tx, userId: string, receipts: OfferReceipt[],
-): Promise<{ receiptId: string; keyword: string; summary: string }[]> {
+): Promise<{ receiptId: string; keyword: string; summary: string; projectName: string | null }[]> {
   const candidates = receipts.filter(r => r.actionType === 'CATEGORY_BATCH_APPLY'
     && !r.reversedByReceipt && !r.reversesReceiptId && parseRuleOffer(r)?.status === 'pending')
   if (!candidates.length) return []
@@ -367,12 +375,13 @@ export async function pendingRuleOffers(
     .filter(r => !savedRequestIds.has(reviewRuleUuid(userId, r.id)))
     .map(r => {
       const offer = parseRuleOffer(r)!
-      const after = r.afterState as { targetCategoryName?: unknown }
+      const after = r.afterState as { targetCategoryName?: unknown; targetProjectName?: unknown }
       const category = typeof after?.targetCategoryName === 'string' && after.targetCategoryName
         ? after.targetCategoryName : 'the chosen category'
+      const projectName = typeof after?.targetProjectName === 'string' && after.targetProjectName ? after.targetProjectName : null
       return {
         receiptId: r.id, keyword: offer.keyword,
-        summary: `When description contains "${offer.keyword}", set category to ${category}`,
+        summary: ruleOfferSummary(offer.keyword, category), projectName,
       }
     })
 }
@@ -387,10 +396,33 @@ async function loadOfferReceipt(db: Tx, userId: string, reviewId: string, receip
 }
 
 function offerTarget(receipt: { afterState: unknown }) {
-  const after = receipt.afterState as { targetCategoryId?: unknown; targetCategoryName?: unknown }
+  const after = receipt.afterState as { targetCategoryId?: unknown; targetCategoryName?: unknown;
+    targetProjectId?: unknown; targetProjectName?: unknown }
   const categoryId = typeof after?.targetCategoryId === 'string' ? after.targetCategoryId : null
   const categoryName = typeof after?.targetCategoryName === 'string' ? after.targetCategoryName : ''
-  return { categoryId, categoryName }
+  const projectId = typeof after?.targetProjectId === 'string' ? after.targetProjectId : null
+  const projectName = typeof after?.targetProjectName === 'string' ? after.targetProjectName : null
+  return { categoryId, categoryName, projectId, projectName }
+}
+
+/**
+ * The project a rule offer would save: the project recorded on the category
+ * receipt, only when the owner opted to include it. A receipt project that is
+ * no longer an active assignable destination fails clearly; opting out
+ * (includeProject=false) always works.
+ */
+async function resolveOfferedProject(
+  db: Tx, userId: string, receiptProjectId: string | null, includeProject: boolean,
+): Promise<{ projectId: string | null; projectName: string | null }> {
+  if (!includeProject || !receiptProjectId) return { projectId: null, projectName: null }
+  const [businessType, project] = await Promise.all([
+    getUserBusinessType(userId, db),
+    db.project.findFirst({ where: { id: receiptProjectId, userId, isActive: true }, select: assignmentSelect }),
+  ])
+  if (!project || !businessType || !canAssignProject(businessType, project)) {
+    throw invalid('The project from this category change is no longer available. Save the rule without a project, or choose a new assignment first.')
+  }
+  return { projectId: project.id, projectName: assignmentName(project) }
 }
 
 function proposedRuleName(keyword: string, categoryName: string): string {
@@ -476,13 +508,13 @@ type SavedResolution =
  *  never from the offer marker alone. */
 async function resolveSavedOffer(
   db: Tx, userId: string, receiptId: string,
-  requested: { keyword: string; priority: number; categoryId: string | null },
+  requested: { keyword: string; priority: number; categoryId: string | null; projectId?: string | null },
 ): Promise<SavedResolution | null> {
   const saved = await savedReceiptForOffer(db, userId, receiptId)
   if (!saved) return null
   const rule = await db.categorizationRule.findFirst({
     where: { id: saved.ruleId, userId },
-    select: { id: true, priority: true, isActive: true, conditions: true, categoryId: true, categoryName: true },
+    select: { id: true, priority: true, isActive: true, conditions: true, categoryId: true, categoryName: true, projectId: true },
   })
   if (!rule) return { status: 'deleted', ruleId: saved.ruleId }
   const keyword = storedKeywordOf(rule) ?? requested.keyword
@@ -497,13 +529,14 @@ async function resolveSavedOffer(
   const differs = keyword.trim().toLowerCase() !== requested.keyword.trim().toLowerCase()
     || rule.priority !== requested.priority
     || (requested.categoryId != null && effectiveCategoryId !== requested.categoryId)
+    || (rule.projectId ?? null) !== (requested.projectId ?? null)
   return { status: 'saved', ruleId: rule.id, isActive: rule.isActive, keyword, differs }
 }
 
 // ── Equivalent rule ─────────────────────────────────────────────────────────
 
 async function findEquivalentRule(
-  db: Tx, userId: string, keyword: string, targetCategoryId: string | null,
+  db: Tx, userId: string, keyword: string, targetCategoryId: string | null, proposedProjectId: string | null = null,
 ) {
   const rows = await db.categorizationRule.findMany({
     where: { userId }, orderBy: [{ priority: 'asc' }, { id: 'asc' }],
@@ -515,10 +548,10 @@ async function findEquivalentRule(
   const nameById = new Map(categories.map(c => [c.id, c.name]))
   const wanted = keyword.trim().toLowerCase()
   for (const row of rows) {
-    // Equivalent means identical outcome: active, and no actions beyond the
-    // category (no payee, project, notes or tags).
+    // Equivalent means identical outcome: active, no actions beyond the
+    // category (and the proposed project, when the rule carries one).
     if (!row.isActive) continue
-    if (row.payeeId != null || row.projectId != null || row.setNotes?.trim()
+    if (row.payeeId != null || (row.projectId ?? null) !== proposedProjectId || row.setNotes?.trim()
       || (row.addTags?.length ?? 0) > 0) continue
     if (storedKeywordOf(row)?.trim().toLowerCase() !== wanted) continue
     const { categoryId } = resolveRuleCategory(row, ownedIds, byName, nameById)
@@ -535,7 +568,7 @@ interface OfferEvaluation {
   matchedSelectedCount: number
   selectedCount: number
   excludedMatches: { id: string; date: string; description: string; amount: string; currency: string }[]
-  displaced: { ruleName: string; categoryName: string | null; projectName: string | null; losesProject: boolean; count: number }[]
+  displaced: { ruleName: string; categoryName: string | null; projectName: string | null; losesProject: boolean; changesProject?: boolean; count: number }[]
   competing: { ruleName: string; priority: number; count: number }[]
   previewVersion: string
 }
@@ -544,6 +577,7 @@ async function evaluateOffer(
   db: Tx, userId: string, reviewId: string,
   receipt: { id: string; targetIds: string[]; afterState: unknown },
   keyword: string, priority: number, proposedId: string,
+  offeredProjectId: string | null = null, includeProject = true,
 ): Promise<OfferEvaluation> {
   const { categoryId } = offerTarget(receipt)
   const category = await currentCategory(db, userId, categoryId)
@@ -579,7 +613,7 @@ async function evaluateOffer(
     condition: fact => keywordMatches({ description: fact.description, notes: fact.notes,
       amount: fact.amount, date: fact.date, account: { name: fact.accountName, currency: fact.currency } }, keyword),
     action: () => ({
-      categoryName, categoryId, payeeId: null, notes: null, addTags: [],
+      categoryName, categoryId, payeeId: null, workspaceId: offeredProjectId, notes: null, addTags: [],
       confidence: 'high' as const, ruleId: proposedId,
     } as unknown as CategorizationResult),
   }
@@ -587,7 +621,7 @@ async function evaluateOffer(
     .sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 
   const fingerprintRows: unknown[] = []
-  const displaced = new Map<string, OfferEvaluation['displaced'][number] & { ruleId: string }>()
+  const displaced = new Map<string, OfferEvaluation['displaced'][number] & { ruleId: string; projectId: string | null; setsProject: boolean }>()
   const competing = new Map<string, OfferEvaluation['competing'][number] & { ruleId: string }>()
   for (const row of rows) {
     const fact = importFact(row)
@@ -604,12 +638,17 @@ async function evaluateOffer(
     if (existingWinnerId && combinedWinnerId === proposedId) {
       const stored = storedById.get(existingWinnerId)
       if (!stored) continue
-      const losesProject = stored.projectId != null && assignable.ids.has(stored.projectId)
+      const oldSetsProject = stored.projectId != null && assignable.ids.has(stored.projectId)
+      const losesProject = oldSetsProject && !offeredProjectId
+      const changesProject = oldSetsProject && !!offeredProjectId && stored.projectId !== offeredProjectId
       const entry = displaced.get(existingWinnerId) ?? {
         ruleId: existingWinnerId, ruleName: stored.name,
         categoryName: resolveRuleCategory(stored, ownedCategoryIds, categoryIdByName, categoryNameById).categoryName,
-        projectName: losesProject ? (assignable.nameById.get(stored.projectId!) ?? null) : null,
-        losesProject, count: 0,
+        projectName: oldSetsProject ? (assignable.nameById.get(stored.projectId!) ?? null) : null,
+        losesProject, ...(changesProject ? { changesProject } : {}), count: 0,
+        // Bound into previewVersion below so a deactivated/renamed project
+        // cannot leave the disclosed displaced action stale.
+        projectId: stored.projectId, setsProject: oldSetsProject,
       }
       entry.count += 1
       displaced.set(existingWinnerId, entry)
@@ -627,6 +666,9 @@ async function evaluateOffer(
   const definition = {
     keyword: keyword.trim(), priority, categoryId, categoryName,
     name: proposedRuleName(keyword, categoryName), proposedId,
+    // Binds the project choice: a preview made with includeProject=true can
+    // never be applied with false (or vice versa).
+    projectId: offeredProjectId, includeProject,
   }
   const previewVersion = fingerprint({
     v: 1, reviewId, receiptId: receipt.id, definition,
@@ -634,6 +676,13 @@ async function evaluateOffer(
     selectedIds: [...receipt.targetIds].sort(),
     excludedIds: excluded.map(r => r.id).sort(),
     rows: fingerprintRows,
+    // The disclosed displaced actions: project identity, assignability and
+    // shown name must still match at apply time.
+    displaced: [...displaced.values()]
+      .sort((a, b) => a.ruleName.localeCompare(b.ruleName) || a.ruleId.localeCompare(b.ruleId))
+      .map(entry => ({ ruleId: entry.ruleId, projectId: entry.projectId, setsProject: entry.setsProject,
+        projectName: entry.projectName, losesProject: entry.losesProject,
+        changesProject: entry.changesProject ?? false, count: entry.count })),
   })
   const serialize = (r: (typeof rows)[number]) => ({
     id: r.id, date: day(r.date), description: r.description,
@@ -647,7 +696,8 @@ async function evaluateOffer(
     displaced: [...displaced.values()]
       .sort((a, b) => a.ruleName.localeCompare(b.ruleName) || a.ruleId.localeCompare(b.ruleId))
       .map(entry => ({ ruleName: entry.ruleName, categoryName: entry.categoryName,
-        projectName: entry.projectName, losesProject: entry.losesProject, count: entry.count })),
+        projectName: entry.projectName, losesProject: entry.losesProject,
+        ...(entry.changesProject ? { changesProject: entry.changesProject } : {}), count: entry.count })),
     competing: [...competing.values()]
       .sort((a, b) => a.priority - b.priority || a.ruleName.localeCompare(b.ruleName))
       .map(entry => ({ ruleName: entry.ruleName, priority: entry.priority, count: entry.count })),
@@ -655,7 +705,7 @@ async function evaluateOffer(
   }
 }
 
-function proposedChange(userId: string, receiptId: string, keyword: string, priority: number, categoryId: string, categoryName: string) {
+function proposedChange(userId: string, receiptId: string, keyword: string, priority: number, categoryId: string, categoryName: string, projectId: string | null = null) {
   return {
     op: 'create' as const,
     draftId: reviewRuleUuid(userId, receiptId),
@@ -663,7 +713,7 @@ function proposedChange(userId: string, receiptId: string, keyword: string, prio
       name: proposedRuleName(keyword, categoryName),
       priority, isActive: true,
       conditions: { op: 'and' as const, defs: [{ field: 'description' as const, operator: 'contains' as const, value: keyword.trim() }] },
-      categoryId, payeeId: null, projectId: null, setNotes: null, addTags: [],
+      categoryId, payeeId: null, projectId, setNotes: null, addTags: [],
     },
   }
 }
@@ -676,13 +726,15 @@ function assertMatchesEverySelected(evaluation: OfferEvaluation) {
 
 export async function previewRuleOffer(
   db: Tx, userId: string, reviewId: string, receiptId: string,
-  input: { keyword: string; priority?: number },
+  input: { keyword: string; priority?: number; includeProject?: boolean },
 ) {
   const receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
   const keyword = input.keyword.trim()
   const priority = input.priority ?? 40
-  const { categoryId } = offerTarget(receipt)
-  const saved = await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId })
+  const includeProject = input.includeProject ?? true
+  const { categoryId, projectId: receiptProjectId, projectName: receiptProjectName } = offerTarget(receipt)
+  const saved = await resolveSavedOffer(db, userId, receiptId,
+    { keyword, priority, categoryId, projectId: includeProject ? receiptProjectId : null })
   if (saved) return saved
   if (receipt.reversedByReceipt) {
     throw new DomainError('This category change was reversed, so its rule offer is no longer available.', 409)
@@ -693,12 +745,13 @@ export async function previewRuleOffer(
   }
   assertSpecificKeyword(keyword)
   const category = await currentCategory(db, userId, categoryId)
+  const offered = await resolveOfferedProject(db, userId, receiptProjectId, includeProject)
   let previewHash: string
   let expiresAt: string
   let proposedId: string
   try {
     const preview = await previewRuleChange(userId, {
-      change: proposedChange(userId, receiptId, keyword, priority, category.id, category.name),
+      change: proposedChange(userId, receiptId, keyword, priority, category.id, category.name, offered.projectId),
     })
     previewHash = preview.previewHash
     expiresAt = preview.expiresAt
@@ -706,9 +759,9 @@ export async function previewRuleOffer(
   } catch (error) {
     throw mapFinanceError(error)
   }
-  const evaluation = await evaluateOffer(db, userId, reviewId, receipt, keyword, priority, proposedId)
+  const evaluation = await evaluateOffer(db, userId, reviewId, receipt, keyword, priority, proposedId, offered.projectId, includeProject)
   assertMatchesEverySelected(evaluation)
-  const equivalent = await findEquivalentRule(db, userId, keyword, category.id)
+  const equivalent = await findEquivalentRule(db, userId, keyword, category.id, offered.projectId)
   if (equivalent) {
     return { status: 'equivalent' as const, ruleId: equivalent.id, ruleName: equivalent.name, isActive: equivalent.isActive }
   }
@@ -719,6 +772,7 @@ export async function previewRuleOffer(
     excludedMatches: evaluation.excludedMatches,
     displaced: evaluation.displaced, competing: evaluation.competing,
     previewVersion: evaluation.previewVersion, previewHash, expiresAt,
+    projectName: offered.projectName, receiptProjectName,
   }
 }
 
@@ -726,15 +780,17 @@ export async function applyRuleOffer(
   db: Tx, userId: string, reviewId: string, receiptId: string,
   input: {
     keyword: string; priority?: number; previewVersion: string; previewHash: string
-    expiresAt: string; acknowledgeExcluded: boolean
+    expiresAt: string; acknowledgeExcluded: boolean; includeProject?: boolean
   },
 ): Promise<RuleOfferResult> {
   let receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
   const keyword = input.keyword.trim()
   const priority = input.priority ?? 40
-  const { categoryId } = offerTarget(receipt)
+  const includeProject = input.includeProject ?? true
+  const { categoryId, projectId: receiptProjectId } = offerTarget(receipt)
+  const requestedProjectId = includeProject ? receiptProjectId : null
 
-  const saved = await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId })
+  const saved = await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId, projectId: requestedProjectId })
   if (saved) {
     await repairSavedStatus(db, userId, receipt, saved.ruleId)
     return saved
@@ -767,7 +823,7 @@ export async function applyRuleOffer(
   if (!claimed) {
     // Lost the race: re-read and answer from the winning state.
     receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
-    const nowSaved = await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId })
+    const nowSaved = await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId, projectId: requestedProjectId })
     if (nowSaved) {
       await repairSavedStatus(db, userId, receipt, nowSaved.ruleId)
       return nowSaved
@@ -786,16 +842,17 @@ export async function applyRuleOffer(
       throw new DomainError('This category change was reversed, so its rule offer is no longer available.', 409)
     }
     const category = await currentCategory(db, userId, categoryId)
+    const offered = await resolveOfferedProject(db, userId, receiptProjectId, includeProject)
     let proposedId: string
     try {
       const preview = await previewRuleChange(userId, {
-        change: proposedChange(userId, receiptId, keyword, priority, category.id, category.name),
+        change: proposedChange(userId, receiptId, keyword, priority, category.id, category.name, offered.projectId),
       })
       proposedId = preview.ruleId
     } catch (error) {
       throw mapFinanceError(error)
     }
-    const evaluation = await evaluateOffer(db, userId, reviewId, receipt, keyword, priority, proposedId)
+    const evaluation = await evaluateOffer(db, userId, reviewId, receipt, keyword, priority, proposedId, offered.projectId, includeProject)
     assertMatchesEverySelected(evaluation)
     if (evaluation.previewVersion !== input.previewVersion) {
       throw new DomainError('The rules or entries changed. Check the preview again.', 409)
@@ -809,7 +866,7 @@ export async function applyRuleOffer(
     let result: Awaited<ReturnType<typeof applyRuleChange>>
     try {
       result = await applyRuleChange(userId, {
-        change: proposedChange(userId, receiptId, keyword, priority, evaluation.categoryId, evaluation.categoryName),
+        change: proposedChange(userId, receiptId, keyword, priority, evaluation.categoryId, evaluation.categoryName, offered.projectId),
         previewHash: input.previewHash, expiresAt: input.expiresAt,
         requestId: reviewRuleUuid(userId, receiptId),
       }, 'review')
@@ -824,7 +881,7 @@ export async function applyRuleOffer(
       receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
       await repairSavedStatus(db, userId, receipt, result.ruleId)
     }
-    return (await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId }))
+    return (await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId, projectId: requestedProjectId }))
       ?? { status: 'saved', ruleId: result.ruleId, isActive: true, keyword, differs: false }
   } catch (error) {
     // Release the claim (best effort — a missed release is stale-recoverable).
