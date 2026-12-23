@@ -5,6 +5,7 @@ import { changeAccount, deleteAccount } from '@/lib/accounts'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
 import { registerFinanceTools } from './finance-tools'
 import { buildFinanceExport } from './finance-report'
+import { createTaxClose, getCloseStatus } from '@/lib/tax-close/service'
 import { GET, PATCH, DELETE } from '@/app/api/accounts/[id]/route'
 
 // The dedicated accounts-postgres config validates this URL before loading the test.
@@ -84,6 +85,9 @@ it('runs the registered-tool lifecycle: active write, archive, stale-ID rejectio
   expect(first.isError).not.toBe(true)
   expect(json(first)).toMatchObject({ accountId, amount: '100.00', currency: 'USD' })
 
+  const close = await createTaxClose(userId, { taxYear: 2026, accountIds: [accountId] })
+  const readiness = await getCloseStatus(userId, close.id)
+  expect(readiness.periods).toHaveLength(12)
   const before = await history()
   expect(before.listed).toHaveLength(1)
   expect(before.summary).toMatchObject({ currencies: [{ currency: 'USD', inflow: '100.00', outflow: '0.00', net: '100.00', count: 1 }] })
@@ -105,14 +109,19 @@ it('runs the registered-tool lifecycle: active write, archive, stale-ID rejectio
   expect((await createTx(siblingId, '40.00', 'Sibling receipt')).isError).not.toBe(true)
 
   // History is unchanged by archiving: same rows, totals and export coverage.
-  const after = await history()
-  expect(after.listed).toEqual(before.listed)
-  expect(after.summary).toEqual(before.summary)
-  expect(after.exported.rows.map(row => [row.id, row.accountId, row.amount])).toEqual(before.exported.rows.map(row => [row.id, row.accountId, row.amount]))
-  expect(after.exported.currencies).toEqual(before.exported.currencies)
-  expect(after.exported.coverage).toEqual(before.exported.coverage)
+  async function expectSameHistory() {
+    const after = await history()
+    expect(after.listed).toEqual(before.listed)
+    expect(after.summary).toEqual(before.summary)
+    expect(after.exported.rows).toEqual(before.exported.rows)
+    expect(after.exported.currencies).toEqual(before.exported.currencies)
+    expect(after.exported.coverage).toEqual(before.exported.coverage)
+    expect(await getCloseStatus(userId, close.id)).toEqual(readiness)
+  }
+  await expectSameHistory()
 
   await changeAccount(prisma, userId, accountId, { archived: false })
+  await expectSameHistory()
   expect((await createTx(accountId, '5.00', 'After restore')).isError).not.toBe(true)
   expect(await prisma.transaction.count({ where: { accountId } })).toBe(2)
 
