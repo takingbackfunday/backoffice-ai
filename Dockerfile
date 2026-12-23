@@ -32,13 +32,10 @@ ENV NEXT_PUBLIC_APP_URL=$NEXT_PUBLIC_APP_URL
 # DIRECT_URL is a dummy here — prisma generate only reads the schema, not the DB
 ENV DIRECT_URL="postgresql://x:x@localhost/x"
 
-# Generate Prisma client + shim index.ts
-RUN pnpm prisma generate && \
-    echo "export * from './client'" > src/generated/prisma/index.ts
-
 ENV NEXT_TELEMETRY_DISABLED=1
 # Stage B's expanded type surface exceeds Node's default heap during `next build`.
 ENV NODE_OPTIONS="--max-old-space-size=4096"
+# pnpm build generates the Prisma client and shim before Next.js type checking.
 RUN pnpm build
 
 # ── Runner ─────────────────────────────────────────────────────────────────────
