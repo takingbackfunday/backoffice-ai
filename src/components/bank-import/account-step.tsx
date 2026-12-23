@@ -16,11 +16,14 @@ export interface BankImportAccount {
   lastTxnDate: string | null
 }
 
-export function AccountStep({ initialAccountId, onContinue }: {
+export function AccountStep({ initialAccountId, staleAccountId, onContinue }: {
   initialAccountId?: string
+  /** Account just rejected as archived at fetch start: exclude it and force an explicit re-pick. */
+  staleAccountId?: string | null
   onContinue: (account: BankImportAccount, accountHint?: string) => void
 }) {
   const [accounts, setAccounts] = useState<BankImportAccount[]>([])
+  const [initialMissing, setInitialMissing] = useState(false)
   const [selectedId, setSelectedId] = useState(initialAccountId ?? '')
   const [accountHint, setAccountHint] = useState('')
   const [loading, setLoading] = useState(true)
@@ -32,12 +35,22 @@ export function AccountStep({ initialAccountId, onContinue }: {
       .then(async (response) => {
         const json = await response.json()
         if (!response.ok || json.error) throw new Error(json.error ?? 'Could not load bank accounts.')
-        const data = (json.data ?? []) as BankImportAccount[]
+        const fetched = (json.data ?? []) as BankImportAccount[]
+        const data = staleAccountId ? fetched.filter((item) => item.id !== staleAccountId) : fetched
         setAccounts(data)
-        const initial = data.find((account) => account.id === initialAccountId) ?? data[0]
-        if (initial) {
-          setSelectedId(initial.id)
-          setAccountHint(initial.bankAccountHint ?? '')
+        const initial = data.find((account) => account.id === initialAccountId)
+        if (staleAccountId || (initialAccountId && !initial)) {
+          // Stale target (archived or removed): clear the selection and let
+          // the owner choose explicitly — never silently substitute another
+          // account for a fetch.
+          setInitialMissing(true)
+          setSelectedId('')
+        } else {
+          const chosen = initial ?? data[0]
+          if (chosen) {
+            setSelectedId(chosen.id)
+            setAccountHint(chosen.bankAccountHint ?? '')
+          }
         }
       })
       .catch((cause) => {
@@ -45,7 +58,7 @@ export function AccountStep({ initialAccountId, onContinue }: {
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [initialAccountId])
+  }, [initialAccountId, staleAccountId])
 
   const selected = accounts.find((account) => account.id === selectedId)
   const hintEnabled = selected?.askAccountHint ?? false
@@ -66,6 +79,9 @@ export function AccountStep({ initialAccountId, onContinue }: {
       {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
       {!loading && !error && accounts.length === 0 && (
         <p className="rounded-md border border-border p-3 text-sm text-muted-foreground">Fetch from bank currently supports Chase and N26 accounts.</p>
+      )}
+      {!loading && !error && initialMissing && (
+        <p className="rounded-md border border-border p-3 text-sm text-muted-foreground" role="alert">That account is no longer available for bank fetch. Choose another account.</p>
       )}
       <div className="max-h-64 space-y-2 overflow-y-auto">
         {accounts.map((account) => (

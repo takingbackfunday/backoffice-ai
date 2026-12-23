@@ -1,7 +1,7 @@
 import { authedRoute } from '@/lib/api-handler'
 import { proactiveMonitorsEnabled, requireReviewPilot } from '@/lib/domain/review-pilot'
 import { reviewScope } from '@/lib/domain/scope'
-import { invalid } from '@/lib/domain/errors'
+import { DomainError, invalid } from '@/lib/domain/errors'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, notFound, conflict } from '@/lib/api-response'
@@ -17,6 +17,7 @@ import { verifyRowHashes, scrubForeignRefs, ImportHashMismatchError } from '@/li
 import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/period-locks/guard'
 import { StatementHeaderInputSchema, headerSourceFromProfile, persistStatementHeader } from '@/lib/domain/statement-header'
 import { withProjectAlias } from '@/lib/project-fields'
+import { assertActiveAccount, requireActiveAccount } from '@/lib/accounts'
 
 const nullableString = z.union([z.string(), z.null()]).transform((v) => v ?? '')
 const optionalNullableString = z.union([z.string(), z.null()]).transform((v) => (v && v.trim()) ? v.trim() : null).optional()
@@ -87,6 +88,9 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId } })
     if (!account) return notFound('Account not found or does not belong to you')
+    // Fail fast for a stale preview target; the locked recheck in the commit
+    // transaction below is authoritative if the account is archived meanwhile.
+    assertActiveAccount(account)
 
     // Server is the authority: hashes must match the row data
     try {
@@ -115,9 +119,9 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
     const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, skippedAssignmentRuleCount, perFile } = await prisma.$transaction(
       async (tx) => {
         await acquirePeriodLockGate(tx, userId, false)
-        const [current] = await tx.$queryRaw<{ name: string; currency: string }[]>`
-          SELECT "name", "currency" FROM "Account" WHERE id = ${accountId} AND "userId" = ${userId} FOR UPDATE`
-        if (!current) throw new ImportHashMismatchError()
+        // Single account lock (period gate first): rechecks ownership and
+        // rejects an account archived after the preview was opened.
+        const current = await requireActiveAccount(tx, userId, accountId)
         if (reviewId && !(await reviewScope(tx, userId, reviewId)).scope.accountIds.includes(accountId)) {
           throw invalid('Choose an account in this review.')
         }
@@ -247,34 +251,46 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
       { maxWait: 10_000, timeout: 60_000 }
     )
 
-    // Best-effort profile upsert — never fail the import
+    // Best-effort profile upsert — never fail the import. Runs in its own
+    // transaction under the account lock so a profile cannot be retargeted
+    // to an account archived after the commit; if that check fails the
+    // saved default is simply left unchanged.
     if (profile) {
       try {
         const signature = headerSignature(profile.headers)
-        await prisma.importProfile.upsert({
-          where: { userId_signature: { userId, signature } },
-          create: {
-            userId,
-            signature,
-            headers: profile.headers,
-            mapping: profile.mapping,
-            accountId,
-            source: profile.source,
-            useCount: 1,
-          },
-          update: {
-            headers: profile.headers,
-            mapping: profile.mapping,
-            accountId,
-            source: profile.source,
-            useCount: { increment: 1 },
-            lastUsedAt: new Date(),
-          },
+        await prisma.$transaction(async (tx) => {
+          await requireActiveAccount(tx, userId, accountId)
+          await tx.importProfile.upsert({
+            where: { userId_signature: { userId, signature } },
+            create: {
+              userId,
+              signature,
+              headers: profile.headers,
+              mapping: profile.mapping,
+              accountId,
+              source: profile.source,
+              useCount: 1,
+            },
+            update: {
+              headers: profile.headers,
+              mapping: profile.mapping,
+              accountId,
+              source: profile.source,
+              useCount: { increment: 1 },
+              lastUsedAt: new Date(),
+            },
+          })
         })
       } catch (err) {
-        logger.error('import', 'profile upsert failed (non-critical)', {
-          message: err instanceof Error ? err.message : String(err),
-        })
+        // Archiving between commit and this best-effort write is expected:
+        // skip quietly instead of reporting a non-critical failure as an error.
+        if (err instanceof DomainError && err.code === 'ACCOUNT_ARCHIVED') {
+          logger.warn('import', 'profile not saved for archived account (non-critical)', { userId })
+        } else {
+          logger.error('import', 'profile upsert failed (non-critical)', {
+            message: err instanceof Error ? err.message : String(err),
+          })
+        }
       }
     }
 

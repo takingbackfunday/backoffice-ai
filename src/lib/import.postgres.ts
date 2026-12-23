@@ -110,6 +110,21 @@ it('serializes competing imports; a moved and edited duplicate keeps the origina
   expect(await db.transaction.count({ where: { accountId, projectId: pine } })).toBe(2)
 })
 
+it('rejects preview and commit for an account archived after the preview opened', async () => {
+  const rows = await read(description)
+  await db.account.update({ where: { id: accountId }, data: { archivedAt: new Date() } })
+  const previewRes = await preview(request([file(description)]))
+  expect(previewRes.status).toBe(409)
+  expect(await previewRes.json()).toMatchObject({ code: 'ACCOUNT_ARCHIVED' })
+  const commitRes = await write(rows)
+  expect(commitRes.status).toBe(409)
+  expect(await commitRes.json()).toMatchObject({ code: 'ACCOUNT_ARCHIVED' })
+  expect(await db.transaction.count({ where: { accountId } })).toBe(0)
+  expect(await db.importBatch.count({ where: { accountId } })).toBe(0)
+  await db.account.update({ where: { id: accountId }, data: { archivedAt: null } })
+  expect((await (await write(rows)).json()).data).toMatchObject({ imported: 1 })
+})
+
 it('rejects new ambiguity and stale suggestions; skips locked rows independently', async () => {
   const stale = await read(description, description)
   expect((await write(await read(description))).status).toBe(200)

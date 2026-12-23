@@ -16,6 +16,10 @@ const mocks = vi.hoisted(() => ({
   importedFindMany: vi.fn(),
   accountUpdate: vi.fn(),
   enqueueJob: vi.fn(),
+  txQueryRaw: vi.fn(),
+  profileUpsert: vi.fn(),
+  logWarn: vi.fn(),
+  logError: vi.fn(),
   verifyRowHashes: vi.fn(),
   scrubForeignRefs: vi.fn(),
 }))
@@ -45,7 +49,7 @@ vi.mock('@/lib/import-rows', () => ({
   ImportHashMismatchError: class ImportHashMismatchError extends Error {},
 }))
 vi.mock('@/lib/background-jobs', () => ({ enqueueJob: mocks.enqueueJob }))
-vi.mock('@/lib/log', () => ({ logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() } }))
+vi.mock('@/lib/log', () => ({ logger: { warn: mocks.logWarn, error: mocks.logError, info: vi.fn(), debug: vi.fn() } }))
 
 import { POST } from './route'
 
@@ -74,7 +78,9 @@ function filesRequest(fileExtra: Record<string, unknown> = {}, rowExtra: Record<
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth.mockResolvedValue({ userId: 'user-1' })
-  mocks.accountFindFirst.mockResolvedValue({ id: 'acct-1', userId: 'user-1' })
+  mocks.accountFindFirst.mockResolvedValue({ id: 'acct-1', userId: 'user-1', archivedAt: null })
+  mocks.txQueryRaw.mockResolvedValue([{ name: 'Checking', currency: 'USD', archivedAt: null }])
+  mocks.profileUpsert.mockResolvedValue({ id: 'profile-1' })
   mocks.categoryFindMany.mockResolvedValue([])
   mocks.payeeFindMany.mockResolvedValue([])
   mocks.existingFindMany.mockResolvedValue([])
@@ -88,7 +94,8 @@ beforeEach(() => {
   mocks.enqueueJob.mockResolvedValue('job-1')
   mocks.scrubForeignRefs.mockImplementation((rows: unknown[]) => ({ rows, scrubbed: 0 }))
   const tx = {
-    $queryRaw: vi.fn(async () => [{ name: 'Checking', currency: 'USD' }]),
+    $queryRaw: mocks.txQueryRaw,
+    importProfile: { upsert: mocks.profileUpsert },
     importBatch: { create: mocks.batchCreate, update: mocks.batchUpdate, delete: mocks.batchDelete },
     transaction: {
       createMany: mocks.createMany,
@@ -197,5 +204,48 @@ describe('POST /api/transactions/import lastImportAt sync (MX-R1.4c)', () => {
     const response = await POST(request({ suggestedProjectId: 'oak', suggestedWorkspaceId: 'other' }))
     expect(response.status).toBe(400)
     expect(mocks.createMany).not.toHaveBeenCalled()
+  })
+
+  it('rejects an account archived before commit without opening the import transaction', async () => {
+    mocks.accountFindFirst.mockResolvedValue({ id: 'acct-1', userId: 'user-1', archivedAt: new Date() })
+    const response = await POST(request())
+    expect(response.status).toBe(409)
+    await expect(response.clone().json()).resolves.toMatchObject({ code: 'ACCOUNT_ARCHIVED' })
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+    expect(mocks.createMany).not.toHaveBeenCalled()
+  })
+
+  it('rejects an account archived after the preview under the commit lock', async () => {
+    // Pre-transaction read still sees an active account; the locked row does not.
+    mocks.txQueryRaw.mockResolvedValue([{ name: 'Checking', currency: 'USD', archivedAt: new Date() }])
+    const response = await POST(request())
+    expect(response.status).toBe(409)
+    await expect(response.clone().json()).resolves.toMatchObject({ code: 'ACCOUNT_ARCHIVED' })
+    expect(mocks.createMany).not.toHaveBeenCalled()
+    expect(mocks.batchCreate).not.toHaveBeenCalled()
+  })
+
+  it('does not retarget the saved profile when the account is archived after commit', async () => {
+    const active = { name: 'Checking', currency: 'USD', archivedAt: null }
+    const archived = { name: 'Checking', currency: 'USD', archivedAt: new Date() }
+    mocks.txQueryRaw.mockResolvedValueOnce([active]).mockResolvedValueOnce([archived])
+    const response = await POST(request({}, {
+      profile: { headers: ['Date', 'Description', 'Amount'], mapping: { dateCol: 'Date' }, source: 'csv' },
+    }))
+    expect(response.status).toBe(200)
+    await expect(response.clone().json()).resolves.toMatchObject({ data: { imported: 1 } })
+    expect(mocks.profileUpsert).not.toHaveBeenCalled()
+    expect(mocks.logWarn).toHaveBeenCalledWith('import', 'profile not saved for archived account (non-critical)', { userId: 'user-1' })
+    expect(mocks.logError).not.toHaveBeenCalledWith('import', 'profile upsert failed (non-critical)', expect.anything())
+  })
+
+  it('saves the profile under the account lock when the account stays active', async () => {
+    const response = await POST(request({}, {
+      profile: { headers: ['Date', 'Description', 'Amount'], mapping: { dateCol: 'Date' }, source: 'csv' },
+    }))
+    expect(response.status).toBe(200)
+    expect(mocks.profileUpsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({ accountId: 'acct-1', source: 'csv' }),
+    }))
   })
 })
