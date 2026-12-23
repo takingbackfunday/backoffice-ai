@@ -20,6 +20,7 @@ import { ReviewSummaryPanel } from './review-summary-panel'
 import { ReviewTotals } from './review-totals'
 import { RuleOfferPanel } from './rule-offer-panel'
 import { SpendingFxPanel } from './spending-fx-panel'
+import { UndecidedGroupDrawer } from './undecided-group-drawer'
 
 import { getTerminology } from '@/lib/terminology'
 
@@ -29,6 +30,7 @@ import { actions as actionRow, button, card, primary, statuses } from './styles'
 export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string }) {
   const { review, refresh, error, clearError, actions } = useFinancialReview(id)
   const [selected, setSelected] = useState<ReviewItem | null>(null)
+  const [deepLinkSnapshot, setDeepLinkSnapshot] = useState<ReviewItem | null>(null)
   const [deepLinkOpen, setDeepLinkOpen] = useState(true)
   const [editingScope, setEditingScope] = useState(false)
   const [finishing, setFinishing] = useState(false)
@@ -101,9 +103,23 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
     ? allItems.find(item => item.itemKey === selected.itemKey && item.itemType === selected.itemType)
     : undefined
   const deepLinked = deepLinkOpen && itemKey ? allItems.find(item => item.itemKey === itemKey) : undefined
+  // Pin the first live version of the deep-linked item, mirroring the selected
+  // snapshot the click path captures in openItem. Without it, a refresh that
+  // shrinks the item to one row (or removes it from the queue) unmounts the
+  // grouped drawer and loses its receipt and Next batch. Setting state during
+  // render re-renders before commit; the key guard pins it only once.
+  if (!selected && deepLinkOpen && deepLinked
+    && (deepLinkSnapshot?.itemKey !== deepLinked.itemKey || deepLinkSnapshot?.itemType !== deepLinked.itemType)) {
+    setDeepLinkSnapshot(deepLinked)
+  }
+  const deepSnapshot = deepLinkOpen ? deepLinkSnapshot : null
   // Keep the selected drawer mounted through a receipt even if its item leaves the
   // queue after the action. Exception drawers close explicitly after assignment.
-  const drawerItem = selected ? (liveSelected ?? selected) : (deepLinked ?? null)
+  const drawerItem = selected ? (liveSelected ?? selected) : (deepLinked ?? deepSnapshot ?? null)
+  // Grouped undecided items keep their drawer (and receipt) even when a
+  // partial apply shrinks the live item to one row.
+  const drawerSource = selected ?? deepSnapshot ?? deepLinked ?? null
+  const isGroupedUndecided = drawerSource?.itemType === 'UNDECIDED_ASSIGNMENT' && drawerSource.rowCount > 1
 
   async function disposition(item: ReviewItem, next: 'OPEN' | 'DEFERRED' | 'DISMISSED') {
     await actions.patch({ itemKey: item.itemKey, itemType: item.itemType, disposition: next, version: item.version }, '/items')
@@ -175,6 +191,24 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       if (next.has(id)) next.delete(id); else next.add(id)
       return next
     })
+  }
+  function toggleBatchMany(ids: string[], select: boolean) {
+    if (select) {
+      const additions = ids.filter(id => !batchIds.has(id)).length
+      if (activeBatchIds.length + additions > BATCH_LIMIT) {
+        setBatchLimitMessage(`At most ${BATCH_LIMIT} entries can be assigned at once. Deselect an entry before selecting another.`)
+        return false
+      }
+    }
+    setBatchLimitMessage('')
+    setBatchIds(previous => {
+      const next = new Set(previous)
+      for (const id of ids) {
+        if (select) next.add(id); else next.delete(id)
+      }
+      return next
+    })
+    return true
   }
   function deselectBatch(ids: string[]) {
     setBatchIds(previous => {
@@ -262,7 +296,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
               <h2 id="pending-rule-offers-heading" className="text-lg font-semibold">Save for future imports?</h2>
               <p className="text-muted-foreground">
                 {pendingRuleOffers.length} {pendingRuleOffers.length === 1 ? 'pending rule offer' : 'pending rule offers'} from a
-                category you already applied. Saving a rule is separate and optional.
+                change you already applied. Saving a rule is separate and optional.
               </p>
               <div className="space-y-2">
                 {pendingRuleOffers.map(offer => (
@@ -284,6 +318,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
                         businessType={review.businessType}
                         projectName={offer.projectName ?? null}
                         projectChoices={review.projectChoices}
+                        hideIncludeProjectOptOut={offer.requiresProject}
                         keyword={offer.keyword}
                         onResolved={async () => { setOpenRuleOfferId(null); await refresh() }}
                         onLater={() => setOpenRuleOfferId(null)}
@@ -313,7 +348,8 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
           <ReviewQueueList review={review} busy={actions.busy} onSelect={openItem}
             onDisposition={disposition} onChanged={refresh}
             selectedIds={broadBatch ? selectedBatchIds : undefined}
-            onToggleSelect={broadBatch ? toggleBatch : undefined} />
+            onToggleSelect={broadBatch ? toggleBatch : undefined}
+            onToggleSelectMany={broadBatch ? toggleBatchMany : undefined} />
           <ReviewSummaryPanel review={review} actions={actions} error={error}
             onSelectNext={openItem} onEditScope={() => setEditingScope(true)} onFinish={() => setFinishing(true)}
             receiptsOpen={receiptsOpen} onReceiptsOpenChange={setReceiptsOpen} />
@@ -350,7 +386,14 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
           rulesEnabled={rulesEnabled} onOfferResolved={refresh}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
-      {drawerItem && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (
+      {drawerItem && isGroupedUndecided && (
+        <UndecidedGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
+          businessType={review.businessType} projectChoices={review.projectChoices}
+          actions={actions} error={error} onClose={closeDrawer}
+          rulesEnabled={rulesEnabled} onOfferResolved={refresh}
+          onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
+      )}
+      {drawerItem && !isGroupedUndecided && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (
         <ReviewExceptionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           businessType={review.businessType} actions={actions} error={error}
           onChanged={refresh} onClose={closeDrawer}

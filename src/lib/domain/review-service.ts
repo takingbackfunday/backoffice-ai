@@ -12,7 +12,7 @@ import { prepareReview } from './review-grouping'
 import { broadBatchEnabled, freelancerEnabled, reviewRulesEnabled, spendingFxEnabled } from './review-pilot'
 import { pendingRuleOffers } from './review-rules'
 import { IsoDateSchema, type ItemInput, type ReviewPatch, type ScopeInput } from './review-schemas'
-import { day, fingerprint, ownedAccounts, range, reviewScope, type Tx } from './scope'
+import { day, fingerprint, ownedAccounts, range, reviewScope, withoutAccountNames, type Tx } from './scope'
 
 const reviewSelect = { id: true, periodStart: true, periodEnd: true, periodLabel: true, status: true,
   accountIds: true, completedAt: true, updatedAt: true } as const
@@ -121,7 +121,7 @@ async function snapshot(db: Tx, userId: string, reviewId: string) {
     statementInterval: a.statementInterval,
     statementIntervalUnknown: a.statementIntervalUnknown,
   }))
-  const preparedVersion = fingerprint([scope, businessType, queue, coverageFingerprint])
+  const preparedVersion = fingerprint([scope, businessType, withoutAccountNames(queue), coverageFingerprint])
   const status = review.status !== 'IN_PROGRESS' && review.preparedVersion !== preparedVersion ? 'IN_PROGRESS' : review.status
   const lastReviewedAt = review.completedAt?.toISOString() ?? null
   const changedSinceReview = !!review.completedAt && review.preparedVersion !== preparedVersion

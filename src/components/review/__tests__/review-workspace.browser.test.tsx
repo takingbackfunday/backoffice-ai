@@ -42,14 +42,15 @@ const detail = {
   }],
 }
 
-async function bundle() {
+async function bundle(itemKey?: string) {
+  const itemKeyProp = itemKey ? ' itemKey=' + JSON.stringify(itemKey) : ''
   const built = await build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser', plugins: [navStub],
     define: { 'process.env.NODE_ENV': '"production"' },
     banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
     stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
       import { createRoot } from 'react-dom/client'
       import { ReviewWorkspace } from '@/components/review/review-workspace'
-      createRoot(document.getElementById('root')).render(<ReviewWorkspace id="r1" />)
+      createRoot(document.getElementById('root')).render(<ReviewWorkspace id="r1"${itemKeyProp} />)
     ` } })
   return built.outputFiles[0].text
 }
@@ -515,7 +516,7 @@ describe('review workspace in Chrome', () => {
       ...detail,
       businessType: 'property',
       features: { broadBatch: false, freelancer: false, spendingFx: false, rules: true },
-      ruleOffers: [{ receiptId: 'rcpt-9', keyword: 'Bright Cleaning', summary: 'Bright Cleaning → Cleaning', projectName: '12 Oak St' }],
+      ruleOffers: [{ receiptId: 'rcpt-9', keyword: 'Bright Cleaning', summary: 'Bright Cleaning → Cleaning', projectName: '12 Oak St', requiresProject: false }],
     }
     const js = await bundle()
     const browser = await chromium.launch({ channel: 'chrome' })
@@ -575,6 +576,166 @@ describe('review workspace in Chrome', () => {
       // The workspace closes the panel as soon as the save resolves.
       await expect.poll(() => applyBodies.length).toBe(1)
       expect(applyBodies[0]).toMatchObject({ includeProject: false, previewVersion: 'opv-no-project' })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('pending assignment offer requires the project: no opt-out checkbox and save always includes it', { timeout: 30_000 }, async () => {
+    const offerDetail = {
+      ...detail,
+      businessType: 'property',
+      features: { broadBatch: false, freelancer: false, spendingFx: false, rules: true },
+      ruleOffers: [{ receiptId: 'rcpt-9', keyword: 'Bright Cleaning', summary: 'Bright Cleaning → Cleaning', projectName: '12 Oak St', requiresProject: true }],
+    }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      const previewBodies: Array<Record<string, unknown>> = []
+      const applyBodies: Array<Record<string, unknown>> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: offerDetail } })
+        if (path === '/api/reviews/r1/rule-offers/rcpt-9/preview') {
+          const body = request.postDataJSON() as Record<string, unknown>
+          previewBodies.push(body)
+          if (body.includeProject === false) {
+            return route.fulfill({ status: 400, json: { error: 'A rule saved from an assignment must also set the project.' } })
+          }
+          return route.fulfill({ json: { data: {
+            status: 'ready', keyword: 'Bright Cleaning', priority: 40, categoryName: 'Cleaning',
+            selectedCount: 3, matchedSelectedCount: 3, excludedMatches: [], displaced: [], competing: [],
+            previewVersion: 'opv-assignment', previewHash: 'hash-9', projectName: '12 Oak St',
+            receiptProjectName: '12 Oak St',
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          } } })
+        }
+        if (path === '/api/reviews/r1/rule-offers/rcpt-9/apply') {
+          applyBodies.push(request.postDataJSON() as Record<string, unknown>)
+          return route.fulfill({ json: { data: { status: 'saved', ruleId: 'rule-new' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      await page.getByText('Property on this change: 12 Oak St').waitFor()
+
+      await page.getByRole('button', { name: 'Review offer: Bright Cleaning' }).click()
+      await page.getByText('Set property to 12 Oak St').waitFor()
+      expect(await page.getByLabel(/Also assign future imports to 12 Oak St/).count()).toBe(0)
+      expect(await page.getByText(/Uncheck if this merchant serves more than one/).count()).toBe(0)
+      expect(previewBodies.length).toBeGreaterThan(0)
+      expect(previewBodies.every(body => body.includeProject !== false)).toBe(true)
+
+      await page.getByRole('button', { name: 'Save rule' }).click()
+      await expect.poll(() => applyBodies.length).toBe(1)
+      expect(applyBodies[0]).toMatchObject({ includeProject: true, previewVersion: 'opv-assignment' })
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('deep-linked grouped drawer keeps its receipt when the item shrinks to a singleton on refresh', { timeout: 30_000 }, async () => {
+    const row = (n: number) => ({
+      id: `tx-${n}`, date: `2026-12-0${n}`, description: `Bright Cleaning ${n}`, amount: '-60.00',
+      account: 'Checking', currency: 'USD', personalLines: 0, assignment: 'Unassigned', projectId: null,
+      category: 'Cleaning', legacy: false, split: false, linked: false, locked: false,
+      version: { updatedAt: '2026-12-01T00:00:00.000Z', splitRevision: 0 },
+    })
+    const grouped = (rows: ReturnType<typeof row>[]) => ({
+      itemKey: 'undecided_group:USD:bright-cleaning', itemType: 'UNDECIDED_ASSIGNMENT', disposition: 'OPEN', version: 'v1', note: null,
+      reason: 'Category set — assignment still undecided.', rowCount: rows.length,
+      totalAmount: (-60 * rows.length).toFixed(2), currency: 'USD', rows,
+    })
+    const receipt = {
+      id: 'rcpt-1', actionType: 'ASSIGNMENT_BATCH_APPLY', summary: '2 entries assigned',
+      createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: '11111111-2222-4333-8444-555555555555', targetIds: ['tx-1', 'tx-2'],
+      reversesReceiptId: null, reversedByReceipt: null, beforeState: {}, afterState: {},
+    }
+    const makeDetail = (item: ReturnType<typeof grouped>, committed: boolean) => ({
+      ...detail,
+      businessType: 'property',
+      categories: [{ id: 'cat-1', name: 'Cleaning' }],
+      features: { broadBatch: false, freelancer: false, spendingFx: false, rules: false },
+      projectChoices: [{ projectId: 'oak', name: 'Oak', role: 'STANDARD' }],
+      receipts: committed ? [receipt] : [],
+      queue: { groups: [], exceptions: [], personal: [], alreadyCategorized: [], undecided: [item], total: item.rows.length, truncated: false, warning: null },
+      coverage: [{ ...detail.coverage[0], rowCountInPeriod: item.rows.length }],
+      totals: [{ ...detail.totals[0], transactionCount: item.rows.length, outflow: (60 * item.rows.length).toFixed(2), net: (-60 * item.rows.length).toFixed(2), undecidedLines: item.rows.length, undecidedOutflow: (60 * item.rows.length).toFixed(2) }],
+    })
+    const js = await bundle('undecided_group:USD:bright-cleaning')
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      let committed = false
+      let detailLoads = 0
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') {
+          detailLoads++
+          // After the commit the refresh reload serves the group shrunk to the
+          // one remaining (unchecked) row.
+          return route.fulfill({ json: { data: committed ? makeDetail(grouped([row(3)]), true) : makeDetail(grouped([row(1), row(2), row(3)]), false) } })
+        }
+        if (path === '/api/reviews/r1/assignment-batch/preview' && request.method() === 'GET') {
+          return route.fulfill({ json: { data: { reviewId: 'r1', businessType: 'property', choices: [
+            { projectId: 'oak', name: 'Oak', role: 'STANDARD', effect: 'Include in this activity.' },
+            { projectId: null, name: 'Unassigned', role: null, effect: 'Leave undecided.' },
+          ] } } })
+        }
+        if (path === '/api/reviews/r1/assignment-batch/preview' && request.method() === 'POST') {
+          const body = request.postDataJSON() as { transactionIds: string[]; projectId: string | null }
+          return route.fulfill({ json: { data: {
+            reviewId: 'r1', previewVersion: `pv-${body.transactionIds.length}`, targetProjectId: body.projectId,
+            targetName: 'Oak', targetRole: 'STANDARD', businessType: 'property',
+            totalSelected: body.transactionIds.length, eligibleCount: body.transactionIds.length,
+            blockedRows: [], currencyTotals: [{ currency: 'USD', count: body.transactionIds.length, totalAmount: (-60 * body.transactionIds.length).toFixed(2) }],
+            pendingSuggestionCount: 0, impact: [],
+            expectedVersions: Object.fromEntries(body.transactionIds.map(id => [id, { updatedAt: '2026-12-01T00:00:00.000Z', splitRevision: 0 }])),
+          } } })
+        }
+        if (path === '/api/reviews/r1/assignment-batch/commit' && request.method() === 'POST') {
+          const body = request.postDataJSON() as { transactionIds: string[]; idempotencyKey: string }
+          committed = true
+          return route.fulfill({ json: { data: { ...receipt, idempotencyKey: body.idempotencyKey, targetIds: body.transactionIds } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+
+      // The deep link opens the grouped drawer without a click.
+      await page.getByRole('heading', { name: 'Choose one assignment for this group' }).waitFor()
+      await page.getByLabel('Include Bright Cleaning 3 on 2026-12-03').uncheck()
+      await page.getByLabel('Oak').check()
+      await page.getByText('2 of 2 entries → Oak').waitFor()
+      await page.getByRole('button', { name: 'Apply to 2 entries' }).click()
+
+      const receiptRegion = page.getByLabel('Assignment receipt')
+      await page.getByRole('heading', { name: 'Assignment receipt' }).waitFor()
+      await receiptRegion.getByText('2 entries assigned').waitFor()
+      // The commit triggered a reload that shrank the item to a singleton;
+      // the receipt (and its Next button) must survive that refresh.
+      await expect.poll(() => detailLoads).toBeGreaterThan(1)
+      await page.getByRole('heading', { name: 'Assignment receipt' }).waitFor()
+      expect(await receiptRegion.getByText('2 entries assigned').isVisible()).toBe(true)
+      expect(await page.getByRole('heading', { name: 'Choose one assignment for this group' }).count()).toBe(0)
+      expect(await page.getByRole('heading', { name: 'Review bank entry' }).count()).toBe(0)
+
+      await page.getByRole('button', { name: 'Next' }).click()
+      await page.getByRole('heading', { name: 'Assignment receipt' }).waitFor({ state: 'hidden' })
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })

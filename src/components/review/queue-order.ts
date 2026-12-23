@@ -98,7 +98,9 @@ export function queueItemDescription(item: QueueItemLike) {
     case 'CATEGORY_GROUP':
       return `category group · ${description} · ${item.rowCount} ${item.rowCount === 1 ? 'entry' : 'entries'}`
     case 'UNDECIDED_ASSIGNMENT':
-      return `project assignment · ${description}`
+      return item.rowCount > 1
+        ? `project assignment · ${description} · ${item.rowCount} entries`
+        : `project assignment · ${description}`
     default:
       return description
   }

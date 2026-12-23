@@ -8,6 +8,8 @@ import { checkScope, checkVersion, day, fingerprint, lockRows, reviewScope, vers
 import { linked, loadRows, type BankRecord } from './records'
 import { prepareReview } from './review-grouping'
 import { withReceipt, type Change, type Receipt } from './receipts'
+import { broadBatchEnabled, reviewRulesEnabled } from './review-pilot'
+import { hasWinningRule, isSpecificKeyword, keywordMatches } from './review-rules'
 import type { AssignmentBatchCommit, AssignmentBatchInput } from './review-schemas'
 
 function side(project: AssignmentProject | null, personal: boolean) {
@@ -55,11 +57,16 @@ export async function batchCloseImpact(db: Tx, userId: string, rows: BankRecord[
   return entries.sort((a, b) => a.closeId.localeCompare(b.closeId))
 }
 
-export async function previewAssignmentBatch(db: Tx, userId: string, reviewId: string, input: AssignmentBatchInput) {
+async function computeAssignmentPreview(db: Tx, userId: string, reviewId: string, input: AssignmentBatchInput) {
   const ids = new Set(input.transactionIds)
   if (!ids.size || ids.size > 500 || ids.size !== input.transactionIds.length) throw invalid('Choose 1–500 distinct entries.')
   const { scope, rows, queue, businessType } = await prepareReview(db, userId, reviewId)
   if (queue.truncated) throw new DomainError(queue.warning!)
+  if (!broadBatchEnabled()) {
+    const itemKeyByRow = new Map(queue.undecided.flatMap(item => item.rows.map(row => [row.id, item.itemKey] as const)))
+    const owners = new Set([...ids].map(id => itemKeyByRow.get(id)))
+    if (owners.size !== 1 || owners.has(undefined)) throw missing()
+  }
   const target = await resolveTarget(db, userId, businessType, input.projectId)
   const selected = rows.filter(r => ids.has(r.id))
   if (selected.length !== ids.size) {
@@ -98,22 +105,71 @@ export async function previewAssignmentBatch(db: Tx, userId: string, reviewId: s
     pendingSuggestionCount: selected.filter(r => r.invoicePaymentSuggestions.length > 0).length,
     impact: await batchCloseImpact(db, userId, eligible),
     expectedVersions: Object.fromEntries(selected.map(r => [r.id, version(r)])) }
-  return { ...preview, previewVersion: fingerprint([scope, businessType, target, preview]),
+  const result = { ...preview, previewVersion: fingerprint([scope, businessType, target, preview]),
     rows: selected.map(r => ({ id: r.id, projectId: r.projectId,
       assignment: r.project ? assignmentName(r.project) : businessType === 'personal' ? 'No project' : 'Unassigned' })) }
+  // Queue/selected/target ride along for the commit path's rule-offer check.
+  return { preview: result, queue, selected, target, businessType }
+}
+
+export async function previewAssignmentBatch(db: Tx, userId: string, reviewId: string, input: AssignmentBatchInput) {
+  return (await computeAssignmentPreview(db, userId, reviewId, input)).preview
+}
+
+/** Opt-in saved-rule offer for a grouped assignment: stored only for a
+ * STANDARD PROPERTY/CLIENT destination when every selected row shares one
+ * owned category and the keyword matches them all, the selection and any
+ * excluded rows sit inside one genuine grouped (>= 2 rows) undecided item,
+ * and no active rule already wins on any selected row. Reuses the commit's
+ * preview scan (queue + selected rows). Never fails: any ineligibility just
+ * stores no offer while the manual assignment proceeds. */
+async function assignmentRuleOffer(tx: Tx, userId: string, input: AssignmentBatchCommit,
+  ctx: {
+    targetProjectId: string | null; targetRole: string | null; targetType: string | null
+    selected: BankRecord[]; queue: Awaited<ReturnType<typeof prepareReview>>['queue']
+  }) {
+  try {
+    if (!input.offerRule || !reviewRulesEnabled()) return null
+    if (!ctx.targetProjectId || ctx.targetRole !== 'STANDARD') return null
+    if (ctx.targetType !== 'PROPERTY' && ctx.targetType !== 'CLIENT') return null
+    const keyword = input.offerRule.keyword.trim()
+    if (!isSpecificKeyword(keyword)) return null
+    const excludedIds = input.offerRule.excludedIds ?? []
+    if (excludedIds.some(id => input.transactionIds.includes(id))) return null
+    const described = ctx.selected
+    if (described.length !== input.transactionIds.length) return null
+    if (!described.every(r => keywordMatches(r, keyword))) return null
+    const categoryIds = new Set(described.map(r => r.categoryId))
+    if (categoryIds.size !== 1) return null
+    const categoryId = [...categoryIds][0]
+    if (!categoryId) return null
+    const category = await tx.category.findFirst({ where: { id: categoryId, userId }, select: { id: true, name: true } })
+    if (!category) return null
+    const group = ctx.queue.undecided.find(item =>
+      item.rowCount > 1 && item.rows.some(row => row.id === input.transactionIds[0]))
+    if (!group) return null
+    const members = new Set(group.rows.map(row => row.id))
+    if (![...input.transactionIds, ...excludedIds].every(id => members.has(id))) return null
+    if (await hasWinningRule(tx, userId, described)) return null
+    return { category, ruleOffer: { keyword, status: 'pending', excludedIds: [...excludedIds] } }
+  } catch { return null }
 }
 
 export function commitAssignmentBatch(db: PrismaClient, userId: string, reviewId: string, input: AssignmentBatchCommit) {
   return withReceipt(db, userId, input.idempotencyKey, { reviewId, input }, async tx => {
     const ids = input.transactionIds
     await lockRows(tx, userId, ids)
-    const p = await previewAssignmentBatch(tx, userId, reviewId, input)
+    const { preview: p, queue, selected, target } = await computeAssignmentPreview(tx, userId, reviewId, input)
     if (p.blockedRows.length) throw new DomainError(p.blockedRows[0].reason)
     if (p.eligibleCount === 0) throw stale()
     if (input.previewVersion !== p.previewVersion || ids.some(id => {
       const expected = input.expectedVersions[id], live = p.expectedVersions[id]
       return !expected || expected.updatedAt !== live.updatedAt || expected.splitRevision !== live.splitRevision
     })) throw stale()
+    const offer = await assignmentRuleOffer(tx, userId, input, {
+      targetProjectId: p.targetProjectId, targetRole: p.targetRole,
+      targetType: target.project?.type ?? null, selected, queue,
+    })
     const saved = await tx.transaction.updateManyAndReturn({
       where: { account: { userId }, id: { in: ids }, splits: { none: {} } },
       data: { projectId: p.targetProjectId },
@@ -124,7 +180,9 @@ export function commitAssignmentBatch(db: PrismaClient, userId: string, reviewId
     return { actionType: 'ASSIGNMENT_BATCH_APPLY', reviewId, targetIds: ids,
       summary: `${ids.length} ${ids.length === 1 ? 'entry' : 'entries'}${totals ? ` · ${totals}` : ''} → ${p.targetName}`,
       before: { rows: p.rows, versions: p.expectedVersions },
-      after: { targetProjectId: p.targetProjectId, targetName: p.targetName, targetRole: p.targetRole, count: ids.length,
+      after: { targetProjectId: p.targetProjectId, targetName: p.targetName, targetProjectName: p.targetName,
+        targetRole: p.targetRole, count: ids.length,
+        ...(offer ? { targetCategoryId: offer.category.id, targetCategoryName: offer.category.name, ruleOffer: offer.ruleOffer } : {}),
         currencyTotals: p.currencyTotals, versions: Object.fromEntries(saved.map(r => [r.id, version(r)])) } }
   })
 }

@@ -96,6 +96,7 @@
   "src/components/receipts/receipts-page-client.tsx": {"workspace":3,"workspaceId":4},
   "src/components/review/__tests__/review-undecided.browser.test.tsx": {"ReviewWorkspace":2,"workspace":1},
   "src/components/review/__tests__/review-workspace.browser.test.tsx": {"workspace":3,"ReviewWorkspace":4},
+  "src/components/review/__tests__/undecided-group-drawer.browser.test.tsx": {"workspace":2,"ReviewWorkspace":2},
   "src/components/rules/live-preview.tsx": {"workspaceName":2},
   "src/components/rules/rule-card.tsx": {"workspace":2},
   "src/components/rules/rule-editor.tsx": {"workspaceId":3},

@@ -218,6 +218,13 @@ async function activeRuleRows(db: Tx, userId: string): Promise<RuleRow[]> {
   })
 }
 
+/** True when any active rule wins on a selected row (import-equivalent facts). */
+export async function hasWinningRule(db: Tx, userId: string, selected: FactRow[]): Promise<boolean> {
+  if (!selected.length) return false
+  const rules = hydrateUserRules(await activeRuleRows(db, userId))
+  return selected.some(row => evaluateRules(importFact(row), rules, 'first').length > 0)
+}
+
 async function assignableProjects(db: Tx, userId: string) {
   const [businessType, projects] = await Promise.all([
     getUserBusinessType(userId, db),
@@ -311,7 +318,7 @@ export async function checkReviewRules(
   let suggestedKeyword: string | null = null
   if (!winnerList.length) {
     const selectedSet = new Set(transactionIds)
-    const inRecurringGroup = queue.groups.some(
+    const inRecurringGroup = [...queue.groups, ...queue.undecided].some(
       g => g.rows.length >= 2 && g.rows.some(r => selectedSet.has(r.id)),
     )
     if (requested.length >= 2 || inRecurringGroup) {
@@ -354,16 +361,18 @@ type OfferReceipt = {
 }
 
 /** Owner-facing one-liner for a pending rule offer. The project (when the
- *  receipt assigned one) is shown separately via `projectName`, since the
- *  owner can still opt out of carrying it into the rule. */
+ *  receipt assigned one) is shown separately via `projectName`. On a category
+ *  receipt the owner can opt out of carrying it into the rule; on an
+ *  assignment receipt the rule must set the project, so `requiresProject`
+ *  is true and the opt-out must not be offered. */
 export function ruleOfferSummary(keyword: string, categoryName: string): string {
   return `When description contains "${keyword}", set category to ${categoryName}`
 }
 
 export async function pendingRuleOffers(
   db: Tx, userId: string, receipts: OfferReceipt[],
-): Promise<{ receiptId: string; keyword: string; summary: string; projectName: string | null }[]> {
-  const candidates = receipts.filter(r => r.actionType === 'CATEGORY_BATCH_APPLY'
+): Promise<{ receiptId: string; keyword: string; summary: string; projectName: string | null; requiresProject: boolean }[]> {
+  const candidates = receipts.filter(r => (r.actionType === 'CATEGORY_BATCH_APPLY' || r.actionType === 'ASSIGNMENT_BATCH_APPLY')
     && !r.reversedByReceipt && !r.reversesReceiptId && parseRuleOffer(r)?.status === 'pending')
   if (!candidates.length) return []
   const saved = await db.savedRuleChangeReceipt.findMany({
@@ -382,6 +391,7 @@ export async function pendingRuleOffers(
       return {
         receiptId: r.id, keyword: offer.keyword,
         summary: ruleOfferSummary(offer.keyword, category), projectName,
+        requiresProject: r.actionType === 'ASSIGNMENT_BATCH_APPLY',
       }
     })
 }
@@ -391,7 +401,7 @@ async function loadOfferReceipt(db: Tx, userId: string, reviewId: string, receip
     where: { id: receiptId, userId, reviewId },
     include: { reversedByReceipt: { select: { id: true } } },
   })
-  if (!receipt || receipt.actionType !== 'CATEGORY_BATCH_APPLY') throw missing()
+  if (!receipt || (receipt.actionType !== 'CATEGORY_BATCH_APPLY' && receipt.actionType !== 'ASSIGNMENT_BATCH_APPLY')) throw missing()
   return receipt
 }
 
@@ -412,7 +422,7 @@ function offerTarget(receipt: { afterState: unknown }) {
  * (includeProject=false) always works.
  */
 async function resolveOfferedProject(
-  db: Tx, userId: string, receiptProjectId: string | null, includeProject: boolean,
+  db: Tx, userId: string, receiptProjectId: string | null, includeProject: boolean, fromAssignment = false,
 ): Promise<{ projectId: string | null; projectName: string | null }> {
   if (!includeProject || !receiptProjectId) return { projectId: null, projectName: null }
   const [businessType, project] = await Promise.all([
@@ -420,7 +430,9 @@ async function resolveOfferedProject(
     db.project.findFirst({ where: { id: receiptProjectId, userId, isActive: true }, select: assignmentSelect }),
   ])
   if (!project || !businessType || !canAssignProject(businessType, project)) {
-    throw invalid('The project from this category change is no longer available. Save the rule without a project, or choose a new assignment first.')
+    throw invalid(fromAssignment
+      ? 'The project from this assignment is no longer available. Choose a new assignment first.'
+      : 'The project from this category change is no longer available. Save the rule without a project, or choose a new assignment first.')
   }
   return { projectId: project.id, projectName: assignmentName(project) }
 }
@@ -732,12 +744,15 @@ export async function previewRuleOffer(
   const keyword = input.keyword.trim()
   const priority = input.priority ?? 40
   const includeProject = input.includeProject ?? true
+  if (receipt.actionType === 'ASSIGNMENT_BATCH_APPLY' && !includeProject) {
+    throw invalid('A rule saved from an assignment must also set the project. Save it with the project, or decline the offer.')
+  }
   const { categoryId, projectId: receiptProjectId, projectName: receiptProjectName } = offerTarget(receipt)
   const saved = await resolveSavedOffer(db, userId, receiptId,
     { keyword, priority, categoryId, projectId: includeProject ? receiptProjectId : null })
   if (saved) return saved
   if (receipt.reversedByReceipt) {
-    throw new DomainError('This category change was reversed, so its rule offer is no longer available.', 409)
+    throw new DomainError('This change was reversed, so its rule offer is no longer available.', 409)
   }
   const offer = parseRuleOffer(receipt)
   if (!offer || (offer.status !== 'pending' && offer.status !== 'claiming')) {
@@ -745,7 +760,7 @@ export async function previewRuleOffer(
   }
   assertSpecificKeyword(keyword)
   const category = await currentCategory(db, userId, categoryId)
-  const offered = await resolveOfferedProject(db, userId, receiptProjectId, includeProject)
+  const offered = await resolveOfferedProject(db, userId, receiptProjectId, includeProject, receipt.actionType === 'ASSIGNMENT_BATCH_APPLY')
   let previewHash: string
   let expiresAt: string
   let proposedId: string
@@ -787,6 +802,9 @@ export async function applyRuleOffer(
   const keyword = input.keyword.trim()
   const priority = input.priority ?? 40
   const includeProject = input.includeProject ?? true
+  if (receipt.actionType === 'ASSIGNMENT_BATCH_APPLY' && !includeProject) {
+    throw invalid('A rule saved from an assignment must also set the project. Save it with the project, or decline the offer.')
+  }
   const { categoryId, projectId: receiptProjectId } = offerTarget(receipt)
   const requestedProjectId = includeProject ? receiptProjectId : null
 
@@ -796,7 +814,7 @@ export async function applyRuleOffer(
     return saved
   }
   if (receipt.reversedByReceipt) {
-    throw new DomainError('This category change was reversed, so its rule offer is no longer available.', 409)
+    throw new DomainError('This change was reversed, so its rule offer is no longer available.', 409)
   }
   const offer = parseRuleOffer(receipt)
   if (!offer) throw new DomainError('This rule offer is no longer available.', 409)
@@ -839,10 +857,10 @@ export async function applyRuleOffer(
   try {
     receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
     if (receipt.reversedByReceipt) {
-      throw new DomainError('This category change was reversed, so its rule offer is no longer available.', 409)
+      throw new DomainError('This change was reversed, so its rule offer is no longer available.', 409)
     }
     const category = await currentCategory(db, userId, categoryId)
-    const offered = await resolveOfferedProject(db, userId, receiptProjectId, includeProject)
+    const offered = await resolveOfferedProject(db, userId, receiptProjectId, includeProject, receipt.actionType === 'ASSIGNMENT_BATCH_APPLY')
     let proposedId: string
     try {
       const preview = await previewRuleChange(userId, {

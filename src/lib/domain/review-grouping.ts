@@ -3,7 +3,7 @@ import { getUserBusinessType, type BusinessType } from '@/lib/business-type'
 import { assignmentName, isBusiness } from '@/lib/assignments'
 import { lockedThrough } from '@/lib/period-locks/guard'
 import { money } from '@/lib/money'
-import { day, fingerprint, reviewScope, version, type Tx } from './scope'
+import { day, fingerprint, reviewScope, version, withoutAccountNames, type Tx } from './scope'
 import { loadRows, linked, type BankRecord } from './records'
 import { rentBook, rentCandidates } from './rent-status'
 import { DomainError } from './errors'
@@ -44,7 +44,7 @@ type Candidate = ReturnType<typeof rentCandidates>[number]
 type DisplayRow = ReturnType<typeof displayRow>
 function makeItem(itemType: ItemInput['itemType'], itemKey: string, rows: DisplayRow[], reason: string,
   states: Map<string, ReviewItemState>, candidate?: Candidate) {
-  const factsVersion = fingerprint([itemType, rows, reason, candidate])
+  const factsVersion = fingerprint([itemType, withoutAccountNames(rows), reason, withoutAccountNames(candidate)])
   const prior = states.get(itemKey)
   const current = prior?.factsVersion === factsVersion ? prior : undefined
   const disposition = current?.disposition === 'DEFERRED' || current?.disposition === 'DISMISSED' ? current.disposition : 'OPEN'
@@ -60,6 +60,7 @@ export function partitionReview(rows: BankRecord[], businessType: BusinessType, 
   const personal: DisplayRow[] = [], alreadyCategorized: DisplayRow[] = []
   const groups: ReturnType<typeof makeItem>[] = [], exceptions: typeof groups = [], undecided: typeof groups = []
   const buckets = new Map<string, DisplayRow[]>()
+  const undecidedBuckets = new Map<string, { view: DisplayRow; reason: string }[]>()
   for (const row of rows) {
     const view = displayRow(row, businessType, through)
     const credit = byCredit.get(row.id)
@@ -79,9 +80,18 @@ export function partitionReview(rows: BankRecord[], businessType: BusinessType, 
       } else alreadyCategorized.push(view)
     } else if (row.categoryId || view.legacy || view.linked) {
       if (assignmentUndecided(row, businessType)) {
-        undecided.push(makeItem('UNDECIDED_ASSIGNMENT', `undecided:${row.id}`, [view],
-          view.linked ? 'Linked entry — assignment still undecided.' : view.legacy && !view.category
-            ? 'Legacy label — assignment still undecided.' : 'Category set — assignment still undecided.', states))
+        const reason = view.linked ? 'Linked entry — assignment still undecided.'
+          : view.legacy && !view.category ? 'Legacy label — assignment still undecided.'
+          : 'Category set — assignment still undecided.'
+        const key = !view.split && !view.linked && !view.locked ? normalizeGroupKey(row) : null
+        if (key) {
+          const bucketKey = `undecided_group:${view.currency}:${fingerprint(key)}`
+          const list = undecidedBuckets.get(bucketKey) ?? []
+          list.push({ view, reason })
+          undecidedBuckets.set(bucketKey, list)
+        } else {
+          undecided.push(makeItem('UNDECIDED_ASSIGNMENT', `undecided:${row.id}`, [view], reason, states))
+        }
       } else alreadyCategorized.push(view)
     } else {
       const key = normalizeGroupKey(row)
@@ -92,11 +102,20 @@ export function partitionReview(rows: BankRecord[], businessType: BusinessType, 
       buckets.set(bucket, list)
     }
   }
+  for (const [key, list] of undecidedBuckets) {
+    if (list.length > 1) {
+      undecided.push(makeItem('UNDECIDED_ASSIGNMENT', key, list.map(entry => entry.view),
+        'Same payee or similar description — assignment still undecided.', states))
+    } else {
+      undecided.push(makeItem('UNDECIDED_ASSIGNMENT', `undecided:${list[0].view.id}`, [list[0].view], list[0].reason, states))
+    }
+  }
   for (const [key, list] of buckets) {
     if (list.length > 1) groups.push(makeItem('CATEGORY_GROUP', key, list, 'Same payee or similar description.', states))
     else exceptions.push(makeItem('OUTLIER_TX', `tx:${list[0].id}`, list, 'Choose a category for this entry.', states))
   }
-  const total = personal.length + alreadyCategorized.length + undecided.length + exceptions.length + groups.reduce((s, g) => s + g.rowCount, 0)
+  const byRows = (items: typeof groups) => items.reduce((s, g) => s + g.rowCount, 0)
+  const total = personal.length + alreadyCategorized.length + byRows(undecided) + byRows(exceptions) + byRows(groups)
   if (total !== rows.length) throw new DomainError('Could not account for every bank record.')
   return { groups, exceptions, personal, alreadyCategorized, undecided, total }
 }

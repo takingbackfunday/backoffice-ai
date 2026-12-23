@@ -75,6 +75,10 @@ describe('review queue order', () => {
       .toBe('possible duplicate · Rent')
     expect(queueItemDescription(item({ itemType: 'CATEGORY_GROUP', itemKey: 'g', rowCount: 3, rows: [{ date: '2026-11-01', description: 'Bright Cleaning' }] })))
       .toBe('category group · Bright Cleaning · 3 entries')
+    expect(queueItemDescription(item({ itemType: 'UNDECIDED_ASSIGNMENT', itemKey: 'u', rowCount: 1, rows: [{ date: '2026-11-01', description: 'Bright Cleaning' }] })))
+      .toBe('project assignment · Bright Cleaning')
+    expect(queueItemDescription(item({ itemType: 'UNDECIDED_ASSIGNMENT', itemKey: 'u2', rowCount: 4, rows: [{ date: '2026-11-01', description: 'Bright Cleaning' }] })))
+      .toBe('project assignment · Bright Cleaning · 4 entries')
   })
 })
 

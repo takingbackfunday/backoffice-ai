@@ -5,6 +5,7 @@ import Link from 'next/link'
 import type { ReviewDetail, ReviewItem, ReviewRow } from '@/lib/domain/review-schemas'
 import { ReviewAssignmentControl } from './review-assignment-control'
 import { dispositionLabels, moneyText } from './format'
+import { BATCH_LIMIT } from './batches'
 import { orderedQueueItems, queueItemDescription } from './queue-order'
 import { button, card, primary } from './styles'
 
@@ -136,7 +137,7 @@ function RowCard({ row, reviewId, businessType, onChanged, busy, showLegacyLink 
 }
 
 export function ReviewQueueList({
-  review, busy, onSelect, onDisposition, onChanged, selectedIds, onToggleSelect,
+  review, busy, onSelect, onDisposition, onChanged, selectedIds, onToggleSelect, onToggleSelectMany,
 }: {
   review: ReviewDetail
   busy: boolean
@@ -145,6 +146,8 @@ export function ReviewQueueList({
   onChanged: () => void | Promise<void>
   selectedIds?: Set<string>
   onToggleSelect?: (transactionId: string) => void
+  /** Select/deselect every row of a grouped item at once; false = limit refused. */
+  onToggleSelectMany?: (transactionIds: string[], select: boolean) => boolean
 }) {
   const { queue } = review
   const ordered = orderedQueueItems([...queue.exceptions, ...queue.groups, ...(queue.undecided ?? [])])
@@ -179,6 +182,31 @@ export function ReviewQueueList({
               const card = <ItemCard item={item} busy={busy} onSelect={onSelect} onDisposition={onDisposition} />
               if (item.itemType !== 'UNDECIDED_ASSIGNMENT' || !selectedIds || !onToggleSelect || !row) {
                 return <div key={`${item.itemType}:${item.itemKey}`}>{card}</div>
+              }
+              if (item.rowCount > 1 && onToggleSelectMany) {
+                if (item.rowCount > BATCH_LIMIT) {
+                  return (
+                    <div key={`${item.itemType}:${item.itemKey}`} className="space-y-2">
+                      {card}
+                      <p className="text-muted-foreground">
+                        Use “Choose assignment” to assign this group in batches of {BATCH_LIMIT}.
+                      </p>
+                    </div>
+                  )
+                }
+                const rowIds = item.rows.map(entry => entry.id)
+                const selectedCount = rowIds.filter(id => selectedIds.has(id)).length
+                const allSelected = selectedCount === rowIds.length && rowIds.length > 0
+                const partiallySelected = selectedCount > 0 && !allSelected
+                return (
+                  <div key={`${item.itemType}:${item.itemKey}`} className="flex min-w-0 items-start gap-2">
+                    <input type="checkbox" className="mt-4 size-5 shrink-0" checked={allSelected}
+                      ref={element => { if (element) element.indeterminate = partiallySelected }}
+                      onChange={() => onToggleSelectMany(rowIds, !allSelected)} disabled={busy}
+                      aria-label={`Select all ${item.rowCount} ${row.description} entries for batch assignment`} />
+                    <div className="min-w-0 flex-1">{card}</div>
+                  </div>
+                )
               }
               return (
                 <div key={`${item.itemType}:${item.itemKey}`} className="flex min-w-0 items-start gap-2">

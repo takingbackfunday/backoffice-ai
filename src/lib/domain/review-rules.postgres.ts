@@ -8,6 +8,7 @@ import { reviewDetail } from './review-service'
 import {
   applyRuleOffer, checkReviewRules, declineRuleOffer, previewRuleOffer,
 } from './review-rules'
+import { previewAssignmentBatch, commitAssignmentBatch } from './broad-batch'
 import { loadUserRules } from '@/lib/rules/user-rules'
 import { categorizeRows } from '@/lib/rules/categorize-batch'
 import { RuleCheckSchema, RuleOfferPreviewSchema, RuleOfferResultSchema } from './review-schemas'
@@ -163,7 +164,7 @@ it('saves an opted-in rule after excluding one row, requiring acknowledgement, w
   const detail = await reviewDetail(db, f.userId, f.reviewId)
   expect(detail.features.rules).toBe(true)
   expect(detail.ruleOffers).toEqual([{
-    receiptId: receipt.id, keyword: 'Bright Cleaning', projectName: null,
+    receiptId: receipt.id, keyword: 'Bright Cleaning', projectName: null, requiresProject: false,
     summary: 'When description contains "Bright Cleaning", set category to Cleaning & maintenance',
   }])
 
@@ -515,7 +516,7 @@ it('saves a rule carrying the receipt project, assigns it on imports, and report
 
   const detail = await reviewDetail(db, f.userId, f.reviewId)
   expect(detail.ruleOffers).toEqual([{
-    receiptId: receipt.id, keyword: 'Bright Cleaning', projectName: 'Client',
+    receiptId: receipt.id, keyword: 'Bright Cleaning', projectName: 'Client', requiresProject: false,
     summary: 'When description contains "Bright Cleaning", set category to Cleaning & maintenance',
   }])
 
@@ -697,4 +698,139 @@ it('goes stale when a displaced rule\'s project is deactivated or renamed after 
     previewHash: gpreview.previewHash, expiresAt: gpreview.expiresAt, acknowledgeExcluded: true,
   })).rejects.toMatchObject({ status: 409, message: 'The rules or entries changed. Check the preview again.' })
   expect(await db.categorizationRule.count({ where: { userId: g.userId } })).toBe(1)
+})
+
+async function categorizedBrightGroup(f: Fixture, extra: Record<string, unknown> = {}) {
+  return Promise.all([
+    f.make('Bright Cleaning 20001', { categoryId: f.category.id, category: 'Cleaning & maintenance', ...extra }),
+    f.make('Bright Cleaning 20002', { categoryId: f.category.id, category: 'Cleaning & maintenance', ...extra }),
+    f.make('Bright Cleaning 20003', { categoryId: f.category.id, category: 'Cleaning & maintenance', ...extra }),
+  ])
+}
+
+async function applyAssignment(f: Fixture, ids: string[], offerRule?: { keyword: string; excludedIds?: string[] },
+  projectId: string | null = f.client.id) {
+  const select = { transactionIds: ids, projectId }
+  const preview = await previewAssignmentBatch(db, f.userId, f.reviewId, select)
+  return commitAssignmentBatch(db, f.userId, f.reviewId, {
+    ...select, previewVersion: preview.previewVersion, expectedVersions: preview.expectedVersions,
+    idempotencyKey: randomUUID(), ...(offerRule ? { offerRule } : {}),
+  })
+}
+
+it('stores a rule offer on a grouped assignment and saves a category+project rule for the next import', async () => {
+  const f = await fixture()
+  const rows = await categorizedBrightGroup(f)
+  // The existing-rule check works for undecided (already categorized) rows and
+  // suggests a keyword from the grouped undecided item.
+  const check = RuleCheckSchema.parse(await checkReviewRules(db, f.userId, f.reviewId, [rows[0].id]))
+  expect(check.winners).toEqual([])
+  expect(check.suggestedKeyword).toBe('Bright Cleaning')
+
+  const receipt = await applyAssignment(f, [rows[0].id, rows[1].id], { keyword: 'Bright Cleaning', excludedIds: [rows[2].id] })
+  const after = receipt.afterState as { ruleOffer?: { status: string; excludedIds: string[] } }
+  expect(receipt.actionType).toBe('ASSIGNMENT_BATCH_APPLY')
+  expect(receipt.afterState).toMatchObject({
+    targetProjectId: f.client.id, targetProjectName: 'Client',
+    targetCategoryId: f.category.id, targetCategoryName: 'Cleaning & maintenance',
+  })
+  expect(after.ruleOffer).toEqual({ keyword: 'Bright Cleaning', status: 'pending', excludedIds: [rows[2].id] })
+
+  const detail = await reviewDetail(db, f.userId, f.reviewId)
+  expect(detail.ruleOffers).toEqual([{
+    receiptId: receipt.id, keyword: 'Bright Cleaning', projectName: 'Client', requiresProject: true,
+    summary: 'When description contains "Bright Cleaning", set category to Cleaning & maintenance',
+  }])
+
+  // Assignment offers always carry the project: opting out is invalid and saves nothing.
+  await expect(previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning', includeProject: false }))
+    .rejects.toMatchObject({ status: 400 })
+  const preview = RuleOfferPreviewSchema.parse(
+    await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  expect(preview).toMatchObject({ projectName: 'Client', receiptProjectName: 'Client', categoryName: 'Cleaning & maintenance' })
+  await expect(applyRuleOffer(db, f.userId, f.reviewId, receipt.id, {
+    keyword: 'Bright Cleaning', priority: preview.priority, previewVersion: preview.previewVersion,
+    previewHash: preview.previewHash, expiresAt: preview.expiresAt, acknowledgeExcluded: true, includeProject: false,
+  })).rejects.toMatchObject({ status: 400 })
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(0)
+
+  const saved = RuleOfferResultSchema.parse(await applyRuleOffer(db, f.userId, f.reviewId, receipt.id, {
+    keyword: 'Bright Cleaning', priority: preview.priority, previewVersion: preview.previewVersion,
+    previewHash: preview.previewHash, expiresAt: preview.expiresAt, acknowledgeExcluded: true,
+  }))
+  if (saved.status !== 'saved') throw new Error('expected saved')
+  const rule = await db.categorizationRule.findUniqueOrThrow({ where: { id: saved.ruleId } })
+  expect(rule).toMatchObject({ categoryId: f.category.id, projectId: f.client.id, isActive: true })
+
+  const imported = categorizeRows([{
+    description: 'Bright Cleaning 99999', notes: null, amount: -60, currency: 'USD',
+    accountName: 'Checking', date: '2026-12-05T00:00:00.000Z', duplicateHash: randomUUID(),
+  }], await loadUserRules(f.userId, db))
+  expect(imported[0]).toMatchObject({ suggestedCategoryId: f.category.id, suggestedProjectId: f.client.id,
+    matchedRuleId: saved.ruleId })
+})
+
+it('reversal of a grouped assignment kills its pending rule offer, and decline works', async () => {
+  const f = await fixture()
+  const rows = await categorizedBrightGroup(f)
+  const receipt = await applyAssignment(f, [rows[0].id, rows[1].id], { keyword: 'Bright Cleaning', excludedIds: [rows[2].id] })
+  const { previewVersion } = await previewCorrection(db, f.userId, receipt.id)
+  await reverseReviewReceipt(db, f.userId, receipt.id, { previewVersion, reason: 'Wrong property', idempotencyKey: randomUUID() })
+  expect((await reviewDetail(db, f.userId, f.reviewId)).ruleOffers).toEqual([])
+  await expect(previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+    .rejects.toMatchObject({ status: 409 })
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(0)
+
+  const g = await fixture()
+  const grows = await categorizedBrightGroup(g)
+  const greceipt = await applyAssignment(g, [grows[0].id, grows[1].id], { keyword: 'Bright Cleaning' })
+  expect(await declineRuleOffer(db, g.userId, g.reviewId, greceipt.id)).toEqual({ status: 'declined' })
+  await expect(previewRuleOffer(db, g.userId, g.reviewId, greceipt.id, { keyword: 'Bright Cleaning' }))
+    .rejects.toMatchObject({ status: 409 })
+})
+
+it('does not store an assignment rule offer for invalid keywords, mixed categories, unverifiable exclusions or the flag off', async () => {
+  const cases: { keyword: string; excludedIds?: string[] }[] = [
+    { keyword: 'POS Purchase' },
+    { keyword: 'Bright Cleaning 20001' },
+    { keyword: 'Bright Cleaning', excludedIds: [randomUUID()] },
+  ]
+  for (const offerRule of cases) {
+    const f = await fixture()
+    const rows = await categorizedBrightGroup(f)
+    const receipt = await applyAssignment(f, [rows[0].id, rows[1].id], offerRule)
+    expect((receipt.afterState as { ruleOffer?: unknown }).ruleOffer).toBeUndefined()
+    expect((receipt.afterState as { targetCategoryId?: unknown }).targetCategoryId).toBeUndefined()
+    expect((await db.transaction.findUniqueOrThrow({ where: { id: rows[0].id } })).projectId).toBe(f.client.id)
+  }
+
+  // Excluded ids must be disjoint from the selection.
+  const f = await fixture()
+  const rows = await categorizedBrightGroup(f)
+  const overlap = await applyAssignment(f, [rows[0].id, rows[1].id],
+    { keyword: 'Bright Cleaning', excludedIds: [rows[1].id] })
+  expect((overlap.afterState as { ruleOffer?: unknown }).ruleOffer).toBeUndefined()
+
+  // Mixed categories across the selection store no offer.
+  const g = await fixture()
+  const [g1, g2] = await Promise.all([
+    g.make('Bright Cleaning 20001', { categoryId: g.category.id, category: 'Cleaning & maintenance' }),
+    g.make('Bright Cleaning 20002', { categoryId: g.other.id, category: 'Repairs' }),
+  ])
+  const mixed = await applyAssignment(g, [g1.id, g2.id], { keyword: 'Bright Cleaning' })
+  expect((mixed.afterState as { ruleOffer?: unknown }).ruleOffer).toBeUndefined()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: g1.id } })).projectId).toBe(g.client.id)
+
+  // Rules flag off: the assignment still applies, no offer is stored.
+  const h = await fixture()
+  const hrows = await categorizedBrightGroup(h)
+  vi.stubEnv('REVIEW_RULES_ENABLED', '0')
+  try {
+    const off = await applyAssignment(h, [hrows[0].id, hrows[1].id], { keyword: 'Bright Cleaning' })
+    expect((off.afterState as { ruleOffer?: unknown }).ruleOffer).toBeUndefined()
+    expect((await db.transaction.findUniqueOrThrow({ where: { id: hrows[0].id } })).projectId).toBe(h.client.id)
+  } finally {
+    vi.stubEnv('REVIEW_RULES_ENABLED', '1')
+  }
 })

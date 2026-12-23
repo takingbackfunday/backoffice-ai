@@ -23,7 +23,9 @@ it('gates assignment-batch routes behind the broad-batch flag and commits once t
   session.userId = userId
   const params = { params: Promise.resolve({ id: reviewId }) }
   vi.stubEnv('REVIEW_PILOT_ENABLED', '1')
-  expect((await choices(request(), params)).status).toBe(404)
+  // Flag off: choices are available with the pilot, but this outlier row is not
+  // in any undecided item, so preview 404s.
+  expect((await choices(request(), params)).status).toBe(200)
   expect((await preview(request({ transactionIds: [row.id], projectId: oak.id }), params)).status).toBe(404)
   const off = await (await detail(request(), params)).json()
   expect(off.data.features).toEqual({ broadBatch: false, freelancer: false, spendingFx: false, rules: false })

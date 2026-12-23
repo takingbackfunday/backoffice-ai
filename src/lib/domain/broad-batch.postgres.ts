@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { afterAll, expect, it } from 'vitest'
+import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import { db, owner } from './postgres-fixture'
 import { AssignmentBatchChoicesSchema, AssignmentBatchPreviewSchema } from './review-schemas'
 import { assignmentBatchChoices, commitAssignmentBatch, previewAssignmentBatch } from './broad-batch'
 import { previewCorrection, reverseReviewReceipt } from './corrections'
-import { reviewDetail } from './review-service'
+import { reviewDetail, setReviewItem } from './review-service'
 
 afterAll(() => db.$disconnect())
+afterEach(() => vi.unstubAllEnvs())
 
 async function batchFixture() {
   const { userId, base, reviewId, scope, checking, lock } = await owner('property')
@@ -41,6 +42,7 @@ it('offers only assignable destinations and never the legacy UNATTRIBUTED projec
 })
 
 it('previews, commits once across retries, reverses through the receipt, and blocks unsafe rows', async () => {
+  vi.stubEnv('REVIEW_BROAD_BATCH_ENABLED', '1')
   const f = await batchFixture()
   const select = { transactionIds: [f.unassigned.id, f.legacyRow.id], projectId: f.oak.id }
   const preview = AssignmentBatchPreviewSchema.parse(await previewAssignmentBatch(db, f.userId, f.reviewId, select))
@@ -92,6 +94,7 @@ it('previews, commits once across retries, reverses through the receipt, and blo
 })
 
 it('blocks rows in an account/year covered by a non-draft tax close', async () => {
+  vi.stubEnv('REVIEW_BROAD_BATCH_ENABLED', '1')
   const { userId, base, reviewId, scope, checking } = await owner('property')
   const oak = await db.project.create({ data: { userId, type: 'PROPERTY', name: 'Oak', slug: 'oak' } })
   const row = await db.transaction.create({ data: { ...base, accountId: checking.id, amount: -20,
@@ -102,6 +105,7 @@ it('blocks rows in an account/year covered by a non-draft tax close', async () =
 })
 
 it('refuses locked periods, out-of-scope rows and reversal after a later edit or deactivated destination', async () => {
+  vi.stubEnv('REVIEW_BROAD_BATCH_ENABLED', '1')
   const f = await batchFixture()
   await f.lock('2026-12-04')
   const locked = await previewAssignmentBatch(db, f.userId, f.reviewId, { transactionIds: [f.unassigned.id], projectId: f.oak.id })
@@ -136,6 +140,7 @@ it('refuses locked periods, out-of-scope rows and reversal after a later edit or
 })
 
 it('allows an explicit no-project batch only for personal mode and never offers business roles there', async () => {
+  vi.stubEnv('REVIEW_BROAD_BATCH_ENABLED', '1')
   const { userId, reviewId, base, scope, checking } = await owner('personal')
   const project = await db.project.create({ data: { userId, type: 'OTHER', name: 'Side', slug: 'side' } })
   await db.project.create({ data: { userId, type: 'PROPERTY', name: 'House', slug: 'house' } })
@@ -152,4 +157,178 @@ it('allows an explicit no-project batch only for personal mode and never offers 
   await reverseReviewReceipt(db, userId, receipt.id, { previewVersion, reason: 'Back to side', idempotencyKey: randomUUID() })
   expect((await db.transaction.findUniqueOrThrow({ where: { id: row.id } })).projectId).toBe(project.id)
   expect(scope.accountIds).toEqual([checking.id])
+})
+
+async function undecidedGroupFixture(businessType: 'property' | 'freelance' = 'property') {
+  const { userId, base, reviewId, checking } = await owner(businessType)
+  const oak = await db.project.create({ data: { userId,
+    type: businessType === 'freelance' ? 'CLIENT' : 'PROPERTY', name: 'Oak',
+    slug: businessType === 'freelance' ? 'client' : 'oak' } })
+  const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
+  const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Cleaning' } })
+  const make = (description: string, extra: Record<string, unknown> = {}) => db.transaction.create({ data: {
+    ...base, accountId: checking.id, amount: -60, date: new Date('2026-12-02'), description,
+    duplicateHash: randomUUID(), categoryId: category.id, category: 'Cleaning', ...extra,
+  } })
+  const bright = await Promise.all([make('Bright Cleaning 20001'), make('Bright Cleaning 20002'), make('Bright Cleaning 20003')])
+  const harbor = await Promise.all([make('Harbor Repairs 30001'), make('Harbor Repairs 30002')])
+  const solo = await make('Solo Supplies 40001')
+  const assigned = await make('Bright Cleaning 20009', { projectId: oak.id })
+  return { userId, reviewId, checking, oak, category, bright, harbor, solo, assigned }
+}
+
+it('groups undecided assignments by merchant and gates flag-off batches to one group', async () => {
+  const f = await undecidedGroupFixture()
+  const detail = await reviewDetail(db, f.userId, f.reviewId)
+  const grouped = detail.queue.undecided.filter(i => i.itemKey.startsWith('undecided_group:'))
+  expect(grouped.map(i => i.rowCount).sort()).toEqual([2, 3])
+  expect(grouped.every(i => i.reason === 'Same payee or similar description — assignment still undecided.')).toBe(true)
+  expect(detail.queue.undecided.find(i => i.itemKey === `undecided:${f.solo.id}`)).toMatchObject({
+    rowCount: 1, reason: 'Category set — assignment still undecided.',
+  })
+  expect(detail.queue.total).toBe(7)
+
+  // Flag off (default): any subset of one undecided item previews; cross-group,
+  // group+singleton and non-undecided picks 404.
+  const subset = await previewAssignmentBatch(db, f.userId, f.reviewId, { transactionIds: [f.bright[0].id], projectId: f.oak.id })
+  expect(subset).toMatchObject({ eligibleCount: 1, blockedRows: [] })
+  await expect(previewAssignmentBatch(db, f.userId, f.reviewId, {
+    transactionIds: [f.bright[0].id, f.harbor[0].id], projectId: f.oak.id,
+  })).rejects.toMatchObject({ status: 404 })
+  await expect(previewAssignmentBatch(db, f.userId, f.reviewId, {
+    transactionIds: [f.bright[0].id, f.solo.id], projectId: f.oak.id,
+  })).rejects.toMatchObject({ status: 404 })
+  await expect(previewAssignmentBatch(db, f.userId, f.reviewId, {
+    transactionIds: [f.assigned.id], projectId: f.oak.id,
+  })).rejects.toMatchObject({ status: 404 })
+
+  // Flag on: cross-group picks preview as before.
+  vi.stubEnv('REVIEW_BROAD_BATCH_ENABLED', '1')
+  const cross = await previewAssignmentBatch(db, f.userId, f.reviewId, {
+    transactionIds: [f.bright[0].id, f.harbor[0].id], projectId: f.oak.id,
+  })
+  expect(cross).toMatchObject({ eligibleCount: 2 })
+  vi.unstubAllEnvs()
+
+  // Deferring the grouped item defers the whole group as one decision.
+  const item = (await reviewDetail(db, f.userId, f.reviewId)).queue.undecided
+    .find(i => i.rows.some(r => r.id === f.bright[0].id))!
+  await setReviewItem(db, f.userId, f.reviewId, {
+    itemKey: item.itemKey, itemType: item.itemType, version: item.version, disposition: 'DEFERRED',
+  })
+  const after = await reviewDetail(db, f.userId, f.reviewId)
+  expect(after.queue.undecided.find(i => i.itemKey === item.itemKey)).toMatchObject({ disposition: 'DEFERRED', rowCount: 3 })
+  expect(after.queue.total).toBe(7)
+  expect(after).toMatchObject({ deferred: 1 })
+})
+
+it('commits and reverses a flag-off grouped subset through the receipt', async () => {
+  const f = await undecidedGroupFixture()
+  const select = { transactionIds: [f.bright[0].id, f.bright[1].id], projectId: f.oak.id }
+  const preview = await previewAssignmentBatch(db, f.userId, f.reviewId, select)
+  const receipt = await commitAssignmentBatch(db, f.userId, f.reviewId, {
+    ...select, previewVersion: preview.previewVersion, expectedVersions: preview.expectedVersions,
+    idempotencyKey: randomUUID(),
+  })
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[0].id } })).projectId).toBe(f.oak.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[2].id } })).projectId).toBeNull()
+  const { previewVersion } = await previewCorrection(db, f.userId, receipt.id)
+  await reverseReviewReceipt(db, f.userId, receipt.id, { previewVersion, reason: 'Wrong property', idempotencyKey: randomUUID() })
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[0].id } })).projectId).toBeNull()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[1].id } })).projectId).toBeNull()
+})
+
+async function commitAssignmentWithOffer(userId: string, reviewId: string, ids: string[], projectId: string | null,
+  offerRule?: { keyword: string; excludedIds?: string[] }) {
+  const preview = await previewAssignmentBatch(db, userId, reviewId, { transactionIds: ids, projectId })
+  return commitAssignmentBatch(db, userId, reviewId, {
+    transactionIds: ids, projectId, previewVersion: preview.previewVersion,
+    expectedVersions: preview.expectedVersions, idempotencyKey: randomUUID(),
+    ...(offerRule ? { offerRule } : {}),
+  })
+}
+
+function offerOf(receipt: Awaited<ReturnType<typeof commitAssignmentWithOffer>>) {
+  const after = receipt.afterState as { ruleOffer?: unknown; targetCategoryId?: unknown; targetProjectId?: unknown }
+  return after
+}
+
+it('stores a pending assignment rule offer for a grouped STANDARD property destination', async () => {
+  vi.stubEnv('REVIEW_RULES_ENABLED', '1')
+  const f = await undecidedGroupFixture()
+  const receipt = await commitAssignmentWithOffer(f.userId, f.reviewId,
+    [f.bright[0].id, f.bright[1].id], f.oak.id,
+    { keyword: 'Bright Cleaning', excludedIds: [f.bright[2].id] })
+  expect(offerOf(receipt)).toMatchObject({
+    targetProjectId: f.oak.id, targetCategoryId: f.category.id,
+    ruleOffer: { keyword: 'Bright Cleaning', status: 'pending', excludedIds: [f.bright[2].id] },
+  })
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[0].id } })).projectId).toBe(f.oak.id)
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(0)
+})
+
+it('stores a pending assignment rule offer for a grouped STANDARD client destination', async () => {
+  vi.stubEnv('REVIEW_RULES_ENABLED', '1')
+  const f = await undecidedGroupFixture('freelance')
+  const receipt = await commitAssignmentWithOffer(f.userId, f.reviewId,
+    [f.bright[0].id, f.bright[1].id], f.oak.id,
+    { keyword: 'Bright Cleaning', excludedIds: [f.bright[2].id] })
+  expect(offerOf(receipt)).toMatchObject({
+    targetProjectId: f.oak.id, targetCategoryId: f.category.id,
+    ruleOffer: { keyword: 'Bright Cleaning', status: 'pending', excludedIds: [f.bright[2].id] },
+  })
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[0].id } })).projectId).toBe(f.oak.id)
+})
+
+it('keeps the manual assignment but stores no offer for PERSONAL or SHARED_OVERHEAD destinations', async () => {
+  vi.stubEnv('REVIEW_RULES_ENABLED', '1')
+  for (const accountingRole of ['PERSONAL', 'SHARED_OVERHEAD'] as const) {
+    const f = await undecidedGroupFixture()
+    const builtin = await db.project.create({ data: { userId: f.userId, type: 'PROPERTY',
+      name: accountingRole === 'PERSONAL' ? 'Personal' : 'Business overhead',
+      slug: accountingRole.toLowerCase(), accountingRole } })
+    const receipt = await commitAssignmentWithOffer(f.userId, f.reviewId,
+      [f.bright[0].id, f.bright[1].id], builtin.id,
+      { keyword: 'Bright Cleaning', excludedIds: [f.bright[2].id] })
+    expect(offerOf(receipt).ruleOffer).toBeUndefined()
+    expect(offerOf(receipt).targetCategoryId).toBeUndefined()
+    expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[0].id } })).projectId).toBe(builtin.id)
+    expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[1].id } })).projectId).toBe(builtin.id)
+  }
+})
+
+it('keeps the manual assignment but stores no offer for a singleton undecided row or an exclusion outside the group', async () => {
+  vi.stubEnv('REVIEW_RULES_ENABLED', '1')
+  const soloFixture = await undecidedGroupFixture()
+  const soloReceipt = await commitAssignmentWithOffer(soloFixture.userId, soloFixture.reviewId,
+    [soloFixture.solo.id], soloFixture.oak.id, { keyword: 'Solo Supplies' })
+  expect(offerOf(soloReceipt).ruleOffer).toBeUndefined()
+  expect(offerOf(soloReceipt).targetCategoryId).toBeUndefined()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: soloFixture.solo.id } })).projectId).toBe(soloFixture.oak.id)
+
+  const f = await undecidedGroupFixture()
+  const receipt = await commitAssignmentWithOffer(f.userId, f.reviewId,
+    [f.bright[0].id, f.bright[1].id], f.oak.id,
+    { keyword: 'Bright Cleaning', excludedIds: [f.harbor[0].id] })
+  expect(offerOf(receipt).ruleOffer).toBeUndefined()
+  expect(offerOf(receipt).targetCategoryId).toBeUndefined()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[0].id } })).projectId).toBe(f.oak.id)
+})
+
+it('keeps the manual assignment but stores no offer when an existing rule already wins on a selected row', async () => {
+  vi.stubEnv('REVIEW_RULES_ENABLED', '1')
+  const f = await undecidedGroupFixture()
+  // The existing rule wins on only one of the two selected rows; any winner
+  // on the selection must still suppress the offer.
+  await db.categorizationRule.create({ data: { userId: f.userId, name: 'Existing Bright 20001', priority: 10,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright Cleaning 20001' }] },
+    categoryName: 'Cleaning', categoryId: f.category.id } })
+  const receipt = await commitAssignmentWithOffer(f.userId, f.reviewId,
+    [f.bright[0].id, f.bright[1].id], f.oak.id,
+    { keyword: 'Bright Cleaning', excludedIds: [f.bright[2].id] })
+  expect(offerOf(receipt).ruleOffer).toBeUndefined()
+  expect(offerOf(receipt).targetCategoryId).toBeUndefined()
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[0].id } })).projectId).toBe(f.oak.id)
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.bright[1].id } })).projectId).toBe(f.oak.id)
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(1)
 })

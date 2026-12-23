@@ -68,11 +68,13 @@ export function validateRuleDraft(keyword: string, priorityDraft: string): strin
 
 export function RuleOfferPanel({
   reviewId, receiptId, keyword, priority = RULE_OFFER_DEFAULT_PRIORITY,
-  onResolved, onLater, businessType, projectName, projectChoices,
+  onResolved, onLater, businessType, projectName, projectChoices, hideIncludeProjectOptOut,
 }: {
   reviewId: string
   receiptId: string
   businessType?: BusinessType
+  /** Always include the receipt project in the saved rule; hide its opt-out. */
+  hideIncludeProjectOptOut?: boolean
   /** Project recorded on the category receipt, if any. Seeds the include-project
    * checkbox so it survives a failing first preview. */
   projectName?: string | null
@@ -109,6 +111,10 @@ export function RuleOfferPanel({
   const receiptProjectRef = useRef<string | null>(projectName ?? null)
   const terms = getTerminology(businessType)
   const singular = terms?.entitySingular ?? 'project'
+  // Assignment offers (project required, opt-out hidden) follow a saved
+  // assignment change, not a category change — copy must not claim otherwise.
+  const isAssignmentOffer = Boolean(hideIncludeProjectOptOut)
+  const savedChangeKind = isAssignmentOffer ? 'assignment' : 'category'
   // Built-in destinations (Personal / overhead) are assignments, never a property/client.
   function isBuiltinName(name: string | null | undefined) {
     if (!name) return false
@@ -304,7 +310,7 @@ export function RuleOfferPanel({
   const equivalentResolved = phase.kind === 'equivalent' && phase.resolved
 
   function renderIncludeProjectCheckbox() {
-    if (!receiptProjectName) return null
+    if (!receiptProjectName || hideIncludeProjectOptOut) return null
     return (
       <label className="flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border bg-background p-3">
         <input type="checkbox" className="mt-1 size-5 shrink-0" checked={includeProject}
@@ -354,12 +360,12 @@ export function RuleOfferPanel({
     <section aria-labelledby="rule-offer-heading" className="min-w-0 space-y-3 rounded-lg border bg-muted/30 p-3">
       <h3 id="rule-offer-heading" className="font-medium">Save this as a rule for future imports?</h3>
       <p className="text-muted-foreground">
-        The category change above is already saved. Saving a rule is a separate decision for future imports only.
+        The {savedChangeKind} change above is already saved. Saving a rule is a separate decision for future imports only.
       </p>
       {changedNotice && <p role="status" className="text-amber-900">{changedNotice}</p>}
       {actionError && (
         <p role="alert" className="text-destructive">
-          {actionError} The category change is saved and unchanged.
+          {actionError} The {savedChangeKind} change is saved and unchanged.
           {lastApply ? ' You can retry saving the rule with the same details.' : ''}
         </p>
       )}
@@ -397,7 +403,11 @@ export function RuleOfferPanel({
               This rule is paused and will not run on future imports until it is resumed in Rules.
             </p>
           )}
-          <p className="text-muted-foreground">{RULE_SAVED_NOTE}</p>
+          <p className="text-muted-foreground">
+            {isAssignmentOffer
+              ? 'Reversing the assignment receipt does not disable this rule; pausing the rule does not undo prior entries.'
+              : RULE_SAVED_NOTE}
+          </p>
           <p><Link className="underline" href={rulesHref}>Review the rule in Rules</Link></p>
         </div>
       )}

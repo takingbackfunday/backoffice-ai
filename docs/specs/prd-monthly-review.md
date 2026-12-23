@@ -1,6 +1,6 @@
 # PRD: Monthly Review — fewer decisions next month
 
-**Status:** Proposed — Releases 1–3 unbuilt; Stage C surfaces in §4 are shipped/flag-gated · **Date:** 2026-12-23 (first written 2026-12-19) · **Users:** Personal, freelance and property owners · **Surface:** `/review` and the handoff from Upload; flag-gated read-only surfaces (MCP review handoff, Activity feed) read the same domain
+**Status:** Releases 1–3 built, not yet released; Stage C surfaces in §4 are shipped/flag-gated · **Date:** 2026-12-23 (first written 2026-12-19) · **Users:** Personal, freelance and property owners · **Surface:** `/review` and the handoff from Upload; flag-gated read-only surfaces (MCP review handoff, Activity feed) read the same domain
 
 **Companion:** [Stage B SDD](../proposals/sdd-mcp-first-hitl-assistant.md) · **Related:** [Bank account management](./prd-bank-account-management.md), [Canonical statement evidence status](../proposals/sdd-canonical-evidence-status.md)
 
@@ -96,6 +96,7 @@ Statements       6 accounts covered · 2 coverage unverified
 
 - Count each actionable group or exception once. Show affected transaction counts alongside groups. **N left** counts undecided items; deferred items appear as **Later** beside it, never added twice. A dismissal is explicit, excluded from **N left**, visible in history, reversible and counted separately.
 - Default order: possible duplicates, rent/deposit decisions, category groups, individual exceptions, then outstanding assignments. Within a type, use oldest date then stable ID. A possible repeat on a rent candidate must be visible before recording payment.
+- Outstanding assignments are grouped by merchant and currency, so entries left for later do not become one decision each. Split, linked and locked entries stay one per entry. A group can be assigned in part; blocked entries (tax allocation, closed tax year) are named and can be unchecked. This works whether or not `REVIEW_BROAD_BATCH_ENABLED` is on.
 - Recompute after each confirmed action. Categorizing a transaction can expose an outstanding project assignment. Use “N left” rather than a fixed denominator that becomes misleading.
 - **Skip for now** defers without applying. **Back** exits the drawer without a decision. When only deferred items remain, offer **Review later items** or **Finish with open items**. Never loop automatically through skipped work.
 - Retain rent/deposit comparison, explicit deposit confirmation, eligible Project assignment controls (active assignable destinations for the business type — Personal/overhead built-ins for business types only — plus the explicit no-project choice), per-action blocks (locked period and split/linked for all; active tax allocation for category and assignment actions; non-DRAFT Tax Close for assignments only), and correction receipts. A changed selection invalidates the previous preview. No advance on failure; preserve the selection and explain the recovery action. A completed review is not sealed: correcting an unreversed, non-correction receipt reopens it, subject to the same locks and blocks as the original action.
@@ -122,9 +123,9 @@ Statements       6 accounts covered · 2 coverage unverified
 - The picker starts empty. **Leave for later** is always allowed, because one merchant may serve several properties. Never guess, and never clear an existing assignment by omission. Say how many already-assigned entries a choice would move.
 - When one existing rule wins every selected entry, preselect both its category and its project, editable before apply. Partial or mixed matches preselect neither.
 - A chosen project adds the assignment blocks (a non-DRAFT Tax Close account-year) to the category blocks. Blocked entries block the whole confirmation until unchecked.
-- A rule offer from a receipt with a project shows that project before saving, included by default with an explicit opt-out. Equivalence, displacement and preview hashes include the project.
+- A category receipt with a project shows that project before saving a rule, included by default with an explicit opt-out. A grouped assignment offers a rule only for a Property or Client (not Personal or overhead). That rule must include the destination, even when resumed later; the owner can decline it. Equivalence, displacement and preview hashes include the project.
 
-**New rules.** After a successful category apply, show the opted-in owner a concise proposed rule:
+**New rules.** After a successful category apply, or a grouped assignment whose entries share one category and have no winning rule (the rule then sets both category and Property/Client), show the opted-in owner a concise proposed rule:
 
 ```text
 When description contains “Bright Cleaning”
@@ -175,7 +176,15 @@ Validate against fresh data on finish. If anything changed, refresh and ask agai
 | 3 — Rules in Review | Existing-rule suggestions and opt-in save with conflict preview | A confirmed rule works on the next qualifying import. Declining it changes nothing beyond the batch. |
 | Follow-up — Change detail | Reliable per-entry comparison, including changes to previously handled rows | Show exact deltas without sending owners through unchanged work. |
 
-Releases 1–3 constitute the proposed launch. Ship incrementally to a pilot (`REVIEW_PILOT_ENABLED` is a default-on emergency kill switch for web review routes, not a cohort gate — pilot selection needs its own allow-list; MCP review handoff has its own flag). Keep the current manual path available if rule evaluation fails.
+Releases 1–3 constitute the launch. Keep the current manual path available if rule evaluation fails.
+
+**Release decisions (2026-12-23):**
+
+- Release to everyone. There is no pilot cohort and no allow-list. `REVIEW_PILOT_ENABLED` stays a default-on emergency kill switch for web review routes; MCP review handoff has its own flag.
+- Set `REVIEW_RULES_ENABLED=1` at launch.
+- Set `STATEMENT_INTERVAL_COVERAGE_ENABLED=1` at release. Statement headers persist only for imports made while it is on, so earlier imports stay **Coverage unverified** until re-imported.
+- Both flags are production changes on Fly, applied only as part of the release.
+- Saved review progress (deferred and dismissed items, finished status) may reset once when this ships, because item fingerprints no longer include the bank account name.
 
 - Reuse [Review service](../../src/lib/domain/review-service.ts), [grouping](../../src/lib/domain/review-grouping.ts), [coverage](../../src/lib/domain/observed-coverage.ts) (`src/lib/domain/coverage-tier.ts`, `src/lib/domain/statement-header.ts`, `src/lib/domain/monitor-coverage-summary.ts`) and [the existing drawers](../../src/components/review/), including the flag-gated Stage C surfaces (assignment batches via `REVIEW_BROAD_BATCH_ENABLED`; invoice follow-up drafts; spending/FX panel). Preserve owner scoping, account-scope locks (`lockOwnedAccounts`), stale-preview checks, idempotency, receipts, the 500-entry batch limit and 10,000-record review limit. Archived accounts remain valid review history; only new-activity destinations are barred. Split oversized groups into explicit batches (assignment batches already have a UI; category batches over 500 entries are rejected today and need an explicit batch path). Extend `listReviews`/`ReviewListSchema` with institution and type (today only id/name/currency/archivedAt are selected) to meet §3A.3, and add a dismissed count to the review detail schema/UI (today only `openItems`/`deferred` exist).
 - [Category preview](../../src/lib/domain/category-batch.ts) now accepts cross-group selections (one target category, one currency, ≤500 entries) and an opt-in read-only `dryRun` that evaluates active rules first-match over every selected row, but returns only aggregate active/evaluated/matched/unmatched counts and at most 20 samples (no per-winner/per-category breakdown) — only after a target category is chosen, with partial facts (`notes: null`, `tags: []`), and the Review drawer never sends it. Category-batch routes are gated only by `REVIEW_PILOT_ENABLED`, not `REVIEW_BROAD_BATCH_ENABLED` — rollback is a code revert. Extend this into a read-only preselection check with complete per-winner/per-category counts and import-equivalent facts before any category is picked. Reuse the shipped [saved-rule domain and service](./sdd-mcp-saved-rules.md) (validation, precedence, preview-hash and idempotency patterns; `MCP_SAVED_RULES_ENABLED`/`MCP_DIRECT_APPROVAL_ENABLED` gate MCP tool registration only — a Review UI surface should gate on its own Review flag) and shared `loadUserRules`/`evaluateRules` logic. Do not build a parallel rules engine.
@@ -205,11 +214,11 @@ Releases 1–3 constitute the proposed launch. Ship incrementally to a pilot (`R
 | Concurrent edit during finish | Refresh and retry; no stale completion is saved. |
 | Category group over 500 entries | Split into explicit batches of at most 500; each batch previews and applies on its own. A direct request over 500 is rejected with the limit stated. |
 
-## 6. How we'll judge the pilot
+## 6. How we'll judge the release
 
-Measure a baseline before rollout. Compare the same owners across comparable months, separately for first-time and returning users. These are proposed targets, not observed results.
+Measure a baseline from existing records. Compare the same owners across comparable months, separately for first-time and returning users. These are proposed targets, not observed results.
 
 - **Primary:** 25% fewer manual category decisions per 100 imported entries by the third comparable month. Count a batch as one decision. Track deferrals, dismissals and excluded accounts alongside it so hiding work cannot look like progress. Measure decision counts from receipts and item states; assignment batches belong in the baseline.
 - **Usability:** Median time from opening Review to the first successful decision under 60 seconds for sessions with actionable work (measure review creation to first receipt until client timing exists — there is no analytics primitive today). Verify the flow on phone and desktop.
-- **Trust:** Zero false clean finishes in the acceptance scenarios. Monitor corrections, rule pauses and recategorizations after rule-driven imports. Investigate any increase before expanding rollout.
-- **Instrumentation:** Record scope counts (archived-in-scope, archived-excluded and silent separately), queue counts, decision type, elapsed time, rule preview/save outcomes, finish reasons and subsequent corrections server-side at action time — decision type, elapsed creation-to-first-receipt and corrections can come from receipts/item states, while scope/queue counts, preview outcomes and finish reasons need new server-side counters (preview is read-only today and finish stores no reason). Keep raw descriptions, account names, amounts and rule text out of any future product analytics.
+- **Trust:** Zero false clean finishes in the acceptance scenarios. Monitor corrections, rule pauses and recategorizations after rule-driven imports. Investigate any increase.
+- **Instrumentation:** No usage counters are built (decided 2026-12-23). Existing receipts and item states cover decision counts, time from review creation to first decision, and corrections. Scope and queue counts, rule preview outcomes and finish reasons are not measured. Keep raw descriptions, account names, amounts and rule text out of any future product analytics.

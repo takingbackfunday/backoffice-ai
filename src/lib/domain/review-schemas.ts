@@ -51,6 +51,10 @@ const assignmentBatch = z.object({
 export const AssignmentBatchPreviewBodySchema = withProjectAlias(assignmentBatch, 'canonical')
 export const AssignmentBatchCommitBodySchema = withProjectAlias(assignmentBatch.extend({
   expectedVersions: z.record(RowVersionSchema), previewVersion: id, idempotencyKey: key,
+  offerRule: z.object({
+    keyword: z.string().trim().min(1).max(120),
+    excludedIds: z.array(id).refine(a => new Set(a).size === a.length, 'Duplicate selection.').optional(),
+  }).strict().optional(),
 }), 'canonical')
 const rent = z.object({ purpose: z.literal('RENT'), transactionId: id, invoiceId: id }).strict()
 const deposit = z.object({ purpose: z.literal('REFUNDABLE_DEPOSIT'), transactionId: id, leaseId: id }).strict()
@@ -297,10 +301,9 @@ export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   dismissed: z.number().optional(), lastReviewedAt: text.nullable().optional(), changedSinceReview: z.boolean().optional(),
   categories: named.array(), receipts: ReceiptSchema.array(),
   importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional(), rules: z.boolean().optional() }),
-  // Release 3: pending rule offers on category receipts (always emitted by the
-  // server; optional here so older fixtures still parse).
+  // Assignment offers require the project. Older category-only offers omit this flag.
   ruleOffers: z.object({ receiptId: id, keyword: text, summary: text,
-    projectName: text.nullable().optional() }).array().optional(),
+    projectName: text.nullable().optional(), requiresProject: z.boolean().optional() }).array().optional(),
   // Assignable destinations; emitted for property and freelance users only.
   projectChoices: z.object({ projectId: id, name: text, role: text }).array().optional(),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),

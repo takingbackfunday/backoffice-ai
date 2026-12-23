@@ -6,6 +6,16 @@ import { IsoDateSchema, type ScopeInput } from './review-schemas'
 export type Tx = Prisma.TransactionClient
 export const day = (date: Date) => date.toISOString().slice(0, 10)
 export const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+/** Account names are display labels: renaming an account must not change review facts. */
+export const withoutAccountNames = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(withoutAccountNames)
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    return Object.fromEntries(Object.entries(value)
+      .filter(([key, entry]) => typeof entry !== 'string' || (key !== 'account' && key !== 'accountName'))
+      .map(([key, entry]) => [key, withoutAccountNames(entry)]))
+  }
+  return value
+}
 export const version = (row: { updatedAt: Date; splitRevision: number }) => ({
   updatedAt: row.updatedAt.toISOString(), splitRevision: row.splitRevision,
 })

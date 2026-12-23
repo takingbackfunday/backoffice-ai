@@ -24,6 +24,53 @@ export function choiceLabel(choice: { projectId: string | null; name: string; ro
   return choice.name
 }
 
+export function AssignmentDestinationChoices({ choices, businessType, value, onChange, disabled, name, onRefreshChoices }: {
+  choices: BatchChoice[]
+  businessType: BusinessType
+  value: string | null | undefined
+  onChange: (projectId: string | null) => void
+  disabled?: boolean
+  name: string
+  onRefreshChoices?: () => void
+}) {
+  const terms = getTerminology(businessType)
+  const standard = choices.filter(choice => choice.role === 'STANDARD')
+  const other = choices.filter(choice => choice.projectId !== null && choice.role !== 'STANDARD')
+  const none = choices.filter(choice => choice.projectId === null)
+  const radioGroup = (legend: string, list: BatchChoice[]) => list.length > 0 && (
+    <fieldset className="space-y-1.5">
+      {legend && <legend className="text-sm font-medium">{legend}</legend>}
+      {list.map(choice => (
+        <label key={choice.projectId ?? 'none'} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2">
+          <input type="radio" name={name} className="size-5 shrink-0"
+            checked={value === choice.projectId} onChange={() => onChange(choice.projectId)} disabled={disabled} />
+          <span className="min-w-0">{choiceLabel(choice, businessType)}</span>
+        </label>
+      ))}
+    </fieldset>
+  )
+  return (
+    <>
+      {radioGroup(terms?.sidebarSectionLabel ?? 'Assignments', standard)}
+      {radioGroup('Other assignments', other)}
+      {radioGroup('', none)}
+      {terms && (
+        <p>
+          <a className="inline-flex min-h-11 items-center underline" href={terms.addHref} target="_blank" rel="noreferrer">
+            + Add {terms.entitySingular}
+          </a>
+          {onRefreshChoices && (
+            <>
+              {' · '}
+              <button type="button" className="min-h-11 underline" onClick={onRefreshChoices}>Refresh choices</button>
+            </>
+          )}
+        </p>
+      )}
+    </>
+  )
+}
+
 export function AssignmentBatchDialog({
   reviewId, businessType, selectedIds, actions, onDeselect, onDone, onClose, onViewReceipt,
 }: {
@@ -118,27 +165,9 @@ export function AssignmentBatchDialog({
     if (saved) setReceipt(saved)
   }
 
-  const terms = getTerminology(businessType)
-  const allChoices = choices?.choices ?? []
-  const standard = allChoices.filter(choice => choice.role === 'STANDARD')
-  const other = allChoices.filter(choice => choice.projectId !== null && choice.role !== 'STANDARD')
-  const none = allChoices.filter(choice => choice.projectId === null)
   const blockedIds = preview?.blockedRows.map(row => row.id) ?? []
   const canConfirm = !overLimit && !!preview && !loadingPreview && !!idempotencyKey && preview.blockedRows.length === 0
     && preview.eligibleCount > 0 && !actions.busy
-
-  const radioGroup = (legend: string, list: BatchChoice[]) => list.length > 0 && (
-    <fieldset className="space-y-1.5">
-      {legend && <legend className="text-sm font-medium">{legend}</legend>}
-      {list.map(choice => (
-        <label key={choice.projectId ?? 'none'} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 py-2">
-          <input type="radio" name="assignment-batch-destination" className="size-5 shrink-0"
-            checked={choiceId === choice.projectId} onChange={() => changeChoice(choice.projectId)} disabled={actions.busy} />
-          <span className="min-w-0">{choiceLabel(choice, businessType)}</span>
-        </label>
-      ))}
-    </fieldset>
-  )
 
   return (
     <Dialog open onOpenChange={next => {
@@ -181,20 +210,9 @@ export function AssignmentBatchDialog({
               <p role="status" className="text-muted-foreground">No entries are selected. Close this dialog to pick entries in Undecided assignment.</p>
             )}
             {choices && selectedIds.length > 0 && (
-              <>
-                {radioGroup(terms?.sidebarSectionLabel ?? 'Assignments', standard)}
-                {radioGroup('Other assignments', other)}
-                {radioGroup('', none)}
-                {terms && (
-                  <p>
-                    <a className="inline-flex min-h-11 items-center underline" href={terms.addHref} target="_blank" rel="noreferrer">
-                      + Add {terms.entitySingular}
-                    </a>
-                    {' · '}
-                    <button type="button" className="min-h-11 underline" onClick={() => setChoicesAttempt(n => n + 1)}>Refresh choices</button>
-                  </p>
-                )}
-              </>
+              <AssignmentDestinationChoices choices={choices.choices} businessType={businessType}
+                value={choiceId} onChange={changeChoice} disabled={actions.busy}
+                name="assignment-batch-destination" onRefreshChoices={() => setChoicesAttempt(n => n + 1)} />
             )}
             {previewError && (
               <p role="alert" className="text-destructive">{previewError}{' '}

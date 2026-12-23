@@ -149,12 +149,15 @@ it('keeps categorized business rows with no or UNATTRIBUTED assignment open as u
   const read = () => reviewDetail(db, userId, reviewId)
   const finish = () => patchReview(db, userId, reviewId, { status: 'COMPLETED' })
   const initial = await read()
-  expect(initial.queue.undecided.map(item => item.rows[0].id).sort()).toEqual([nullRow.id, legacyRow.id].sort())
+  // Both rows share one merchant group: a single grouped undecided item.
+  expect(initial.queue.undecided).toHaveLength(1)
+  expect(initial.queue.undecided[0].itemKey).toMatch(/^undecided_group:/)
+  expect(initial.queue.undecided[0].rows.map(item => item.id).sort()).toEqual([nullRow.id, legacyRow.id].sort())
   expect(initial.queue.alreadyCategorized).toHaveLength(0)
-  expect(initial).toMatchObject({ openItems: 2, canComplete: false })
+  expect(initial).toMatchObject({ openItems: 1, canComplete: false })
   expect((await finish()).status).toBe('COMPLETED_WITH_OPEN_ITEMS')
 
-  const first = initial.queue.undecided.find(item => item.rows[0].id === nullRow.id)!
+  const first = initial.queue.undecided[0]
   await setReviewItem(db, userId, reviewId, { itemKey: first.itemKey, itemType: first.itemType,
     version: first.version, disposition: 'DEFERRED' })
   expect((await read()).queue.undecided.find(item => item.itemKey === first.itemKey)).toMatchObject({ disposition: 'DEFERRED' })
@@ -162,6 +165,7 @@ it('keeps categorized business rows with no or UNATTRIBUTED assignment open as u
   await db.transaction.update({ where: { id: nullRow.id }, data: { projectId: client.id } })
   const afterAssign = await read()
   expect(afterAssign.queue.undecided.map(item => item.rows[0].id)).toEqual([legacyRow.id])
+  expect(afterAssign.queue.undecided[0].itemKey).toBe(`undecided:${legacyRow.id}`)
   expect(afterAssign).toMatchObject({ openItems: 1 })
   expect(afterAssign.queue.undecided.every(item => item.disposition === 'OPEN')).toBe(true)
 
@@ -514,4 +518,56 @@ it('labels imported-row reviews as limited and rejects archived import destinati
   let caught: unknown
   try { assertActiveAccount(archived) } catch (err) { caught = err }
   expect(caught).toMatchObject({ status: 409, code: 'ACCOUNT_ARCHIVED' })
+})
+
+it('renaming an account keeps deferred and dismissed items and a finished review finished', async () => {
+  const { userId, base, reviewId, checking } = await owner('personal')
+  await db.transaction.createMany({ data: [
+    { ...base, accountId: checking.id, date: new Date('2026-12-02'), description: 'Coffee Shop 10001', amount: '-20.00', duplicateHash: randomUUID() },
+    { ...base, accountId: checking.id, date: new Date('2026-12-03'), description: 'Coffee Shop 10002', amount: '-20.00', duplicateHash: randomUUID() },
+    { ...base, accountId: checking.id, date: new Date('2026-12-04'), description: 'Solo Purchase 20001', amount: '-20.00', duplicateHash: randomUUID() },
+  ] })
+  const read = () => reviewDetail(db, userId, reviewId)
+  const initial = await read()
+  const group = initial.queue.groups[0]
+  const solo = initial.queue.exceptions[0]
+  await setReviewItem(db, userId, reviewId, { itemKey: group.itemKey, itemType: group.itemType, version: group.version, disposition: 'DEFERRED' })
+  await setReviewItem(db, userId, reviewId, { itemKey: solo.itemKey, itemType: solo.itemType, version: solo.version, disposition: 'DISMISSED' })
+  const finished = await patchReview(db, userId, reviewId, { status: 'COMPLETED' })
+  const before = await read()
+  expect(before).toMatchObject({ status: finished.status, deferred: 1, dismissed: 1, changedSinceReview: false })
+
+  await db.account.update({ where: { id: checking.id }, data: { name: 'Renamed Checking' } })
+  const after = await read()
+  expect(after).toMatchObject({ status: finished.status, deferred: 1, dismissed: 1, changedSinceReview: false })
+  expect(after.status).not.toBe('IN_PROGRESS')
+  expect(after.preparedVersion).toBe(before.preparedVersion)
+  expect(after.queue.groups[0]).toMatchObject({ disposition: 'DEFERRED' })
+  expect(after.queue.exceptions[0]).toMatchObject({ disposition: 'DISMISSED' })
+  expect(after.queue.groups[0].rows.every(r => r.account === 'Renamed Checking')).toBe(true)
+})
+
+it('renaming an account keeps a dismissed rent candidate and a COMPLETED review', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, reviewId, row, base, project, checking } = await rental()
+  const batch = await db.importBatch.create({ data: { accountId: checking.id, filename: 'December.csv', rowCount: 1 } })
+  await db.importStatementHeader.create({ data: { importBatchId: batch.id, accountId: checking.id,
+    periodStart: new Date('2026-12-01'), periodEnd: new Date('2026-12-31'), currency: 'USD', source: 'csv' } })
+  const read = () => reviewDetail(db, userId, reviewId)
+  const item = (await read()).queue.exceptions[0]
+  expect(item.itemType).toBe('RENT_CREDIT_EXCEPTION')
+  await setReviewItem(db, userId, reviewId, { itemKey: item.itemKey, itemType: item.itemType, version: item.version, disposition: 'DISMISSED' })
+  await db.transaction.create({ data: { ...base, projectId: project.id, amount: -35, category: 'Fees', date: new Date('2026-12-31'), duplicateHash: randomUUID() } })
+  expect((await patchReview(db, userId, reviewId, { status: 'COMPLETED' })).status).toBe('COMPLETED')
+  const before = await read()
+  expect(before).toMatchObject({ status: 'COMPLETED', dismissed: 1, changedSinceReview: false })
+
+  await db.account.update({ where: { id: checking.id }, data: { name: 'Renamed Bank' } })
+  const after = await read()
+  expect(after).toMatchObject({ status: 'COMPLETED', dismissed: 1, changedSinceReview: false })
+  expect(after.preparedVersion).toBe(before.preparedVersion)
+  expect(after.queue.exceptions[0]).toMatchObject({ disposition: 'DISMISSED', itemKey: item.itemKey })
+  expect(after.queue.exceptions[0].rows[0].account).toBe('Renamed Bank')
+  expect(after.queue.exceptions[0].candidate).toMatchObject({ account: 'Renamed Bank' })
+  expect(after.queue.exceptions[0].rows[0].id).toBe(row.id)
 })
