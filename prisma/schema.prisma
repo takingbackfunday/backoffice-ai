@@ -31,6 +31,7 @@ model Account {
   type                AccountType
   currency            String               @default("USD")
   lastImportAt        DateTime?
+  archivedAt          DateTime?
   transactions        Transaction[]
   importBatches       ImportBatch[]
   bankPlaybook        BankPlaybook?

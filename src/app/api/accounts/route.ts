@@ -1,11 +1,12 @@
 import { auth } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
+import { invalidateSnapshotCache } from '@/lib/agent/snapshot-cache'
 import { ok, created, badRequest, unauthorized, serverError } from '@/lib/api-response'
 
 const CreateAccountSchema = z.object({
   institutionSchemaId: z.string().min(1),
-  name: z.string().min(1, 'Account name is required'),
+  name: z.string().trim().min(1, 'Account name is required').max(200),
   type: z.enum(['CREDIT_CARD', 'DEBIT_CARD', 'CHECKING', 'SAVINGS', 'BUSINESS_CHECKING', 'TRUST_ACCOUNT']),
   currency: z.string().length(3).default('USD'),
 })
@@ -43,6 +44,7 @@ export async function POST(request: Request) {
       include: { institution: true },
     })
 
+    invalidateSnapshotCache(userId)
     return created(account)
   } catch {
     return serverError('Failed to create account')

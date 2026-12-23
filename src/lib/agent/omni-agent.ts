@@ -34,12 +34,9 @@ export interface OmniResult {
 
 // ── Snapshot cache (60s TTL per userId) ──────────────────────────────────────
 
-const snapshotCache = new Map<string, { data: string; expiresAt: number }>()
+import { snapshotCache } from './snapshot-cache'
+export { invalidateSnapshotCache } from './snapshot-cache'
 const SNAPSHOT_TTL_MS = 60_000
-
-export function invalidateSnapshotCache(userId: string) {
-  snapshotCache.delete(userId)
-}
 
 async function buildSnapshot(userId: string): Promise<string> {
   const cached = snapshotCache.get(userId)
