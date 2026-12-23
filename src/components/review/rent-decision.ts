@@ -51,3 +51,11 @@ export const chargeStatusLabels: Record<string, string> = {
   OPEN: 'Open', PARTIAL: 'Partially paid', PAID: 'Paid', OVERDUE: 'Overdue',
   MIXED_CHARGE_LINES: 'Mixed charges', NO_CHARGE_RECORDED: 'No charge recorded',
 }
+
+export function chargeStatusLine(charge: Pick<RentCharge, 'status' | 'dueDate' | 'overdue' | 'manualPayment'>) {
+  const statusLabel = chargeStatusLabels[charge.status] ?? charge.status
+  const parts = [statusLabel, `Due ${charge.dueDate}`]
+  if (charge.overdue && statusLabel !== 'Overdue') parts.push('Overdue')
+  if (charge.manualPayment) parts.push('Includes a manual payment')
+  return parts.join(' · ')
+}

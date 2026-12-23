@@ -153,6 +153,11 @@ describe('review start panel in Chrome', () => {
 
       const notIncludedSummary = page.locator('summary', { hasText: '1 other account not included' })
       await notIncludedSummary.waitFor()
+      // The flex summary drops the native disclosure marker, so an explicit
+      // chevron must signal that "Change month or accounts" opens.
+      const changeSummary = page.locator('summary', { hasText: 'Change month or accounts' })
+      expect(await changeSummary.locator('svg').count()).toBe(1)
+      expect(await changeSummary.textContent()).toContain('Change month or accounts')
       const notIncludedItem = page.locator('li', { hasText: 'Travel Card' })
       expect(await notIncludedItem.isVisible()).toBe(false)
       await notIncludedSummary.click()
@@ -529,6 +534,48 @@ describe('review start panel in Chrome', () => {
       await page.getByLabel(/End date/).fill('2026-10-31')
       expect(await name.inputValue()).toBe('October 2026')
       expect(state.previewRequests).toBe(0)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('keeps the checkbox beside a long account name at 375px, with name and hint wrapping in the next column', { timeout: 30_000 }, async () => {
+    const js = await bundle(`
+      import { createRoot } from 'react-dom/client'
+      import { ScopeAccountList } from '@/components/review/scope-account-list'
+      const accounts = [{ id: 'a1', name: 'Holiday Savings Pot With A Very Long Account Name' }]
+      createRoot(document.getElementById('root')).render(
+        <ScopeAccountList accounts={accounts} selectedIds={[]} onChange={() => {}} hints={{ a1: '3 bank records' }} />
+      )
+    `)
+    const state: RouteState = { posts: [], previewRequests: 0 }
+    const { browser, page, errors } = await openPage(js, state)
+    try {
+      const checkbox = page.getByRole('checkbox')
+      await checkbox.waitFor()
+      // This harness loads no Tailwind; supply the utility semantics the row
+      // relies on so the geometry assertions measure the component's flex
+      // structure (nowrap row, shrinkable column) rather than unstyled flow.
+      await page.addStyleTag({ content: '.flex{display:flex;align-items:flex-start;gap:.5rem}.mt-1{margin-top:.25rem}.size-5{width:1.25rem;height:1.25rem}.shrink-0{flex-shrink:0}.min-w-0{min-width:0}.block{display:block}.break-words{overflow-wrap:break-word}.text-sm{font-size:.875rem}.space-y-0\\.5>*+*{margin-top:.125rem}' })
+      const name = page.getByText('Holiday Savings Pot With A Very Long Account Name')
+      const hint = page.getByText('3 bank records')
+      const checkboxBox = await checkbox.boundingBox()
+      const nameBox = await name.boundingBox()
+      const hintBox = await hint.boundingBox()
+      expect(checkboxBox).not.toBeNull()
+      expect(nameBox).not.toBeNull()
+      expect(hintBox).not.toBeNull()
+      // Checkbox sits beside the name's first line, not on its own line above it.
+      expect(checkboxBox!.x).toBeLessThan(nameBox!.x)
+      expect(checkboxBox!.y).toBeGreaterThanOrEqual(nameBox!.y - 2)
+      expect(checkboxBox!.y).toBeLessThan(nameBox!.y + nameBox!.height)
+      // Name wraps within the column next to the checkbox, and the hint
+      // follows it in that same column.
+      expect(nameBox!.height).toBeGreaterThan(24)
+      expect(hintBox!.x).toBeGreaterThanOrEqual(nameBox!.x - 1)
+      expect(hintBox!.y).toBeGreaterThanOrEqual(nameBox!.y + nameBox!.height - 1)
+
+      const widths = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }))
+      expect(widths.scroll).toBeLessThanOrEqual(widths.inner)
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })

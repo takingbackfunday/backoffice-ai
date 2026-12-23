@@ -38,11 +38,13 @@ export function ScopeAccountList({ accounts, selectedIds, onChange, disabled, hi
         onClick={() => onChange([])}>Clear</button>
       <span role="status" className="text-sm">{selectedIds.length} selected</span>
     </div>
-    {visible.map(a => <label key={a.id} className={actions + ' min-h-11'}>
-      <input type="checkbox" className="size-5 shrink-0" checked={selectedIds.includes(a.id)} disabled={disabled}
+    {visible.map(a => <label key={a.id} className="flex min-h-11 cursor-pointer items-start gap-2">
+      <input type="checkbox" className="mt-1 size-5 shrink-0" checked={selectedIds.includes(a.id)} disabled={disabled}
         onChange={e => onChange(e.target.checked ? [...selectedIds, a.id] : selectedIds.filter(id => id !== a.id))} />
-      <span className="min-w-0 break-words">{a.name}</span>
-      {hints?.[a.id] && <span className="text-sm text-muted-foreground">{hints[a.id]}</span>}
+      <span className="min-w-0 space-y-0.5">
+        <span className="block break-words">{a.name}</span>
+        {hints?.[a.id] && <span className="block break-words text-sm text-muted-foreground">{hints[a.id]}</span>}
+      </span>
     </label>)}
     {!visible.length && <p>No accounts match your search.</p>}
   </div>

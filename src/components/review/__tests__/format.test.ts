@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  finishOpenReasons, hasChangesSinceReview, lastReviewedLabel,
+  assignmentLine, finishOpenReasons, hasChangesSinceReview, lastReviewedLabel,
   statementSummaryLine, transactionSummaryLine, transactionsLeft,
 } from '../format'
 
@@ -29,12 +29,20 @@ describe('review summary lines', () => {
 
   it('summarizes statements from evidence counts', () => {
     expect(statementSummaryLine(base)).toBe('2 of 5 accounts covered · 2 coverage unverified · 1 mismatched')
-    expect(statementSummaryLine({ ...base, coverage: [{ evidence: 'full' as const }] })).toBe('1 of 1 accounts covered')
+    expect(statementSummaryLine({ ...base, coverage: [{ evidence: 'full' as const }] })).toBe('1 of 1 account covered')
   })
 
   it('lists finish reasons without dismissed blocking a clean finish', () => {
     expect(finishOpenReasons(base)).toEqual(['2 left', '1 later', '2 coverage unverified', '1 statement mismatch'])
+    expect(finishOpenReasons({ ...base, openItems: 1, deferred: 0, gapCount: 0 }, 1)).toContain('1 undecided assignment still open')
+    expect(finishOpenReasons(base, 2)).toContain('2 undecided assignments still open')
     expect(finishOpenReasons({ ...base, openItems: 0, deferred: 0, dismissed: 3, gapCount: 0, coverage: [{ evidence: 'full' as const }] })).toEqual([])
+  })
+
+  it('describes unassigned entries without saying "Assigned to Unassigned"', () => {
+    expect(assignmentLine('Unassigned')).toBe('Not assigned yet')
+    expect(assignmentLine('Oak Street')).toBe('Assigned to Oak Street')
+    expect(assignmentLine('No project')).toBe('Assigned to No project')
   })
 
   it('formats last reviewed and change flags', () => {

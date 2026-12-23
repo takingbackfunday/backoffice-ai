@@ -7,7 +7,7 @@ import type { BusinessType } from '@/lib/business-type'
 import type { ReviewActions } from './hooks/use-financial-review'
 import { ReviewAssignmentControl } from './review-assignment-control'
 import { ReviewSheet } from './review-sheet'
-import { dispositionLabels, moneyText } from './format'
+import { assignmentLine, dispositionLabels, moneyText } from './format'
 import { button, primary } from './styles'
 
 export function ReviewExceptionDrawer({
@@ -67,7 +67,7 @@ export function ReviewExceptionDrawer({
         {item.rows.map(row => (
           <li key={row.id} className="min-w-0 space-y-2 rounded-lg border p-3">
             <p className="font-medium">{row.description}</p>
-            <p>{row.date} · {row.account} · {moneyText(row.currency, row.amount)} · Assigned to {row.assignment}</p>
+            <p>{row.date} · {row.account} · {moneyText(row.currency, row.amount)} · {assignmentLine(row.assignment)}</p>
             <p className="text-muted-foreground">Category: {row.split ? 'Split' : row.category ?? 'No category selected'}</p>
             {row.legacy && <p className="text-amber-800">Legacy label — no category selected.</p>}
             {row.linked && <p className="text-amber-800">Linked to a payment, deposit or bill.</p>}

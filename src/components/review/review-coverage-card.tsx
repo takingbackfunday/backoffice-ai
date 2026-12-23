@@ -51,7 +51,7 @@ export function ReviewCoverageCard({ coverage, reviewId }: {
               <div key={account.accountId} className="min-w-0 rounded-lg border p-3">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h3 className="font-medium">{account.accountName} · {account.currency}</h3>
-                  <span className="text-muted-foreground">{account.rowCountInPeriod} entries in period</span>
+                  <span className="text-muted-foreground">{account.rowCountInPeriod} {account.rowCountInPeriod === 1 ? 'entry' : 'entries'} in period</span>
                 </div>
                 <p role="status" className={evidence === 'full' ? 'mt-1' : 'mt-1 text-amber-800'}>{label}</p>
                 {evidence === 'full' ? (

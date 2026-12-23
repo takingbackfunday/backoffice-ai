@@ -7,7 +7,8 @@ import type { ReviewActions } from './hooks/use-financial-review'
 import { ReviewCategoryPicker } from './review-category-picker'
 import { ReviewSheet } from './review-sheet'
 import { moneyText } from './format'
-import { BATCH_LIMIT, chunkBatches } from './batches'
+import { fmtMoney, sum } from '@/lib/money'
+import { BATCH_LIMIT, batchPosition, chunkBatches } from './batches'
 import { RuleCheckSummary, ruleCheckCoversSelection, summarizeRuleCheck, type RuleCheckState } from './rule-check-summary'
 import { RuleOfferPanel } from './rule-offer-panel'
 import { button, primary } from './styles'
@@ -45,6 +46,22 @@ export function CategoryGroupDrawer({
   const [batchIndex, setBatchIndex] = useState(0)
   const safeBatchIndex = Math.min(batchIndex, Math.max(0, batches.length - 1))
   const batchRows = useMemo(() => batches[safeBatchIndex] ?? [], [batches, safeBatchIndex])
+  // Batch numbering counts original batches that have been fully applied
+  // (every row in them applied) plus the chunks the pending rows now form.
+  // A partial apply completes no original batch, so the re-chunked remainder
+  // is numbered over itself instead of colliding with the completed count.
+  const [initialBatches] = useState(() => chunkBatches(item.rows.map(row => row.id)))
+  const completedBatchCount = useMemo(
+    () => initialBatches.filter(batch => batch.every(id => appliedIds.has(id))).length,
+    [initialBatches, appliedIds],
+  )
+  const { current: displayBatch, total: totalBatchCount } = batchPosition(
+    safeBatchIndex, completedBatchCount, batches.length,
+  )
+  const selectedTotal = useMemo(
+    () => fmtMoney(sum(batchRows.filter(row => !excludedIds.has(row.id)).map(row => row.amount))),
+    [batchRows, excludedIds],
+  )
   const [categoryId, setCategoryId] = useState('')
   const [preview, setPreview] = useState<CategoryPreview | null>(null)
   const [previewError, setPreviewError] = useState('')
@@ -181,10 +198,16 @@ export function CategoryGroupDrawer({
     })
   }
   function changeCategory(id: string) {
+    // Re-picking the category already in the picker leaves categoryId
+    // unchanged, so the preview effect would not re-run and the drawer
+    // would be left with no preview at all. Bump the attempt to force a
+    // fresh preview fetch in that case.
+    const sameCategory = id === categoryIdRef.current
     resetPreview()
     userPickedForKeyRef.current = selectedIds.join(',')
     autoCategoryIdRef.current = null
     applyCategoryId(id)
+    if (sameCategory) setAttempt(n => n + 1)
   }
   function showBatch(index: number) {
     selectionChanged()
@@ -245,6 +268,12 @@ export function CategoryGroupDrawer({
       setRuleCheck(null)
       resetPreview()
       setBatchIndex(0)
+      // The selection already changed while the receipt was shown (applied
+      // rows left the pending batches), and the carried categoryId is
+      // unchanged, so without this the preview effect may never re-run for
+      // the next batch — leaving a carried category with no preview and no
+      // way to apply. Force a fresh preview for the carried category.
+      setAttempt(n => n + 1)
     }
     function advanceAfterReceipt() {
       if (hasNextBatch) nextBatch()
@@ -305,13 +334,13 @@ export function CategoryGroupDrawer({
       </>}>
       <p className="text-muted-foreground">
         {isBatchedGroup
-          ? <>Batch {safeBatchIndex + 1} of {batches.length} · {batchRows.length} of {pendingRows.length} entries in this batch · {moneyText(item.currency, item.totalAmount)}.</>
+          ? <>Batch {displayBatch} of {totalBatchCount} · showing {batchRows.length} of {pendingRows.length} remaining entries · {selectedIds.length} selected · {moneyText(item.currency, selectedTotal)} selected.</>
           : <>{pendingRows.length} {pendingRows.length === 1 ? 'entry' : 'entries'} · {moneyText(item.currency, item.totalAmount)}.</>}
         {' '}Uncheck any entry that should not receive this category.
       </p>
       {isBatchedGroup && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium">Batch {safeBatchIndex + 1} of {batches.length}</span>
+          <span className="font-medium">Batch {displayBatch} of {totalBatchCount}</span>
           <button type="button" className={button} disabled={safeBatchIndex === 0 || actions.busy} onClick={() => showBatch(safeBatchIndex - 1)}>
             Previous batch
           </button>

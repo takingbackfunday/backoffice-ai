@@ -143,7 +143,7 @@ export function ReviewAssignmentControl({
                     {selectedChoice && (
                       <div className="rounded-lg border bg-muted/30 p-3">
                         <p className="font-medium">{choiceLabel(selectedChoice, preview, businessType)}</p>
-                        <p>{selectedChoice.effect}. The amount and category stay the same. No payment or deposit will be recorded.</p>
+                        <p>{selectedChoice.effect.replace(/\.$/, '')}. The amount and category stay the same. No payment or deposit will be recorded.</p>
                         {unchanged && <p className="text-muted-foreground">This is already the current assignment.</p>}
                       </div>
                     )}

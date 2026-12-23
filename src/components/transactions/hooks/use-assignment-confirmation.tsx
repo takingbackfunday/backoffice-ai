@@ -89,7 +89,7 @@ export function useAssignmentConfirmation(opts: {
         <p>{preview.description} · {preview.category || 'No category'}</p>
         {receipt ? <p role="status">{receipt.summary}</p> : <>
           <p className="font-medium">{preview.current.name} → {pending.choice.name}</p>
-          <p>{pending.choice.effect}. The amount and category stay the same. No payment or deposit will be recorded.</p>
+          <p>{pending.choice.effect.replace(/\.$/, '')}. The amount and category stay the same. No payment or deposit will be recorded.</p>
           {preview.impact.map(c => <p key={c.closeId}>Affected draft close: {c.taxYear}</p>)}
           {!!preview.pendingSuggestions && <p>Pending payment suggestions: {preview.pendingSuggestions}. Check them again after assigning.</p>}
         </>}

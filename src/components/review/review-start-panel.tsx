@@ -9,7 +9,8 @@ import {
 } from '@/lib/domain/review-schemas'
 import { reviewError, reviewRequest } from '@/lib/domain/review-client'
 import { generatedPeriodLabel, isGeneratedPeriodLabel } from '@/lib/domain/period-label'
-import { actions, button, card, field, primary, statuses } from './styles'
+import { ChevronDown } from 'lucide-react'
+import { actions, button, card, disclosureSummary, field, primary, statuses } from './styles'
 import { ScopeAccountList } from './scope-account-list'
 
 type ReviewListItem = ReviewList['reviews'][number]
@@ -65,8 +66,8 @@ export function ReviewStartPanel({ current, hasReceipts, onSaved }: { current?: 
     </>}
     <ScopeForm list={list} initial={current ?? { ...list.suggested, accountIds: [] }} reviewId={current?.id} hasReceipts={hasReceipts} onSaved={onSaved} />
     {!current && <>
-      {otherReviews.length > 0 && <details className={card}>
-        <summary className="flex min-h-11 cursor-pointer items-center font-medium">Other reviews</summary>
+      {otherReviews.length > 0 && <details className={`group ${card}`}>
+        <summary className={disclosureSummary}><ChevronDown aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-180" />Other reviews</summary>
         {otherReviews.map(r => <ReviewLink key={r.id} r={r} resume={r.status === 'IN_PROGRESS'} />)}
       </details>}
       <Link className={button} href="/transactions">Transactions</Link>
@@ -216,8 +217,8 @@ function ScopeForm({ list, initial, reviewId, hasReceipts, onSaved }: {
       {preview && !previewLoading && <>
         <p>{suggestedIds.length} {plural(suggestedIds.length, 'account', 'accounts')} with activity or in your last review · {totalSuggestedRecords} {plural(totalSuggestedRecords, 'bank record', 'bank records')}</p>
         {(archivedSuggested > 0 || silentSuggested > 0) && <p>Includes{archivedSuggested > 0 && <> {archivedSuggested} archived {plural(archivedSuggested, 'account', 'accounts')}</>}{archivedSuggested > 0 && silentSuggested > 0 ? ' and' : ''}{silentSuggested > 0 && <> {silentSuggested} {plural(silentSuggested, 'account', 'accounts')} silent since your last review (no records in this period)</> }.</p>}
-        {notIncluded.length > 0 && <details>
-          <summary className="flex min-h-11 cursor-pointer items-center">{notIncluded.length} other {plural(notIncluded.length, 'account', 'accounts')} not included</summary>
+        {notIncluded.length > 0 && <details className="group">
+          <summary className={disclosureSummary}><ChevronDown aria-hidden="true" className="size-4 shrink-0 transition-transform group-open:rotate-180" />{notIncluded.length} other {plural(notIncluded.length, 'account', 'accounts')} not included</summary>
           <ul className="list-inside list-disc">
             {notIncluded.map(a => <li key={a.id} className="min-h-11 break-words py-2">{a.name}</li>)}
           </ul>
@@ -236,7 +237,7 @@ function ScopeForm({ list, initial, reviewId, hasReceipts, onSaved }: {
         </div>
       </div>}
       <details open={changeOpen} onToggle={e => setChangeOpen(e.currentTarget.open)}>
-        <summary className="flex min-h-11 cursor-pointer items-center font-medium">Change month or accounts</summary>
+        <summary className={disclosureSummary}><ChevronDown aria-hidden="true" className={`size-4 shrink-0 transition-transform ${changeOpen ? 'rotate-180' : ''}`} />Change month or accounts</summary>
         <div className="space-y-3 pt-2">
           {periodField}
           <label className="block min-w-0">Month

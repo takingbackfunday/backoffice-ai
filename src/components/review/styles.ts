@@ -3,4 +3,5 @@ export const button = 'inline-flex min-h-[44px] items-center justify-center roun
 export const primary = `${button} bg-primary text-primary-foreground hover:bg-primary/90`
 export const field = 'block w-full min-w-0 min-h-[44px] rounded-lg border bg-background px-3 text-sm'
 export const actions = 'flex flex-wrap items-center gap-2'
+export const disclosureSummary = 'flex min-h-11 cursor-pointer items-center gap-2 font-medium'
 export const statuses = { IN_PROGRESS: 'In progress', COMPLETED: 'Finished', COMPLETED_WITH_OPEN_ITEMS: 'Finished with open items' }

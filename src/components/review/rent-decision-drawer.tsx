@@ -7,8 +7,8 @@ import type { BusinessType } from '@/lib/business-type'
 import type { ReviewActions } from './hooks/use-financial-review'
 import { ReviewAssignmentControl } from './review-assignment-control'
 import { ReviewSheet } from './review-sheet'
-import { conflictList, conflictText, dispositionLabels, moneyText } from './format'
-import { chargeStatusLabels, emptyRentSelection, optionKey, rentCommitBody, rentPreviewBody, rentSelectionIssue, selectRentOption, selectRentPurpose, type RentPurpose, type RentSelection } from './rent-decision'
+import { assignmentLine, conflictList, conflictText, dispositionLabels, moneyText } from './format'
+import { chargeStatusLine, emptyRentSelection, optionKey, rentCommitBody, rentPreviewBody, rentSelectionIssue, selectRentOption, selectRentPurpose, type RentPurpose, type RentSelection } from './rent-decision'
 import { button, primary, actions as actionRow } from './styles'
 
 export function RentDecisionDrawer({
@@ -123,7 +123,7 @@ export function RentDecisionDrawer({
         {item.disposition !== 'DISMISSED' && <button type="button" className={button} disabled={actions.busy} onClick={() => setDisposition('DISMISSED')}>Dismiss</button>}
       </>}>
       <p className="text-muted-foreground">
-        {row.date} · {row.account} · {moneyText(row.currency, row.amount)} · {row.description} · Assigned to {row.assignment}
+        {row.date} · {row.account} · {moneyText(row.currency, row.amount)} · {row.description} · {assignmentLine(row.assignment)}
       </p>
       {possibleRepeat && (
         <p role="alert" className="rounded border border-amber-500 p-2 text-amber-900">
@@ -167,8 +167,7 @@ export function RentDecisionDrawer({
                           Charged {moneyText(charge.currency, charge.charged)} · Paid {moneyText(charge.currency, charge.paid)} · Outstanding {moneyText(charge.currency, charge.outstanding)}
                         </p>
                         <p className="text-muted-foreground">
-                          {chargeStatusLabels[charge.status] ?? charge.status} · Due {charge.dueDate}
-                          {charge.overdue ? ' · Overdue' : ''}{charge.manualPayment ? ' · Includes a manual payment' : ''}
+                          {chargeStatusLine(charge)}
                         </p>
                         {charge.eligibleForRent ? (
                           <label className="flex min-h-11 cursor-pointer items-center gap-2">

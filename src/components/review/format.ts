@@ -24,6 +24,10 @@ export function conflictList(codes: string[]) {
   return codes.map(conflictText).join(' ')
 }
 
+export function assignmentLine(assignment: string) {
+  return assignment === 'Unassigned' ? 'Not assigned yet' : `Assigned to ${assignment}`
+}
+
 export const dispositionLabels: Record<string, string> = {
   OPEN: 'Open',
   DEFERRED: 'Deferred',
@@ -101,7 +105,7 @@ export function statementSummary(review: ReviewSummaryLike) {
     mismatched = review.statementMismatchCount ?? review.coverage.filter(a => a.statementIntervalTier === 'mismatched').length
     unverified = Math.max(0, review.gapCount)
   }
-  const parts = [`${covered} of ${total} accounts covered`]
+  const parts = [`${covered} of ${total} ${total === 1 ? 'account' : 'accounts'} covered`]
   if (unverified > 0) parts.push(`${unverified} coverage unverified`)
   if (mismatched > 0) parts.push(`${mismatched} mismatched`)
   return { covered, total, unverified, mismatched, line: parts.join(' · ') }
@@ -119,7 +123,7 @@ export function finishOpenReasons(review: ReviewSummaryLike, undecidedOpen = 0) 
   if (review.deferred > 0) reasons.push(`${review.deferred} later`)
   if (statements.unverified > 0) reasons.push(`${statements.unverified} coverage unverified`)
   if (statements.mismatched > 0) reasons.push(statements.mismatched === 1 ? '1 statement mismatch' : `${statements.mismatched} statement mismatches`)
-  if (undecidedOpen > 0) reasons.push(`${undecidedOpen} undecided assignments still open`)
+  if (undecidedOpen > 0) reasons.push(`${undecidedOpen} undecided ${undecidedOpen === 1 ? 'assignment' : 'assignments'} still open`)
   return reasons
 }
 

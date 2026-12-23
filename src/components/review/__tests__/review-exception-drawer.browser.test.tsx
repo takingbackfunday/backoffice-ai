@@ -107,6 +107,8 @@ describe('review exception drawer in Chrome', () => {
       await page.goto('http://localhost/')
       await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
       await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByText(/Not assigned yet/).waitFor()
+      expect(await page.getByText(/Assigned to Unassigned/).count()).toBe(0)
       await assignToPersonal(page)
       await page.getByRole('button', { name: 'Done' }).click()
       await page.getByText('Assignment saved').waitFor()

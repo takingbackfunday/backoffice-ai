@@ -41,7 +41,7 @@ export function FinishReviewDialog({ review, busy, error, onCancel, onConfirm }:
           </p>
         )}
         {undecidedOpen > 0 && (
-          <p role="status">Undecided assignments still open: {undecidedOpen}. Assign them or defer/dismiss them to finish without open items.</p>
+          <p role="status">Undecided {undecidedOpen === 1 ? 'assignment' : 'assignments'} still open: {undecidedOpen}. Assign {undecidedOpen === 1 ? 'it' : 'them'} or defer/dismiss {undecidedOpen === 1 ? 'it' : 'them'} to finish without open items.</p>
         )}
         {review.queue.truncated ? (
           <p role="alert" className="text-amber-900">Only the first 10,000 bank records were checked. Narrow the dates or accounts before finishing.</p>

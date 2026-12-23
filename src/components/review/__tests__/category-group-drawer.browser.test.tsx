@@ -123,7 +123,7 @@ describe('category group drawer in Chrome', () => {
       await page.getByRole('button', { name: 'Apply to 500 entries' }).click()
       await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
       await page.getByRole('button', { name: 'Next batch' }).click()
-      await page.getByText('Batch 1 of 2').first().waitFor()
+      await page.getByText('Batch 2 of 3').first().waitFor()
       await page.getByText(/500 of 500 entries · USD -30000\.00 → Cleaning/).waitFor()
       expect(previewBodies.at(-1)?.transactionIds).toHaveLength(500)
       expect(previewBodies.at(-1)?.transactionIds[0]).toBe('tx-501')
@@ -132,7 +132,7 @@ describe('category group drawer in Chrome', () => {
       await page.getByRole('button', { name: 'Apply to 500 entries' }).click()
       await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
       await page.getByRole('button', { name: 'Next batch' }).click()
-      await page.getByText('Batch 1 of 1').first().waitFor()
+      await page.getByText('Batch 3 of 3').first().waitFor()
       await page.getByText(/201 of 201 entries · USD -12060\.00 → Cleaning/).waitFor()
       expect(previewBodies.at(-1)?.transactionIds).toHaveLength(201)
       expect(previewBodies.at(-1)?.transactionIds[0]).toBe('tx-1001')
@@ -186,6 +186,134 @@ describe('category group drawer in Chrome', () => {
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })
+
+  it('regression: batch 2 of a 520-entry group shows its own total and a fresh preview after re-picking the carried category', { timeout: 90_000 }, async () => {
+    const bigItem = transportItem(520)
+    const js = await buildTransportHarness(bigItem)
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(15_000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      const previewBodies: Array<{ transactionIds: string[]; targetCategoryId: string }> = []
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1/category-batch/rule-check') {
+          const body = request.postDataJSON() as { transactionIds: string[] }
+          return route.fulfill({ json: { data: {
+            activeRuleCount: 0, evaluatedIds: body.transactionIds, winners: [], suggestedKeyword: null,
+          } } })
+        }
+        if (path === '/api/reviews/r1/category-batch/preview') {
+          const body = request.postDataJSON() as { transactionIds: string[]; targetCategoryId: string }
+          previewBodies.push(body)
+          return route.fulfill({ json: { data: {
+            itemKey: bigItem.itemKey, itemKeys: [bigItem.itemKey],
+            previewVersion: `pv-${body.transactionIds.length}-${body.transactionIds[0] ?? 'none'}-${body.targetCategoryId}`,
+            eligibleCount: body.transactionIds.length, excludedCount: 0,
+            totalAmount: (-2 * body.transactionIds.length).toFixed(2), currency: 'EUR',
+            targetCategoryId: body.targetCategoryId, targetCategoryName: 'Transport',
+            expectedVersions: Object.fromEntries(body.transactionIds.map(id => [id, { updatedAt: '2026-12-10T00:00:00.000Z', splitRevision: 0 }])),
+            blockedRows: [], undecidedAssignmentCount: 0,
+          } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      // Bug 1: the header shows the selected rows' total, not the whole group's.
+      await page.getByText(/Batch 1 of 2 · showing 500 of 520 remaining entries · 500 selected · EUR -1000\.00 selected/).waitFor()
+      expect(await page.getByText(/EUR -1040\.00 selected/).count()).toBe(0)
+      // Unchecking a row updates the header's selected count and total.
+      await page.getByLabel('Include Transport 1 on 2026-12-01').uncheck()
+      await page.getByText(/499 selected · EUR -998\.00 selected/).waitFor()
+      await page.getByLabel('Include Transport 1 on 2026-12-01').check()
+      await page.getByText(/500 selected · EUR -1000\.00 selected/).waitFor()
+
+      await page.getByRole('button', { name: 'Choose a category' }).click()
+      await page.getByLabel('Search categories').fill('transport')
+      await page.getByLabel('Search categories').press('Enter')
+      await page.getByText(/500 of 500 entries · EUR -1000\.00 → Transport/).waitFor()
+
+      await page.getByRole('button', { name: 'Apply to 500 entries' }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      await page.getByRole('button', { name: 'Next batch' }).click()
+
+      // Bug 3: this is the second batch, labelled as such with its own total.
+      await page.getByText(/Batch 2 of 2 · showing 20 of 20 remaining entries · 20 selected · EUR -40\.00 selected/).waitFor()
+
+      // Bug 2: the carried category is still shown in the picker. Re-picking
+      // it must produce a fresh preview for the remaining 20 entries.
+      await page.getByRole('button', { name: 'Transport' }).click()
+      await page.getByLabel('Search categories').fill('transport')
+      await page.getByLabel('Search categories').press('Enter')
+      await page.getByText(/20 of 20 entries · EUR -40\.00 → Transport/).waitFor()
+      expect(previewBodies.at(-1)?.targetCategoryId).toBe('cat-transport')
+      expect(previewBodies.at(-1)?.transactionIds).toHaveLength(20)
+      expect(previewBodies.at(-1)?.transactionIds[0]).toBe('tx-501')
+
+      await page.getByRole('button', { name: 'Apply to 20 entries' }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      const calls = await page.evaluate(() => (window as unknown as { __calls: Array<{ kind: string; body?: { transactionIds?: string[] } }> }).__calls)
+      expect(calls.filter(c => c.kind === 'approve').map(a => a.body?.transactionIds?.length)).toEqual([500, 20])
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('regression: a partial apply re-chunks the remainder with unique labels and a selected-only header total', { timeout: 120_000 }, async () => {
+    const bigItem = bulkItem(1000)
+    const js = await buildBulkHarness(bigItem)
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(15_000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      const previewBodies: Array<{ transactionIds: string[] }> = []
+      await mockCategoryPreview(page, previewBodies)
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js.outputFiles[0].text })
+      await page.getByRole('heading', { name: 'Choose one category for this group' }).waitFor()
+      await page.getByText(/Batch 1 of 2 · showing 500 of 1000 remaining entries · 500 selected · USD -30000\.00 selected/).waitFor()
+
+      // Uncheck 499 of batch 1 in one in-page pass (each click is a real
+      // checkbox toggle through React), leaving only Bulk 1 selected.
+      // Re-query by label each iteration: React rerenders detach clicked nodes.
+      await page.evaluate(async () => {
+        const boxes = () => [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+          .filter(box => box.getAttribute('aria-label')?.startsWith('Include Bulk'))
+        for (const target of boxes().slice(1)) {
+          const label = target.getAttribute('aria-label')
+          const fresh = boxes().find(box => box.getAttribute('aria-label') === label)
+          if (fresh?.checked) fresh.click()
+          await new Promise(resolve => setTimeout(resolve, 0))
+        }
+      })
+      await page.getByText(/1 selected · USD -60\.00 selected/).waitFor()
+      expect(await page.getByText(/USD -30000\.00 selected/).count()).toBe(0)
+
+      await chooseCleaning(page)
+      await page.getByText(/1 of 500 entries · USD -60\.00 → Cleaning/).waitFor()
+      await page.getByRole('button', { name: 'Apply to 1 entry' }).click()
+      await page.getByRole('heading', { name: 'Category receipt' }).waitFor()
+      await page.getByRole('button', { name: 'Next batch' }).click()
+
+      // No original batch is complete, so the 999 pending rows are numbered
+      // over their two new chunks — uniquely, not both "Batch 2 of 2".
+      await page.getByText(/^Batch 1 of 2$/).first().waitFor()
+      await page.getByText(/showing 500 of 999 remaining entries · 1 selected · USD -60\.00 selected/).waitFor()
+      await page.getByRole('button', { name: 'Next batch' }).click()
+      await page.getByText(/^Batch 2 of 2$/).first().waitFor()
+      await page.getByText(/showing 499 of 999 remaining entries · 499 selected · USD -29940\.00 selected/).waitFor()
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
 })
 
 function bulkItem(count: number) {
@@ -235,6 +363,58 @@ async function buildBulkHarness(bigItem: ReturnType<typeof bulkItem>) {
         return (
           <CategoryGroupDrawer key="drawer" reviewId="r1" item={drawerItem} categories={[{ id: 'cat-1', name: 'Cleaning' }]}
             actions={actions} error=""
+            onClose={() => { window.__calls.push({ kind: 'close' }) }}
+            onNext={() => { window.__calls.push({ kind: 'next' }) }}
+            onViewReceipt={() => { window.__calls.push({ kind: 'view-receipt' }) }} />
+        )
+      }
+      createRoot(document.getElementById('root')).render(<Harness />)
+    ` } })
+}
+
+function transportItem(count: number) {
+  return {
+    itemKey: 'group:EUR:transport', itemType: 'CATEGORY_GROUP', disposition: 'OPEN', version: 'v1', note: null,
+    reason: 'Same payee or similar description.', rowCount: count, totalAmount: (-2 * count).toFixed(2), currency: 'EUR',
+    rows: Array.from({ length: count }, (_, i) => ({
+      id: `tx-${i + 1}`, date: '2026-12-01', description: `Transport ${i + 1}`, amount: '-2.00',
+      account: 'Checking', currency: 'EUR', personalLines: 0, assignment: 'Client A', projectId: 'client-1',
+      category: null, legacy: false, split: false, linked: false, locked: false,
+      version: { updatedAt: '2026-12-10T00:00:00.000Z', splitRevision: 0 },
+    })),
+  }
+}
+
+async function buildTransportHarness(bigItem: ReturnType<typeof transportItem>) {
+  return build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
+    stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
+      import { useState } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { CategoryGroupDrawer } from '@/components/review/category-group-drawer'
+      const snapshot = ${JSON.stringify(bigItem)}
+      window.__calls = []
+      function Harness() {
+        const [liveItem, setLiveItem] = useState(snapshot)
+        const actions = {
+          base: '/api/reviews/r1', busy: false,
+          approve: async approval => {
+            window.__calls.push({ kind: 'approve', body: approval.body })
+            const ids = approval.body.transactionIds
+            setLiveItem(previous => {
+              const remaining = previous.rows.filter(row => !ids.includes(row.id))
+              return { ...previous, rows: remaining, rowCount: remaining.length, totalAmount: (-2 * remaining.length).toFixed(2) }
+            })
+            return { id: 'rcpt-batch', actionType: 'CATEGORY_BATCH_APPLY', summary: ids.length + ' entries categorized',
+              createdAt: '2026-12-15T10:00:00.000Z', idempotencyKey: approval.body.idempotencyKey,
+              targetIds: ids, reversesReceiptId: null, reversedByReceipt: null, beforeState: {}, afterState: {} }
+          },
+          patch: async () => true,
+        }
+        return (
+          <CategoryGroupDrawer key="drawer" reviewId="r1" item={liveItem} categories={[{ id: 'cat-transport', name: 'Transport' }, { id: 'cat-other', name: 'Other' }]}
+            actions={actions} error="" rulesEnabled
             onClose={() => { window.__calls.push({ kind: 'close' }) }}
             onNext={() => { window.__calls.push({ kind: 'next' }) }}
             onViewReceipt={() => { window.__calls.push({ kind: 'view-receipt' }) }} />

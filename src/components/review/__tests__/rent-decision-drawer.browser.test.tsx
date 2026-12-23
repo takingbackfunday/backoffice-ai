@@ -1,7 +1,7 @@
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { describe, expect, it } from 'vitest'
-import { optionKey, rentCommitBody, rentSelectionIssue, selectRentOption, selectRentPurpose, type RentOption } from '../rent-decision'
+import { chargeStatusLine, optionKey, rentCommitBody, rentSelectionIssue, selectRentOption, selectRentPurpose, type RentOption } from '../rent-decision'
 
 const option: RentOption = {
   leaseId: 'lease-1', projectId: 'proj-1', propertyName: 'Oak', unitLabel: 'Apartment 2', currency: 'USD',
@@ -14,6 +14,15 @@ const option: RentOption = {
 }
 
 describe('T07 rent decision pure selection rules', () => {
+  it('shows Overdue once when the charge status is already Overdue', () => {
+    expect(chargeStatusLine({ status: 'OVERDUE', dueDate: '2026-11-01', overdue: true, manualPayment: false }))
+      .toBe('Overdue · Due 2026-11-01')
+    expect(chargeStatusLine({ status: 'OPEN', dueDate: '2026-11-01', overdue: true, manualPayment: false }))
+      .toBe('Open · Due 2026-11-01 · Overdue')
+    expect(chargeStatusLine({ status: 'OPEN', dueDate: '2026-12-01', overdue: false, manualPayment: true }))
+      .toBe('Open · Due 2026-12-01 · Includes a manual payment')
+  })
+
   it('changes selection without creating any commit payload or mutating the previous state', () => {
     const initial = { optionKey: optionKey(option), purpose: 'RENT' as const, invoiceId: 'inv-1' }
     const changed = selectRentPurpose(initial, 'REFUNDABLE_DEPOSIT')
@@ -126,6 +135,7 @@ describe('T07 rent decision drawer in Chrome', () => {
       await page.addScriptTag({ content: js.outputFiles[0].text })
       await page.getByRole('heading', { name: 'Rent or refundable deposit?' }).waitFor()
       await page.getByText(/Possible repeat: this credit may repeat/).waitFor()
+      await page.getByText(/Assigned to Oak/).waitFor()
       expect(await page.evaluate(() => (window as unknown as { __calls: unknown[] }).__calls)).toEqual([])
 
       await page.getByLabel(/Oak · Apartment 2/).check()

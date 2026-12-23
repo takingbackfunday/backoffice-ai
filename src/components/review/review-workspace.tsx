@@ -217,7 +217,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         <>
           <section aria-label="Review progress" className={card}>
             <p role="status" aria-live="polite" className="text-lg font-semibold">
-              {counts.open > 0 ? `${counts.open} decisions left` : 'No decisions left'}
+              {counts.open > 0 ? `${counts.open} ${counts.open === 1 ? 'decision' : 'decisions'} left` : 'No decisions left'}
               {counts.deferred > 0 && <> · {counts.deferred} Later</>}
               {counts.dismissed > 0 && <> · {counts.dismissed} dismissed</>}
             </p>
