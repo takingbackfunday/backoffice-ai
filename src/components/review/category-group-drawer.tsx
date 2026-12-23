@@ -1,17 +1,20 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { CategoryPreviewSchema, type CategoryPreview, type ReceiptData, type ReviewItem } from '@/lib/domain/review-schemas'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { CategoryPreviewSchema, RuleCheckSchema, type CategoryPreview, type ReceiptData, type ReviewItem } from '@/lib/domain/review-schemas'
 import { reviewError, reviewRequest } from '@/lib/domain/review-client'
 import type { ReviewActions } from './hooks/use-financial-review'
 import { ReviewCategoryPicker } from './review-category-picker'
 import { ReviewSheet } from './review-sheet'
 import { moneyText } from './format'
 import { BATCH_LIMIT, chunkBatches } from './batches'
+import { RuleCheckSummary, ruleCheckCoversSelection, summarizeRuleCheck, type RuleCheckState } from './rule-check-summary'
+import { RuleOfferPanel } from './rule-offer-panel'
 import { button, primary } from './styles'
 
 export function CategoryGroupDrawer({
   reviewId, item, categories, actions, error, onClose, onNext, onViewReceipt,
+  rulesEnabled: rulesEnabledProp, features, onOfferResolved,
 }: {
   reviewId: string
   item: ReviewItem
@@ -21,7 +24,13 @@ export function CategoryGroupDrawer({
   onClose: () => void
   onNext?: () => void
   onViewReceipt?: () => void
+  /** Release 3 rules integration; off unless the review feature flag is on. */
+  rulesEnabled?: boolean
+  features?: { rules?: boolean }
+  /** Refresh the review after a rule offer is saved or declined. */
+  onOfferResolved?: () => void | Promise<void>
 }) {
+  const rulesEnabled = rulesEnabledProp ?? features?.rules ?? false
   const [initialRowCount] = useState(() => item.rows.length)
   const isBatchedGroup = initialRowCount > BATCH_LIMIT
   // Rows applied in this drawer session stay applied even when a reload keeps
@@ -48,6 +57,75 @@ export function CategoryGroupDrawer({
     [batchRows, excludedIds],
   )
   const selectedKey = selectedIds.join(',')
+
+  // Release 3: existing-rule check for the current selection. Runs before any
+  // category is picked and re-runs on every selection/batch change; stale
+  // responses are ignored and the previous result is cleared immediately.
+  const [ruleCheck, setRuleCheck] = useState<RuleCheckState | null>(null)
+  const [ruleCheckAttempt, setRuleCheckAttempt] = useState(0)
+  const [offerChecked, setOfferChecked] = useState(false)
+  const [submittedOfferKeyword, setSubmittedOfferKeyword] = useState<string | null>(null)
+  const [offerResolved, setOfferResolved] = useState(false)
+  const ruleCheckSeqRef = useRef(0)
+  // A manual pick suppresses auto-preselect only for the exact selection it
+  // was made for; a different subset/batch may preselect again.
+  const userPickedForKeyRef = useRef<string | null>(null)
+  const autoCategoryIdRef = useRef<string | null>(null)
+  const categoryIdRef = useRef('')
+
+  function applyCategoryId(id: string) {
+    categoryIdRef.current = id
+    setCategoryId(id)
+  }
+  function clearAutoCategory() {
+    if (autoCategoryIdRef.current && categoryIdRef.current === autoCategoryIdRef.current) {
+      applyCategoryId('')
+      autoCategoryIdRef.current = null
+    }
+  }
+
+  useEffect(() => {
+    if (!rulesEnabled || receipt) return
+    if (selectedIds.length === 0) {
+      setRuleCheck(null)
+      setOfferChecked(false)
+      return
+    }
+    let active = true
+    const seq = ++ruleCheckSeqRef.current
+    setRuleCheck({ status: 'loading' })
+    setOfferChecked(false)
+    const requestedIds = [...selectedIds]
+    reviewRequest(`${actions.base}/category-batch/rule-check`, RuleCheckSchema, { transactionIds: requestedIds })
+      .then(data => {
+        if (!active || seq !== ruleCheckSeqRef.current) return
+        setRuleCheck({ status: 'ready', data, selectedIds: requestedIds })
+        const model = summarizeRuleCheck(data, requestedIds)
+        if (model.kind === 'unanimous' && model.winner?.categoryId) {
+          if (userPickedForKeyRef.current !== requestedIds.join(',')) {
+            autoCategoryIdRef.current = model.winner.categoryId
+            applyCategoryId(model.winner.categoryId)
+          }
+        } else if (autoCategoryIdRef.current && categoryIdRef.current === autoCategoryIdRef.current) {
+          // No longer unanimous: an auto-preselected category must not linger.
+          autoCategoryIdRef.current = null
+          applyCategoryId('')
+          setPreview(null)
+          setIdempotencyKey(null)
+          setPreviewError('')
+        } else {
+          autoCategoryIdRef.current = null
+        }
+      })
+      .catch(() => {
+        if (!active || seq !== ruleCheckSeqRef.current) return
+        setRuleCheck({ status: 'failed' })
+        setOfferChecked(false)
+      })
+    return () => { active = false }
+    // selectedKey tracks selection membership without depending on array identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rulesEnabled, actions.base, selectedKey, ruleCheckAttempt, receipt])
 
   useEffect(() => {
     if (receipt) return
@@ -77,35 +155,66 @@ export function CategoryGroupDrawer({
     setIdempotencyKey(null)
     setPreviewError('')
   }
-  function toggle(id: string) {
+  function selectionChanged() {
     resetPreview()
+    clearAutoCategory()
+    setRuleCheck(null)
+    setOfferChecked(false)
+  }
+  function toggle(id: string) {
+    selectionChanged()
     setExcludedIds(previous => {
       const next = new Set(previous)
       if (next.has(id)) next.delete(id); else next.add(id)
       return next
     })
   }
+  function selectSubset(ids: string[]) {
+    selectionChanged()
+    const keep = new Set(ids)
+    setExcludedIds(previous => {
+      const next = new Set(previous)
+      for (const row of batchRows) {
+        if (keep.has(row.id)) next.delete(row.id); else next.add(row.id)
+      }
+      return next
+    })
+  }
   function changeCategory(id: string) {
     resetPreview()
-    setCategoryId(id)
+    userPickedForKeyRef.current = selectedIds.join(',')
+    autoCategoryIdRef.current = null
+    applyCategoryId(id)
   }
   function showBatch(index: number) {
-    resetPreview()
+    selectionChanged()
     setBatchIndex(Math.max(0, Math.min(index, batches.length - 1)))
   }
   async function confirm() {
     if (!preview || !idempotencyKey || loadingPreview || preview.blockedRows.length > 0 || actions.busy) return
     if (selectedIds.length > BATCH_LIMIT) return
+    // The offer is only sent when the rule check is for exactly the current
+    // selection and evaluated every selected row; a stale/incomplete check
+    // never blocks the manual category apply, it just drops the offer.
+    const checkMatchesSelection = rulesEnabled && offerChecked && ruleCheck?.status === 'ready'
+      && ruleCheck.selectedIds.join(',') === selectedIds.join(',')
+      && ruleCheckCoversSelection(ruleCheck.data, selectedIds)
+      && summarizeRuleCheck(ruleCheck.data, selectedIds).kind === 'none'
+    const offerKeyword = checkMatchesSelection ? ruleCheck.data.suggestedKeyword : null
+    const shownExcludedIds = batchRows.filter(row => excludedIds.has(row.id)).map(row => row.id)
     const saved = await actions.approve({
       url: `${actions.base}/category-batch/commit`,
       body: {
         transactionIds: selectedIds, targetCategoryId: categoryId,
         expectedVersions: preview.expectedVersions, previewVersion: preview.previewVersion,
         idempotencyKey,
+        ...(offerKeyword ? { offerRule: { keyword: offerKeyword, excludedIds: shownExcludedIds } } : {}),
       },
     })
     if (saved) {
       setAppliedIds(previous => new Set([...previous, ...saved.targetIds, ...selectedIds]))
+      setSubmittedOfferKeyword(offerKeyword)
+      setOfferResolved(false)
       setReceipt(saved)
     }
   }
@@ -130,9 +239,19 @@ export function CategoryGroupDrawer({
     const hasNextBatch = isBatchedGroup && pendingAfter.some(row => !excludedIds.has(row.id))
     function nextBatch() {
       setReceipt(null)
+      setSubmittedOfferKeyword(null)
+      setOfferResolved(false)
+      setOfferChecked(false)
+      setRuleCheck(null)
       resetPreview()
       setBatchIndex(0)
     }
+    function advanceAfterReceipt() {
+      if (hasNextBatch) nextBatch()
+      else if (onNext) onNext()
+      else onClose()
+    }
+    const showOfferPanel = rulesEnabled && Boolean(submittedOfferKeyword)
     return (
       <ReviewSheet title="Category receipt" description={item.reason} onClose={onClose}>
         <div role="status" className="space-y-2 rounded-lg border bg-muted/30 p-3">
@@ -145,6 +264,16 @@ export function CategoryGroupDrawer({
             and excluded from business measures. Choose an assignment or defer them in Review.
           </p>
         )}
+        {showOfferPanel && submittedOfferKeyword && (
+          <RuleOfferPanel
+            reviewId={reviewId}
+            receiptId={receipt.id}
+            keyword={submittedOfferKeyword}
+            onResolved={async () => { setOfferResolved(true); await onOfferResolved?.() }}
+            onLater={advanceAfterReceipt}
+          />
+        )}
+        {(!showOfferPanel || offerResolved) && (
         <div className="flex flex-wrap justify-end gap-2">
           {onViewReceipt && <button type="button" className={button} onClick={onViewReceipt}>View receipt</button>}
           {hasNextBatch ? (
@@ -158,6 +287,7 @@ export function CategoryGroupDrawer({
             <button type="button" className={primary} onClick={onClose}>Done</button>
           )}
         </div>
+        )}
       </ReviewSheet>
     )
   }
@@ -196,6 +326,18 @@ export function CategoryGroupDrawer({
           <ReviewCategoryPicker categories={categories} value={categoryId} onChange={changeCategory} disabled={actions.busy} />
         </div>
       </div>
+      {rulesEnabled && (
+        <RuleCheckSummary
+          state={ruleCheck}
+          rows={batchRows}
+          categoryId={categoryId}
+          reviewId={reviewId}
+          offerChecked={offerChecked}
+          onOfferCheckedChange={setOfferChecked}
+          onRetry={() => setRuleCheckAttempt(n => n + 1)}
+          onSelectSubset={selectSubset}
+        />
+      )}
       <ul className="space-y-2">
         {batchRows.map(row => {
           const reason = blocked.get(row.id)

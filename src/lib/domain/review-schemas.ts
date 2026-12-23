@@ -33,6 +33,14 @@ export const CategoryBatchPreviewBodySchema = z.object({
 }).strict()
 export const CategoryBatchCommitBodySchema = CategoryBatchPreviewBodySchema.extend({
   expectedVersions: z.record(RowVersionSchema), previewVersion: id, idempotencyKey: key,
+  // Release 3: opt-in pending rule offer stored on the category receipt.
+  // Only accepted while REVIEW_RULES_ENABLED=1 (enforced in the commit).
+  offerRule: z.object({
+    keyword: z.string().trim().min(1).max(120),
+    // Rows the owner was shown but left unchecked (subset of the touched
+    // queue items, disjoint from the selection). Server-verified at commit.
+    excludedIds: z.array(id).refine(a => new Set(a).size === a.length, 'Duplicate selection.').optional(),
+  }).strict().optional(),
 })
 const assignmentBatch = z.object({
   transactionIds: ids.refine(a => a.length <= 500), projectId: id.nullable(),
@@ -57,6 +65,61 @@ export const InvoiceFollowupBodySchema = z.object({ invoiceId: id }).strict()
 export const SpendingPreviewBodySchema = z.object({
   targetCurrency: z.string().trim().regex(/^[A-Za-z]{3}$/).optional().nullable(),
 }).strict()
+const text = z.string()
+const amount = text.regex(/^-?\d+\.\d{2}$/)
+// Release 3 (rules in Review): request bodies and wire contracts.
+export const RuleCheckBodySchema = z.object({
+  transactionIds: ids.refine(a => a.length <= 500),
+}).strict()
+export const RuleOfferPreviewBodySchema = z.object({
+  keyword: z.string().trim().min(1).max(120),
+  priority: z.number().int().min(1).max(99).default(40),
+}).strict()
+export const RuleOfferApplyBodySchema = z.object({
+  keyword: z.string().trim().min(1).max(120),
+  priority: z.number().int().min(1).max(99).default(40),
+  previewVersion: id, previewHash: id, expiresAt: z.string().min(1),
+  acknowledgeExcluded: z.boolean(),
+}).strict()
+export const RuleWinnerSchema = z.object({
+  ruleId: id, ruleName: text, priority: z.number(), categoryId: id.nullable(),
+  categoryName: text.nullable(), transactionIds: id.array(), setsProject: z.boolean(),
+  projectName: text.nullable(), setsPayee: z.boolean(),
+})
+export const RuleCheckSchema = z.object({
+  activeRuleCount: z.number(), evaluatedIds: id.array(), winners: RuleWinnerSchema.array(),
+  suggestedKeyword: text.nullable(),
+})
+const ruleOfferExcludedRow = z.object({ id, date: IsoDateSchema, description: text, amount, currency: text })
+const ruleOfferDisplaced = z.object({
+  ruleName: text, categoryName: text.nullable(), projectName: text.nullable(),
+  losesProject: z.boolean(), count: z.number(),
+})
+const ruleOfferCompeting = z.object({ ruleName: text, priority: z.number(), count: z.number() })
+export const RuleOfferPreviewSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('ready'), keyword: text, priority: z.number(), categoryName: text,
+    selectedCount: z.number(), matchedSelectedCount: z.number(), excludedMatches: ruleOfferExcludedRow.array(),
+    displaced: ruleOfferDisplaced.array(), competing: ruleOfferCompeting.array(),
+    previewVersion: id, previewHash: text, expiresAt: text,
+  }),
+  z.object({ status: z.literal('equivalent'), ruleId: id, ruleName: text, isActive: z.boolean() }),
+  z.object({ status: z.literal('saved'), ruleId: id, isActive: z.boolean(), keyword: text, differs: z.boolean() }),
+  z.object({ status: z.literal('deleted'), ruleId: id }),
+])
+export const RuleOfferResultSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('saved'), ruleId: id, isActive: z.boolean(), keyword: text, differs: z.boolean() }),
+  z.object({ status: z.literal('declined') }),
+  z.object({ status: z.literal('deleted'), ruleId: id }),
+])
+export type RuleCheck = z.infer<typeof RuleCheckSchema>
+export type RuleWinner = z.infer<typeof RuleWinnerSchema>
+export type RuleOfferPreview = z.infer<typeof RuleOfferPreviewSchema>
+export type RuleOfferPreviewReady = Extract<RuleOfferPreview, { status: 'ready' }>
+export type RuleOfferResult = z.infer<typeof RuleOfferResultSchema>
+export type RuleCheckInput = z.infer<typeof RuleCheckBodySchema>
+export type RuleOfferPreviewInput = z.infer<typeof RuleOfferPreviewBodySchema>
+export type RuleOfferApplyInput = z.infer<typeof RuleOfferApplyBodySchema>
 export type ScopeInput = z.infer<typeof CreateReviewBodySchema>
 export type ItemInput = z.infer<typeof PatchReviewItemBodySchema>
 export type ReviewPatch = z.infer<typeof PatchReviewBodySchema>
@@ -70,8 +133,6 @@ export type RentCommit = z.infer<typeof RentDecisionCommitBodySchema>
 export type ReverseInput = z.infer<typeof ReverseReceiptBodySchema>
 
 // Wire contracts: calendar dates and decimal strings stay lossless in the browser.
-const text = z.string()
-const amount = text.regex(/^-?\d+\.\d{2}$/)
 const named = z.object({ id, name: text })
 const status = z.enum(['IN_PROGRESS', 'COMPLETED', 'COMPLETED_WITH_OPEN_ITEMS'])
 export const ReviewSchema = CreateReviewBodySchema.extend({ id, status, completedAt: text.nullable(), updatedAt: text })
@@ -216,7 +277,10 @@ export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   gapCount: z.number(), statementMismatchCount: z.number().int().optional(), openItems: z.number(), deferred: z.number(),
   dismissed: z.number().optional(), lastReviewedAt: text.nullable().optional(), changedSinceReview: z.boolean().optional(),
   categories: named.array(), receipts: ReceiptSchema.array(),
-  importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional() }),
+  importBatchIds: id.array(), features: z.object({ broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional(), rules: z.boolean().optional() }),
+  // Release 3: pending rule offers on category receipts (always emitted by the
+  // server; optional here so older fixtures still parse).
+  ruleOffers: z.object({ receiptId: id, keyword: text, summary: text }).array().optional(),
   queue: z.object({ groups: item.array(), exceptions: item.array(), personal: row.array(), alreadyCategorized: row.array(),
     undecided: item.array(), total: z.number(), truncated: z.boolean(), warning: text.nullable() }),
   coverage: z.object({ accountId: id, accountName: text, currency: text, rowCountInPeriod: z.number(),

@@ -96,6 +96,7 @@ Required in `.env.local`:
 - `RESEND_API_KEY` — transactional email; optional, skipped gracefully if absent
 - `RESEND_FROM` — sender address (defaults to `Backoffice <noreply@backoffice.cv>`)
 - `INBOUND_RECEIPTS_ENABLED=1` — enables email-in receipts (Checkpoint D2): forwarding alias, Resend receiving webhook + processing job, inbox panel. Default off; webhook refuses deliveries and alias/inbox APIs 404 while off
+- `REVIEW_RULES_ENABLED=1` — enables Monthly Review Release 3 "rules in Review": the read-only existing-rule check before a category pick and opt-in save-for-future-imports rule offers after a category apply. Default off; new routes 404 while off and `reviewDetail.features.rules` is false (also requires `REVIEW_PILOT_ENABLED`)
 - `RESEND_INBOUND_WEBHOOK_SECRET` — Svix signing secret for `POST /api/webhooks/inbound-receipt` (Resend receiving); required when `INBOUND_RECEIPTS_ENABLED=1`
 - `NEXT_PUBLIC_APP_URL` — public base URL for email links (defaults to `https://backoffice.cv`)
 - `AGENT_DAILY_TOKEN_CAP` — per-user daily AI token budget (default: 500,000). Tracked via `AgentUsage` model; agents return a friendly 429-style error when exceeded.

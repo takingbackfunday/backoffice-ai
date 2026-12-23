@@ -13,6 +13,18 @@ import { StarterRules } from './starter-rules'
 import { detectRuleConflicts, groupConflictsByRule } from '@/lib/rules/rule-conflicts'
 import { updatedAtIso, userRuleToLike } from './rule-types'
 
+/**
+ * Strict internal return target for links into Rules from Monthly Review:
+ * only `/review/<id>` with a plain single-segment id. External,
+ * protocol-relative, backslash, traversal and whitespace variants are rejected.
+ */
+export function reviewReturnTo(value: string | null | undefined): string | null {
+  if (!value) return null
+  if (!/^\/review\/[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) return null
+  if (value.startsWith('//') || value.includes('\\') || value.includes('..')) return null
+  return value
+}
+
 export function RulesManager({
   initialRules, initialProjects, initialWorkspaces, initialPayees, initialAccounts, initialCategoryGroups,
   initialPendingSuggestions, initialPaymentSuggestions, aiSuggestionsEnabled, aiNudgeDismissed,
@@ -29,6 +41,7 @@ export function RulesManager({
 } = {}) {
   const initialProjectsProp = initialProjects ?? initialWorkspaces
   const searchParams = useSearchParams()
+  const backToReview = reviewReturnTo(searchParams.get('returnTo'))
   const autoAgent = searchParams.get('agent') === '1'
   const autoNew = searchParams.get('new') === '1'
   const aiEnabled = aiSuggestionsEnabled ?? false
@@ -297,6 +310,9 @@ export function RulesManager({
 
   return (
     <div className="space-y-6">
+      {backToReview && (
+        <p><Link href={backToReview} className="text-sm text-[#534AB7] underline hover:no-underline">← Back to review</Link></p>
+      )}
       <div>
         <h2 className="text-xl font-medium">Your rules</h2>
         <p className="text-[13px] text-muted-foreground mt-0.5">

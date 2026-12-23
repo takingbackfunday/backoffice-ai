@@ -1,5 +1,5 @@
 import type { PrismaClient } from '@/generated/prisma/client'
-import { money, toDisplay } from '@/lib/money'
+import { money } from '@/lib/money'
 import { lockedThrough } from '@/lib/period-locks/guard'
 import { evaluateRules } from '@/lib/rules/engine'
 import { loadUserRules } from '@/lib/rules/user-rules'
@@ -10,31 +10,21 @@ import { linked, loadRows } from './records'
 import { assignmentUndecided, prepareReview } from './review-grouping'
 import { withReceipt, type Change, type Receipt } from './receipts'
 import type { CategoryInput, CategoryCommit } from './review-schemas'
+import { importFact, isSpecificKeyword } from './review-rules'
+import { reviewRulesEnabled } from './review-pilot'
 
 /** Read-only existing-rule dry-run (C5b): evaluate active CategorizationRules
  * against the selected rows. Never writes, never creates rules, never infers
  * a category or assignment — informational only. */
-async function ruleDryRun(db: Tx, userId: string, selected: { id: string; description: string; payeeId: string | null;
+async function ruleDryRun(db: Tx, userId: string, selected: { id: string; description: string; notes?: string | null;
   amount: import('decimal.js').Decimal; date: Date; account: { name: string; currency: string } }[]) {
   const rules = await loadUserRules(userId, db)
-  const payeeIds = [...new Set(selected.map(r => r.payeeId).filter((id): id is string => !!id))]
-  const payees = payeeIds.length ? await db.payee.findMany({ where: { userId, id: { in: payeeIds } }, select: { id: true, name: true } }) : []
-  const payeeName = new Map(payees.map(p => [p.id, p.name]))
   let matchedCount = 0
   const samples: { id: string; ruleId: string | null; ruleName: string | null; categoryName: string | null; projectId: string | null }[] = []
   const SAMPLE_LIMIT = 20
   for (const row of selected) {
-    const fact: TransactionFact = {
-      description: row.description,
-      payeeName: row.payeeId ? (payeeName.get(row.payeeId) ?? null) : null,
-      amount: toDisplay(row.amount),
-      currency: row.account.currency,
-      date: row.date,
-      rawDescription: row.description,
-      accountName: row.account.name,
-      notes: null,
-      tags: [],
-    }
+    // Import-equivalent facts (shared builder): stored notes, no payee name.
+    const fact: TransactionFact = importFact(row)
     const match = evaluateRules(fact, rules, 'first')[0] ?? null
     if (match) {
       matchedCount += 1
@@ -90,9 +80,10 @@ export async function previewCategoryGroup(db: Tx, userId: string, reviewId: str
   const eligibleIds = new Set(eligible.map(r => r.id))
   const undecidedAssignmentCount = selected.filter(r => eligibleIds.has(r.id) && assignmentUndecided(r, businessType)).length
   const excludedCount = touched.reduce((sum, i) => sum + i.rows.length, 0) - ids.size
+  const excludedIds = touched.flatMap(i => i.rows.map(r => r.id)).filter(rowId => !ids.has(rowId))
   const itemVersions = Object.fromEntries(touched.map(i => [i.itemKey, i.version]))
   const preview = { itemKey: itemKeys[0], itemKeys, targetCategoryId: category.id, targetCategoryName: category.name,
-    eligibleCount: eligible.length, excludedCount, currency: itemCurrency, blockedRows,
+    eligibleCount: eligible.length, excludedCount, excludedIds, currency: itemCurrency, blockedRows,
     undecidedAssignmentCount,
     totalAmount: eligible.reduce((sum, r) => sum.plus(r.amount), money(0)).toFixed(2),
     expectedVersions: Object.fromEntries(chosen.map(r => [r.id, r.version])) }
@@ -112,6 +103,23 @@ export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: 
       const expected = input.expectedVersions[id], live = p.expectedVersions[id]
       return !expected || expected.updatedAt !== live.updatedAt || expected.splitRevision !== live.splitRevision
     })) throw stale()
+    // The offer is decided before any writes and can never fail the commit:
+    // a flag-off, invalid or non-matching keyword (or unverifiable excluded
+    // ids) simply stores no offer while the category change proceeds.
+    let ruleOffer: { keyword: string; status: 'pending'; excludedIds: string[] } | null = null
+    if (input.offerRule && reviewRulesEnabled()) {
+      const keyword = input.offerRule.keyword.trim()
+      const clientExcluded = input.offerRule.excludedIds ?? []
+      const validExcluded = clientExcluded.every(rowId => p.excludedIds.includes(rowId) && !ids.includes(rowId))
+      if (validExcluded && isSpecificKeyword(keyword)) {
+        const described = (await loadRows(tx, userId, undefined, ids)).rows
+        const lowered = keyword.toLowerCase()
+        if (described.length === ids.length
+          && described.every(r => r.description.toLowerCase().includes(lowered))) {
+          ruleOffer = { keyword, status: 'pending', excludedIds: [...clientExcluded] }
+        }
+      }
+    }
     const saved = await tx.transaction.updateManyAndReturn({
       where: { account: { userId }, id: { in: ids }, categoryId: null, splits: { none: {} } },
       data: { categoryId: p.targetCategoryId, category: p.targetCategoryName },
@@ -127,6 +135,7 @@ export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: 
       after: { targetCategoryId: p.targetCategoryId, targetCategoryName: p.targetCategoryName, count: ids.length,
         currency: p.currency, totalAmount: p.totalAmount, excludedCount: p.excludedCount, itemKeys: p.itemKeys,
         undecidedAssignmentCount: p.undecidedAssignmentCount,
+        ...(ruleOffer ? { ruleOffer } : {}),
         versions: Object.fromEntries(saved.map(r => [r.id, version(r)])) } }
   })
 }

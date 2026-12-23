@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
-import type { ReviewItem } from '@/lib/domain/review-schemas'
+import type { ReviewDetail, ReviewItem } from '@/lib/domain/review-schemas'
 import { AssignmentBatchDialog } from './assignment-batch-dialog'
 import { BATCH_LIMIT } from './batches'
 import { CategoryGroupDrawer } from './category-group-drawer'
@@ -18,7 +18,10 @@ import { ReviewQueueList } from './review-queue-list'
 import { ReviewStartPanel } from './review-start-panel'
 import { ReviewSummaryPanel } from './review-summary-panel'
 import { ReviewTotals } from './review-totals'
+import { RuleOfferPanel } from './rule-offer-panel'
 import { SpendingFxPanel } from './spending-fx-panel'
+
+type RuleOfferSummary = NonNullable<ReviewDetail['ruleOffers']>[number]
 import { actions as actionRow, button, card, primary, statuses } from './styles'
 
 export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string }) {
@@ -32,6 +35,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   const [batchLimitMessage, setBatchLimitMessage] = useState('')
   const [followupOpen, setFollowupOpen] = useState(false)
   const [receiptsOpen, setReceiptsOpen] = useState(false)
+  const [openRuleOfferId, setOpenRuleOfferId] = useState<string | null>(null)
   const previousDrawerKeyRef = useRef<string | null>(null)
   const suppressFocusRestoreRef = useRef(false)
   const orderSnapshotRef = useRef<ReviewItem[]>([])
@@ -144,6 +148,8 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       heading?.focus()
     })
   }
+  const rulesEnabled = review.features.rules === true
+  const pendingRuleOffers: RuleOfferSummary[] = rulesEnabled ? (review.ruleOffers ?? []) : []
   const broadBatch = review.features.broadBatch
   const undecidedRowIds = new Set((review.queue.undecided ?? []).flatMap(item => item.rows.map(row => row.id)))
   const activeBatchIds = [...batchIds].filter(id => undecidedRowIds.has(id))
@@ -241,6 +247,36 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
             {batchLimitMessage && <p role="alert" className="text-destructive">{batchLimitMessage}</p>}
           </section>
 
+          {pendingRuleOffers.length > 0 && (
+            <section aria-labelledby="pending-rule-offers-heading" className={card}>
+              <h2 id="pending-rule-offers-heading" className="text-lg font-semibold">Save for future imports?</h2>
+              <p className="text-muted-foreground">
+                {pendingRuleOffers.length} {pendingRuleOffers.length === 1 ? 'pending rule offer' : 'pending rule offers'} from a
+                category you already applied. Saving a rule is separate and optional.
+              </p>
+              <div className="space-y-2">
+                {pendingRuleOffers.map(offer => (
+                  <div key={offer.receiptId} className="min-w-0 space-y-2 rounded-lg border p-3">
+                    <p className="font-medium">{offer.summary || `When description contains “${offer.keyword}”`}</p>
+                    <button type="button" className={button} aria-expanded={openRuleOfferId === offer.receiptId}
+                      onClick={() => setOpenRuleOfferId(current => current === offer.receiptId ? null : offer.receiptId)}>
+                      {openRuleOfferId === offer.receiptId ? 'Hide offer' : `Review offer: ${offer.keyword}`}
+                    </button>
+                    {openRuleOfferId === offer.receiptId && (
+                      <RuleOfferPanel
+                        reviewId={review.id}
+                        receiptId={offer.receiptId}
+                        keyword={offer.keyword}
+                        onResolved={async () => { setOpenRuleOfferId(null); await refresh() }}
+                        onLater={() => setOpenRuleOfferId(null)}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           {broadBatch && activeBatchIds.length > 0 && (
             <div role="region" aria-label="Batch assignment selection"
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/30 p-3">
@@ -292,6 +328,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       {drawerItem && (drawerItem.itemType === 'CATEGORY_GROUP' || drawerItem.itemType === 'OUTLIER_TX') && (
         <CategoryGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           categories={review.categories} actions={actions} error={error} onClose={closeDrawer}
+          rulesEnabled={rulesEnabled} onOfferResolved={refresh}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
       {drawerItem && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (

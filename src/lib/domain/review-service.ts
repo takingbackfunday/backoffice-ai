@@ -8,7 +8,8 @@ import { getObservedCoverage } from './observed-coverage'
 import { generatedPeriodLabel } from './period-label'
 import { serializable } from './receipts'
 import { prepareReview } from './review-grouping'
-import { broadBatchEnabled, freelancerEnabled, spendingFxEnabled } from './review-pilot'
+import { broadBatchEnabled, freelancerEnabled, reviewRulesEnabled, spendingFxEnabled } from './review-pilot'
+import { pendingRuleOffers } from './review-rules'
 import { IsoDateSchema, type ItemInput, type ReviewPatch, type ScopeInput } from './review-schemas'
 import { day, fingerprint, ownedAccounts, range, reviewScope, type Tx } from './scope'
 
@@ -149,8 +150,11 @@ export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
     undecided: result.queue.undecided.map(item => ({ ...item, rows: item.rows.map(relabelRow) })),
     personal: result.queue.personal.map(relabelRow), alreadyCategorized: result.queue.alreadyCategorized.map(relabelRow) }
   const coverage = result.coverage.map(c => ({ ...c, accountName: labels.get(c.accountId) ?? c.accountName }))
+  const rulesEnabled = reviewRulesEnabled()
+  const ruleOffers = rulesEnabled ? await pendingRuleOffers(db, userId, receipts) : []
   return { ...result, queue, coverage, ...scope, periodLabel: review.periodLabel, preparedVersion, categories, receipts,
-    importBatchIds: review.importLinks.map(l => l.importBatchId), features: { broadBatch: broadBatchEnabled(), freelancer: freelancerEnabled(), spendingFx: spendingFxEnabled() },
+    ruleOffers,
+    importBatchIds: review.importLinks.map(l => l.importBatchId), features: { broadBatch: broadBatchEnabled(), freelancer: freelancerEnabled(), spendingFx: spendingFxEnabled(), rules: rulesEnabled },
     totals: summarize(rows, result.businessType, result.queue.truncated) }
 }
 

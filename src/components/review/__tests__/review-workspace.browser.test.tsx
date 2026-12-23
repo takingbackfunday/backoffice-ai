@@ -462,4 +462,51 @@ describe('review workspace in Chrome', () => {
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })
+
+  it('lists pending rule offers below the primary action and opens the same panel', { timeout: 30_000 }, async () => {
+    const offerDetail = {
+      ...detail,
+      features: { broadBatch: false, freelancer: false, spendingFx: false, rules: true },
+      ruleOffers: [{ receiptId: 'rcpt-9', keyword: 'Bright Cleaning', summary: 'Bright Cleaning → Cleaning' }],
+    }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      let declineCalls = 0
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: offerDetail } })
+        if (path === '/api/reviews/r1/rule-offers/rcpt-9/preview') {
+          return route.fulfill({ json: { data: {
+            status: 'ready', keyword: 'Bright Cleaning', priority: 40, categoryName: 'Cleaning',
+            selectedCount: 3, matchedSelectedCount: 3, excludedMatches: [], displaced: [], competing: [],
+            previewVersion: 'opv-9', previewHash: 'hash-9',
+            expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          } } })
+        }
+        if (path === '/api/reviews/r1/rule-offers/rcpt-9/decline') {
+          declineCalls++
+          return route.fulfill({ json: { data: { status: 'declined' } } })
+        }
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      await page.getByRole('heading', { name: 'Save for future imports?' }).waitFor()
+      await page.getByRole('button', { name: 'Review offer: Bright Cleaning' }).click()
+      await page.getByText('When description contains “Bright Cleaning”').waitFor()
+      await page.getByRole('button', { name: 'Keep one-time change' }).click()
+      await expect.poll(() => declineCalls).toBe(1)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
 })

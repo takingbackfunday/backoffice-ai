@@ -25,6 +25,16 @@ export function broadBatchEnabled() {
  * Stage C C3: freelancer invoice follow-up drafts. Opt-in per deployment;
  * off unless REVIEW_FREELANCER_ENABLED=1. Drafts never send email (Stage D).
  */
+/**
+ * Monthly Review Release 3: rules in Review — existing-rule check before a
+ * category is picked, plus opt-in "save for future imports" rule offers after
+ * a category apply. Opt-in per deployment; off unless
+ * REVIEW_RULES_ENABLED=1. Routes additionally require the review pilot.
+ */
+export function reviewRulesEnabled() {
+  return process.env.REVIEW_RULES_ENABLED === '1'
+}
+
 export function freelancerEnabled() {
   return process.env.REVIEW_FREELANCER_ENABLED === '1'
 }

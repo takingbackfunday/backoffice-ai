@@ -419,7 +419,11 @@ async function withSerializableRetry<T>(operation: (tx: Prisma.TransactionClient
   }
 }
 
-export async function applyRuleChange(userId: string, input: ApplyInput): Promise<SavedRuleChangeReceiptResult> {
+export async function applyRuleChange(userId: string, input: ApplyInput,
+  // The MCP tool wrapper passes its ToolContext as a third argument; only a
+  // string selects a non-default channel (Review passes 'review').
+  approvalChannel: string | object = APPROVAL_CHANNEL): Promise<SavedRuleChangeReceiptResult> {
+  const resolvedApprovalChannel = typeof approvalChannel === 'string' ? approvalChannel : APPROVAL_CHANNEL
   const expiry = normalizeExpiry(input.expiresAt)
   const scope = input.scope ?? undefined
   const requestDigest = requestDigestFor(userId, input, expiry.iso)
@@ -476,7 +480,7 @@ export async function applyRuleChange(userId: string, input: ApplyInput): Promis
         ruleId,
         beforeRevision: state.before ? ruleRevision(state.before) : null,
         afterRevision: committed ? ruleRevision(committed) : null,
-        approvalChannel: APPROVAL_CHANNEL,
+        approvalChannel: resolvedApprovalChannel,
       },
     })
     return { ...serializeReceipt(receipt, false), rule: committed ? serializeRule(committed, state.ownedProjectIds) : null }

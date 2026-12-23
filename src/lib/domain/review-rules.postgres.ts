@@ -1,0 +1,507 @@
+import { randomUUID } from 'node:crypto'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { db, owner } from './postgres-fixture'
+import { prisma } from '@/lib/prisma'
+import { commitCategoryGroup, previewCategoryGroup } from './category-batch'
+import { previewCorrection, reverseReviewReceipt } from './corrections'
+import { reviewDetail } from './review-service'
+import {
+  applyRuleOffer, checkReviewRules, declineRuleOffer, previewRuleOffer,
+} from './review-rules'
+import { loadUserRules } from '@/lib/rules/user-rules'
+import { categorizeRows } from '@/lib/rules/categorize-batch'
+import { RuleCheckSchema, RuleOfferPreviewSchema, RuleOfferResultSchema } from './review-schemas'
+
+vi.mock('@/lib/prisma', async () => {
+  const { PrismaPg } = await import('@prisma/adapter-pg')
+  const { PrismaClient } = await import('@/generated/prisma/client')
+  return { prisma: new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.SPLITS_TEST_DATABASE_URL! }) }) }
+})
+
+beforeAll(() => {
+  vi.stubEnv('ENCRYPTION_SECRET', randomUUID())
+  vi.stubEnv('REVIEW_RULES_ENABLED', '1')
+})
+afterAll(async () => {
+  vi.unstubAllEnvs()
+  await db.$disconnect()
+  await prisma.$disconnect()
+})
+
+async function fixture() {
+  const { userId, base, reviewId, checking } = await owner('freelance')
+  const group = await db.categoryGroup.create({ data: { name: 'Expenses', userId } })
+  const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Cleaning & maintenance' } })
+  const other = await db.category.create({ data: { userId, groupId: group.id, name: 'Repairs' } })
+  const client = await db.project.create({ data: { userId, name: 'Client', type: 'CLIENT', slug: 'client' } })
+  const payee = await db.payee.create({ data: { userId, name: 'Bright Payee' } })
+  const make = (description: string, extra: Record<string, unknown> = {}) => db.transaction.create({
+    data: { ...base, accountId: checking.id, description, amount: -60, duplicateHash: randomUUID(), ...extra },
+  })
+  return { userId, base, reviewId, checking, category, other, client, payee, make }
+}
+
+type Fixture = Awaited<ReturnType<typeof fixture>>
+
+async function applyCategory(f: Fixture, ids: string[], keyword?: string, excludedIds?: string[]) {
+  const preview = await previewCategoryGroup(db, f.userId, f.reviewId,
+    { transactionIds: ids, targetCategoryId: f.category.id })
+  return commitCategoryGroup(db, f.userId, f.reviewId, {
+    transactionIds: ids, targetCategoryId: f.category.id,
+    previewVersion: preview.previewVersion, expectedVersions: preview.expectedVersions,
+    idempotencyKey: randomUUID(),
+    ...(keyword ? { offerRule: { keyword, ...(excludedIds ? { excludedIds } : {}) } } : {}),
+  })
+}
+
+async function setOfferState(receiptId: string, patch: Record<string, unknown>) {
+  const stored = await db.reviewReceipt.findUniqueOrThrow({ where: { id: receiptId } })
+  const after = stored.afterState as { ruleOffer?: Record<string, unknown> }
+  await db.reviewReceipt.update({ where: { id: receiptId }, data: {
+    afterState: JSON.parse(JSON.stringify(
+      { ...(stored.afterState as object), ruleOffer: { ...after.ruleOffer, ...patch } })),
+  } })
+}
+
+async function saveBrightOffer(f: Fixture) {
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning', [rows[2].id])
+  const preview = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' })
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  const saved = await applyRuleOffer(db, f.userId, f.reviewId, receipt.id, {
+    keyword: 'Bright Cleaning', priority: preview.priority, previewVersion: preview.previewVersion,
+    previewHash: preview.previewHash, expiresAt: preview.expiresAt, acknowledgeExcluded: true,
+  })
+  if (saved.status !== 'saved') throw new Error(`expected saved, got ${saved.status}`)
+  return { rows, receipt, preview, saved }
+}
+
+async function brightGroup(f: Fixture) {
+  return Promise.all([
+    f.make('Bright Cleaning 20001'),
+    f.make('Bright Cleaning 20002'),
+    f.make('Bright Cleaning 20003'),
+  ])
+}
+
+it('checks existing rules per winner with import-equivalent facts and masked projects', async () => {
+  const f = await fixture()
+  const [r1, r2, r3] = await Promise.all([
+    f.make('Bright Cleaning 20001', { payeeId: f.payee.id, notes: 'routine' }),
+    f.make('Bright Cleaning 20002'),
+    f.make('Harbor Repairs 30001'),
+  ])
+  // Legacy categoryName-only rule pointing at another owner's project:
+  // the action is reported, but the project name stays masked.
+  const foreignProject = await db.project.create({ data: {
+    userId: randomUUID(), name: 'Someone Else Project', type: 'PROPERTY', slug: `foreign-${randomUUID()}`,
+  } })
+  await db.categorizationRule.create({ data: { userId: f.userId, name: 'Harbor', priority: 20,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Harbor' }] },
+    categoryName: 'Repairs', categoryId: null, projectId: foreignProject.id } })
+  await db.categorizationRule.create({ data: { userId: f.userId, name: 'Bright', priority: 10,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright' }] },
+    categoryName: 'Cleaning & maintenance', categoryId: f.category.id } })
+  // A payee-name rule must NOT match: import rows carry no payee name.
+  await db.categorizationRule.create({ data: { userId: f.userId, name: 'PayeeRule', priority: 1,
+    conditions: { all: [{ field: 'payeeName', operator: 'contains', value: 'Bright Payee' }] },
+    categoryName: 'Repairs', categoryId: f.other.id } })
+  // Blank stored label resolves from the owned category; an owned assignable
+  // project is named.
+  const r4 = await f.make('Oakland Supplies 50001')
+  await db.categorizationRule.create({ data: { userId: f.userId, name: 'Oakland', priority: 15,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Oakland' }] },
+    categoryName: '', categoryId: f.other.id, projectId: f.client.id } })
+  const result = RuleCheckSchema.parse(
+    await checkReviewRules(db, f.userId, f.reviewId, [r1.id, r2.id, r3.id, r4.id]))
+  expect(result.activeRuleCount).toBe(4)
+  expect(result.evaluatedIds).toEqual([r1.id, r2.id, r3.id, r4.id])
+  expect(result.suggestedKeyword).toBeNull()
+  const bright = result.winners.find(w => w.ruleName === 'Bright')!
+  expect(bright.transactionIds.sort()).toEqual([r1.id, r2.id].sort())
+  expect(bright.categoryId).toBe(f.category.id)
+  const harbor = result.winners.find(w => w.ruleName === 'Harbor')!
+  expect(harbor.transactionIds).toEqual([r3.id])
+  // Legacy name-only category resolves to the owned category id.
+  expect(harbor.categoryId).toBe(f.other.id)
+  expect(harbor.categoryName).toBe('Repairs')
+  // A project import would not apply (another owner's) is not reported:
+  // setsProject follows import's assignable-destination gate.
+  expect(harbor.setsProject).toBe(false)
+  expect(harbor.projectName).toBeNull()
+  const oakland = result.winners.find(w => w.ruleName === 'Oakland')!
+  expect(oakland.transactionIds).toEqual([r4.id])
+  expect(oakland.categoryName).toBe('Repairs')
+  expect(oakland.setsProject).toBe(true)
+  expect(oakland.projectName).toBe('Client')
+  expect(result.winners.some(w => w.ruleName === 'PayeeRule')).toBe(false)
+})
+
+it('suggests a keyword only with no winners and recurring rows, null for mixed merchants', async () => {
+  const f = await fixture()
+  const [a, b] = await Promise.all([f.make('Bright Cleaning 20001'), f.make('Bright Cleaning 20002')])
+  const first = await checkReviewRules(db, f.userId, f.reviewId, [a.id, b.id])
+  expect(first.winners).toEqual([])
+  expect(first.suggestedKeyword).toBe('Bright Cleaning')
+
+  const g = await fixture()
+  const [c, d] = await Promise.all([g.make('Bright Cleaning 20001'), g.make('Harbor Repairs 30001')])
+  const mixed = await checkReviewRules(db, g.userId, g.reviewId, [c.id, d.id])
+  expect(mixed.suggestedKeyword).toBeNull()
+})
+
+it('saves an opted-in rule after excluding one row, requiring acknowledgement, without duplicates on retry', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning', [rows[2].id])
+  const after = receipt.afterState as { ruleOffer?: { status: string; excludedIds: string[] }; requestHash?: string }
+  expect(after.ruleOffer?.status).toBe('pending')
+  expect(after.ruleOffer?.excludedIds).toEqual([rows[2].id])
+  expect(after.requestHash).toBeTruthy()
+
+  // The pending offer survives a reload (review detail).
+  const detail = await reviewDetail(db, f.userId, f.reviewId)
+  expect(detail.features.rules).toBe(true)
+  expect(detail.ruleOffers).toEqual([{
+    receiptId: receipt.id, keyword: 'Bright Cleaning',
+    summary: 'When description contains "Bright Cleaning", set category to Cleaning & maintenance',
+  }])
+
+  const preview = RuleOfferPreviewSchema.parse(
+    await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  expect(preview).toMatchObject({ selectedCount: 2, matchedSelectedCount: 2, priority: 40,
+    categoryName: 'Cleaning & maintenance' })
+  expect(preview.excludedMatches.map(r => r.id)).toEqual([rows[2].id])
+
+  const applyInput = {
+    keyword: 'Bright Cleaning', priority: preview.priority, previewVersion: preview.previewVersion,
+    previewHash: preview.previewHash, expiresAt: preview.expiresAt, acknowledgeExcluded: false,
+  }
+  await expect(applyRuleOffer(db, f.userId, f.reviewId, receipt.id, applyInput))
+    .rejects.toMatchObject({ status: 409 })
+
+  const saved = RuleOfferResultSchema.parse(
+    await applyRuleOffer(db, f.userId, f.reviewId, receipt.id, { ...applyInput, acknowledgeExcluded: true }))
+  if (saved.status !== 'saved') throw new Error('expected saved')
+  const rules = await db.categorizationRule.findMany({ where: { userId: f.userId } })
+  expect(rules).toHaveLength(1)
+  expect(rules[0]).toMatchObject({ id: saved.ruleId, categoryId: f.category.id, isActive: true })
+  expect(rules[0].conditions).toEqual({ all: [{ field: 'description', operator: 'contains', value: 'Bright Cleaning' }] })
+  const changeReceipts = await db.savedRuleChangeReceipt.findMany({ where: { userId: f.userId } })
+  expect(changeReceipts).toHaveLength(1)
+  expect(changeReceipts[0].approvalChannel).toBe('review')
+
+  // Retry and re-preview return the same saved rule; nothing duplicates.
+  const retry = await applyRuleOffer(db, f.userId, f.reviewId, receipt.id, { ...applyInput, acknowledgeExcluded: true })
+  expect(retry).toEqual({ status: 'saved', ruleId: saved.ruleId, isActive: true, keyword: 'Bright Cleaning', differs: false })
+  expect(await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+    .toEqual({ status: 'saved', ruleId: saved.ruleId, isActive: true, keyword: 'Bright Cleaning', differs: false })
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(1)
+  expect(await db.savedRuleChangeReceipt.count({ where: { userId: f.userId } })).toBe(1)
+  const excludedRow = await db.transaction.findUnique({ where: { id: rows[2].id } })
+  expect(excludedRow?.categoryId).toBeNull()
+
+  // The saved rule categorizes the next matching import.
+  const imported = categorizeRows([{
+    description: 'Bright Cleaning 99999', notes: null, amount: -60, currency: 'USD',
+    accountName: 'Checking', date: '2026-12-05T00:00:00.000Z', duplicateHash: randomUUID(),
+  }], await loadUserRules(f.userId, db))
+  expect(imported[0]).toMatchObject({ suggestedCategoryId: f.category.id, matchedRuleId: saved.ruleId })
+
+  // Reversing the category receipt leaves the saved rule untouched.
+  const { previewVersion } = await previewCorrection(db, f.userId, receipt.id)
+  await reverseReviewReceipt(db, f.userId, receipt.id,
+    { previewVersion, reason: 'Wrong category', idempotencyKey: randomUUID() })
+  expect(await db.transaction.count({ where: { categoryId: f.category.id } })).toBe(0)
+  const ruleAfterReverse = await db.categorizationRule.findUnique({ where: { id: saved.ruleId } })
+  expect(ruleAfterReverse?.isActive).toBe(true)
+})
+
+it('declines an offer while preserving the receipt and removing it from the detail', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning')
+  const before = receipt.afterState as Record<string, unknown>
+  expect(await declineRuleOffer(db, f.userId, f.reviewId, receipt.id)).toEqual({ status: 'declined' })
+  const stored = await db.reviewReceipt.findUnique({ where: { id: receipt.id } })
+  const after = stored!.afterState as { ruleOffer?: { status: string }; requestHash?: string; targetCategoryId?: string }
+  expect(after.ruleOffer?.status).toBe('declined')
+  expect(after.requestHash).toBe(before.requestHash)
+  expect(after.targetCategoryId).toBe(f.category.id)
+  const detail = await reviewDetail(db, f.userId, f.reviewId)
+  expect(detail.ruleOffers).toEqual([])
+  await expect(previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+    .rejects.toMatchObject({ status: 409 })
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(0)
+})
+
+it('reports an equivalent existing rule instead of creating a duplicate', async () => {
+  const f = await fixture()
+  const existing = await db.categorizationRule.create({ data: { userId: f.userId, name: 'Bright existing',
+    priority: 30, isActive: true,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'bright cleaning' }] },
+    categoryName: 'Cleaning & maintenance', categoryId: f.category.id } })
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning')
+  expect(await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+    .toEqual({ status: 'equivalent', ruleId: existing.id, ruleName: 'Bright existing', isActive: true })
+
+  // Same condition and category but extra actions (or paused) is not equivalent.
+  const g = await fixture()
+  await db.categorizationRule.create({ data: { userId: g.userId, name: 'WithPayee', priority: 30, isActive: true,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright Cleaning' }] },
+    categoryName: 'Cleaning & maintenance', categoryId: g.category.id, payeeId: g.payee.id } })
+  const grows = await brightGroup(g)
+  const greceipt = await applyCategory(g, [grows[0].id, grows[1].id], 'Bright Cleaning')
+  const gpreview = await previewRuleOffer(db, g.userId, g.reviewId, greceipt.id, { keyword: 'Bright Cleaning' })
+  expect(gpreview.status).toBe('ready')
+
+  const h = await fixture()
+  await db.categorizationRule.create({ data: { userId: h.userId, name: 'PausedTwin', priority: 30, isActive: false,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright Cleaning' }] },
+    categoryName: 'Cleaning & maintenance', categoryId: h.category.id } })
+  const hrows = await brightGroup(h)
+  const hreceipt = await applyCategory(h, [hrows[0].id, hrows[1].id], 'Bright Cleaning')
+  const hpreview = await previewRuleOffer(db, h.userId, h.reviewId, hreceipt.id, { keyword: 'Bright Cleaning' })
+  expect(hpreview.status).toBe('ready')
+})
+
+it('rejects a stale preview after the rules change', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning')
+  const preview = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' })
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  await db.categorizationRule.create({ data: { userId: f.userId, name: 'Interloper', priority: 1,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright' }] },
+    categoryName: 'Repairs', categoryId: f.other.id } })
+  await expect(applyRuleOffer(db, f.userId, f.reviewId, receipt.id, {
+    keyword: 'Bright Cleaning', priority: preview.priority, previewVersion: preview.previewVersion,
+    previewHash: preview.previewHash, expiresAt: preview.expiresAt, acknowledgeExcluded: true,
+  })).rejects.toMatchObject({ status: 409, message: 'The rules or entries changed. Check the preview again.' })
+  expect(await db.categorizationRule.count({ where: { userId: f.userId, name: { contains: 'Bright Cleaning' } } })).toBe(0)
+})
+
+it('reports displaced owned actions and competing winners in the offer preview', async () => {
+  const f = await fixture()
+  const [r1, r2] = await Promise.all([
+    f.make('Bright Cleaning 20001'),
+    f.make('Bright Cleaning 20002'),
+  ])
+  await f.make('Bright Supplies 40001')
+  await db.categorizationRule.create({ data: { userId: f.userId, name: 'Strong', priority: 10,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright Cleaning' }] },
+    categoryName: 'Repairs', categoryId: f.other.id } })
+  await db.categorizationRule.create({ data: { userId: f.userId, name: 'Weak', priority: 50,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright Supplies' }] },
+    categoryName: 'Repairs', categoryId: f.other.id, projectId: f.client.id } })
+  const receipt = await applyCategory(f, [r1.id, r2.id], 'Bright Cleaning')
+  const preview = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright' })
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  expect(preview.competing).toEqual([{ ruleName: 'Strong', priority: 10, count: 2 }])
+  expect(preview.displaced).toEqual([{ ruleName: 'Weak', categoryName: 'Repairs',
+    projectName: 'Client', losesProject: true, count: 1 }])
+})
+
+it('returns 404 for another owner', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id], 'Bright Cleaning')
+  const stranger = randomUUID()
+  await expect(checkReviewRules(db, stranger, f.reviewId, [rows[0].id])).rejects.toMatchObject({ status: 404 })
+  await expect(previewRuleOffer(db, stranger, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+    .rejects.toMatchObject({ status: 404 })
+  await expect(declineRuleOffer(db, stranger, f.reviewId, receipt.id)).rejects.toMatchObject({ status: 404 })
+})
+
+it('keeps offers unavailable while the flag is off, without failing the category commit', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  vi.stubEnv('REVIEW_RULES_ENABLED', '0')
+  try {
+    const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning', [rows[2].id])
+    const after = receipt.afterState as { ruleOffer?: unknown }
+    expect(after.ruleOffer).toBeUndefined()
+    expect(await db.transaction.count({ where: { id: { in: [rows[0].id, rows[1].id] }, categoryId: f.category.id } })).toBe(2)
+    const detail = await reviewDetail(db, f.userId, f.reviewId)
+    expect(detail.features.rules).toBe(false)
+    expect(detail.ruleOffers).toEqual([])
+  } finally {
+    vi.stubEnv('REVIEW_RULES_ENABLED', '1')
+  }
+})
+
+it('applies the category and stores no offer for invalid keywords or unverifiable excluded ids', async () => {
+  for (const offerRule of [
+    { keyword: 'Harbor' },
+    { keyword: 'POS Purchase' },
+    { keyword: 'Bright Cleaning', excludedIds: [randomUUID()] },
+  ]) {
+    const f = await fixture()
+    const rows = await brightGroup(f)
+    const preview = await previewCategoryGroup(db, f.userId, f.reviewId,
+      { transactionIds: [rows[0].id, rows[1].id], targetCategoryId: f.category.id })
+    const receipt = await commitCategoryGroup(db, f.userId, f.reviewId, {
+      transactionIds: [rows[0].id, rows[1].id], targetCategoryId: f.category.id,
+      previewVersion: preview.previewVersion, expectedVersions: preview.expectedVersions,
+      idempotencyKey: randomUUID(), offerRule,
+    })
+    expect((receipt.afterState as { ruleOffer?: unknown }).ruleOffer).toBeUndefined()
+    expect(await db.transaction.count({ where: { id: { in: [rows[0].id, rows[1].id] }, categoryId: f.category.id } })).toBe(2)
+  }
+})
+
+it('stores only client-confirmed excluded ids, defaulting to none', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning')
+  const after = receipt.afterState as { ruleOffer?: { excludedIds: string[] } }
+  expect(after.ruleOffer?.excludedIds).toEqual([])
+  const preview = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' })
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  expect(preview.excludedMatches).toEqual([])
+})
+
+it('requires the previewed keyword to be specific and match every selected entry', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning', [rows[2].id])
+  await expect(previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning 20001' }))
+    .rejects.toMatchObject({ status: 400 })
+  await expect(previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'POS Purchase' }))
+    .rejects.toMatchObject({ status: 400 })
+  await expect(previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Br' }))
+    .rejects.toMatchObject({ status: 400 })
+  const preview = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' })
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  await expect(applyRuleOffer(db, f.userId, f.reviewId, receipt.id, {
+    keyword: 'Bright Cleaning 20001', priority: preview.priority, previewVersion: preview.previewVersion,
+    previewHash: preview.previewHash, expiresAt: preview.expiresAt, acknowledgeExcluded: true,
+  })).rejects.toMatchObject({ status: 400 })
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(0)
+})
+
+it('simulates displaced vs competing with the proposed rule id at equal priority', async () => {
+  // 'aaa-…' sorts before the proposed 'mcp-…' id, so the existing rule wins the tie.
+  const f = await fixture()
+  await db.categorizationRule.create({ data: { id: `aaa-tie-${randomUUID()}`, userId: f.userId, name: 'TieBefore',
+    priority: 40, conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright Cleaning' }] },
+    categoryName: 'Repairs', categoryId: f.other.id } })
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning')
+  const preview = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' })
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  // All three group rows in scope match, selected or not.
+  expect(preview.competing).toEqual([{ ruleName: 'TieBefore', priority: 40, count: 3 }])
+  expect(preview.displaced).toEqual([])
+
+  // 'zzz-…' sorts after it, so the proposed rule displaces it.
+  const g = await fixture()
+  await db.categorizationRule.create({ data: { id: `zzz-tie-${randomUUID()}`, userId: g.userId, name: 'TieAfter',
+    priority: 40, conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright Cleaning' }] },
+    categoryName: 'Repairs', categoryId: g.other.id } })
+  const grows = await brightGroup(g)
+  const greceipt = await applyCategory(g, [grows[0].id, grows[1].id], 'Bright Cleaning')
+  const gpreview = await previewRuleOffer(db, g.userId, g.reviewId, greceipt.id, { keyword: 'Bright Cleaning' })
+  if (gpreview.status !== 'ready') throw new Error(`expected ready preview, got ${gpreview.status}`)
+  expect(gpreview.displaced).toEqual([{ ruleName: 'TieAfter', categoryName: 'Repairs',
+    projectName: null, losesProject: false, count: 3 }])
+  expect(gpreview.competing).toEqual([])
+})
+
+it('reports saved truthfully when the rule is paused, differs, or deleted', async () => {
+  const f = await fixture()
+  const { receipt, saved } = await saveBrightOffer(f)
+  const savedShape = { status: 'saved', ruleId: saved.ruleId, isActive: true, keyword: 'Bright Cleaning', differs: false }
+  expect(await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+    .toEqual(savedShape)
+  expect(await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning', priority: 41 }))
+    .toEqual({ ...savedShape, differs: true })
+  expect(await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Clean' }))
+    .toEqual({ ...savedShape, differs: true })
+
+  await db.categorizationRule.update({ where: { id: saved.ruleId }, data: { isActive: false } })
+  expect(await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+    .toEqual({ ...savedShape, isActive: false })
+
+  await db.categorizationRule.delete({ where: { id: saved.ruleId } })
+  expect(await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' }))
+    .toEqual({ status: 'deleted', ruleId: saved.ruleId })
+})
+
+it('never lets a declined offer save, and recovers a crashed claim', async () => {
+  // Declined first: apply refuses and creates nothing.
+  const f = await fixture()
+  const frows = await brightGroup(f)
+  const freceipt = await applyCategory(f, [frows[0].id, frows[1].id], 'Bright Cleaning', [frows[2].id])
+  const fpreview = await previewRuleOffer(db, f.userId, f.reviewId, freceipt.id, { keyword: 'Bright Cleaning' })
+  if (fpreview.status !== 'ready') throw new Error(`expected ready preview, got ${fpreview.status}`)
+  await declineRuleOffer(db, f.userId, f.reviewId, freceipt.id)
+  await expect(applyRuleOffer(db, f.userId, f.reviewId, freceipt.id, {
+    keyword: 'Bright Cleaning', priority: fpreview.priority, previewVersion: fpreview.previewVersion,
+    previewHash: fpreview.previewHash, expiresAt: fpreview.expiresAt, acknowledgeExcluded: true,
+  })).rejects.toMatchObject({ status: 409 })
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(0)
+
+  // Concurrent decline + apply: exactly one outcome, never both.
+  const g = await fixture()
+  const grows = await brightGroup(g)
+  const greceipt = await applyCategory(g, [grows[0].id, grows[1].id], 'Bright Cleaning', [grows[2].id])
+  const gpreview = await previewRuleOffer(db, g.userId, g.reviewId, greceipt.id, { keyword: 'Bright Cleaning' })
+  if (gpreview.status !== 'ready') throw new Error(`expected ready preview, got ${gpreview.status}`)
+  const settle = <T,>(p: Promise<T>) => p.then(v => ({ ok: true as const, v }), (e: { status?: number }) => ({ ok: false as const, status: e.status }))
+  const [declined, applied] = await Promise.all([
+    settle(declineRuleOffer(db, g.userId, g.reviewId, greceipt.id)),
+    settle(applyRuleOffer(db, g.userId, g.reviewId, greceipt.id, {
+      keyword: 'Bright Cleaning', priority: gpreview.priority, previewVersion: gpreview.previewVersion,
+      previewHash: gpreview.previewHash, expiresAt: gpreview.expiresAt, acknowledgeExcluded: true,
+    })),
+  ])
+  const ruleCount = await db.categorizationRule.count({ where: { userId: g.userId } })
+  const finalOffer = ((await db.reviewReceipt.findUniqueOrThrow({ where: { id: greceipt.id } }))
+    .afterState as { ruleOffer?: { status: string } }).ruleOffer
+  if (finalOffer?.status === 'declined') {
+    expect(ruleCount).toBe(0)
+    expect(applied.ok).toBe(false)
+  } else {
+    expect(finalOffer?.status).toBe('saved')
+    expect(ruleCount).toBe(1)
+    expect(declined.ok).toBe(false)
+  }
+
+  // A fresh claim blocks both apply and decline; a stale (crashed) claim is
+  // reclaimable by apply and by decline.
+  const h = await fixture()
+  const hrows = await brightGroup(h)
+  const hreceipt = await applyCategory(h, [hrows[0].id, hrows[1].id], 'Bright Cleaning', [hrows[2].id])
+  const hpreview = await previewRuleOffer(db, h.userId, h.reviewId, hreceipt.id, { keyword: 'Bright Cleaning' })
+  if (hpreview.status !== 'ready') throw new Error(`expected ready preview, got ${hpreview.status}`)
+  const applyH = () => applyRuleOffer(db, h.userId, h.reviewId, hreceipt.id, {
+    keyword: 'Bright Cleaning', priority: hpreview.priority, previewVersion: hpreview.previewVersion,
+    previewHash: hpreview.previewHash, expiresAt: hpreview.expiresAt, acknowledgeExcluded: true,
+  })
+  await setOfferState(hreceipt.id, { status: 'claiming', claimId: 'fresh-claim', claimedAt: new Date().toISOString() })
+  await expect(applyH()).rejects.toMatchObject({ status: 409 })
+  await expect(declineRuleOffer(db, h.userId, h.reviewId, hreceipt.id)).rejects.toMatchObject({ status: 409 })
+  await setOfferState(hreceipt.id, { status: 'claiming', claimId: 'stale-claim',
+    claimedAt: new Date(Date.now() - 5 * 60_000).toISOString() })
+  expect((await applyH()).status).toBe('saved')
+  expect(await db.categorizationRule.count({ where: { userId: h.userId } })).toBe(1)
+})
+
+it('uses the category current name in the preview and fingerprints renames', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning', [rows[2].id])
+  const preview = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' })
+  if (preview.status !== 'ready') throw new Error(`expected ready preview, got ${preview.status}`)
+  await db.category.update({ where: { id: f.category.id }, data: { name: 'Cleaning Pro' } })
+  await expect(applyRuleOffer(db, f.userId, f.reviewId, receipt.id, {
+    keyword: 'Bright Cleaning', priority: preview.priority, previewVersion: preview.previewVersion,
+    previewHash: preview.previewHash, expiresAt: preview.expiresAt, acknowledgeExcluded: true,
+  })).rejects.toMatchObject({ status: 409, message: 'The rules or entries changed. Check the preview again.' })
+  const fresh = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' })
+  if (fresh.status !== 'ready') throw new Error(`expected ready preview, got ${fresh.status}`)
+  expect(fresh.categoryName).toBe('Cleaning Pro')
+})
