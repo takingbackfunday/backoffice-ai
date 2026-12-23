@@ -9,6 +9,8 @@ export const capability: PageCapability = {
     'Add a new bank account manually',
     'Fetch the latest transactions from a supported Chase or N26 account',
     'Forget the trusted-device browser profile or learned export route',
+    'Rename an account, archive it, restore it, or permanently delete an unused account after reviewing what depends on it',
+    'Show archived accounts and view their transactions',
   ],
   deepLinks: {},
   reads: ['Account', 'Institution'],

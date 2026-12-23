@@ -30,6 +30,8 @@ export default async function BankAccountsPage({
     type: a.type,
     currency: a.currency,
     lastImportAt: a.lastImportAt?.toISOString() ?? null,
+    archivedAt: a.archivedAt?.toISOString() ?? null,
+    updatedAt: a.updatedAt.toISOString(),
     createdAt: a.createdAt.toISOString(),
     institution: { name: a.institution.name },
   }))
