@@ -10,6 +10,7 @@ import type { ConversationTurn } from './types'
 import type { SerializablePageContext, EditorAction } from './page-context'
 import type { LinkPayload } from './omni-tools'
 import type { ReviewCardPayload } from '@/lib/chat/review-card'
+import { describeAccount } from './account-identity'
 
 const AGENT_MODEL = DEEPSEEK_MODEL
 const MAX_ROUNDS = 8
@@ -38,13 +39,17 @@ import { snapshotCache } from './snapshot-cache'
 export { invalidateSnapshotCache } from './snapshot-cache'
 const SNAPSHOT_TTL_MS = 60_000
 
-async function buildSnapshot(userId: string): Promise<string> {
+export async function buildSnapshot(userId: string): Promise<string> {
   const cached = snapshotCache.get(userId)
   if (cached && Date.now() < cached.expiresAt) return cached.data
 
   const [txCount, accounts, activeRules, nonDeductibleGroups, dateRange, projects] = await Promise.all([
     prisma.transaction.count({ where: { account: { userId } } }),
-    prisma.account.findMany({ where: { userId }, select: { name: true, currency: true } }),
+    prisma.account.findMany({
+      where: { userId },
+      select: { id: true, name: true, currency: true, type: true, archivedAt: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    }),
     prisma.categorizationRule.count({ where: { userId, isActive: true } }),
     prisma.categoryGroup.findMany({
       where: { userId, taxType: 'non_deductible' },
@@ -65,7 +70,7 @@ async function buildSnapshot(userId: string): Promise<string> {
 
   const data = `Financial database snapshot:
 - Project types active: ${projectTypes.join(', ') || 'none'}${!hasProperty ? '\n- NOTE: This user has NO property projects. Never mention tenants, rent, maintenance requests, or property-related features.' : ''}${!hasClient ? '\n- NOTE: This user has NO freelance/client projects. Never mention invoices, clients, or studio features.' : ''}
-- Accounts: ${accounts.length ? accounts.map(a => `${a.name} (${a.currency})`).join(', ') : 'none'}
+- Accounts (names are not unique — refer to the id when names overlap, e.g. via accountIds; archived accounts are historical only and are not bank closures): ${accounts.length ? accounts.map(a => describeAccount(a)).join(', ') : 'none'}
 - Transactions: ${txCount} total
 - Date range: ${dateRange._min.date?.toISOString().slice(0, 10) ?? 'n/a'} → ${dateRange._max.date?.toISOString().slice(0, 10) ?? 'n/a'}
 - Active rules: ${activeRules}
