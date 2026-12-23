@@ -264,6 +264,7 @@ export function ColumnMapper({
           staleAccountMessage={staleAccountMessage}
           onAccountIdChange={handleAccountIdChange}
           onAccountCreated={(a) => { setAccounts((prev) => [...prev, a]); onAccountCreated?.(a) }}
+          reviewId={reviewId}
         />
 
         {profileHit && <ProfileHitBanner profileHit={profileHit} onRedetect={clearProfileHit} />}
@@ -355,9 +356,9 @@ export function ColumnMapper({
             Start over
           </button>
           {importError && <p className="text-sm text-red-600" role="alert">{importError}
-            {importErrorCode !== 'ACCOUNT_ARCHIVED' && <>
-              {' '}<button type="button" className="underline" onClick={refreshPreview}>Refresh preview and reset choices</button>
-            </>}
+            {importErrorCode === 'ACCOUNT_ARCHIVED'
+              ? <> {' '}<a className="underline" href="/bank-accounts">Bank Accounts</a></>
+              : <>{' '}<button type="button" className="underline" onClick={refreshPreview}>Refresh preview and reset choices</button></>}
           </p>}
         </div>
       </div>

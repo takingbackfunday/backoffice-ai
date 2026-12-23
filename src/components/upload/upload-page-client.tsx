@@ -262,7 +262,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
             {reviewEnabled ? 'Review' : 'Transactions'}
           </Link>}
           {assignments && <AssignmentUpgrade {...assignments} />}
-          {reviewId && <p className="mb-4 text-sm">Adding files to <Link className="underline" href={`/review/${reviewId}`}>{reviewLabel}</Link>. Choose an account in this review.</p>}
+          {reviewId && <p className="mb-4 text-sm">Adding files to your review. <Link className="underline" href={`/review/${reviewId}`}>← Back to review{reviewLabel ? `: ${reviewLabel}` : ''}</Link>. Choose an account in this review.</p>}
 
           {onboarding && (
             <OnboardingBanner
