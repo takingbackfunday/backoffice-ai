@@ -8,8 +8,8 @@ import type Decimal from 'decimal.js'
 import {
   accountStatus,
   describeAccount,
-  duplicateAccountNames,
   formatAccountLabel,
+  normalizeAccountFilter,
   resolveAccountFilter,
   type AccountFilterResolution,
   type AccountIdentity,
@@ -46,10 +46,7 @@ function buildTransactionWhere(userId: string, p: {
   return {
     account: {
       userId,
-      // Resolved ids win over names: names are labels and may be shared by
-      // several accounts. Callers resolve names to ids first (see
-      // resolveAccountIdsFilter); the name filter remains only as a fallback
-      // for internal callers that pass pre-resolved names.
+      // Resolved ids win; names are only a fallback for internal callers.
       ...(p.accountIds?.length ? { id: { in: p.accountIds } } :
         p.accountNames?.length ? { name: { in: p.accountNames } } : {}),
     },
@@ -80,19 +77,12 @@ function buildTransactionWhere(userId: string, p: {
 
 const ACCOUNT_IDENTITY_SELECT = { id: true, name: true, currency: true, type: true, archivedAt: true } as const
 
-/**
- * Resolve an explicit accountIds/accountNames filter to owned account ids.
- * Returns the error message to send back verbatim (ambiguous single name,
- * unknown name/id) — callers must not query transactions in that case, so
- * distinct same-name accounts are never merged into one total. Historical
- * reads include archived accounts; there is no active-only filter here.
- */
+/** Resolve a filter to owned ids; on error callers return the message without querying. */
 async function resolveAccountIdsFilter(
   userId: string,
   filter: { accountIds?: string[]; accountNames?: string[] },
 ): Promise<AccountFilterResolution> {
-  const requestedIds = [...new Set((filter.accountIds ?? []).filter(Boolean))]
-  const requestedNames = [...new Set((filter.accountNames ?? []).map(n => n?.trim()).filter(Boolean) as string[])]
+  const { accountIds: requestedIds, accountNames: requestedNames } = normalizeAccountFilter(filter)
   if (!requestedIds.length && !requestedNames.length) return { ok: true, accountIds: undefined }
 
   const owned = await prisma.account.findMany({
@@ -106,13 +96,9 @@ async function resolveAccountIdsFilter(
   return resolveAccountFilter(owned, filter)
 }
 
-/** Account label for a ledger line, disambiguated by id when names overlap. */
-function ledgerAccountLabel(
-  line: { accountId: string | null; accountName: string | null },
-  duplicateNames: ReadonlySet<string>,
-): string {
-  if (!line.accountName) return '(unknown)'
-  return formatAccountLabel({ id: line.accountId, name: line.accountName }, duplicateNames)
+/** Always show the account id (when known), like the account-grouped totals. */
+function ledgerAccountLabel(line: { accountId: string | null; accountName: string | null }): string {
+  return line.accountName ? formatAccountLabel({ id: line.accountId, name: line.accountName }) : '(unknown)'
 }
 
 function fmtAmount(n: number) { return n.toFixed(2) }
@@ -255,7 +241,6 @@ export async function query_transactions(userId: string, args: {
   if (!rows.length) return 'No transactions matched.'
 
   const ledgerLines = agentLedgerLines(rows, userId)
-  const dupAccountNames = duplicateAccountNames(ledgerLines.flatMap(r => (r.accountName ? [{ name: r.accountName }] : [])))
   const totalsByCurrency = new Map<string, Decimal>()
   for (const line of ledgerLines) addCurrencyAmount(totalsByCurrency, line.currency, line.amount)
   const lines = ledgerLines.map(r => {
@@ -266,7 +251,7 @@ export async function query_transactions(userId: string, args: {
     const proj = r.projectName ? ` [${r.projectName}]` : ''
     const tags = r.tags.length ? ` {${r.tags.join(',')}}` : ''
     const notes = r.notes ? ` // ${r.notes.slice(0, 50)}` : ''
-    return `${date} | ${amt} ${r.currency} | ${cat} | ${payee} | ${ledgerAccountLabel(r, dupAccountNames)} | ${r.description.slice(0, 70)}${proj}${tags}${notes}`
+    return `${date} | ${amt} ${r.currency} | ${cat} | ${payee} | ${ledgerAccountLabel(r)} | ${r.description.slice(0, 70)}${proj}${tags}${notes}`
   })
 
   const heading = ledgerLines.length === rows.length ? `${rows.length} transactions` : `${rows.length} transactions (${ledgerLines.length} ledger lines)`
@@ -322,9 +307,11 @@ export async function aggregate_transactions(userId: string, args: {
 
   const buckets = new Map<string, { key: string; currency: string; total: Decimal; count: number }>()
 
-  function addBucket(key: string, currency: string, amount: Decimal.Value, groupId: string = key) {
+  // groupId is the real grouping key (account id for groupBy 'account');
+  // display is only the rendered label.
+  function addBucket(groupId: string, display: string, currency: string, amount: Decimal.Value) {
     const bucketKey = `${groupId}\u0000${currency}`
-    const b = buckets.get(bucketKey) ?? { key, currency, total: money(0), count: 0 }
+    const b = buckets.get(bucketKey) ?? { key: display, currency, total: money(0), count: 0 }
     b.total = b.total.plus(amount)
     b.count++
     buckets.set(bucketKey, b)
@@ -346,22 +333,18 @@ export async function aggregate_transactions(userId: string, args: {
       case 'category_group': key = r.categoryGroup ?? '(no group)'; break
       case 'payee': key = r.payeeName ?? '(no payee)'; break
       case 'account':
-        // Group by account id, display the name: two accounts called
-        // "Checking" must stay separate lines (see account-identity.ts).
-        key = r.accountName
-          ? (r.accountId ? `${r.accountName} [id: ${r.accountId}]` : r.accountName)
-          : '(unknown)'
-        groupId = r.accountId ?? key
+        key = ledgerAccountLabel(r)
+        groupId = r.accountId ?? r.accountName ?? '(unknown)'
         break
       case 'project': key = r.projectName ?? '(no project)'; break
       case 'tag': {
         const tags = r.tags.length ? r.tags : ['(no tag)']
-        for (const t of tags) addBucket(t, r.currency, r.amount)
+        for (const t of tags) addBucket(t, t, r.currency, r.amount)
         continue
       }
       default: key = '(unknown)'
     }
-    addBucket(key, r.currency, r.amount, groupId)
+    addBucket(groupId ?? key, key, r.currency, r.amount)
   }
 
   let entries = [...buckets.values()].sort((a, b) => b.total.abs().comparedTo(a.total.abs()))
@@ -706,7 +689,6 @@ export async function search_transactions(userId: string, args: {
   if (!rows.length) return `No transactions found matching "${q}".`
 
   const ledgerLines = agentLedgerLines(rows, userId)
-  const dupAccountNames = duplicateAccountNames(ledgerLines.flatMap(r => (r.accountName ? [{ name: r.accountName }] : [])))
   const totalsByCurrency = new Map<string, Decimal>()
   for (const line of ledgerLines) addCurrencyAmount(totalsByCurrency, line.currency, line.amount)
   const lines = ledgerLines.map(r => {
@@ -715,7 +697,7 @@ export async function search_transactions(userId: string, args: {
     const payee = r.payeeName ?? '(no payee)'
     const proj = r.projectName ? ` [${r.projectName}]` : ''
     const notes = r.notes ? ` // ${r.notes.slice(0, 50)}` : ''
-    return `${date} | ${fmtAmount(r.amount)} ${r.currency} | ${cat} | ${payee} | ${ledgerAccountLabel(r, dupAccountNames)} | ${r.description.slice(0, 70)}${proj}${notes}`
+    return `${date} | ${fmtAmount(r.amount)} ${r.currency} | ${cat} | ${payee} | ${ledgerAccountLabel(r)} | ${r.description.slice(0, 70)}${proj}${notes}`
   })
 
   const heading = ledgerLines.length === rows.length ? `${rows.length} results` : `${rows.length} results (${ledgerLines.length} ledger lines)`
@@ -734,11 +716,7 @@ export async function get_review_summary(userId: string, args: {
   if (!iso.test(args.dateFrom ?? '') || !iso.test(args.dateTo ?? '') || args.dateFrom > args.dateTo) {
     return JSON.stringify({ error: 'dateFrom and dateTo must be valid YYYY-MM-DD dates in order.' })
   }
-  // Resolve by account id (see account-identity.ts): a single ambiguous name
-  // returns a clarification instead of merging same-name accounts, while
-  // explicit ids and explicit multi-account scopes stay possible.
-  const requestedIds = [...new Set((args.accountIds ?? []).filter(Boolean))]
-  const requestedNames = [...new Set((args.accountNames ?? []).map(n => n?.trim()).filter(Boolean) as string[])]
+  const { accountIds: requestedIds, accountNames: requestedNames } = normalizeAccountFilter(args)
   const hasAccountFilter = requestedIds.length > 0 || requestedNames.length > 0
   const fetched = await prisma.account.findMany({
     where: {
@@ -844,20 +822,19 @@ export async function compare_periods(userId: string, args: {
 
     const buckets = new Map<string, { display: string; currency: string; total: Decimal }>()
     for (const r of ledgerLines) {
-      // Group accounts by id (display name + id) so same-name accounts stay
-      // separate; every other dimension groups by its display key.
-      const isAccount = groupBy === 'account'
-      const key = isAccount && r.accountId ? r.accountId :
-        groupBy === 'total' ? 'total' :
-        groupBy === 'category' ? (r.categoryName ?? r.categoryLabel ?? '(uncategorised)') :
-        groupBy === 'payee'    ? (r.payeeName ?? '(no payee)') :
-        groupBy === 'account'  ? (r.accountName ?? '(unknown)') : 'total'
-      const display = isAccount
-        ? (r.accountName
-          ? (r.accountId ? `${r.accountName} [id: ${r.accountId}]` : r.accountName)
-          : '(unknown)')
-        : key
-      const bucketKey = `${key}\u0000${r.currency}`
+      // groupId is the real key (account id for groupBy 'account'); display is the label.
+      let groupId: string
+      let display: string
+      if (groupBy === 'account') {
+        groupId = r.accountId ?? r.accountName ?? '(unknown)'
+        display = ledgerAccountLabel(r)
+      } else {
+        display =
+          groupBy === 'category' ? (r.categoryName ?? r.categoryLabel ?? '(uncategorised)') :
+          groupBy === 'payee'    ? (r.payeeName ?? '(no payee)') : 'total'
+        groupId = display
+      }
+      const bucketKey = `${groupId}\u0000${r.currency}`
       const bucket = buckets.get(bucketKey) ?? { display, currency: r.currency, total: money(0) }
       bucket.total = bucket.total.plus(r.amount)
       buckets.set(bucketKey, bucket)
@@ -1037,6 +1014,9 @@ export async function get_recurring_payees(userId: string, args: {
 
 // ── Tool schemas (OpenAI-compatible function format) ─────────────────────────
 
+const ACCOUNT_IDS_PARAM = { type: 'array', items: { type: 'string' }, description: 'Owned account ids to filter by (from get_accounts or the snapshot); defaults to all owned accounts. Preferred over accountNames: names are not unique.' }
+const ACCOUNT_NAMES_PARAM = { type: 'array', items: { type: 'string' }, description: 'Account names to filter by; defaults to all owned accounts. A single name shared by several accounts returns a clarification instead of results; pass several names or accountIds for an explicit multi-account query.' }
+
 export const FINANCE_TOOLS: ToolDefinition[] = [
   {
     type: 'function',
@@ -1048,8 +1028,8 @@ export const FINANCE_TOOLS: ToolDefinition[] = [
         properties: {
           dateFrom: { type: 'string', description: 'Start date YYYY-MM-DD (inclusive)' },
           dateTo: { type: 'string', description: 'End date YYYY-MM-DD (inclusive)' },
-          accountIds: { type: 'array', items: { type: 'string' }, description: 'Filter by owned account ids (from get_accounts or the snapshot). Preferred over accountNames: names are not unique.' },
-          accountNames: { type: 'array', items: { type: 'string' }, description: 'Filter by account names. A single name shared by several accounts returns a clarification instead of results; pass several names or accountIds for an explicit multi-account query.' },
+          accountIds: ACCOUNT_IDS_PARAM,
+          accountNames: ACCOUNT_NAMES_PARAM,
           categoryNames: { type: 'array', items: { type: 'string' }, description: 'Filter by category names. Use "(uncategorised)" for uncategorised transactions.' },
           payeeNames: { type: 'array', items: { type: 'string' }, description: 'Filter by payee names' },
           projectNames: { type: 'array', items: { type: 'string' }, description: 'Filter by project names' },
@@ -1078,8 +1058,8 @@ export const FINANCE_TOOLS: ToolDefinition[] = [
           groupBy: { type: 'string', enum: ['month', 'week', 'year', 'category', 'category_group', 'payee', 'account', 'project', 'tag'], description: 'Dimension to group by. "account" groups by account id and shows the name with its id.' },
           dateFrom: { type: 'string', description: 'Start date YYYY-MM-DD' },
           dateTo: { type: 'string', description: 'End date YYYY-MM-DD' },
-          accountIds: { type: 'array', items: { type: 'string' }, description: 'Filter by owned account ids (from get_accounts or the snapshot). Preferred over accountNames: names are not unique.' },
-          accountNames: { type: 'array', items: { type: 'string' }, description: 'Filter by account names. A single ambiguous name returns a clarification; several names or accountIds make an explicit multi-account query.' },
+          accountIds: ACCOUNT_IDS_PARAM,
+          accountNames: ACCOUNT_NAMES_PARAM,
           categoryNames: { type: 'array', items: { type: 'string' } },
           payeeNames: { type: 'array', items: { type: 'string' } },
           projectNames: { type: 'array', items: { type: 'string' } },
@@ -1103,8 +1083,8 @@ export const FINANCE_TOOLS: ToolDefinition[] = [
           granularity: { type: 'string', enum: ['day', 'week', 'month', 'year'] },
           dateFrom: { type: 'string' },
           dateTo: { type: 'string' },
-          accountIds: { type: 'array', items: { type: 'string' }, description: 'Filter by owned account ids. Preferred over accountNames: names are not unique.' },
-          accountNames: { type: 'array', items: { type: 'string' }, description: 'Filter by account names. A single ambiguous name returns a clarification instead of results.' },
+          accountIds: ACCOUNT_IDS_PARAM,
+          accountNames: ACCOUNT_NAMES_PARAM,
           categoryNames: { type: 'array', items: { type: 'string' } },
           metric: { type: 'string', enum: ['expenses', 'income', 'net'], description: 'Default: net' },
         },
@@ -1207,8 +1187,8 @@ export const FINANCE_TOOLS: ToolDefinition[] = [
         properties: {
           dateFrom: { type: 'string', description: 'ISO date (YYYY-MM-DD)' },
           dateTo: { type: 'string', description: 'ISO date (YYYY-MM-DD)' },
-          accountIds: { type: 'array', items: { type: 'string' }, description: 'Optional owned account ids; defaults to all owned accounts. Preferred over accountNames: names are not unique.' },
-          accountNames: { type: 'array', items: { type: 'string' }, description: 'Optional account names; defaults to all owned accounts. A single ambiguous name returns a clarification with candidate ids instead of totals.' },
+          accountIds: ACCOUNT_IDS_PARAM,
+          accountNames: ACCOUNT_NAMES_PARAM,
         },
       },
     },

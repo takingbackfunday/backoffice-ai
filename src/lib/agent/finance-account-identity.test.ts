@@ -38,10 +38,9 @@ vi.mock('@/lib/domain/observed-coverage', async importOriginal => ({
 }))
 
 import {
-  ambiguousAccountMessage,
   describeAccount,
-  duplicateAccountNames,
   formatAccountLabel,
+  normalizeAccountFilter,
   resolveAccountFilter,
 } from '@/lib/agent/account-identity'
 import {
@@ -131,13 +130,16 @@ describe('account identity resolution (pure)', () => {
     expect(resolveAccountFilter(owned, {})).toEqual({ ok: true, accountIds: undefined })
   })
 
-  it('formats labels with the id only when the name overlaps', () => {
-    const duplicates = duplicateAccountNames(owned)
-    expect(formatAccountLabel(checkingUsd, duplicates)).toBe('Checking [id: acc-1]')
-    expect(formatAccountLabel(savings, duplicates)).toBe('Savings')
-    expect(formatAccountLabel({ id: 'acc-9', name: 'Checking' })).toBe('Checking')
+  it('always formats labels with the id when known', () => {
+    expect(formatAccountLabel(checkingUsd)).toBe('Checking [id: acc-1]')
+    expect(formatAccountLabel(savings)).toBe('Savings [id: acc-3]')
+    expect(formatAccountLabel({ id: null, name: 'Checking' })).toBe('Checking')
     expect(describeAccount(checkingEur)).toBe('Checking [id: acc-2, EUR, CHECKING, archived]')
-    expect(ambiguousAccountMessage('Checking', [checkingUsd])).toContain('acc-1')
+  })
+
+  it('normalizes filters by trimming and deduping', () => {
+    expect(normalizeAccountFilter({ accountIds: ['acc-1', 'acc-1', ''], accountNames: [' Checking ', 'Checking'] }))
+      .toEqual({ accountIds: ['acc-1'], accountNames: ['Checking'] })
   })
 })
 
@@ -173,9 +175,10 @@ describe('finance tools group by account id', () => {
     expect(out).toContain('-7.00')
   })
 
-  it('query_transactions labels rows with the id when account names overlap', async () => {
+  it('query_transactions always labels rows with the account id', async () => {
     mocks.transactionFindMany.mockResolvedValue([
       txRow({ id: 'acc-1', name: 'Checking', currency: 'USD' }, -10),
+      txRow({ id: 'acc-1', name: 'Checking', currency: 'USD' }, -11, '2025-01-02'),
       txRow({ id: 'acc-2', name: 'Checking', currency: 'EUR' }, -20),
       txRow({ id: 'acc-3', name: 'Savings', currency: 'USD' }, -30),
     ])
@@ -183,7 +186,7 @@ describe('finance tools group by account id', () => {
     const out = await query_transactions('user-1', {})
     expect(out).toContain('Checking [id: acc-1]')
     expect(out).toContain('Checking [id: acc-2]')
-    expect(out).toContain('| Savings |')
+    expect(out).toContain('Savings [id: acc-3]')
   })
 })
 

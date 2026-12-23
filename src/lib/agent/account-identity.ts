@@ -1,11 +1,6 @@
-// Account identity for assistant reads (bank-account-management SDD §3).
-//
-// Names are labels, not keys: owners may have several accounts called
-// "Checking". Assistant totals therefore group by account id and display the
-// name, identifying accounts by id whenever names overlap. A single-account
-// lookup by an ambiguous name asks for clarification instead of silently
-// merging distinct accounts; explicit ids and explicit multi-account queries
-// stay possible. Archived accounts remain valid for historical questions.
+// Account identity for assistant reads: names are labels, not keys.
+// Totals group by account id; a single ambiguous name asks for clarification
+// instead of merging accounts. Explicit ids and multi-account queries work.
 
 export interface AccountIdentity {
   id: string
@@ -21,39 +16,12 @@ export function accountStatus(account: Pick<AccountIdentity, 'archivedAt'>): Acc
   return account.archivedAt ? 'archived' : 'active'
 }
 
-/** Names used by more than one account in the given list. */
-export function duplicateAccountNames(
-  accounts: readonly Pick<AccountIdentity, 'name'>[],
-): Set<string> {
-  const seen = new Set<string>()
-  const duplicates = new Set<string>()
-  for (const account of accounts) {
-    if (seen.has(account.name)) duplicates.add(account.name)
-    seen.add(account.name)
-  }
-  return duplicates
+/** Always show the id when known: `Checking [id: acc-1]`. */
+export function formatAccountLabel(account: { id?: string | null; name: string }): string {
+  return account.id ? `${account.name} [id: ${account.id}]` : account.name
 }
 
-/**
- * Display label for one account: the name, suffixed with its id when that
- * name is shared by another account in `duplicateNames`.
- */
-export function formatAccountLabel(
-  account: { id?: string | null; name: string },
-  duplicateNames?: ReadonlySet<string>,
-): string {
-  if (account.id && duplicateNames?.has(account.name)) {
-    return `${account.name} [id: ${account.id}]`
-  }
-  return account.name
-}
-
-/**
- * One-line account description for snapshots and clarification lists, e.g.
- * `Checking [id: acc-1, USD, CHECKING, active]`. The status part is only
- * included when `archivedAt` was actually selected, so callers that did not
- * load it never claim an account is active.
- */
+/** `Checking [id: acc-1, USD, CHECKING, active]` — status only if archivedAt was selected. */
 export function describeAccount(account: AccountIdentity): string {
   const parts: string[] = [`id: ${account.id}`]
   if (account.currency) parts.push(account.currency)
@@ -62,58 +30,51 @@ export function describeAccount(account: AccountIdentity): string {
   return `${account.name} [${parts.join(', ')}]`
 }
 
-export function ambiguousAccountMessage(
-  name: string,
-  candidates: readonly AccountIdentity[],
-): string {
-  const lines = candidates.map(candidate => `  - ${describeAccount(candidate)}`)
-  return [
-    `Ambiguous account name "${name}": ${candidates.length} owned accounts use this name, so a single-account lookup by name would merge distinct accounts.`,
-    'Which account did you mean? Retry with accountIds set to one of these ids, or pass several accountIds/accountNames for an explicit multi-account query:',
-    ...lines,
-    'No transactions were queried and no totals are returned.',
-  ].join('\n')
+/** Trim/dedupe an account filter; ids take precedence over names downstream. */
+export function normalizeAccountFilter(filter: { accountIds?: string[]; accountNames?: string[] }) {
+  return {
+    accountIds: [...new Set((filter.accountIds ?? []).filter(Boolean))],
+    accountNames: [...new Set((filter.accountNames ?? []).map(name => name?.trim()).filter(Boolean) as string[])],
+  }
 }
 
 export type AccountFilterResolution =
   | { ok: true; accountIds: string[] | undefined }
   | { ok: false; message: string; ambiguousName?: string; candidates?: AccountIdentity[] }
 
-/**
- * Resolve an account filter against the owner's accounts (already scoped to
- * the owner by the caller). Explicit ids take precedence over names.
- * `accountIds: undefined` means "no account filter" (all owned accounts).
- */
+function ambiguousAccountMessage(name: string, candidates: readonly AccountIdentity[]): string {
+  return [
+    `Ambiguous account name "${name}": ${candidates.length} owned accounts use this name, so a single-account lookup by name would merge distinct accounts.`,
+    'Which account did you mean? Retry with accountIds set to one of these ids, or pass several accountIds/accountNames for an explicit multi-account query:',
+    ...candidates.map(candidate => `  - ${describeAccount(candidate)}`),
+    'No transactions were queried and no totals are returned.',
+  ].join('\n')
+}
+
+/** Resolve a filter against the owner's accounts. `undefined` ids = no filter. */
 export function resolveAccountFilter(
   ownedAccounts: readonly AccountIdentity[],
   filter: { accountIds?: string[]; accountNames?: string[] },
 ): AccountFilterResolution {
-  const requestedIds = [...new Set((filter.accountIds ?? []).filter(Boolean))]
+  const { accountIds: requestedIds, accountNames: requestedNames } = normalizeAccountFilter(filter)
   if (requestedIds.length) {
     const ownedIds = new Set(ownedAccounts.map(account => account.id))
     const unknownIds = requestedIds.filter(id => !ownedIds.has(id))
     if (unknownIds.length) {
-      return {
-        ok: false,
-        message: `No owned account found for account id(s): ${unknownIds.join(', ')}. Use get_accounts to list owned account ids. No transactions were queried and no totals are returned.`,
-      }
+      return { ok: false, message: `No owned account found for account id(s): ${unknownIds.join(', ')}. Use get_accounts to list owned account ids. No transactions were queried and no totals are returned.` }
     }
     return { ok: true, accountIds: requestedIds }
   }
-
-  const requestedNames = [...new Set((filter.accountNames ?? []).map(name => name?.trim()).filter(Boolean) as string[])]
   if (!requestedNames.length) return { ok: true, accountIds: undefined }
 
   const matchesFor = (name: string) => ownedAccounts.filter(account => account.name === name)
 
+  // Single name: must match exactly one account, otherwise clarify / fail.
   if (requestedNames.length === 1) {
     const [name] = requestedNames
     const matches = matchesFor(name)
     if (matches.length === 0) {
-      return {
-        ok: false,
-        message: `No owned account named "${name}". Use get_accounts to list owned accounts. No transactions were queried and no totals are returned.`,
-      }
+      return { ok: false, message: `No owned account named "${name}". Use get_accounts to list owned accounts. No transactions were queried and no totals are returned.` }
     }
     if (matches.length > 1) {
       return { ok: false, message: ambiguousAccountMessage(name, matches), ambiguousName: name, candidates: matches }
@@ -121,15 +82,10 @@ export function resolveAccountFilter(
     return { ok: true, accountIds: [matches[0].id] }
   }
 
-  // Explicit multi-account query by name: allowed even when one of the names
-  // is shared — every matching account is included and downstream grouping
-  // stays by id, so the accounts remain distinct.
+  // Explicit multi-name query: every match included; grouping stays by id.
   const unknownNames = requestedNames.filter(name => matchesFor(name).length === 0)
   if (unknownNames.length) {
-    return {
-      ok: false,
-      message: `No owned account named ${unknownNames.map(name => `"${name}"`).join(', ')}. Use get_accounts to list owned accounts. No transactions were queried and no totals are returned.`,
-    }
+    return { ok: false, message: `No owned account named ${unknownNames.map(name => `"${name}"`).join(', ')}. Use get_accounts to list owned accounts. No transactions were queried and no totals are returned.` }
   }
   const accountIds: string[] = []
   for (const name of requestedNames) {
