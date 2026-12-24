@@ -12,9 +12,11 @@ import { FinishReviewDialog } from './review-finish-dialog'
 import { InvoiceFollowupDrawer } from './invoice-followup-drawer'
 import { nextOpenAfterPosition, orderedQueueItems, queueCounts, queueItemDescription } from './queue-order'
 import { RentDecisionDrawer } from './rent-decision-drawer'
+import { ReviewConfirmationCard } from './review-confirmation-card'
 import { ReviewCoverageCard } from './review-coverage-card'
 import { ReviewExceptionDrawer } from './review-exception-drawer'
 import { ReviewQueueList } from './review-queue-list'
+import { ReviewSheet } from './review-sheet'
 import { ReviewStartPanel } from './review-start-panel'
 import { ReviewSummaryPanel } from './review-summary-panel'
 import { ReviewTotals } from './review-totals'
@@ -27,7 +29,7 @@ import { getTerminology } from '@/lib/terminology'
 type RuleOfferSummary = NonNullable<ReviewDetail['ruleOffers']>[number]
 import { actions as actionRow, button, card, primary, statuses } from './styles'
 
-export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string }) {
+export function ReviewWorkspace({ id, itemKey, confirmationId }: { id: string; itemKey?: string; confirmationId?: string }) {
   const { review, refresh, error, clearError, actions, savedStale } = useFinancialReview(id)
   // While a saved PATCH has not reloaded, local state is stale: every decision
   // surface stays disabled until a manual refresh succeeds (GET only, no replay).
@@ -36,6 +38,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   const [selected, setSelected] = useState<ReviewItem | null>(null)
   const [deepLinkSnapshot, setDeepLinkSnapshot] = useState<ReviewItem | null>(null)
   const [deepLinkOpen, setDeepLinkOpen] = useState(true)
+  const [confirmOpen, setConfirmOpen] = useState(Boolean(confirmationId))
   const [editingScope, setEditingScope] = useState(false)
   const [finishing, setFinishing] = useState(false)
   const [batchIds, setBatchIds] = useState<Set<string>>(new Set())
@@ -50,11 +53,14 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   const openerRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
-    const key = selected
-      ? `${selected.itemType}:${selected.itemKey}`
-      : deepLinkOpen && itemKey
-        ? `deep:${itemKey}`
-        : null
+    const drawerKey = confirmOpen && confirmationId
+      ? `confirm:${confirmationId}`
+      : selected
+        ? `${selected.itemType}:${selected.itemKey}`
+        : deepLinkOpen && itemKey
+          ? `deep:${itemKey}`
+          : null
+    const key = drawerKey
     const previous = previousDrawerKeyRef.current
     if (key === previous) return
     previousDrawerKeyRef.current = key
@@ -77,7 +83,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
       }
     })
     return () => cancelAnimationFrame(frame)
-  }, [selected, deepLinkOpen, itemKey])
+  }, [confirmOpen, confirmationId, selected, deepLinkOpen, itemKey])
 
   useEffect(() => {
     if (deepLinkOpen && itemKey && review && !selected) {
@@ -113,6 +119,7 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
     if (editingScope) setEditingScope(false)
     if (selected) setSelected(null)
     if (deepLinkOpen) setDeepLinkOpen(false)
+    if (confirmOpen) setConfirmOpen(false)
     if (finishing) setFinishing(false)
     if (batchOpen) setBatchOpen(false)
     if (openRuleOfferId) setOpenRuleOfferId(null)
@@ -153,6 +160,10 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
   // partial apply shrinks the live item to one row.
   const drawerSource = selected ?? deepSnapshot ?? deepLinked ?? null
   const isGroupedUndecided = drawerSource?.itemType === 'UNDECIDED_ASSIGNMENT' && drawerSource.rowCount > 1
+  // The confirmation sheet takes precedence over the item drawer so two
+  // ReviewSheet dialogs are never mounted at the same time; closing it
+  // (setConfirmOpen(false)) naturally reveals any underlying item drawer.
+  const showConfirmation = !blocked && confirmOpen && Boolean(confirmationId)
 
   async function disposition(item: ReviewItem, next: 'OPEN' | 'DEFERRED' | 'DISMISSED') {
     if (blocked) return
@@ -163,12 +174,14 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
     clearError()
     orderSnapshotRef.current = ordered
     openerRef.current = opener ?? null
+    setConfirmOpen(false)
     setSelected(item)
   }
   function closeDrawer() {
     clearError()
     setSelected(null)
     setDeepLinkOpen(false)
+    setConfirmOpen(false)
   }
   function advanceFrom(item: ReviewItem) {
     if (blocked) return
@@ -442,26 +455,32 @@ export function ReviewWorkspace({ id, itemKey }: { id: string; itemKey?: string 
         </>
       )}
 
-      {!blocked && drawerItem?.itemType === 'RENT_CREDIT_EXCEPTION' && (
+      {!blocked && confirmOpen && confirmationId && (
+        <ReviewSheet title="Approve assistant request" description="Review the exact change requested before approving."
+          onClose={() => setConfirmOpen(false)}>
+          <ReviewConfirmationCard reviewId={id} confirmationId={confirmationId} onClose={() => setConfirmOpen(false)} />
+        </ReviewSheet>
+      )}
+      {!blocked && !showConfirmation && drawerItem?.itemType === 'RENT_CREDIT_EXCEPTION' && (
         <RentDecisionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           businessType={review.businessType} actions={blockedActions} error={error} onChanged={refresh} onClose={closeDrawer}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
-      {!blocked && drawerItem && (drawerItem.itemType === 'CATEGORY_GROUP' || drawerItem.itemType === 'OUTLIER_TX') && (
+      {!blocked && !showConfirmation && drawerItem && (drawerItem.itemType === 'CATEGORY_GROUP' || drawerItem.itemType === 'OUTLIER_TX') && (
         <CategoryGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           categories={review.categories} businessType={review.businessType} projectChoices={review.projectChoices}
           actions={blockedActions} error={error} onClose={closeDrawer}
           rulesEnabled={rulesEnabled} onOfferResolved={refresh}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
-      {!blocked && drawerItem && isGroupedUndecided && (
+      {!blocked && !showConfirmation && drawerItem && isGroupedUndecided && (
         <UndecidedGroupDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           businessType={review.businessType} projectChoices={review.projectChoices}
           actions={blockedActions} error={error} onClose={closeDrawer}
           rulesEnabled={rulesEnabled} onOfferResolved={refresh}
           onNext={() => advanceFrom(drawerItem)} onViewReceipt={viewReceipt} />
       )}
-      {!blocked && drawerItem && !isGroupedUndecided && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (
+      {!blocked && !showConfirmation && drawerItem && !isGroupedUndecided && (drawerItem.itemType === 'OVERLAP_AMBIGUOUS' || drawerItem.itemType === 'UNDECIDED_ASSIGNMENT') && (
         <ReviewExceptionDrawer key={`${drawerItem.itemType}:${drawerItem.itemKey}`} reviewId={review.id} item={drawerItem}
           businessType={review.businessType} actions={blockedActions} error={error}
           onChanged={refresh} onClose={closeDrawer}
