@@ -26,9 +26,11 @@
   "baselineToolCount": 128,
   "currentRoffCompactBytes": 351624,
   "currentRonCompactBytes": 369913,
+  "currentRonPonAonCompactBytes": 413821,
   "currentRonPonCompactBytes": 384631,
-  "notes": "inD/outD are SHA-256 of the test JS stableStringify (sorted keys, compact, UTF-8) of inputSchema/outputSchema. Compare digests exactly; failure messages include the actual top-level property summary. listReviewsScoped pins list_reviews only under MCP_REVIEW_HANDOFF_ENABLED=1 + MCP_REVIEW_READS_ENABLED=1; reviewReads entries pin the three M2 tools required in that configuration; reviewPrepare entry pins preview_review_decision under H+R+P. rOnStrippedSha256 pins the R-on/P-off catalog; rOnPOnStrippedSha256 pins R-on/P-on.",
+  "notes": "inD/outD are SHA-256 of the test JS stableStringify (sorted keys, compact, UTF-8) of inputSchema/outputSchema. Compare digests exactly; failure messages include the actual top-level property summary. listReviewsScoped pins list_reviews only under MCP_REVIEW_HANDOFF_ENABLED=1 + MCP_REVIEW_READS_ENABLED=1; reviewReads entries pin the three M2 tools required in that configuration; reviewPrepare entry pins preview_review_decision under H+R+P. rOnStrippedSha256 pins the R-on/P-off catalog; rOnPOnStrippedSha256 pins R-on/P-on; rOnPOnAOnStrippedSha256 pins R-on/P-on/A-on (134 tools) and reviewApply entries pin request_review_confirmation + apply_review_decision under H+R+P+A.",
   "originalBaseline": "git archive HEAD catalog (128 tools) preserved in temp archive mcp-baseline.LwiMXN/catalog-all.json; this fixture stores only per-tool digests/summaries of that baseline (descriptions omitted: M1 rewrites them).",
+  "rOnPOnAOnStrippedSha256": "95765d01dd11a75b1de00e569cf88ceb314fa95e75b3d73c2779ce9d6d0818a7",
   "rOnPOnStrippedSha256": "c4a422211e93e907f525b279307ff3206ce94df582a3c509f92be5aeff21bf0f",
   "rOnStrippedSha256": "8efa28a3e6c5a7bd4d025644e5e414eb78a41b38ddb2cec0a878ed5cc7ef6d26",
   "textOnly": [
@@ -54,6 +56,28 @@
    "freeze_financial_statements"
   ]
  },
+ "reviewApply": [
+  {
+   "inB": 1013,
+   "inD": "31be7e4c4b6905988c26261c7981a7ab009274666fe51d451dd7e14ec9196255",
+   "name": "request_review_confirmation",
+   "outB": 13943,
+   "outD": "1bc9e608743419cb33ab47283aaa2add3428368be0d3d32f8546942047ad7f76",
+   "output": true,
+   "ro": false,
+   "title": "Request Monthly Review approval"
+  },
+  {
+   "inB": 1305,
+   "inD": "8c6033f7afa395857f40ef8882f53c78aca9186f0d8a1c5f58ced622afb20286",
+   "name": "apply_review_decision",
+   "outB": 11426,
+   "outD": "0baa5a9d001ab95fac1c6b24e7296ab96e81c7f552512fcc541fcbc4fc6151c1",
+   "output": true,
+   "ro": false,
+   "title": "Apply Monthly Review decision"
+  }
+ ],
  "reviewPrepare": [
   {
    "inB": 1013,

@@ -397,18 +397,24 @@ export function patchReview(db: PrismaClient, userId: string, reviewId: string, 
   })
 }
 
+/** Transaction-level core of `setReviewItem` (M4 review act): the former
+ * `serializable` callback body verbatim, so a caller-owned transaction can
+ * compose confirmation consumption + disposition + receipt atomically.
+ * `setReviewItem` keeps its signature and wraps this in `serializable`. */
+export async function setReviewItemTx(tx: Tx, userId: string, reviewId: string, input: ItemInput) {
+  const { queue } = await prepareReview(tx, userId, reviewId)
+  const { itemKey, itemType, disposition } = input
+  const item = [...queue.groups, ...queue.exceptions, ...queue.undecided].find(i => i.itemKey === itemKey && i.itemType === itemType)
+  if (!item || item.version !== input.version || queue.truncated) throw stale()
+  const data = { disposition, note: input.note ?? null, factsVersion: item.factsVersion }
+  const saved = await tx.reviewItemState.upsert({ where: { reviewId_itemKey: { reviewId, itemKey } },
+    create: { reviewId, itemKey, itemType, ...data }, update: data })
+  await tx.financialReview.update({ where: { id: reviewId, userId }, data: { ...reopened, lastPreparedAt: new Date() } })
+  return saved
+}
+
 export function setReviewItem(db: PrismaClient, userId: string, reviewId: string, input: ItemInput) {
-  return serializable(db, async tx => {
-    const { queue } = await prepareReview(tx, userId, reviewId)
-    const { itemKey, itemType, disposition } = input
-    const item = [...queue.groups, ...queue.exceptions, ...queue.undecided].find(i => i.itemKey === itemKey && i.itemType === itemType)
-    if (!item || item.version !== input.version || queue.truncated) throw stale()
-    const data = { disposition, note: input.note ?? null, factsVersion: item.factsVersion }
-    const saved = await tx.reviewItemState.upsert({ where: { reviewId_itemKey: { reviewId, itemKey } },
-      create: { reviewId, itemKey, itemType, ...data }, update: data })
-    await tx.financialReview.update({ where: { id: reviewId, userId }, data: { ...reopened, lastPreparedAt: new Date() } })
-    return saved
-  })
+  return serializable(db, tx => setReviewItemTx(tx, userId, reviewId, input))
 }
 
 export async function attachImport(tx: Tx, userId: string, reviewId: string, importBatchId: string) {

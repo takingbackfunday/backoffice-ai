@@ -15,6 +15,12 @@ import { scopedListReviewsTool } from './review-discovery'
 import { getReviewStatusTool, listReviewItemsTool, getReviewItemTool } from './review-reads'
 import { previewReviewDecisionSchema, previewReviewDecisionOutputSchema } from './review-prepare-schemas'
 import { previewReviewDecisionTool } from './review-prepare'
+import {
+  applyReviewDecisionSchema, applyReviewDecisionOutputSchema,
+  requestReviewConfirmationSchema, requestReviewConfirmationOutputSchema,
+} from './review-apply-schemas'
+import { applyReviewDecisionTool, requestReviewConfirmationTool } from './review-apply'
+import type { ToolContext } from './tool-context'
 
 type ReviewRead<S extends z.ZodType> = {
   name: string
@@ -22,15 +28,21 @@ type ReviewRead<S extends z.ZodType> = {
   description: string
   input: S
   output: z.ZodType
-  run: (userId: string, input: z.output<S>) => Promise<unknown>
+  // Third argument (SDD sdd-m4-review-act §1): existing handlers ignore it;
+  // M4 act handlers read the verified OAuth client id from it.
+  run: (userId: string, input: z.output<S>, toolContext: ToolContext) => Promise<unknown>
 }
 
 export function registerReviewTools(register: <S extends z.ZodType>(spec: ReviewRead<S> & {
-  family: 'review'; effect: 'read' | 'simulate'; approvalPaths: readonly []; enabled: boolean
+  family: 'review'
+  effect: 'read' | 'simulate' | 'store proposal' | 'apply'
+  approvalPaths: readonly ('app' | 'elicitation' | 'owner-stated')[]
+  enabled: boolean
 }) => void, closeEnabled: boolean) {
   const handoff = mcpReviewHandoffEnabled()
   const reads = handoff && process.env.MCP_REVIEW_READS_ENABLED === '1'
   const prepare = handoff && reads && process.env.MCP_REVIEW_PREPARE_ENABLED === '1'
+  const act = handoff && reads && prepare && process.env.MCP_REVIEW_APPLY_ENABLED === '1'
   const coverage = 'The "reconciled" coverage tier includes owner attestations.' +
     (closeEnabled ? ' Check get_close_status for the relevant close before claiming bank reconciliation.' : ' Bank reconciliation is not established.')
   function read<S extends z.ZodType>(spec: ReviewRead<S>, enabled = handoff) {
@@ -85,5 +97,19 @@ export function registerReviewTools(register: <S extends z.ZodType>(spec: Review
     run: previewReviewDecisionTool,
     description: 'Preview one Monthly Review decision before changing it in Backoffice: set its disposition (defer, dismiss or reopen) or categorize the whole item to one category, optionally with a project. Uses the item reference from list_review_items or get_review_item. Shows before/after values, whole-item totals, counts, blockers and existing-rule winners. Writes nothing and saves no proposal; review the exact decision at the handoff link. A page or preview is never approval.',
     family: 'review', effect: 'simulate', approvalPaths: [], enabled: prepare,
+  })
+  register({
+    name: 'request_review_confirmation', title: 'Request Monthly Review approval',
+    input: requestReviewConfirmationSchema, output: requestReviewConfirmationOutputSchema,
+    run: requestReviewConfirmationTool,
+    description: 'Request attended approval for one Monthly Review decision: set its disposition (defer, dismiss or reopen) or categorize the whole item to one category, optionally with a project. Uses the item reference from list_review_items or get_review_item and the same action as preview_review_decision; recomputes the exact preview and refuses a decision that is not ready. Saves only a pending approval request that expires in 10 minutes; nothing is applied until the owner approves it in Backoffice. A request is never approval.',
+    family: 'review', effect: 'store proposal', approvalPaths: ['app'], enabled: act,
+  })
+  register({
+    name: 'apply_review_decision', title: 'Apply Monthly Review decision',
+    input: applyReviewDecisionSchema, output: applyReviewDecisionOutputSchema,
+    run: applyReviewDecisionTool,
+    description: 'Apply one Monthly Review decision exactly as approved in Backoffice: set its disposition (defer, dismiss or reopen) or categorize the whole item to one category, optionally with a project, using the confirmation id from the approval step and one idempotency key. Revalidates the approved preview against current facts and applies once through the web domain services, returning a receipt. Refuses when approval is missing, declined, expired, used, from another client, or when facts changed since approval. Saves no rule.',
+    family: 'review', effect: 'apply', approvalPaths: ['app'], enabled: act,
   })
 }
