@@ -160,8 +160,11 @@ async function rpcBody(response: Response) {
  * exactly once, reads never. M2 is required, not optional: with
  * `MCP_REVIEW_HANDOFF_ENABLED=1` + `MCP_REVIEW_READS_ENABLED=1` the catalog
  * MUST be 131 tools, with the scoped `list_reviews` schemas pinned in the
- * fixture. Parity page/tool inventory lives in finance.test.ts (all gates
- * + R); this file owns the RPC signature/gate contract.
+ * fixture. M3 adds `preview_review_decision` only when
+ * `MCP_REVIEW_PREPARE_ENABLED=1` is also set (132 tools, 75 read / 57 write,
+ * 112 with output schemas). Parity page/tool inventory lives in
+ * finance.test.ts (all gates + R + P); this file owns the RPC
+ * signature/gate contract.
  * The mocked RPC harness above is copied from finance.test.ts (vitest mocks
  * are per-file); only tools/list is exercised — handlers stay covered there.
  */
@@ -181,12 +184,13 @@ type FixtureEntry = {
   inD: string; inB: number; outD: string | null; outB: number
 }
 const fixture = JSON.parse(readFileSync(new URL('./__fixtures__/finance-catalog-baseline.json', import.meta.url), 'utf8')) as {
-  meta: { baselineToolCount: number; baselineCompactBytes: number; currentRoffCompactBytes: number; currentRonCompactBytes: number; baselineStrippedSha256: string; rOnStrippedSha256: string; textOnly: string[] }
+  meta: { baselineToolCount: number; baselineCompactBytes: number; currentRoffCompactBytes: number; currentRonCompactBytes: number; currentRonPonCompactBytes: number; baselineStrippedSha256: string; rOnStrippedSha256: string; rOnPOnStrippedSha256: string; textOnly: string[] }
   tools: FixtureEntry[]
   reviewReads: FixtureEntry[]
+  reviewPrepare: FixtureEntry[]
   listReviewsScoped: { inD: string; inB: number; inProps: string[]; inRequired: string[]; outD: string; outB: number; outProps: string[] }
 }
-const fixtureByName = new Map([...fixture.tools, ...fixture.reviewReads].map(entry => [entry.name, entry]))
+const fixtureByName = new Map([...fixture.tools, ...fixture.reviewReads, ...fixture.reviewPrepare].map(entry => [entry.name, entry]))
 
 const FLAG_ENV = {
   CV: 'CLOSE_VELOCITY_ENABLED', TC: 'MCP_TAX_CLOSE_ENABLED', DA: 'MCP_DIRECT_APPROVAL_ENABLED',
@@ -194,7 +198,7 @@ const FLAG_ENV = {
   T1099: 'TAX_1099_ENABLED', SR: 'MCP_SAVED_RULES_ENABLED', CS: 'MCP_FINANCE_CHANGE_SETS_ENABLED',
   PC: 'MCP_FINANCE_PROPERTY_CHANGE_ENABLED', ER: 'MCP_FINANCE_EXPORT_READS_ENABLED',
   OR: 'MCP_OBLIGATIONS_READS_ENABLED', ST: 'MCP_STUDIO_READS_ENABLED', H: 'MCP_REVIEW_HANDOFF_ENABLED',
-  R: 'MCP_REVIEW_READS_ENABLED', TI: 'MCP_TAX_INTAKE_ENABLED', AT: 'MCP_STATEMENT_ATTESTATION_ENABLED',
+  R: 'MCP_REVIEW_READS_ENABLED', P: 'MCP_REVIEW_PREPARE_ENABLED', TI: 'MCP_TAX_INTAKE_ENABLED', AT: 'MCP_STATEMENT_ATTESTATION_ENABLED',
   PA: 'PROPERTY_ACCOUNTING_ENABLED', DL: 'DEPOSIT_LIFECYCLE_ENABLED', PL: 'PERIOD_LOCKS_ENABLED',
 } as const
 type FlagKey = keyof typeof FLAG_ENV
@@ -226,6 +230,7 @@ const PREDICATES: Record<string, (f: FlagSet) => boolean> = {
   ST: f => f.ST,
   H: f => f.H,
   H_R: f => f.H && f.R,
+  H_R_P: f => f.H && f.R && f.P,
   TI: f => f.TI,
   TC: f => f.TC,
   TC_AT: f => f.TC && f.AT,
@@ -268,6 +273,7 @@ addSpec('OR', 'list_invoices', 'list_bills', 'create_direct_bill', 'list_work_or
 addSpec('ST', 'list_jobs', 'get_job', 'list_time_entries', 'list_quotes', 'get_quote')
 addSpec('H', 'list_reviews', 'get_review', 'get_observed_coverage', 'get_review_receipts')
 addSpec('H_R', 'get_review_status', 'list_review_items', 'get_review_item')
+addSpec('H_R_P', 'preview_review_decision')
 addSpec('TI', 'get_tax_intake', 'save_tax_intake')
 addSpec('TC', 'list_tax_closes', 'create_tax_close', 'update_tax_close', 'get_close_status', 'get_close_review_progress', 'set_close_review_stage', 'preview_allocation', 'preview_tax_close', 'preview_schedule_e', 'get_tax_close_workflow', 'triage_tax_close_scope', 'list_close_transactions', 'list_close_unresolved_items', 'propose_close_movements', 'list_close_snapshots', 'get_statement_period_detail')
 addSpec('TC_AT', 'attest_statement_period', 'bulk_attest_zero_activity_periods')
@@ -278,8 +284,9 @@ addSpec('FS_CV_DA', 'apply_statement_roles')
 addSpec('FS', 'list_financial_statement_sets', 'preview_financial_statements', 'list_balance_anchors', 'list_debts', 'list_balance_items', 'create_financial_statement_set', 'update_financial_statement_set', 'freeze_financial_statements', 'export_financial_statements', 'create_balance_anchor', 'update_balance_anchor', 'delete_balance_anchor', 'create_debt', 'update_debt', 'delete_debt', 'create_debt_balance', 'delete_debt_balance', 'create_balance_item', 'update_balance_item', 'delete_balance_item')
 
 const REVIEW_R_TOOLS = ['get_review_status', 'list_review_items', 'get_review_item'] as const
+const REVIEW_PREPARE_TOOLS = ['preview_review_decision'] as const
 /** Descriptor-owned Review family: titles/outputs live in review-definitions, not the legacy maps. */
-const REVIEW_FAMILY = ['list_reviews', 'get_review', 'get_observed_coverage', 'get_review_receipts', ...REVIEW_R_TOOLS] as const
+const REVIEW_FAMILY = ['list_reviews', 'get_review', 'get_observed_coverage', 'get_review_receipts', ...REVIEW_R_TOOLS, ...REVIEW_PREPARE_TOOLS] as const
 
 /** Named text-only exceptions (SDD §2): 2 reads + 18 writes = 20. */
 const TEXT_ONLY = [
@@ -428,17 +435,19 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
     vi.unstubAllGlobals()
   })
 
-  it('fixture spec and registration order agree (131 names, M2 tools after get_review_receipts)', () => {
+  it('fixture spec and registration order agree (132 names, M3 tool after get_review_item)', () => {
     const baselineOrder = fixture.tools.map(entry => entry.name)
     const expectedOrder = baselineOrder.flatMap(name =>
-      name === 'get_review_receipts' ? [name, ...REVIEW_R_TOOLS] : [name])
+      name === 'get_review_receipts' ? [name, ...REVIEW_R_TOOLS, ...REVIEW_PREPARE_TOOLS] : [name])
     expect(SPEC.map(([name]) => name)).toEqual(expectedOrder)
     expect(fixture.meta.baselineToolCount).toBe(128)
     expect(fixture.tools.filter(entry => entry.output)).toHaveLength(108)
     expect(fixture.reviewReads.map(entry => entry.name)).toEqual([...REVIEW_R_TOOLS])
     expect(fixture.reviewReads.every(entry => entry.output && entry.ro)).toBe(true)
+    expect(fixture.reviewPrepare.map(entry => entry.name)).toEqual([...REVIEW_PREPARE_TOOLS])
+    expect(fixture.reviewPrepare.every(entry => entry.output && entry.ro)).toBe(true)
     expect(fixture.meta.textOnly).toEqual(fixture.tools.filter(entry => !entry.output).map(entry => entry.name))
-    expect(new Set([...fixture.tools, ...fixture.reviewReads].map(entry => entry.title)).size).toBe(131)
+    expect(new Set([...fixture.tools, ...fixture.reviewReads, ...fixture.reviewPrepare].map(entry => entry.title)).size).toBe(132)
   })
 
   it('pins the all-enabled R-off catalog exactly (names, order, titles, annotations, schemas)', async () => {
@@ -458,8 +467,8 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
     expect(strippedHash).toBe(fixture.meta.baselineStrippedSha256)
   })
 
-  it('pins the all-enabled R-on catalog at exactly 131 tools (74 read / 57 write)', async () => {
-    const tools = await expectCatalog(ALL_FLAGS)
+  it('pins the all-enabled R-on/P-off catalog at exactly 131 tools (74 read / 57 write)', async () => {
+    const tools = await expectCatalog(ALL_FLAGS.filter(key => key !== 'P'))
     expect(tools).toHaveLength(131)
     expect(tools.filter(tool => tool.annotations?.readOnlyHint)).toHaveLength(74)
     expect(tools.filter(tool => tool.annotations?.readOnlyHint === false)).toHaveLength(57)
@@ -469,8 +478,25 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
     expect(strippedHash).toBe(fixture.meta.rOnStrippedSha256)
   })
 
+  it('pins the all-enabled R-on/P-on catalog at exactly 132 tools (75 read / 57 write, 112 with output schemas)', async () => {
+    const tools = await expectCatalog(ALL_FLAGS)
+    expect(tools).toHaveLength(132)
+    expect(tools.filter(tool => tool.annotations?.readOnlyHint)).toHaveLength(75)
+    expect(tools.filter(tool => tool.annotations?.readOnlyHint === false)).toHaveLength(57)
+    expect(tools.filter(tool => tool.outputSchema)).toHaveLength(112)
+    const preview = tools.find(tool => tool.name === 'preview_review_decision')!
+    expect(preview.annotations).toEqual({
+      readOnlyHint: true, destructiveHint: false, openWorldHint: false,
+    })
+    expect(preview.description!.length).toBeLessThanOrEqual(2000)
+    expect(preview.description).not.toContain('finance:write')
+    const strippedHash = createHash('sha256')
+      .update(stableStringify(tools.map(tool => canonical(tool)))).digest('hex')
+    expect(strippedHash).toBe(fixture.meta.rOnPOnStrippedSha256)
+  })
+
   it('keeps exactly the 20 named text-only exceptions (2 reads, 18 writes) with R off and on', async () => {
-    for (const enabled of [ALL_FLAGS.filter(key => key !== 'R'), ALL_FLAGS]) {
+    for (const enabled of [ALL_FLAGS.filter(key => key !== 'R'), ALL_FLAGS.filter(key => key !== 'P'), ALL_FLAGS]) {
       applyFlags(flagSet(enabled))
       const tools = await listTools()
       const textOnly = tools.filter(tool => !tool.outputSchema).map(tool => tool.name)
@@ -486,7 +512,8 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
       { label: 'statements-only', enabled: ['FS'], baselineBytes: 77029 },
       { label: 'nine-switch', enabled: ['SR', 'CS', 'PC', 'DA', 'OR', 'ST', 'TI', 'CV', 'H'], baselineBytes: 162219 },
       { label: 'all-enabled', enabled: ALL_FLAGS.filter(key => key !== 'R'), baselineBytes: 349954 },
-      { label: 'all-enabled+R', enabled: ALL_FLAGS, baselineBytes: 369913 },
+      { label: 'all-enabled+R', enabled: ALL_FLAGS.filter(key => key !== 'P'), baselineBytes: 369913 },
+      { label: 'all-enabled+R+P', enabled: ALL_FLAGS, baselineBytes: 384631 },
     ]
     for (const { label, enabled, baselineBytes } of cases) {
       applyFlags(flagSet(enabled))
@@ -513,8 +540,8 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
     await expectCatalog([key])
   })
 
-  it('nested-only switches alone add nothing (DE, AT, R)', async () => {
-    for (const key of ['DE', 'AT', 'R'] as FlagKey[]) {
+  it('nested-only switches alone add nothing (DE, AT, R, P)', async () => {
+    for (const key of ['DE', 'AT', 'R', 'P'] as FlagKey[]) {
       const tools = await expectCatalog([key])
       expect(tools.map(tool => tool.name)).toEqual(expectedNames(flagSet([])))
     }
@@ -539,15 +566,22 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
     }
   })
 
-  it('Review handoff x reads: all 4 combinations (M2 reads require H+R, exactly 3)', async () => {
-    for (const h of [false, true]) for (const r of [false, true]) {
-      const enabled = [...(h ? ['H' as FlagKey] : []), ...(r ? ['R' as FlagKey] : [])]
+  it('Review handoff x reads x prepare: all 8 combinations (prepare requires H+R+P)', async () => {
+    for (const h of [false, true]) for (const r of [false, true]) for (const p of [false, true]) {
+      const enabled = [
+        ...(h ? ['H' as FlagKey] : []), ...(r ? ['R' as FlagKey] : []), ...(p ? ['P' as FlagKey] : []),
+      ]
       const tools = await expectCatalog(enabled)
       const names = tools.map(tool => tool.name)
       const reviewTools = names.filter(name => REVIEW_FAMILY.includes(name as typeof REVIEW_FAMILY[number]))
       if (!h) expect(reviewTools).toEqual([])
       else if (!r) expect(reviewTools).toEqual(['list_reviews', 'get_review', 'get_observed_coverage', 'get_review_receipts'])
+      else if (!p) expect(reviewTools).toEqual([
+        'list_reviews', 'get_review', 'get_observed_coverage', 'get_review_receipts', ...REVIEW_R_TOOLS,
+      ])
       else expect(reviewTools).toEqual([...REVIEW_FAMILY])
+      expect(names.includes('preview_review_decision'), JSON.stringify(enabled))
+        .toBe(h && r && p)
     }
   })
 
@@ -596,9 +630,9 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
   })
 
   it('legacy title/output maps have no orphans and exclude the descriptor-owned Review family', async () => {
-    const all131 = expectedNames(flagSet(ALL_FLAGS))
-    expect(all131).toHaveLength(131)
-    const nonReview = all131.filter(name => !REVIEW_FAMILY.includes(name as typeof REVIEW_FAMILY[number]))
+    const all132 = expectedNames(flagSet(ALL_FLAGS))
+    expect(all132).toHaveLength(132)
+    const nonReview = all132.filter(name => !REVIEW_FAMILY.includes(name as typeof REVIEW_FAMILY[number]))
     expect(Object.keys(toolTitles).sort()).toEqual([...nonReview].sort())
     expect(Object.keys(toolOutputs).sort()).toEqual(
       nonReview.filter(name => !TEXT_ONLY.includes(name as typeof TEXT_ONLY[number])).sort(),
@@ -616,16 +650,17 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
     }
   })
 
-  it('read-only and read+write grants discover the identical 131 catalog', async () => {
+  it('read-only and read+write grants discover the identical 132 catalog', async () => {
     applyFlags(flagSet(ALL_FLAGS))
     const readWrite = await listTools()
     grant(FINANCE_READ)
     const readOnly = await listTools()
     expect(readOnly).toEqual(readWrite)
-    expect(readOnly).toHaveLength(131)
+    expect(readOnly).toHaveLength(132)
     expect(readOnly.some(tool => tool.name === 'create_transaction')).toBe(true)
     expect(readOnly.some(tool => tool.name === 'get_review_status')).toBe(true)
+    expect(readOnly.some(tool => tool.name === 'preview_review_decision')).toBe(true)
   })
-  // Parity page/tool inventory (131, all gates + R) is owned by the
+  // Parity page/tool inventory (132, all gates + R + P) is owned by the
   // consolidated test in finance.test.ts — not duplicated here.
 })

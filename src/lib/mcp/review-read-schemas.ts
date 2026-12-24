@@ -76,7 +76,8 @@ export const getReviewItemSchema = z.strictObject({
 })
 
 // ── Shared output pieces ────────────────────────────────────────────────────
-const viewShape = {
+// Exported for the M3 prepare schemas, which reuse these shapes verbatim.
+export const viewShape = {
   reviewId: idOutput,
   preparedVersion: idOutput,
   readVersion: idOutput,
@@ -85,14 +86,14 @@ const viewShape = {
   warning: z.string().nullable(),
 }
 
-const handoff = z.strictObject({
+export const handoff = z.strictObject({
   available: z.boolean(),
   reviewPath: z.string().min(1).optional(),
   appUrl: z.string().min(1).optional(),
   reason: z.string().optional(),
 })
 
-const decisionCounts = z.strictObject({
+export const decisionCounts = z.strictObject({
   open: nonnegativeInt,
   deferred: nonnegativeInt,
   dismissed: nonnegativeInt,
@@ -105,7 +106,7 @@ const decisionRefShape = {
   itemVersion: idOutput,
 }
 
-const decision = z.strictObject({
+export const decision = z.strictObject({
   ...decisionRefShape,
   label: z.string(),
   reason: z.string(),

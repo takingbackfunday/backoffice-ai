@@ -203,6 +203,8 @@ describe('finance MCP', () => {
     vi.stubEnv('LEDGER_SPLITS_ENABLED', undefined)
     vi.stubEnv('TAX_1099_ENABLED', undefined)
     vi.stubEnv('MCP_REVIEW_HANDOFF_ENABLED', undefined)
+    vi.stubEnv('MCP_REVIEW_READS_ENABLED', undefined)
+    vi.stubEnv('MCP_REVIEW_PREPARE_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ, FINANCE_WRITE)
@@ -579,7 +581,8 @@ describe('finance MCP', () => {
   })
 
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
-    // All registration gates + M2 Review reads: the full 131-tool catalog.
+    // All registration gates + M2 Review reads + M3 prepare: the full
+    // 132-tool catalog (131 with MCP_REVIEW_PREPARE_ENABLED off).
     // (RPC signature/gate contract lives in finance-catalog-contract.test.ts;
     // this test solely owns tool+page inventory against the parity doc.)
     vi.stubEnv('MCP_SAVED_RULES_ENABLED', '1')
@@ -592,6 +595,7 @@ describe('finance MCP', () => {
     vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
     vi.stubEnv('MCP_REVIEW_HANDOFF_ENABLED', '1')
     vi.stubEnv('MCP_REVIEW_READS_ENABLED', '1')
+    vi.stubEnv('MCP_REVIEW_PREPARE_ENABLED', '1')
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     vi.stubEnv('MCP_STATEMENT_ATTESTATION_ENABLED', '1')
     vi.stubEnv('MCP_FINANCE_EXPORT_READS_ENABLED', '1')
@@ -609,8 +613,17 @@ describe('finance MCP', () => {
       .map(segments => '/' + segments.slice(0, -1).filter(segment => !segment.startsWith('(')).join('/'))
     const listedTools = await rpcBody(await rpc('tools/list'))
     const tools = listedTools.result.tools.map((tool: { name: string }) => tool.name)
-    expect(tools).toHaveLength(131)
+    expect(tools).toHaveLength(132)
+    expect(tools).toContain('preview_review_decision')
     expect(coverageInventory()).toEqual({ pages: pages.sort(), tools: tools.sort() })
+
+    // With prepare off (all other gates still on) the catalog is unchanged at
+    // the 131-tool M2 total and the M3 tool is absent.
+    vi.stubEnv('MCP_REVIEW_PREPARE_ENABLED', undefined)
+    const withoutPrepare = (await rpcBody(await rpc('tools/list'))).result.tools
+      .map((tool: { name: string }) => tool.name)
+    expect(withoutPrepare).toHaveLength(131)
+    expect(withoutPrepare).not.toContain('preview_review_decision')
   })
 
   it('exposes attribution only when enabled, with read scope and owner-scoped queries', async () => {

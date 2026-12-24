@@ -9,6 +9,10 @@ import { periodLockStatusOutput } from '@/lib/period-locks/status'
 import { getTaxIntakeOutput, saveTaxIntakeOutput } from './tax-intake-policy'
 import { TAX_CLASSIFICATION_VALUES } from '@/lib/tax-1099/compute'
 
+// Monthly Review prepare output (M3): the Review family is descriptor-owned,
+// so the schema is wired here for contract consumers without a legacy map entry.
+export { previewReviewDecisionOutputSchema } from './review-prepare-schemas'
+
 const text = z.string()
 const money = z.string()
 const day = z.string()

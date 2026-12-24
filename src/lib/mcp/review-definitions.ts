@@ -13,6 +13,8 @@ import {
 } from './review-read-schemas'
 import { scopedListReviewsTool } from './review-discovery'
 import { getReviewStatusTool, listReviewItemsTool, getReviewItemTool } from './review-reads'
+import { previewReviewDecisionSchema, previewReviewDecisionOutputSchema } from './review-prepare-schemas'
+import { previewReviewDecisionTool } from './review-prepare'
 
 type ReviewRead<S extends z.ZodType> = {
   name: string
@@ -24,10 +26,11 @@ type ReviewRead<S extends z.ZodType> = {
 }
 
 export function registerReviewTools(register: <S extends z.ZodType>(spec: ReviewRead<S> & {
-  family: 'review'; effect: 'read'; approvalPaths: readonly []; enabled: boolean
+  family: 'review'; effect: 'read' | 'simulate'; approvalPaths: readonly []; enabled: boolean
 }) => void, closeEnabled: boolean) {
   const handoff = mcpReviewHandoffEnabled()
   const reads = handoff && process.env.MCP_REVIEW_READS_ENABLED === '1'
+  const prepare = handoff && reads && process.env.MCP_REVIEW_PREPARE_ENABLED === '1'
   const coverage = 'The "reconciled" coverage tier includes owner attestations.' +
     (closeEnabled ? ' Check get_close_status for the relevant close before claiming bank reconciliation.' : ' Bank reconciliation is not established.')
   function read<S extends z.ZodType>(spec: ReviewRead<S>, enabled = handoff) {
@@ -76,4 +79,11 @@ export function registerReviewTools(register: <S extends z.ZodType>(spec: Review
     output: getReviewItemOutputSchema, run: getReviewItemTool,
     description: `Read exact entries behind one Monthly Review decision with its type, key and version. Total covers the whole checked group, not this page. Split amounts are parents; never add children to parents. ${version}`,
   }, reads)
+  register({
+    name: 'preview_review_decision', title: 'Preview Monthly Review decision',
+    input: previewReviewDecisionSchema, output: previewReviewDecisionOutputSchema,
+    run: previewReviewDecisionTool,
+    description: 'Preview one Monthly Review decision before changing it in Backoffice: set its disposition (defer, dismiss or reopen) or categorize the whole item to one category, optionally with a project. Uses the item reference from list_review_items or get_review_item. Shows before/after values, whole-item totals, counts, blockers and existing-rule winners. Writes nothing and saves no proposal; review the exact decision at the handoff link. A page or preview is never approval.',
+    family: 'review', effect: 'simulate', approvalPaths: [], enabled: prepare,
+  })
 }
