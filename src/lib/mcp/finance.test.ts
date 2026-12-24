@@ -434,6 +434,71 @@ describe('finance MCP', () => {
     expect(mocks.authenticateRequest).toHaveBeenCalledWith(expect.any(Request), { acceptsToken: 'oauth_token', audience: endpoint })
   })
 
+  it('routes owner questions to the preferred first read in tool descriptions (CAP1)', async () => {
+    vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
+    vi.stubEnv('MCP_OBLIGATIONS_READS_ENABLED', '1')
+    vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+    vi.stubEnv('TAX_1099_ENABLED', '1')
+    vi.stubEnv('MCP_SAVED_RULES_ENABLED', '1')
+    vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
+    vi.stubEnv('MCP_TAX_INTAKE_ENABLED', '1')
+    type Listed = { name: string; description?: string; annotations: { readOnlyHint: boolean } }
+    const tools = (await rpcBody(await rpc('tools/list'))).result.tools as Listed[]
+    const byName = new Map(tools.map(tool => [tool.name, tool]))
+    const desc = (name: string) => byName.get(name)?.description ?? ''
+    const firstSentence = (name: string) => desc(name).split('.')[0]
+
+    // Preferred reads own the owner's literal vocabulary in the first sentence.
+    expect(desc('list_financial_statement_sets')).toContain('Start here for a P&L (profit and loss), income statement, balance sheet or lender package')
+    expect(firstSentence('list_categorization_rules')).toContain('saved rules, including paused ones')
+    expect(desc('get_tax_intake')).toContain('Start here for tax prep')
+    expect(firstSentence('preview_debt_payment_splits')).toContain('principal and interest')
+    expect(desc('preview_1099_readiness')).toContain('1099-NEC candidates')
+    expect(desc('get_vendor')).toContain('Record not found')
+    expect(desc('list_transactions')).toContain('projectId: null')
+    expect(desc('list_transactions')).toContain('unassigned parent transactions')
+    expect(desc('list_transactions')).toContain('summarize_transactions totals match split (ledger) lines, not parents')
+    expect(desc('summarize_transactions')).toContain('bank movement')
+
+    // Tools that are not the answer must not attract the search with an exclusion.
+    const bill = desc('create_direct_bill').toLowerCase()
+    expect(bill).toContain('payable evidence without a work order')
+    expect(bill).toContain("only the bill's payment row affects cash-basis reporting")
+    for (const term of ['p&l', 'tax close', 'cash flow']) expect(bill).not.toContain(term)
+    expect(desc('list_import_batches').toLowerCase()).not.toContain('statement coverage')
+    expect(desc('list_import_batches')).toContain('import history only')
+    expect(desc('propose_saved_rule_run').toLowerCase()).not.toContain('saved rules')
+    expect(desc('summarize_transactions').toLowerCase()).not.toContain('profit and loss')
+
+    // Scope wording is generated exactly once, by the registrar, for writes only.
+    for (const tool of tools) {
+      const mentions = (tool.description ?? '').split('finance:write').length - 1
+      expect(mentions, tool.name).toBeLessThanOrEqual(1)
+      if (!tool.annotations.readOnlyHint) expect(mentions, tool.name).toBe(1)
+    }
+
+    // Cross-tool constraints live in server instructions, not in a required chain.
+    const init = await rpcBody(await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } }))
+    expect(init.result.instructions).toContain('never execute one implicitly')
+    expect(init.result.instructions).toContain('Treat a preview, proposal, or handoff link as not applied')
+    expect(init.result.instructions).toContain('Never fetch authenticated download paths')
+  })
+
+  it('maps debt not-found to Record not found. and keeps unexpected failures generic (CAP1)', async () => {
+    vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+    mocks.findDebt.mockResolvedValue(null)
+    const debt = await rpcBodyForTool('preview_debt_payment_splits', { debtId: 'debt-foreign' })
+    expect(debt.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.listAccounts.mockRejectedValueOnce(new Error('postgres://user:secret@host/db failed'))
+    const boom = await rpcBodyForTool('list_accounts', {})
+    expect(boom.result).toMatchObject({ isError: true, content: [{ text: 'Backoffice could not complete the operation.' }] })
+    expect(boom.result.content[0].text).not.toContain('secret')
+    expect(logged).toHaveBeenCalledWith('[finance-mcp] tool failed', 'list_accounts')
+    logged.mockRestore()
+  })
+
   it('publishes the full catalog so read-only clients can discover writes and re-authenticate', async () => {
     const names = async () => (await rpcBody(await rpc('tools/list'))).result.tools.map((tool: { name: string }) => tool.name)
     grant(FINANCE_READ)
@@ -514,6 +579,9 @@ describe('finance MCP', () => {
   })
 
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
+    // All registration gates + M2 Review reads: the full 131-tool catalog.
+    // (RPC signature/gate contract lives in finance-catalog-contract.test.ts;
+    // this test solely owns tool+page inventory against the parity doc.)
     vi.stubEnv('MCP_SAVED_RULES_ENABLED', '1')
     vi.stubEnv('MCP_FINANCE_CHANGE_SETS_ENABLED', '1')
     vi.stubEnv('MCP_FINANCE_PROPERTY_CHANGE_ENABLED', '1')
@@ -523,6 +591,17 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_TAX_INTAKE_ENABLED', '1')
     vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
     vi.stubEnv('MCP_REVIEW_HANDOFF_ENABLED', '1')
+    vi.stubEnv('MCP_REVIEW_READS_ENABLED', '1')
+    vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
+    vi.stubEnv('MCP_STATEMENT_ATTESTATION_ENABLED', '1')
+    vi.stubEnv('MCP_FINANCE_EXPORT_READS_ENABLED', '1')
+    vi.stubEnv('FINANCIAL_STATEMENTS_ENABLED', '1')
+    vi.stubEnv('LEDGER_SPLITS_ENABLED', '1')
+    vi.stubEnv('DEBT_ESCROW_ENABLED', '1')
+    vi.stubEnv('TAX_1099_ENABLED', '1')
+    vi.stubEnv('PROPERTY_ACCOUNTING_ENABLED', '1')
+    vi.stubEnv('DEPOSIT_LIFECYCLE_ENABLED', '1')
+    vi.stubEnv('PERIOD_LOCKS_ENABLED', '1')
     grant(FINANCE_READ)
     const pages = readdirSync(new URL('../../app/', import.meta.url), { encoding: 'utf8', recursive: true })
       .map(path => path.split(sep))
@@ -530,6 +609,7 @@ describe('finance MCP', () => {
       .map(segments => '/' + segments.slice(0, -1).filter(segment => !segment.startsWith('(')).join('/'))
     const listedTools = await rpcBody(await rpc('tools/list'))
     const tools = listedTools.result.tools.map((tool: { name: string }) => tool.name)
+    expect(tools).toHaveLength(131)
     expect(coverageInventory()).toEqual({ pages: pages.sort(), tools: tools.sort() })
   })
 
@@ -2520,7 +2600,16 @@ describe('finance MCP', () => {
 
       mocks.findVendor.mockResolvedValue(null)
       const missing = await rpcBodyForTool('get_vendor', { vendorId: 'ven-foreign' })
-      expect(missing.result.isError).toBe(true)
+      expect(missing.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+
+      // Missing/foreign payee or vendor on the write path masks to the same text (CAP1).
+      grant(FINANCE_READ, FINANCE_WRITE)
+      mocks.findPayee.mockResolvedValue(null)
+      const missingPayee = await rpcBodyForTool('link_payee_to_vendor', { payeeId: 'payee-foreign', vendorId: 'ven-1' })
+      expect(missingPayee.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
+      mocks.findPayee.mockResolvedValue({ id: 'payee-1' })
+      const missingVendor = await rpcBodyForTool('link_payee_to_vendor', { payeeId: 'payee-1', vendorId: 'ven-foreign' })
+      expect(missingVendor.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
     })
   })
 
