@@ -1068,14 +1068,14 @@ describe('review workspace in Chrome', () => {
       await page.goto('http://localhost/')
       await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
       await page.addScriptTag({ content: js })
-      // The confirmation sheet opens on load and makes the workspace inert,
+      // The confirmation sheet opens on load and makes the review page inert,
       // so wait for the dialog first; the page heading is hidden until close.
       const dialog = page.getByRole('dialog')
       await dialog.getByRole('heading', { name: 'Approve assistant request' }).waitFor()
       await dialog.getByText('Review the exact change requested before approving.').waitFor()
       await dialog.getByText('Confirmation conf-1 for review r1').waitFor()
       expect(await page.getByRole('dialog').count()).toBe(1)
-      // The card owns Close inside the sheet; the workspace renders no duplicate footer Close.
+      // The card owns Close inside the sheet; the review page renders no duplicate footer Close.
       expect(await dialog.getByRole('button', { name: 'Close', exact: true }).count()).toBe(0)
       await dialog.getByRole('button', { name: 'Dismiss confirmation' }).click()
       await page.getByRole('heading', { name: 'Approve assistant request' }).waitFor({ state: 'hidden' })
