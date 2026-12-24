@@ -1,5 +1,7 @@
 # Monthly Review over MCP — proposed extension
 
+> **2026-12-24:** For the proposed read pilot, follow the [Composable Finance MCP PRD](../proposals/prd-composable-finance-mcp.md) and [SDD](../proposals/sdd-composable-finance-mcp.md). They replace §1's design and the corresponding read gates in §3. The attended actions below remain separate proposals.
+
 **Design only · 2026-12-23.** Companion to the [Monthly Review PRD](prd-monthly-review.md). The launch contract remains read-only. Ship current-status reads first. Evaluate attended writes separately, with a default-off switch and an independent release decision.
 
 ## 1. Tell the owner what is current

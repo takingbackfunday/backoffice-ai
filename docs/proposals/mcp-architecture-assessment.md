@@ -2,11 +2,13 @@
 
 **Assessment · 2026-12-24 · baseline `85841fc` · proposed, not shipped**
 
+> **Design update:** The [PRD](prd-composable-finance-mcp.md) and [SDD](sdd-composable-finance-mcp.md) supersede the two-read recommendation below. The pilot includes a third read, `get_review_item`, so an agent can verify exact group membership without fetching the whole review.
+
 Keep one `/mcp` endpoint and the existing typed tools. **Organize discovery around the owner's question, return the smallest useful answer, and offer detail on demand.** A caller who knows the record ID should be able to skip discovery. A caller asking a question should never have to start by saving something.
 
 The biggest opportunity is in what the assistant finds and receives. Searching for “P&L” found only a bill-creation tool. Asking for a review containing a single decision could return megabytes. Neither problem calls for replacing 128 operations with a generic dispatcher.
 
-**Recommended sequence:** fix discovery and inventory first, then pilot two read-only additions for Monthly Review. Decide on deeper inspection and attended actions separately.
+**Original sequence (superseded):** fix discovery and inventory first, then pilot two read-only additions for Monthly Review. Decide on deeper inspection and attended actions separately.
 
 ## What we measured
 
@@ -115,7 +117,7 @@ The strongest alternative is read-only discovery on the same endpoint. Filtering
 
 Separate domain servers complicate the [exact OAuth resource](../../src/lib/mcp/finance-access.ts) and cross-domain work such as tax intake → accounts → close. A single `execute(action, payload)` obscures schemas, scope and side effects. Neither addresses excessive result size.
 
-## Monthly Review as the pilot
+## Monthly Review as the pilot (original recommendation)
 
 Refine the [extension proposal](../specs/monthly-review-mcp-extension.md) to **two new reads** behind `MCP_REVIEW_HANDOFF_ENABLED`. The existing four keep working.
 
