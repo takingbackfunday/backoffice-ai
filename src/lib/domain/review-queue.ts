@@ -3,7 +3,7 @@
  *
  * This module is the single home for the queue comparator, the plain-English
  * label builder and the "what needs attention next" rules shared by the web
- * workspace and the MCP review reads. It deliberately has no Node, database
+ * review UI and the MCP review reads. It deliberately has no Node, database
  * or React imports so client components can use it without pulling server
  * code into the browser bundle. UI modules re-export from here; keep the
  * ordering and label wording identical to the original UI implementations so
@@ -129,7 +129,7 @@ export function nextOpenAfter<T extends QueueOrderItemLike>(
 }
 
 /**
- * The next decision to present, following the web workspace: the first OPEN
+ * The next decision to present, following the web UI: the first OPEN
  * item in queue order, otherwise the first DEFERRED one, otherwise null.
  * Callers pass items in any order; ordering is applied here.
  */
