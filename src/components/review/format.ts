@@ -1,4 +1,10 @@
 import type { ReceiptData } from '@/lib/domain/review-schemas'
+import { statementSummary, transactionsLeft } from '@/lib/domain/review-queue'
+import type { ReviewSummaryLike } from '@/lib/domain/review-queue'
+
+export { statementSummary, transactionsLeft }
+export { statementSummaryLine, transactionSummaryLine } from '@/lib/domain/review-queue'
+export type { ReviewCoverageLike, ReviewSummaryLike, StatementEvidence } from '@/lib/domain/review-queue'
 
 export { generatedPeriodLabel, isGeneratedPeriodLabel } from '@/lib/domain/period-label'
 
@@ -58,70 +64,6 @@ export function receiptStamp(iso: string) {
 
 export function receiptNeedsCorrection(receipt: Pick<ReceiptData, 'reversesReceiptId' | 'reversedByReceipt'>) {
   return !receipt.reversesReceiptId && !receipt.reversedByReceipt
-}
-
-export type StatementEvidence = 'full' | 'unverified' | 'mismatched'
-
-export interface ReviewCoverageLike {
-  evidence?: StatementEvidence
-  statementIntervalTier?: string
-}
-
-export interface ReviewSummaryLike {
-  openItems: number
-  deferred: number
-  dismissed?: number
-  gapCount: number
-  statementMismatchCount?: number
-  coverage: readonly ReviewCoverageLike[]
-  /** When true only the first 10,000 records were checked — never claim all-clear. */
-  queue?: { truncated?: boolean }
-}
-
-export function transactionsLeft(review: Pick<ReviewSummaryLike, 'openItems' | 'deferred'>) {
-  return Math.max(0, review.openItems - review.deferred)
-}
-
-export function transactionSummaryLine(review: ReviewSummaryLike) {
-  const parts: string[] = []
-  const left = transactionsLeft(review)
-  if (left > 0) parts.push(`${left} left`)
-  if (review.deferred > 0) parts.push(`${review.deferred} later`)
-  if ((review.dismissed ?? 0) > 0) parts.push(`${review.dismissed} dismissed`)
-  if (review.queue?.truncated) {
-    // Only the first 10,000 records were checked: an empty queue in that slice
-    // says nothing about the rest, so never report everything as handled.
-    return parts.length
-      ? `${parts.join(' · ')} · partial (first 10,000 records only)`
-      : 'Handled in first 10,000 records — partial check'
-  }
-  return parts.length ? parts.join(' · ') : 'Imported entries handled'
-}
-
-export function statementSummary(review: ReviewSummaryLike) {
-  const total = review.coverage.length
-  let covered = 0
-  let unverified = 0
-  let mismatched = 0
-  if (review.coverage.some(a => a.evidence)) {
-    for (const a of review.coverage) {
-      if (a.evidence === 'full') covered++
-      else if (a.evidence === 'mismatched') mismatched++
-      else unverified++
-    }
-  } else {
-    covered = review.coverage.filter(a => a.statementIntervalTier === 'source-declared' || a.statementIntervalTier === 'reconciled').length
-    mismatched = review.statementMismatchCount ?? review.coverage.filter(a => a.statementIntervalTier === 'mismatched').length
-    unverified = Math.max(0, review.gapCount)
-  }
-  const parts = [`${covered} of ${total} ${total === 1 ? 'account' : 'accounts'} covered`]
-  if (unverified > 0) parts.push(`${unverified} coverage unverified`)
-  if (mismatched > 0) parts.push(`${mismatched} mismatched`)
-  return { covered, total, unverified, mismatched, line: parts.join(' · ') }
-}
-
-export function statementSummaryLine(review: ReviewSummaryLike) {
-  return statementSummary(review).line
 }
 
 export function finishOpenReasons(review: ReviewSummaryLike, undecidedOpen = 0) {

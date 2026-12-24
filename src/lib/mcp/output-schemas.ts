@@ -686,6 +686,51 @@ const reviewTotalsRow = z.object({
   undecidedInflow: money, undecidedOutflow: money,
 })
 
+/**
+ * Legacy Monthly Review outputs (CAP-3 migration). The Review family moved
+ * off the `toolOutputs` lookup: descriptors reference these schemas directly.
+ * Shapes are unchanged from the entries they replace — including the loose
+ * `get_review` object — so existing payloads keep validating identically.
+ */
+export const listReviewsOutputSchema = z.object({
+  accounts: z.array(reviewAccount),
+  reviews: z.array(financialReview),
+  suggested: suggestedScope,
+  statusNote: text,
+})
+export const getReviewOutputSchema = z.looseObject({
+  id: text, status: reviewStatus,
+  periodStart: day, periodEnd: day, periodLabel: text, accountIds: z.array(text),
+  businessType: z.enum(['personal', 'freelance', 'property']),
+  preparedVersion: text, canComplete: z.boolean(),
+  openItems: z.number().int(), deferred: z.number().int(), dismissed: z.number().int().optional(),
+  lastReviewedAt: timestamp.nullable().optional(), changedSinceReview: z.boolean().optional(), gapCount: z.number().int(),
+  statementMismatchCount: z.number().int().optional(),
+  coverage: z.array(reviewCoverageRow),
+  totals: z.array(reviewTotalsRow),
+  queue: z.looseObject({
+    groups: z.array(z.unknown()), exceptions: z.array(z.unknown()),
+    personal: z.array(z.unknown()), alreadyCategorized: z.array(z.unknown()),
+    undecided: z.array(z.unknown()), total: z.number().int(),
+    truncated: z.boolean(), warning: text.nullable(),
+  }),
+  categories: z.array(z.object({ id: text, name: text })),
+  receipts: z.array(reviewReceiptRow),
+  importBatchIds: z.array(text),
+  features: z.looseObject({
+    broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional(),
+  }),
+  reviewPath: text,
+})
+export const getObservedCoverageOutputSchema = z.object({
+  periodStart: day, periodEnd: day, accountIds: z.array(text),
+  items: z.array(reviewCoverageRow), coverage: z.array(reviewCoverageRow),
+})
+export const getReviewReceiptsOutputSchema = z.object({
+  items: z.array(reviewReceiptRow), receipts: z.array(reviewReceiptRow),
+  nextPage: z.number().int().nullable(), reviewId: text,
+})
+
 export const toolTitles: Record<string, string> = {
   list_institutions: 'List institutions',
   list_accounts: 'List accounts',
@@ -791,10 +836,6 @@ export const toolTitles: Record<string, string> = {
   get_tax_close_workflow: 'Get tax close workflow',
   get_tax_intake: 'Get tax intake',
   save_tax_intake: 'Save tax intake',
-  list_reviews: 'List reviews',
-  get_review: 'Get review',
-  get_observed_coverage: 'Get observed coverage',
-  get_review_receipts: 'Get review receipts',
   list_financial_statement_sets: 'List financial statement sets',
   preview_financial_statements: 'Preview financial statements',
   list_balance_anchors: 'List balance anchors',
@@ -999,44 +1040,6 @@ export const toolOutputs: Record<string, z.ZodType> = {
     intentId: text, expiresAt: timestamp, before: propertySide, after: propertySide,
     transactionId: text, accountLabel: text, date: day, amount: money, currency: text,
     sideEffects: text, closeImpact: z.array(closeImpactEntry), reviewPath: text, appUrl: text.optional(),
-  }),
-  list_reviews: z.object({
-    accounts: z.array(reviewAccount),
-    reviews: z.array(financialReview),
-    suggested: suggestedScope,
-    statusNote: text,
-  }),
-  get_review: z.looseObject({
-    id: text, status: reviewStatus,
-    periodStart: day, periodEnd: day, periodLabel: text, accountIds: z.array(text),
-    businessType: z.enum(['personal', 'freelance', 'property']),
-    preparedVersion: text, canComplete: z.boolean(),
-    openItems: z.number().int(), deferred: z.number().int(), dismissed: z.number().int().optional(),
-    lastReviewedAt: timestamp.nullable().optional(), changedSinceReview: z.boolean().optional(), gapCount: z.number().int(),
-    statementMismatchCount: z.number().int().optional(),
-    coverage: z.array(reviewCoverageRow),
-    totals: z.array(reviewTotalsRow),
-    queue: z.looseObject({
-      groups: z.array(z.unknown()), exceptions: z.array(z.unknown()),
-      personal: z.array(z.unknown()), alreadyCategorized: z.array(z.unknown()),
-      undecided: z.array(z.unknown()), total: z.number().int(),
-      truncated: z.boolean(), warning: text.nullable(),
-    }),
-    categories: z.array(z.object({ id: text, name: text })),
-    receipts: z.array(reviewReceiptRow),
-    importBatchIds: z.array(text),
-    features: z.looseObject({
-      broadBatch: z.boolean(), freelancer: z.boolean().optional(), spendingFx: z.boolean().optional(),
-    }),
-    reviewPath: text,
-  }),
-  get_observed_coverage: z.object({
-    periodStart: day, periodEnd: day, accountIds: z.array(text),
-    items: z.array(reviewCoverageRow), coverage: z.array(reviewCoverageRow),
-  }),
-  get_review_receipts: z.object({
-    items: z.array(reviewReceiptRow), receipts: z.array(reviewReceiptRow),
-    nextPage: z.number().int().nullable(), reviewId: text,
   }),
   list_financial_statement_sets: page(statementSetSummary),
   preview_financial_statements: statementsPreview,

@@ -39,6 +39,7 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 
 ## Unbuilt proposals (`docs/proposals/`)
 
+- **Composable Finance MCP** — [PRD](proposals/prd-composable-finance-mcp.md) · [SDD](proposals/sdd-composable-finance-mcp.md) · [Assessment](proposals/mcp-architecture-assessment.md). Optional guidance and independently verifiable evidence across one connector. Monthly Review is the first read-only pilot.
 - [Canonical statement evidence status](proposals/sdd-canonical-evidence-status.md) — distinguish owner attestation from bank reconciliation in coverage, Review, Monitor and MCP.
 - [Periodic financial review PRD](proposals/prd-mcp-first-hitl-assistant.md) — Choose Personal, Property or Freelance once. Review selected accounts, assign transactions to properties or clients, and mark personal entries on business statements.
   - [A · Hardening and business type](archive/sdd-stage-a-hardening.md) (shipped `v367`, archived) → [B · Review pilot](proposals/sdd-mcp-first-hitl-assistant.md)

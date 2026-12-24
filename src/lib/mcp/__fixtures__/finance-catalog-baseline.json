@@ -1,0 +1,1369 @@
+{
+ "listReviewsScoped": {
+  "inB": 774,
+  "inD": "4109046b2873f810da6cd5578570b2e94229a2d38f84244710b71cdf08a7ad8b",
+  "inProps": [
+   "cursor",
+   "limit",
+   "periodEnd",
+   "periodStart"
+  ],
+  "inRequired": [],
+  "outB": 3915,
+  "outD": "cf44e7037fb185bb71fa2272c18e3f14782bf9362d6bd2be9d41a290bee6eb29",
+  "outProps": [
+   "accounts",
+   "discovery",
+   "reviews",
+   "statusNote",
+   "suggested"
+  ]
+ },
+ "meta": {
+  "baselineCommit": "a5106a29d9ce08151e91b7c2d191253dee4d8197",
+  "baselineCompactBytes": 349954,
+  "baselineStrippedSha256": "cd6d453eb4e03459f2a19a3d1183c46f65b74e0bcb585cae8189c52bc2eefcc9",
+  "baselineToolCount": 128,
+  "currentRoffCompactBytes": 351624,
+  "currentRonCompactBytes": 369913,
+  "notes": "inD/outD are SHA-256 of the test JS stableStringify (sorted keys, compact, UTF-8) of inputSchema/outputSchema. Compare digests exactly; failure messages include the actual top-level property summary. listReviewsScoped pins list_reviews only under MCP_REVIEW_HANDOFF_ENABLED=1 + MCP_REVIEW_READS_ENABLED=1; reviewReads entries pin the three M2 tools required in that configuration.",
+  "originalBaseline": "git archive HEAD catalog (128 tools) preserved in temp archive mcp-baseline.LwiMXN/catalog-all.json; this fixture stores only per-tool digests/summaries of that baseline (descriptions omitted: M1 rewrites them).",
+  "rOnStrippedSha256": "8efa28a3e6c5a7bd4d025644e5e414eb78a41b38ddb2cec0a878ed5cc7ef6d26",
+  "textOnly": [
+   "update_project",
+   "create_category_group",
+   "update_category_group",
+   "create_category",
+   "update_category",
+   "create_payee",
+   "update_payee",
+   "create_transaction",
+   "update_transaction",
+   "propose_transaction_change_set",
+   "get_transaction_change_set",
+   "apply_transaction_property_change",
+   "create_tax_close",
+   "export_tax_close",
+   "apply_allocation",
+   "freeze_tax_close",
+   "apply_movement_match",
+   "create_financial_statement_set",
+   "update_financial_statement_set",
+   "freeze_financial_statements"
+  ]
+ },
+ "reviewReads": [
+  {
+   "inB": 201,
+   "inD": "5563ed9d27813c50cd3582fc2e005d36e6fd397032b9ffb4b572a7d429f37f51",
+   "name": "get_review_status",
+   "outB": 6245,
+   "outD": "c4721d7e9442030b83a1d4aeef92c215bb412f56bd113e5770cf0fc733e2053a",
+   "output": true,
+   "ro": true,
+   "title": "Check Monthly Review progress"
+  },
+  {
+   "inB": 412,
+   "inD": "c3bb30c28cec05ccdee7979c31f79220a33ae755323049c265d189a57e62a9fc",
+   "name": "list_review_items",
+   "outB": 2467,
+   "outD": "4395a60c05ca0d31e23d85fa84e2740e485dfeb3905667dabadc6ec514827c33",
+   "output": true,
+   "ro": true,
+   "title": "List Monthly Review decisions"
+  },
+  {
+   "inB": 615,
+   "inD": "02a5c87eedf2d05aa932a547ec18b94d743630789cdd3d291815fcbc6febe117",
+   "name": "get_review_item",
+   "outB": 3418,
+   "outD": "67dcb506cde25a5d75fd1a0f2f0497bfbc0164ab3008797d1ce75839ddbe1a1c",
+   "output": true,
+   "ro": true,
+   "title": "Inspect Monthly Review entries"
+  }
+ ],
+ "tools": [
+  {
+   "inB": 249,
+   "inD": "94d55fdf22574acf9e3fdb19d93bc63d6b36756d5f7e85ab9e0b0e681b0e2139",
+   "name": "list_institutions",
+   "outB": 510,
+   "outD": "8adb8ad0e51ff4c3f050ab9fbfe6a6297ef35e3314f43d5488d2185dba15a07c",
+   "output": true,
+   "ro": true,
+   "title": "List institutions"
+  },
+  {
+   "inB": 249,
+   "inD": "94d55fdf22574acf9e3fdb19d93bc63d6b36756d5f7e85ab9e0b0e681b0e2139",
+   "name": "list_accounts",
+   "outB": 775,
+   "outD": "19cb45266e12e7e282ea2b9ec0218a4c6dc7c00846360b3d92f827b049f4655c",
+   "output": true,
+   "ro": true,
+   "title": "List accounts"
+  },
+  {
+   "inB": 478,
+   "inD": "95ee3a20f6824acd11848f6e930c8b9760d8050f01c589d0629e95f48b723c29",
+   "name": "create_account",
+   "outB": 535,
+   "outD": "a3b18f60f77641ab3da22c506b148593e52746e07ed3730d15380d45139ce464",
+   "output": true,
+   "ro": false,
+   "title": "Create account"
+  },
+  {
+   "inB": 326,
+   "inD": "9a01e9bc035856c4f7def7cc07a4794bebb1beced6be032d006b7c5d15e7ec2a",
+   "name": "update_account",
+   "outB": 535,
+   "outD": "a3b18f60f77641ab3da22c506b148593e52746e07ed3730d15380d45139ce464",
+   "output": true,
+   "ro": false,
+   "title": "Update account"
+  },
+  {
+   "inB": 334,
+   "inD": "bd0462970fdfc346628f0d606b257ab323ab064128d9559cdd4b77c03c68e3ab",
+   "name": "list_import_batches",
+   "outB": 683,
+   "outD": "ed212edbf6a46dfefdc72f33d42d758eafd8f7d5598f81b22a4c8a51adf93ba7",
+   "output": true,
+   "ro": true,
+   "title": "List import batches"
+  },
+  {
+   "inB": 346,
+   "inD": "dde873795347ea7742c64afea51cc076ac5ece4c65711fe7373ec684215dbbae",
+   "name": "list_projects",
+   "outB": 689,
+   "outD": "074fabb548cca194d49c4be0659a5e9b3a45b30f75ea6c89d2c69ac35937e588",
+   "output": true,
+   "ro": true,
+   "title": "List projects"
+  },
+  {
+   "inB": 189,
+   "inD": "34ff1775bf21c981d8df4502a33def9dc4f35450e49daa17fe79c4a442ca38d4",
+   "name": "get_project",
+   "outB": 449,
+   "outD": "68fffe13bdef1be3d5eedca33d9e3f85b962455b0e4931a7da4ff4ab3b21af15",
+   "output": true,
+   "ro": true,
+   "title": "Get project"
+  },
+  {
+   "inB": 455,
+   "inD": "ddc7a097b1d5a8fa2d036c434186ec130cb42c7351acc920d6a0c601bbc867f8",
+   "name": "update_project",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Update project"
+  },
+  {
+   "inB": 328,
+   "inD": "53201458fb692722ed954faee397b7cb43e3a90c6b5cf0351c997529f8123d8a",
+   "name": "suggest_property_attribution",
+   "outB": 1308,
+   "outD": "61caf8927b050f2d0abb4cf8635a689919e1018ff17fb1936a439ac992fea64b",
+   "output": true,
+   "ro": true,
+   "title": "Suggest property attribution"
+  },
+  {
+   "inB": 696,
+   "inD": "ce51ff8a5e14b2eae2be9f2dfd948c204e6236d2454ffc60b9535fe867887e16",
+   "name": "list_tax_warnings",
+   "outB": 2437,
+   "outD": "ce3d5e9f7c5868ddd122116810f22a77ac5efe657c0566e9b8b81d7c0fee3c36",
+   "output": true,
+   "ro": true,
+   "title": "List tax warnings"
+  },
+  {
+   "inB": 497,
+   "inD": "a8a440d8a62f34461eda652a54721d441427df407f9756d070f25a511fea7b8a",
+   "name": "preview_bulk_allocation",
+   "outB": 2314,
+   "outD": "76fe3eecfab1e455e33fdae027e4d7a1e41765990e7b1552082859f0891e85c9",
+   "output": true,
+   "ro": true,
+   "title": "Preview bulk allocation"
+  },
+  {
+   "inB": 856,
+   "inD": "8db498b9b2a095d92e4fd8766aa9edb06fe3f686a147b185bddba5dae23d0c00",
+   "name": "propose_bulk_allocation",
+   "outB": 1574,
+   "outD": "6fd75b0ca26172671cadff8972d7aa20856aa63c4c53e1c9182b8ddbc003343b",
+   "output": true,
+   "ro": false,
+   "title": "Propose bulk allocation"
+  },
+  {
+   "inB": 395,
+   "inD": "5c148a867bd7d8bc683c130fa3c262b73aedef2b60c3de0152f61f654a7281a9",
+   "name": "get_bulk_allocation_batch",
+   "outB": 2724,
+   "outD": "890c630a491af14928100d12f9b4845f0465112a59a1a8ae35c3dd9afc1b999e",
+   "output": true,
+   "ro": true,
+   "title": "Review bulk allocation batch"
+  },
+  {
+   "inB": 544,
+   "inD": "8f2f9ba2a6d358528557abeb791a6af491c2e6b81e09fa9c06105d87c00c8986",
+   "name": "resolve_bulk_allocation_batch",
+   "outB": 1574,
+   "outD": "6fd75b0ca26172671cadff8972d7aa20856aa63c4c53e1c9182b8ddbc003343b",
+   "output": true,
+   "ro": false,
+   "title": "Resolve bulk allocation batch"
+  },
+  {
+   "inB": 262,
+   "inD": "81a4caad6ff6eec103f7776b310e60df3683e86fd581aa8061ae7256f6f57113",
+   "name": "get_deposit_rollforward",
+   "outB": 1028,
+   "outD": "06b755b824aee7309084a65eb6dfe3148b171aa0f70d272932d46bfbaa1d0413",
+   "output": true,
+   "ro": true,
+   "title": "Get deposit roll-forward"
+  },
+  {
+   "inB": 119,
+   "inD": "71fc596a20f27da3dec80050e5d1f553eba34aea24c2853b853488a811e6b892",
+   "name": "get_period_lock",
+   "outB": 1041,
+   "outD": "dfef4f6d1646f32152188bc6032d8e9231dd5208e0e2722a2820fd0495010d41",
+   "output": true,
+   "ro": true,
+   "title": "Get period lock"
+  },
+  {
+   "inB": 249,
+   "inD": "94d55fdf22574acf9e3fdb19d93bc63d6b36756d5f7e85ab9e0b0e681b0e2139",
+   "name": "list_category_groups",
+   "outB": 669,
+   "outD": "a83e3be1a119ab899ea7de0fd0f9438f2bce84867148cb7e9fdb32da72e8b90a",
+   "output": true,
+   "ro": true,
+   "title": "List category groups"
+  },
+  {
+   "inB": 429,
+   "inD": "4a9c5f5690f2edfb3e3d34f72f00053ea0d377039025a008b0a87d1599584b55",
+   "name": "create_category_group",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Create category group"
+  },
+  {
+   "inB": 562,
+   "inD": "ce90919941a681507874534ba5686ad5c9b23bb1a90356fd4e67a3a42cbf50a6",
+   "name": "update_category_group",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Update category group"
+  },
+  {
+   "inB": 307,
+   "inD": "64e84ba70a9cba95d2f7235736a6403db41d82741367a732430a6ea526b627f1",
+   "name": "list_categories",
+   "outB": 700,
+   "outD": "c367338d2c2975f5e722cf9cedaf0c45732b4251e23c7a3270826e543b3e72c8",
+   "output": true,
+   "ro": true,
+   "title": "List categories"
+  },
+  {
+   "inB": 320,
+   "inD": "092a2a984aa3bca60bf85f4e671cab070c879c562149e0ef7ba70bcd1ff60608",
+   "name": "create_category",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Create category"
+  },
+  {
+   "inB": 728,
+   "inD": "357e14c0141aa9a6843574f9f970865bece53909e5d8e0221901e7630947a1ba",
+   "name": "update_category",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Update category"
+  },
+  {
+   "inB": 249,
+   "inD": "94d55fdf22574acf9e3fdb19d93bc63d6b36756d5f7e85ab9e0b0e681b0e2139",
+   "name": "list_payees",
+   "outB": 705,
+   "outD": "3b9ea5ccc5de72f4bcec54e9bb334aba773bee9086dbafd73a5d9d9310c1b5f5",
+   "output": true,
+   "ro": true,
+   "title": "List payees"
+  },
+  {
+   "inB": 388,
+   "inD": "9eb731918a1a82af32c2a2a11060752d093cb0eb05449c177d02f02aca26716f",
+   "name": "create_payee",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Create payee"
+  },
+  {
+   "inB": 521,
+   "inD": "ff5ba5575ae8ceee7683eacae01a377f6fc03c29b3aef217b426406f0142731e",
+   "name": "update_payee",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Update payee"
+  },
+  {
+   "inB": 437,
+   "inD": "4bfdca587f1fe39a2ffb32d66aeca5d4f1be261ae8f7b24922beea3f8d729131",
+   "name": "preview_payee_merge",
+   "outB": 2188,
+   "outD": "389b16b07cc07d45e52c62af868b9577a242518343e5fbd3625fb2826a194857",
+   "output": true,
+   "ro": true,
+   "title": "Preview payee merge"
+  },
+  {
+   "inB": 697,
+   "inD": "4520b262d3a264ac595ddfc299e3e75a6bd59f708f14323759ef9c8c5ad6e06d",
+   "name": "apply_payee_merge",
+   "outB": 704,
+   "outD": "199fd3508539b5140b25a7e1575baa5ebd8ff6d8f1e166ec3fa328a8cadf1f6a",
+   "output": true,
+   "ro": false,
+   "title": "Apply payee merge"
+  },
+  {
+   "inB": 2120,
+   "inD": "f45f821c9690d85edf3e68255e7654a8bedc4c6e48f6872d8cf87f568c379038",
+   "name": "list_transactions",
+   "outB": 1990,
+   "outD": "98fb528b242be200278165320899908cae99aa9705cc70cea30a435baed1d344",
+   "output": true,
+   "ro": true,
+   "title": "List transactions"
+  },
+  {
+   "inB": 1071,
+   "inD": "aa8de86497f4b6027851a8bd52450a523dfa44d8c600b9e31ae4e725ff164d7c",
+   "name": "create_transaction",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Create transaction"
+  },
+  {
+   "inB": 1109,
+   "inD": "da641930155db741f61e748cd183fb77f8992c64baa93a961130934a3b2ca444",
+   "name": "update_transaction",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Update transaction"
+  },
+  {
+   "inB": 211,
+   "inD": "6d0e042d3094b3e81f467c2a3b9d60c97793c2df123b39b48ad8e1ddb3c64f3e",
+   "name": "get_transaction_splits",
+   "outB": 1009,
+   "outD": "0ed0f237416f8adc6867fd74e49a2151cc1e6ca20e61a69bc214f97d66ac85b3",
+   "output": true,
+   "ro": true,
+   "title": "Get transaction splits"
+  },
+  {
+   "inB": 1493,
+   "inD": "6a9d3f6921248c4d99fa1ec82ca1ffa2da1e179d29f2c5dae882e2e9bc802c37",
+   "name": "set_transaction_splits",
+   "outB": 1009,
+   "outD": "0ed0f237416f8adc6867fd74e49a2151cc1e6ca20e61a69bc214f97d66ac85b3",
+   "output": true,
+   "ro": false,
+   "title": "Set transaction splits"
+  },
+  {
+   "inB": 969,
+   "inD": "9e302302cf8bdb4d26c3ffd5c94fef2a29afa4957139a4956537947e71c0fe59",
+   "name": "preview_debt_payment_splits",
+   "outB": 1701,
+   "outD": "24a1af05442d794bfd26380ce4f4868c91ad3f4b64b1a5a46158a3614ff042fc",
+   "output": true,
+   "ro": true,
+   "title": "Preview debt payment splits"
+  },
+  {
+   "inB": 266,
+   "inD": "7bfd39d34d2ab8d6169fe235fcfdf8528548910d286818e23c9ba37e422e60b3",
+   "name": "get_escrow_rollforward",
+   "outB": 1866,
+   "outD": "460a45691311705ca1a67a847399d88e345342225cc57c69c5a4f483439b19eb",
+   "output": true,
+   "ro": true,
+   "title": "Get escrow rollforward"
+  },
+  {
+   "inB": 1249,
+   "inD": "08b45f607cc8a0c333d102510ba53d1428a97bfdc9765368e1ea74b070389166",
+   "name": "propose_debt_payment_splits",
+   "outB": 677,
+   "outD": "27f8afe787b961ba771dc639c5ef5ba8e891d0cad2b5bb38c3e026e3fa2aa7ab",
+   "output": true,
+   "ro": false,
+   "title": "Propose debt payment splits"
+  },
+  {
+   "inB": 327,
+   "inD": "5013653fcd68592f21a74b25501b82196f440b029f8de80deface38cae5d162e",
+   "name": "get_debt_payment_split_batch",
+   "outB": 3324,
+   "outD": "2fb58956940cb84473f8395b6fc2bf232a6aaef0cf213b2a094768c4b94a58ee",
+   "output": true,
+   "ro": true,
+   "title": "Get debt payment split batch"
+  },
+  {
+   "inB": 467,
+   "inD": "425b492bff945fd5f33765704b5823d07fde6188b3735d0f90af6f775f3c7c69",
+   "name": "resolve_debt_payment_split_batch",
+   "outB": 677,
+   "outD": "27f8afe787b961ba771dc639c5ef5ba8e891d0cad2b5bb38c3e026e3fa2aa7ab",
+   "output": true,
+   "ro": false,
+   "title": "Resolve debt payment split batch"
+  },
+  {
+   "inB": 200,
+   "inD": "3f53e89fa33a0fcb446666d26482401dd427ab3e5dce3817ed7ee33b9163f2b6",
+   "name": "preview_1099_readiness",
+   "outB": 1695,
+   "outD": "69e9aa3c5b1c580922dfb1b150fecfc4b8dbceaf400d624bb9819ba32ac806bd",
+   "output": true,
+   "ro": true,
+   "title": "Preview 1099 readiness"
+  },
+  {
+   "inB": 362,
+   "inD": "42cf010fbb90fad0d68755a39c2384f919859182463b11eb83feb936e935ec0b",
+   "name": "link_payee_to_vendor",
+   "outB": 237,
+   "outD": "a452ce8b12bbeb02bed405f05d4061b88bf5ebd0158308fd80b381545cf35178",
+   "output": true,
+   "ro": false,
+   "title": "Link payee to vendor"
+  },
+  {
+   "inB": 551,
+   "inD": "6b6315bcf0f01c4a0a8e59e87dc583d03c6783c2ae6790e8acfe4fdb6db5188e",
+   "name": "update_vendor_tax_profile",
+   "outB": 664,
+   "outD": "50a137847050c9e42436c40aeb1b55eb8615bedffc838ae1fd5cda70c62ec036",
+   "output": true,
+   "ro": false,
+   "title": "Update vendor tax profile"
+  },
+  {
+   "inB": 932,
+   "inD": "f73e142762e6f7921fbb59340bb2aa0c2fbd4eb7fa798e1566938c03263afedb",
+   "name": "create_vendor",
+   "outB": 742,
+   "outD": "a37299db9174682d6593ef086221cee02d471d986c0da320e9a13f664d4e7284",
+   "output": true,
+   "ro": false,
+   "title": "Create vendor"
+  },
+  {
+   "inB": 249,
+   "inD": "94d55fdf22574acf9e3fdb19d93bc63d6b36756d5f7e85ab9e0b0e681b0e2139",
+   "name": "list_vendors",
+   "outB": 824,
+   "outD": "3395aca60684813221b3a15462442fa7097e1964406e341f99e984a12d6719c3",
+   "output": true,
+   "ro": true,
+   "title": "List vendors"
+  },
+  {
+   "inB": 201,
+   "inD": "8bc1901b2dfb5ad0b88a52e1ad217dc73b4ca15b0a55203683c2d9315cb3b9db",
+   "name": "get_vendor",
+   "outB": 664,
+   "outD": "50a137847050c9e42436c40aeb1b55eb8615bedffc838ae1fd5cda70c62ec036",
+   "output": true,
+   "ro": true,
+   "title": "Get vendor"
+  },
+  {
+   "inB": 474,
+   "inD": "5c99fc579772fb6666e1e4b4e47a988d2ccddf3257b7446a6213782e54a9e792",
+   "name": "list_categorization_rules",
+   "outB": 1149,
+   "outD": "bc04ed4500177343287cce9cd4de64b60ea885c06b5af05629cb962a8af64911",
+   "output": true,
+   "ro": true,
+   "title": "List saved categorization rules"
+  },
+  {
+   "inB": 7353,
+   "inD": "3527a90fc118bbf05a9582b3a5f27fb8e1f6507cff139ce21d2a34000865fff9",
+   "name": "preview_rule_change",
+   "outB": 2982,
+   "outD": "1f9a23faf8ec33806a6933595681dd18b03f42a0164c44d51535ae5059fb64fd",
+   "output": true,
+   "ro": true,
+   "title": "Preview a saved rule change"
+  },
+  {
+   "inB": 8086,
+   "inD": "d20aacb4c3e8cadc0188e02baff4bd347891ed4b01257ededdbff603882a1e51",
+   "name": "apply_rule_change",
+   "outB": 1665,
+   "outD": "0d91fd3e0c076d9501d4bda103ad9b9a1e588a23a13942fd04b8ef6b734b0c78",
+   "output": true,
+   "ro": false,
+   "title": "Apply a confirmed saved rule change"
+  },
+  {
+   "inB": 2523,
+   "inD": "059a9246c5875285e6b743ddaf58a602a720556892b138ea51c2ce99aef3261b",
+   "name": "propose_saved_rule_run",
+   "outB": 1841,
+   "outD": "47b24c596a8f68e0862cf74494932f5e9144b50cdb3d5a09b123e410d53dcd95",
+   "output": true,
+   "ro": false,
+   "title": "Propose historical edits from a saved rule"
+  },
+  {
+   "inB": 943,
+   "inD": "bc3923f3f0f53044c512571de90774050d2468538ea2ed7a917f985e3c8f83e4",
+   "name": "propose_transaction_change_set",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Propose transaction change set"
+  },
+  {
+   "inB": 3468,
+   "inD": "a202fb34b495f07fa85f18f38bc1974d84359adcaff2f57cc1041e1e6ae5ed81",
+   "name": "propose_categorization_rule_change_set",
+   "outB": 1415,
+   "outD": "cb8cbcabd004738ad41efbee6314c5191a0493ee4c14afa404c4b737cf62e2af",
+   "output": true,
+   "ro": false,
+   "title": "Propose categorization rule change set"
+  },
+  {
+   "inB": 317,
+   "inD": "ff4d43f96f6c2d0f0fc62f5ddd6f7f0d63eebb6555caa3888b2a0fc933227f3f",
+   "name": "get_transaction_change_set",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": true,
+   "title": "Get transaction change set"
+  },
+  {
+   "inB": 944,
+   "inD": "d6b153004c83f2248e9ed6de415a47ba5a373faccb62aba3afc5bf2b64cdd510",
+   "name": "propose_property_attribution",
+   "outB": 683,
+   "outD": "dda50769122b47da07c0bf2323f27a2e545afbb3b3dee1ed33703cf6d10dbc84",
+   "output": true,
+   "ro": false,
+   "title": "Propose property attribution"
+  },
+  {
+   "inB": 317,
+   "inD": "ff4d43f96f6c2d0f0fc62f5ddd6f7f0d63eebb6555caa3888b2a0fc933227f3f",
+   "name": "get_transaction_change_set_review",
+   "outB": 4137,
+   "outD": "863660082947b3dfc5ae1b826b98d4f5fac19b2e60fa9dcfd8bdfca9e205baa0",
+   "output": true,
+   "ro": true,
+   "title": "Review transaction change set"
+  },
+  {
+   "inB": 457,
+   "inD": "5a372d5f3232883aae3c0f4d2ab3c1f08f7f597240163fbd90154d131cf21c8f",
+   "name": "resolve_transaction_change_set",
+   "outB": 683,
+   "outD": "dda50769122b47da07c0bf2323f27a2e545afbb3b3dee1ed33703cf6d10dbc84",
+   "output": true,
+   "ro": false,
+   "title": "Resolve transaction change set"
+  },
+  {
+   "inB": 492,
+   "inD": "f9528d233eb6fa110a7f847f2b39a4523ecf300722a0177cf2a76943daa9ecef",
+   "name": "preview_transaction_property_change",
+   "outB": 1526,
+   "outD": "216a275153b2674531f9ea2529e4deb2fafa505b91d569180ca72b77ce65d19f",
+   "output": true,
+   "ro": false,
+   "title": "Preview transaction property change"
+  },
+  {
+   "inB": 329,
+   "inD": "4fd6cbde700b762c28541e7374be49dd522e11c1cf590fd3c3575ca0edabfad1",
+   "name": "apply_transaction_property_change",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Apply transaction property change"
+  },
+  {
+   "inB": 329,
+   "inD": "4fd6cbde700b762c28541e7374be49dd522e11c1cf590fd3c3575ca0edabfad1",
+   "name": "discard_transaction_property_change",
+   "outB": 555,
+   "outD": "c42d240df32db99bfb4251f4711933d911209070e57e47e5acde69da0429cc19",
+   "output": true,
+   "ro": false,
+   "title": "Discard transaction property change"
+  },
+  {
+   "inB": 1965,
+   "inD": "16e4e8c588236716b83eb83ac57461a6e918f726edd2e258cd9e52443af51485",
+   "name": "summarize_transactions",
+   "outB": 567,
+   "outD": "2b3bd19495903d0a1f4719fc43904af616730d3bdd5e51705f2652538d6614ab",
+   "output": true,
+   "ro": true,
+   "title": "Summarize transactions"
+  },
+  {
+   "inB": 3026,
+   "inD": "771b9de4de2b9f9bc1bd10bba0f44d8d8fad42b5b43274b84cb65ec33aa7692e",
+   "name": "preview_categorization_rule",
+   "outB": 1402,
+   "outD": "e8a7edd519f295178de91eb6b55f35a302fde39efbcdee990411e54554f302e4",
+   "output": true,
+   "ro": true,
+   "title": "Preview categorization rule"
+  },
+  {
+   "inB": 1289,
+   "inD": "3d96e067ca5ac68f67cd9d7e527f672f62d717753a6ce93749745db8042028d5",
+   "name": "preview_finance_export",
+   "outB": 2505,
+   "outD": "c353c2e44b7ab58fca34af5a7bb1032e06e704216bf67672146015512692b36e",
+   "output": true,
+   "ro": true,
+   "title": "Preview accountant export"
+  },
+  {
+   "inB": 1289,
+   "inD": "3d96e067ca5ac68f67cd9d7e527f672f62d717753a6ce93749745db8042028d5",
+   "name": "get_finance_export",
+   "outB": 3949,
+   "outD": "16ac38fccbbfa330353fc280e84b73e593b4993fda81ac065e13dd5de83501b9",
+   "output": true,
+   "ro": true,
+   "title": "Get accountant export"
+  },
+  {
+   "inB": 1954,
+   "inD": "8dc4d69045b54f55a9eab7188f4a46554705d85d0c7834a0fab747a33cd7389a",
+   "name": "list_invoices",
+   "outB": 1255,
+   "outD": "b1fb599dedb0099279334858d0360d6d0284188d3d3a057fc2170c69b4df19fc",
+   "output": true,
+   "ro": true,
+   "title": "List invoices"
+  },
+  {
+   "inB": 1899,
+   "inD": "75e72893bee14c9434aa3b9d753834610e72358c507fee12af64bc7ad8f54575",
+   "name": "list_bills",
+   "outB": 1505,
+   "outD": "2d84dbf325a14b53ecde9705b16a33af9f00056b8cf48b6e2cbab6650a9fad2d",
+   "output": true,
+   "ro": true,
+   "title": "List bills"
+  },
+  {
+   "inB": 1191,
+   "inD": "78ab256de481405075a84ed295c3a274c64abacac955df5f7a1cf284ce7cc238",
+   "name": "create_direct_bill",
+   "outB": 889,
+   "outD": "3499247e3e40e0cbaef0e97a81225f2e79f29dc89ee825338a6dbed876aacfbd",
+   "output": true,
+   "ro": false,
+   "title": "Create direct bill"
+  },
+  {
+   "inB": 1737,
+   "inD": "aaf67b6ff024d4feee49c21141bd36a0f6de809e09adfef50b2eff2a411c613e",
+   "name": "list_work_orders",
+   "outB": 1136,
+   "outD": "9ac19021706eee4bb1edfe4a3f90ba739403e8d7bd2572fe6f00486c19b132fc",
+   "output": true,
+   "ro": true,
+   "title": "List work orders"
+  },
+  {
+   "inB": 1040,
+   "inD": "9826633c06509eb74055f7a7c4afc981203767884eab55df2c0c2ec888356476",
+   "name": "list_receipts",
+   "outB": 1324,
+   "outD": "7bc04af9c54fe268229e5dfa7910820f32f2324ef5484d2fcdd1cd2b59c71a42",
+   "output": true,
+   "ro": true,
+   "title": "List receipts"
+  },
+  {
+   "inB": 557,
+   "inD": "ace79ed9a8c440e72e9326d24be9ddc650f85d4fe1b492e57f3ddb7502baf656",
+   "name": "list_jobs",
+   "outB": 1234,
+   "outD": "9cf5b078c5fdf58fd4a9820798c7a9d765aee64a85b77740296ca0fbf8a75329",
+   "output": true,
+   "ro": true,
+   "title": "List jobs"
+  },
+  {
+   "inB": 189,
+   "inD": "34ff1775bf21c981d8df4502a33def9dc4f35450e49daa17fe79c4a442ca38d4",
+   "name": "get_job",
+   "outB": 1068,
+   "outD": "be0d96bf9d86c35acd08c98eb8ac85f881167c8f1bde922aba3dd25c8ebbbfda",
+   "output": true,
+   "ro": true,
+   "title": "Get job"
+  },
+  {
+   "inB": 1045,
+   "inD": "a5e2a4e11baf297bca7a186aad40ccbc0f665d67c157b1121aea59ccdb70bf94",
+   "name": "list_time_entries",
+   "outB": 926,
+   "outD": "19ac8c148609b8753b0a89ccbe8075d71262d2eb48ffa9ed7aa08ded59bd839b",
+   "output": true,
+   "ro": true,
+   "title": "List time entries"
+  },
+  {
+   "inB": 685,
+   "inD": "67191cf81cb105dee107d044b2351295a317673520f0fa8cc68a8dd3bb917415",
+   "name": "list_quotes",
+   "outB": 1352,
+   "outD": "0a93a2cc89f1043c859473ccc0632f1f44cdb0cc2241c33c01bbbad40fe28297",
+   "output": true,
+   "ro": true,
+   "title": "List quotes"
+  },
+  {
+   "inB": 189,
+   "inD": "34ff1775bf21c981d8df4502a33def9dc4f35450e49daa17fe79c4a442ca38d4",
+   "name": "get_quote",
+   "outB": 1867,
+   "outD": "f8227353dbf5a149803f20d1cf0367e89cf6f4d204e54909e7c18a804349780c",
+   "output": true,
+   "ro": true,
+   "title": "Get quote"
+  },
+  {
+   "inB": 119,
+   "inD": "71fc596a20f27da3dec80050e5d1f553eba34aea24c2853b853488a811e6b892",
+   "name": "list_reviews",
+   "outB": 1345,
+   "outD": "63ee9f218bac7de6e00b49119b8ace14ca40c8388c1df3e4651a0d0560894b22",
+   "output": true,
+   "ro": true,
+   "title": "List reviews"
+  },
+  {
+   "inB": 474,
+   "inD": "a7ffa63a92da83e22bed8bd748004a68a559280dcedf01535f98c42dd6ac2fdc",
+   "name": "get_review",
+   "outB": 5326,
+   "outD": "eca89926757555a2caf68605316a1603558f8546e2fdaa22aa4790e243015952",
+   "output": true,
+   "ro": true,
+   "title": "Get review"
+  },
+  {
+   "inB": 889,
+   "inD": "12e103f35015fcf1e91d535b363d582553176b35a53bd75d1b68c1f016dc0745",
+   "name": "get_observed_coverage",
+   "outB": 3294,
+   "outD": "a1bd8609fb4316795b8c4da3141c0a843e16e089200fd161c0187844a135d0ff",
+   "output": true,
+   "ro": true,
+   "title": "Get observed coverage"
+  },
+  {
+   "inB": 361,
+   "inD": "585a3042eb476b128418dc7bd14713b6b76f7f2cd36959cf610e7a6b078a1f0b",
+   "name": "get_review_receipts",
+   "outB": 1669,
+   "outD": "ce0485353f73e8fbbfa28717ddc8101fd8adc2e666879c876ab6b2f7799786f1",
+   "output": true,
+   "ro": true,
+   "title": "Get review receipts"
+  },
+  {
+   "inB": 200,
+   "inD": "3f53e89fa33a0fcb446666d26482401dd427ab3e5dce3817ed7ee33b9163f2b6",
+   "name": "get_tax_intake",
+   "outB": 9418,
+   "outD": "4c0c94bf16e8c19fc28ab947150256f19305c487d0db47f6f5aabc4f89d9605c",
+   "output": true,
+   "ro": true,
+   "title": "Get tax intake"
+  },
+  {
+   "inB": 5453,
+   "inD": "39b29e458fe8cc49bf8b10728408bc28232c57966081b2dc5d02e55dd2f10227",
+   "name": "save_tax_intake",
+   "outB": 5643,
+   "outD": "dd01bdd6f4c7063483ef3b4a85533c4b9e9249bf42e84ac32657c44663ce6e7d",
+   "output": true,
+   "ro": false,
+   "title": "Save tax intake"
+  },
+  {
+   "inB": 119,
+   "inD": "71fc596a20f27da3dec80050e5d1f553eba34aea24c2853b853488a811e6b892",
+   "name": "list_tax_closes",
+   "outB": 1088,
+   "outD": "4ec92b113d577913228dc7ef1ea5bebde2a0ee3c2d368a4e2e0cfc92f53ca7cf",
+   "output": true,
+   "ro": true,
+   "title": "List tax closes"
+  },
+  {
+   "inB": 1097,
+   "inD": "cdea0bb899a9a1f21088637b3169e6577e510817dc871c586e293d11b89d2bec",
+   "name": "create_tax_close",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Create tax close"
+  },
+  {
+   "inB": 1550,
+   "inD": "49a7890877fe1c4916b64c447a154611a4944c71d25ed26b687d35e603b54114",
+   "name": "update_tax_close",
+   "outB": 1224,
+   "outD": "f2204ebcddb2c852498f71b45df293ff7caa77297094ade06e31334d267b4e35",
+   "output": true,
+   "ro": false,
+   "title": "Update tax close"
+  },
+  {
+   "inB": 199,
+   "inD": "611ad6cd5d5e4f6e2f321ff3297195ade512033ede59cf9882b2ecd092f12b87",
+   "name": "get_close_status",
+   "outB": 1475,
+   "outD": "bec72c1797dab2e473f55f9c9eff9d4162de33fd3a51a84831dfc28d8313032a",
+   "output": true,
+   "ro": true,
+   "title": "Get close status"
+  },
+  {
+   "inB": 199,
+   "inD": "611ad6cd5d5e4f6e2f321ff3297195ade512033ede59cf9882b2ecd092f12b87",
+   "name": "get_close_review_progress",
+   "outB": 656,
+   "outD": "6f824dbcfedfbf17bce4d20779af476880fbb0c7ddbf48bfa737ec7898ebcb4f",
+   "output": true,
+   "ro": true,
+   "title": "Get close review progress"
+  },
+  {
+   "inB": 459,
+   "inD": "53cfba7bc4997be8a76adccba5302d933a2f687dd66d62075f78b4e9f87504aa",
+   "name": "set_close_review_stage",
+   "outB": 714,
+   "outD": "aad2a894f46d2cbcfb993665b0fef401d6dcbe5877d53c4d8f31adde7178219f",
+   "output": true,
+   "ro": false,
+   "title": "Set close review stage"
+  },
+  {
+   "inB": 1278,
+   "inD": "2a9bb62fd7f8816b474ca2a4316efb732a090013a688357b49e68778fa31207c",
+   "name": "preview_allocation",
+   "outB": 3684,
+   "outD": "8183262c875463b7597f589af8953bbe2759e349dd36d173d33d9f4900082914",
+   "output": true,
+   "ro": true,
+   "title": "Preview allocation"
+  },
+  {
+   "inB": 199,
+   "inD": "611ad6cd5d5e4f6e2f321ff3297195ade512033ede59cf9882b2ecd092f12b87",
+   "name": "preview_tax_close",
+   "outB": 17043,
+   "outD": "d7e59733793e3b8b3a56e350ce51479313395d543bd89301117efe1058520c57",
+   "output": true,
+   "ro": true,
+   "title": "Preview tax close"
+  },
+  {
+   "inB": 199,
+   "inD": "611ad6cd5d5e4f6e2f321ff3297195ade512033ede59cf9882b2ecd092f12b87",
+   "name": "preview_schedule_e",
+   "outB": 5924,
+   "outD": "9b28d9ee401423cac8c0c6f3d413d701a0f17b736eae6f8a36acae52e51ac520",
+   "output": true,
+   "ro": true,
+   "title": "Preview Schedule E"
+  },
+  {
+   "inB": 199,
+   "inD": "611ad6cd5d5e4f6e2f321ff3297195ade512033ede59cf9882b2ecd092f12b87",
+   "name": "get_tax_close_workflow",
+   "outB": 6524,
+   "outD": "434d19e185892ea5f66ceaa20f4b4da8e507fde51e16e56d0c8506ec7179fbb1",
+   "output": true,
+   "ro": true,
+   "title": "Get tax close workflow"
+  },
+  {
+   "inB": 200,
+   "inD": "3f53e89fa33a0fcb446666d26482401dd427ab3e5dce3817ed7ee33b9163f2b6",
+   "name": "triage_tax_close_scope",
+   "outB": 4190,
+   "outD": "688e8e2a63361c3b078d7fa42e5646624caf8165884dab2b04c5101df4889001",
+   "output": true,
+   "ro": true,
+   "title": "Triage tax close scope"
+  },
+  {
+   "inB": 542,
+   "inD": "420be00506219de1bc2d9e8d4e346f512012a54106d82de390389b6f334a41b1",
+   "name": "list_close_transactions",
+   "outB": 2931,
+   "outD": "95be636a5967aac44c482e4e80704c32594dbe3e7623092f8b7266fc111c3303",
+   "output": true,
+   "ro": true,
+   "title": "List close transactions"
+  },
+  {
+   "inB": 309,
+   "inD": "729d8b6c82a8f6447f3fea4aabde25ea8d5da5e240149cdcd9e87c2e85591568",
+   "name": "list_close_unresolved_items",
+   "outB": 978,
+   "outD": "c44c039f54080ac1d6ca66d47bb9e53927b199a4e0e43a9cbed779cd76cd70fb",
+   "output": true,
+   "ro": true,
+   "title": "List close unresolved items"
+  },
+  {
+   "inB": 422,
+   "inD": "a3e154280bdfe1aa17ce01f7f032bf2e388cd5cbae2f35b8f1bca8d1cfc30562",
+   "name": "propose_close_movements",
+   "outB": 866,
+   "outD": "83226f038adb868a833da2285590becce097ad02e7fba2817813670491bcd16e",
+   "output": true,
+   "ro": true,
+   "title": "Propose close movements"
+  },
+  {
+   "inB": 199,
+   "inD": "611ad6cd5d5e4f6e2f321ff3297195ade512033ede59cf9882b2ecd092f12b87",
+   "name": "list_close_snapshots",
+   "outB": 672,
+   "outD": "3c15f13d6c34902891429ba94a6a914cc80d72ac2c62285213812952298c550a",
+   "output": true,
+   "ro": true,
+   "title": "List close snapshots"
+  },
+  {
+   "inB": 201,
+   "inD": "4ca3d4b6631865c1916e97974647e330cc55b1b840ce05fad391355b0caadb54",
+   "name": "get_statement_period_detail",
+   "outB": 2473,
+   "outD": "7db50a14739ad4045f368e38919cb511d3351cb091090f68dbaeb3ef79d9d7eb",
+   "output": true,
+   "ro": true,
+   "title": "Get statement period detail"
+  },
+  {
+   "inB": 861,
+   "inD": "86539d0c022de6e803c7de22b9ccf0478fd2d7a145688ff160cf5e4f21c48c0f",
+   "name": "attest_statement_period",
+   "outB": 981,
+   "outD": "ac89cf90ef5b44beebece79c58d2b5f57db79f03df6c64ce1dfffa22f6eb193f",
+   "output": true,
+   "ro": false,
+   "title": "Attest statement period"
+  },
+  {
+   "inB": 552,
+   "inD": "0b13df9d2b8912f6880b5fc497f307c2b30ed491dffac9357c93a584d9d1644c",
+   "name": "bulk_attest_zero_activity_periods",
+   "outB": 673,
+   "outD": "9aa5445c5fe69421fd6522db7f758b65708ebe062fb730913d978117d189a86c",
+   "output": true,
+   "ro": false,
+   "title": "Bulk attest zero-activity periods"
+  },
+  {
+   "inB": 205,
+   "inD": "1c66d5ed80c650a8e0f5e232e8d17d4c3e44daf7e0bfa4970b102109d5ca4de3",
+   "name": "export_tax_close",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": true,
+   "title": "Export tax close"
+  },
+  {
+   "inB": 1618,
+   "inD": "6d10127e2ee643f15c50b8e390aaa5239e6508ca5233c5e2799467cc39dde07b",
+   "name": "apply_allocation",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Apply allocation"
+  },
+  {
+   "inB": 309,
+   "inD": "5694ea11315a955b0476f07cd1e6ad5170a8711c4b79dce0e244208dad868738",
+   "name": "freeze_tax_close",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Freeze tax close"
+  },
+  {
+   "inB": 787,
+   "inD": "68acfa18c13ab6d381022bd557696a2aab3d2766534b18b7f14668d79b04c482",
+   "name": "apply_movement_match",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Apply movement match"
+  },
+  {
+   "inB": 333,
+   "inD": "573a6fed9c88382a32d0939feb1fc7d179ee891de044a7cced73809b733c8e01",
+   "name": "delete_tax_close",
+   "outB": 211,
+   "outD": "517c88bad5467e708917c2e4d04e6105a1ebfa187c9b3b3401531c43dce61b19",
+   "output": true,
+   "ro": false,
+   "title": "Delete tax close"
+  },
+  {
+   "inB": 1005,
+   "inD": "323a465af2b869b0fea941acab145d492c077558ab27e90b58e05eecce2a0d40",
+   "name": "preview_overhead_proration",
+   "outB": 2217,
+   "outD": "71b0672b31e60709d534af91ffffa7d160322a739a5d5a9538f95ffd73968fdc",
+   "output": true,
+   "ro": true,
+   "title": "Preview overhead proration"
+  },
+  {
+   "inB": 454,
+   "inD": "3f5d4c6b143d2e82d5de89a05eca6c9bd9c17bb80510bd5666e4fc7ddbc5afbe",
+   "name": "list_fixed_assets",
+   "outB": 2056,
+   "outD": "a2be698504a7d5c52469f45e7a0e28e5ec0469dfbf03efc7d028f5040dafb55d",
+   "output": true,
+   "ro": true,
+   "title": "List fixed assets"
+  },
+  {
+   "inB": 254,
+   "inD": "28f0a0d4f5632b2c71e480ebde5ad36230d88eaab01e7f039de2226994ed34c3",
+   "name": "preview_depreciation_schedule",
+   "outB": 3812,
+   "outD": "b4b7803e2bff509b0f459fa1b0aae7bb36beb56835be7edeea4dcb87e3f8c58a",
+   "output": true,
+   "ro": true,
+   "title": "Preview depreciation schedule"
+  },
+  {
+   "inB": 2027,
+   "inD": "1eb1cdda52ba9e977cf09495244ccf9f5711f9e85aee088e00f7781fc353d00e",
+   "name": "create_fixed_asset",
+   "outB": 1816,
+   "outD": "76cd2a7bf191831a8c1ecb3a4afbf09f5f21a55016a4b6c30b88ed0cdc3f8c60",
+   "output": true,
+   "ro": false,
+   "title": "Create fixed asset"
+  },
+  {
+   "inB": 522,
+   "inD": "351bf17f1996f4add097f5d02e9c99f5fe60552a2cd4c3614c1cd0497beff2a9",
+   "name": "list_mileage_trips",
+   "outB": 1152,
+   "outD": "5594ff8b9e8e836579f5699a044ee981efd27dacefce9b96a76e0dde131e000e",
+   "output": true,
+   "ro": true,
+   "title": "List mileage trips"
+  },
+  {
+   "inB": 459,
+   "inD": "482ce1346bd932c43f299a4aa5a31f3120b777cd96d6039cdfd33cd34543dbb5",
+   "name": "summarize_mileage",
+   "outB": 1099,
+   "outD": "b5eb02735163189efb2d3dd36ed75238472291eca971b3f09745f703bde2d044",
+   "output": true,
+   "ro": true,
+   "title": "Summarize mileage"
+  },
+  {
+   "inB": 1123,
+   "inD": "3be72d32941d6c01cd376f6be86c1c188d3fc66ccdb59a97835d43b86d3b1920",
+   "name": "create_mileage_trip",
+   "outB": 912,
+   "outD": "cdef3dc8f4bf450acac0462b5d0f749a1c233e30a85001ddeba9b6f8891ec724",
+   "output": true,
+   "ro": false,
+   "title": "Create mileage trip"
+  },
+  {
+   "inB": 195,
+   "inD": "d68b19e8a8a9315c752cc248f53d43308410bdd67002a1bea140a0a98461e7ad",
+   "name": "preview_statement_roles",
+   "outB": 1999,
+   "outD": "8eeff66fbf9ff89b886fc2a9479e4ebba66800ff19fe7ebc99edc24f7a220f39",
+   "output": true,
+   "ro": true,
+   "title": "Preview statement roles"
+  },
+  {
+   "inB": 1031,
+   "inD": "0c2208233934569f7e3850a74dc6604449cec12304d29abe7cb9ee65ea72f080",
+   "name": "apply_statement_roles",
+   "outB": 235,
+   "outD": "1cb19420263ddd13585f281e8be514c0f1346e89fab34f8ecc80ab531ce5ffa3",
+   "output": true,
+   "ro": false,
+   "title": "Apply statement roles"
+  },
+  {
+   "inB": 119,
+   "inD": "71fc596a20f27da3dec80050e5d1f553eba34aea24c2853b853488a811e6b892",
+   "name": "list_financial_statement_sets",
+   "outB": 1255,
+   "outD": "fbe611cd95191764b845040c25a34581c0f303919885f4270d6516d8281e490b",
+   "output": true,
+   "ro": true,
+   "title": "List financial statement sets"
+  },
+  {
+   "inB": 264,
+   "inD": "f82096e47662ab97b5e5f020c959094d23d27eb59c0b6780a46e8d86d1e93bb8",
+   "name": "preview_financial_statements",
+   "outB": 5309,
+   "outD": "1ec95c708779e6af99b5ffa50ca105efa07e1acc76dbc4f9325cf2e1dcd77e81",
+   "output": true,
+   "ro": true,
+   "title": "Preview financial statements"
+  },
+  {
+   "inB": 279,
+   "inD": "61280c06a234e53cc6602f55bba30899167277a8573e8989f1ac7fba51b35176",
+   "name": "list_balance_anchors",
+   "outB": 712,
+   "outD": "752ab82fa32e17efc0c0b2765b1584e01ec36609c79d39f6cbe649c89851b235",
+   "output": true,
+   "ro": true,
+   "title": "List balance anchors"
+  },
+  {
+   "inB": 119,
+   "inD": "71fc596a20f27da3dec80050e5d1f553eba34aea24c2853b853488a811e6b892",
+   "name": "list_debts",
+   "outB": 1633,
+   "outD": "d48d99e7b07ae8ecb028446bb9bd363681c4d9d684dc543921c0fe70d76a9c0b",
+   "output": true,
+   "ro": true,
+   "title": "List debts"
+  },
+  {
+   "inB": 119,
+   "inD": "71fc596a20f27da3dec80050e5d1f553eba34aea24c2853b853488a811e6b892",
+   "name": "list_balance_items",
+   "outB": 875,
+   "outD": "5d99f5e7a06363696d88c40da9e8966a43b2fbac22bf31d71f31c443e8ce4a96",
+   "output": true,
+   "ro": true,
+   "title": "List balance items"
+  },
+  {
+   "inB": 1443,
+   "inD": "c265a67772ff045c1c62cd05efdd1aa6266b36ba4402db6b2354483193504bd9",
+   "name": "create_financial_statement_set",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Create financial statement set"
+  },
+  {
+   "inB": 1156,
+   "inD": "f10e950758aece6bc3af8d9ae1f9126ea9b1ce986e841c576dd9570ec9064097",
+   "name": "update_financial_statement_set",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Update financial statement set"
+  },
+  {
+   "inB": 302,
+   "inD": "4204fa42f1a11628fbcd7847e03d91de145f5edf948adc55c4c9e3b3abe28bd4",
+   "name": "freeze_financial_statements",
+   "outB": 0,
+   "outD": null,
+   "output": false,
+   "ro": false,
+   "title": "Freeze financial statements"
+  },
+  {
+   "inB": 300,
+   "inD": "e9df1ee7e492e34e08993d2aad17c225a0997dd7c94d5786648eb0e9480a863d",
+   "name": "export_financial_statements",
+   "outB": 974,
+   "outD": "c4539f9d89488822dde472a7d7ecf672bb535c2d49099985e1b61387856e3ea9",
+   "output": true,
+   "ro": true,
+   "title": "Export financial statements"
+  },
+  {
+   "inB": 738,
+   "inD": "1155ca127d43c9b8ae7377573f7e73e4655bc173f1e9719fc34895312bc1311f",
+   "name": "create_balance_anchor",
+   "outB": 430,
+   "outD": "342a570179ab49f834f9f2e9c82e1269c5b0daddb32134b76135c2276e1cabb7",
+   "output": true,
+   "ro": false,
+   "title": "Create balance anchor"
+  },
+  {
+   "inB": 479,
+   "inD": "29745363fb06516fd8f1144866a21b0f0f55bc74e5e609f5fadda23fd09bdda1",
+   "name": "update_balance_anchor",
+   "outB": 430,
+   "outD": "342a570179ab49f834f9f2e9c82e1269c5b0daddb32134b76135c2276e1cabb7",
+   "output": true,
+   "ro": false,
+   "title": "Update balance anchor"
+  },
+  {
+   "inB": 189,
+   "inD": "34ff1775bf21c981d8df4502a33def9dc4f35450e49daa17fe79c4a442ca38d4",
+   "name": "delete_balance_anchor",
+   "outB": 198,
+   "outD": "f0e78252aa072e886eb04e189e73479088dafd225090c765a9f6e0a798e3b3f9",
+   "output": true,
+   "ro": false,
+   "title": "Delete balance anchor"
+  },
+  {
+   "inB": 1455,
+   "inD": "687cf27b6093618d7d8a291d88511e4e3e405b31b49e92263f265081da96a999",
+   "name": "create_debt",
+   "outB": 1393,
+   "outD": "61f2465302877bc9ab6bbcd480c8f1665de90dea165045eeef3ded2499fe20a3",
+   "output": true,
+   "ro": false,
+   "title": "Create debt"
+  },
+  {
+   "inB": 1393,
+   "inD": "e186705b9385f1473c10bb01f9f4be603d37a2963ca9d21bc5f1fa3b653aadfe",
+   "name": "update_debt",
+   "outB": 1393,
+   "outD": "61f2465302877bc9ab6bbcd480c8f1665de90dea165045eeef3ded2499fe20a3",
+   "output": true,
+   "ro": false,
+   "title": "Update debt"
+  },
+  {
+   "inB": 189,
+   "inD": "34ff1775bf21c981d8df4502a33def9dc4f35450e49daa17fe79c4a442ca38d4",
+   "name": "delete_debt",
+   "outB": 198,
+   "outD": "f0e78252aa072e886eb04e189e73479088dafd225090c765a9f6e0a798e3b3f9",
+   "output": true,
+   "ro": false,
+   "title": "Delete debt"
+  },
+  {
+   "inB": 567,
+   "inD": "5b211bcc3930ce23287761aa73fc4291abb3335fb02183aec4aa8b41d5c9f978",
+   "name": "create_debt_balance",
+   "outB": 333,
+   "outD": "5d00a3798f28e0e7da8f5d961174bd6de864e9c373b8c43a8442ddca4086a0c3",
+   "output": true,
+   "ro": false,
+   "title": "Create debt balance"
+  },
+  {
+   "inB": 269,
+   "inD": "24dab5ef6147ecd782d30abf640ed870141f14e9f2a92de5f47dcced2bc21d77",
+   "name": "delete_debt_balance",
+   "outB": 198,
+   "outD": "f0e78252aa072e886eb04e189e73479088dafd225090c765a9f6e0a798e3b3f9",
+   "output": true,
+   "ro": false,
+   "title": "Delete debt balance"
+  },
+  {
+   "inB": 1082,
+   "inD": "80af446dc6492d5985c946f68f404c1d80013a49e5ba4093755f7208c9cdf288",
+   "name": "create_balance_item",
+   "outB": 595,
+   "outD": "868c8461204f53c62397d7f855416d5ed68eac356607cad991342083f89643b1",
+   "output": true,
+   "ro": false,
+   "title": "Create balance item"
+  },
+  {
+   "inB": 958,
+   "inD": "a131e232b9b6225a1365d0308af36320e056508bfc9966a99c8cbbc8c0e76352",
+   "name": "update_balance_item",
+   "outB": 595,
+   "outD": "868c8461204f53c62397d7f855416d5ed68eac356607cad991342083f89643b1",
+   "output": true,
+   "ro": false,
+   "title": "Update balance item"
+  },
+  {
+   "inB": 189,
+   "inD": "34ff1775bf21c981d8df4502a33def9dc4f35450e49daa17fe79c4a442ca38d4",
+   "name": "delete_balance_item",
+   "outB": 198,
+   "outD": "f0e78252aa072e886eb04e189e73479088dafd225090c765a9f6e0a798e3b3f9",
+   "output": true,
+   "ro": false,
+   "title": "Delete balance item"
+  }
+ ]
+}

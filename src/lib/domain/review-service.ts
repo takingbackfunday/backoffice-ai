@@ -9,7 +9,8 @@ import { getObservedCoverage } from './observed-coverage'
 import { generatedPeriodLabel } from './period-label'
 import { serializable } from './receipts'
 import { prepareReview } from './review-grouping'
-import { broadBatchEnabled, freelancerEnabled, reviewRulesEnabled, spendingFxEnabled } from './review-pilot'
+import { broadBatchEnabled, freelancerEnabled, reviewPilotEnabled, reviewRulesEnabled, spendingFxEnabled, statementIntervalCoverageEnabled } from './review-pilot'
+import { decisionLabel, reviewDecisionCounts, type ReviewDisposition } from './review-queue'
 import { pendingRuleOffers } from './review-rules'
 import { IsoDateSchema, type ItemInput, type ReviewPatch, type ScopeInput } from './review-schemas'
 import { day, fingerprint, ownedAccounts, range, reviewScope, withoutAccountNames, type Tx } from './scope'
@@ -64,7 +65,7 @@ export async function listReviews(db: Tx, userId: string, today = new Date()) {
     suggested: { periodStart: day(start), periodEnd: day(end), periodLabel: generatedPeriodLabel(day(start), day(end)) } }
 }
 
-export async function previewScope(db: Tx, userId: string, input: { periodStart: string; periodEnd: string }) {
+export async function previewScope(db: Tx, userId: string, input: { periodStart: string; periodEnd: string }, stable = false) {
   if (!IsoDateSchema.safeParse(input.periodStart).success || !IsoDateSchema.safeParse(input.periodEnd).success ||
     input.periodEnd < input.periodStart) throw invalid('Select a valid date range.')
   const accounts = await db.account.findMany({ where: { userId }, select: { id: true }, orderBy: { name: 'asc' } })
@@ -72,10 +73,13 @@ export async function previewScope(db: Tx, userId: string, input: { periodStart:
     where: { accountId: { in: accounts.map(a => a.id) }, account: { userId },
       date: range({ periodStart: input.periodStart, periodEnd: input.periodEnd, accountIds: [] }) }, _count: true })
   const reviews = await db.financialReview.findMany({ where: { userId, periodStart: { lte: new Date(input.periodStart) } },
-    select: { periodStart: true, periodEnd: true, accountIds: true, updatedAt: true } })
+    select: { id: true, periodStart: true, periodEnd: true, accountIds: true, updatedAt: true } })
   const comparable = reviews
     .filter(r => isFullCalendarMonth(day(r.periodStart), day(r.periodEnd)))
-    .sort((a, b) => b.periodEnd.getTime() - a.periodEnd.getTime() || b.updatedAt.getTime() - a.updatedAt.getTime())
+    // The scoped MCP path passes `stable` so equal end-date/update ties break
+    // deterministically by review ID; the web path keeps its current order.
+    .sort((a, b) => b.periodEnd.getTime() - a.periodEnd.getTime() || b.updatedAt.getTime() - a.updatedAt.getTime() ||
+      (stable ? a.id.localeCompare(b.id) : 0))
   const previousIds = new Set(comparable[0]?.accountIds ?? [])
   const countById = new Map(counts.map(c => [c.accountId, c._count]))
   return { periodStart: input.periodStart, periodEnd: input.periodEnd, accounts: accounts.map(a => {
@@ -130,6 +134,139 @@ async function snapshot(db: Tx, userId: string, reviewId: string) {
     lastReviewedAt, changedSinceReview,
     deferred: unresolved.filter(i => i.disposition === 'DEFERRED').length }
 }
+
+/** Policy version bound into `readVersion`; bump when the logical view recipe changes. */
+export const REVIEW_READ_POLICY_VERSION = 'review-read-v1'
+
+/**
+ * Shared read projection for the MCP Monthly Review reads (CAP-5 to CAP-7).
+ *
+ * Runs the private `snapshot()` once plus the owned-account labels, all on
+ * the caller's transaction client, and projects explicit fields only: no
+ * receipts, editor options, pending rules or rent candidate objects. Row
+ * account IDs are resolved from the verified bank records by row ID (the
+ * queue display rows carry only the raw account name), and labels come from
+ * `reviewAccountLabels` across every owned account so duplicate names and
+ * archived accounts stay unambiguous. `evaluatedAt` is recorded by the
+ * caller at the start of the surrounding snapshot transaction and is
+ * excluded from `readVersion`.
+ */
+export async function reviewReadSnapshot(db: Tx, userId: string, reviewId: string, evaluatedAt = new Date().toISOString()) {
+  const base = await snapshot(db, userId, reviewId)
+  const owned = await db.account.findMany({ where: { userId }, select: { id: true, name: true, currency: true, type: true,
+    archivedAt: true, institution: { select: { name: true } } }, orderBy: { name: 'asc' } })
+  const labelAccounts: LabelAccount[] = owned.map(a => ({ id: a.id, name: a.name, currency: a.currency, type: a.type,
+    institution: a.institution.name, archived: a.archivedAt != null }))
+  const labels = reviewAccountLabels(labelAccounts)
+  const accountById = new Map(labelAccounts.map(a => [a.id, a]))
+  const accounts = base.scope.accountIds.map(id => {
+    const account = accountById.get(id)
+    if (!account) throw missing()
+    return { id, label: labels.get(id) ?? account.name, currency: account.currency, archived: account.archived }
+  }).sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
+
+  const rowAccountId = new Map(base.rows.map(r => [r.id, r.accountId]))
+  const rawItems = [...base.queue.groups, ...base.queue.exceptions, ...base.queue.undecided]
+  const items = rawItems.map(item => {
+    // Queue dispositions are only ever OPEN, DEFERRED or DISMISSED (see
+    // `makeItem` in review-grouping); narrow the domain string to that union.
+    const disposition: ReviewDisposition = item.disposition === 'DEFERRED' ? 'DEFERRED'
+      : item.disposition === 'DISMISSED' ? 'DISMISSED' : 'OPEN'
+    return {
+    itemType: item.itemType,
+    itemKey: item.itemKey,
+    itemVersion: item.version,
+    label: decisionLabel({ ...item, disposition }),
+    reason: item.reason,
+    disposition,
+    entryCount: item.rowCount,
+    totalAmount: item.totalAmount,
+    currency: item.currency,
+    rows: [...item.rows]
+      .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
+      .map(row => {
+        const accountId = rowAccountId.get(row.id)
+        if (!accountId) throw missing()
+        return {
+          id: row.id,
+          date: row.date,
+          description: row.description,
+          amount: row.amount,
+          currency: row.currency,
+          accountId,
+          accountLabel: labels.get(accountId) ?? row.account,
+          category: row.category ?? null,
+          assignment: row.assignment,
+          locked: row.locked,
+          split: row.split,
+          linked: row.linked,
+          version: { updatedAt: row.version.updatedAt, splitRevision: row.version.splitRevision },
+        }
+      }),
+    }
+  })
+
+  const coverage = base.coverage.map(a => ({
+    accountId: a.accountId,
+    evidence: a.evidence,
+    ...(a.statementIntervalTier !== undefined ? { statementIntervalTier: a.statementIntervalTier } : {}),
+    ...(a.statementIntervalUnknown !== undefined ? { statementIntervalUnknown: a.statementIntervalUnknown } : {}),
+    rowCountInPeriod: a.rowCountInPeriod,
+    earliestTxDateInPeriod: a.earliestTxDateInPeriod,
+    latestTxDateInPeriod: a.latestTxDateInPeriod,
+  }))
+
+  const totals = summarize(base.rows, base.businessType, base.queue.truncated)
+    .map(t => ({ currency: t.currency, transactionCount: t.transactionCount, inflow: t.inflow, outflow: t.outflow, net: t.net }))
+    .sort((a, b) => a.currency.localeCompare(b.currency))
+
+  const intervalCoverageEnabled = statementIntervalCoverageEnabled()
+  const readVersion = fingerprint({
+    policyVersion: REVIEW_READ_POLICY_VERSION,
+    preparedVersion: base.preparedVersion,
+    scope: base.scope,
+    periodLabel: base.review.periodLabel,
+    storedStatus: base.review.status,
+    liveStatus: base.status,
+    lastReviewedAt: base.lastReviewedAt,
+    changedSinceReview: base.changedSinceReview,
+    accounts,
+    rowAccounts: base.rows.map(r => [r.id, r.accountId]),
+    coverage,
+    totals,
+    truncated: base.queue.truncated,
+    handoffAvailable: reviewPilotEnabled(),
+    intervalCoverageEnabled,
+  })
+
+  return {
+    evaluatedAt,
+    reviewId,
+    preparedVersion: base.preparedVersion,
+    readVersion,
+    periodStart: base.scope.periodStart,
+    periodEnd: base.scope.periodEnd,
+    periodLabel: base.review.periodLabel,
+    accounts,
+    storedStatus: base.review.status,
+    liveStatus: base.status,
+    lastReviewedAt: base.lastReviewedAt,
+    changedSinceReview: base.changedSinceReview,
+    decisionCounts: reviewDecisionCounts(items),
+    queueTotal: base.queue.total,
+    coverage,
+    gapCount: base.gapCount,
+    mismatchCount: base.statementMismatchCount,
+    totals,
+    canComplete: base.canComplete,
+    truncated: base.queue.truncated,
+    warning: base.queue.warning,
+    intervalCoverageEnabled,
+    items,
+  }
+}
+
+export type ReviewReadSnapshot = Awaited<ReturnType<typeof reviewReadSnapshot>>
 
 export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
   const { review, rows, scope, preparedVersion, ...result } = await snapshot(db, userId, reviewId)
