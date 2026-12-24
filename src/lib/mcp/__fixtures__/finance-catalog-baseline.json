@@ -26,8 +26,10 @@
   "baselineToolCount": 128,
   "currentRoffCompactBytes": 351624,
   "currentRonCompactBytes": 369913,
-  "notes": "inD/outD are SHA-256 of the test JS stableStringify (sorted keys, compact, UTF-8) of inputSchema/outputSchema. Compare digests exactly; failure messages include the actual top-level property summary. listReviewsScoped pins list_reviews only under MCP_REVIEW_HANDOFF_ENABLED=1 + MCP_REVIEW_READS_ENABLED=1; reviewReads entries pin the three M2 tools required in that configuration.",
+  "currentRonPonCompactBytes": 384631,
+  "notes": "inD/outD are SHA-256 of the test JS stableStringify (sorted keys, compact, UTF-8) of inputSchema/outputSchema. Compare digests exactly; failure messages include the actual top-level property summary. listReviewsScoped pins list_reviews only under MCP_REVIEW_HANDOFF_ENABLED=1 + MCP_REVIEW_READS_ENABLED=1; reviewReads entries pin the three M2 tools required in that configuration; reviewPrepare entry pins preview_review_decision under H+R+P. rOnStrippedSha256 pins the R-on/P-off catalog; rOnPOnStrippedSha256 pins R-on/P-on.",
   "originalBaseline": "git archive HEAD catalog (128 tools) preserved in temp archive mcp-baseline.LwiMXN/catalog-all.json; this fixture stores only per-tool digests/summaries of that baseline (descriptions omitted: M1 rewrites them).",
+  "rOnPOnStrippedSha256": "c4a422211e93e907f525b279307ff3206ce94df582a3c509f92be5aeff21bf0f",
   "rOnStrippedSha256": "8efa28a3e6c5a7bd4d025644e5e414eb78a41b38ddb2cec0a878ed5cc7ef6d26",
   "textOnly": [
    "update_project",
@@ -52,6 +54,18 @@
    "freeze_financial_statements"
   ]
  },
+ "reviewPrepare": [
+  {
+   "inB": 1013,
+   "inD": "31be7e4c4b6905988c26261c7981a7ab009274666fe51d451dd7e14ec9196255",
+   "name": "preview_review_decision",
+   "outB": 12731,
+   "outD": "a7a1d91583204602760d02537c56616a572140a8d46b17c5c0aacfd934c8e5f5",
+   "output": true,
+   "ro": true,
+   "title": "Preview Monthly Review decision"
+  }
+ ],
  "reviewReads": [
   {
    "inB": 201,
