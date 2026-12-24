@@ -14,6 +14,25 @@ const navStub: Plugin = {
   },
 }
 
+const confirmationCardStub: Plugin = {
+  name: 'review-confirmation-card-stub',
+  setup(b) {
+    b.onResolve({ filter: /review-confirmation-card$/ }, () => ({ path: 'confirmation-card', namespace: 'stub-confirmation' }))
+    b.onLoad({ filter: /.*/, namespace: 'stub-confirmation' }, () => ({
+      contents: `
+        export function ReviewConfirmationCard({ reviewId, confirmationId, onClose }) {
+          return <div>
+            <p>Confirmation {confirmationId} for review {reviewId}</p>
+            <button type="button" onClick={onClose}>Dismiss confirmation</button>
+          </div>
+        }
+      `,
+      loader: 'jsx',
+      resolveDir: process.cwd(),
+    }))
+  },
+}
+
 const detail = {
   id: 'r1', status: 'IN_PROGRESS', periodStart: '2026-12-01', periodEnd: '2026-12-31', periodLabel: 'December 2026',
   accountIds: ['a1'], businessType: 'personal', preparedVersion: 'pv-ready', canComplete: true, gapCount: 0,
@@ -42,15 +61,16 @@ const detail = {
   }],
 }
 
-async function bundle(itemKey?: string) {
+async function bundle(itemKey?: string, confirmationId?: string, stubConfirmationCard = false) {
   const itemKeyProp = itemKey ? ' itemKey=' + JSON.stringify(itemKey) : ''
-  const built = await build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser', plugins: [navStub],
+  const confirmationIdProp = confirmationId ? ' confirmationId=' + JSON.stringify(confirmationId) : ''
+  const built = await build({ write: false, bundle: true, jsx: 'automatic', platform: 'browser', plugins: stubConfirmationCard ? [confirmationCardStub, navStub] : [navStub],
     define: { 'process.env.NODE_ENV': '"production"' },
     banner: { js: 'var process = { env: { NODE_ENV: "production" } };' },
     stdin: { resolveDir: process.cwd(), loader: 'tsx', contents: `
       import { createRoot } from 'react-dom/client'
       import { ReviewWorkspace } from '@/components/review/review-workspace'
-      createRoot(document.getElementById('root')).render(<ReviewWorkspace id="r1"${itemKeyProp} />)
+      createRoot(document.getElementById('root')).render(<ReviewWorkspace id="r1"${itemKeyProp}${confirmationIdProp} />)
     ` } })
   return built.outputFiles[0].text
 }
@@ -1026,6 +1046,70 @@ describe('review workspace in Chrome', () => {
       expect(await page.getByText(/You can finish the review when you are ready/).count()).toBe(0)
       await page.getByText('Review finished. Reopen it to make more changes.').first().waitFor()
       expect(await page.getByRole('button', { name: 'Reopen review' }).isEnabled()).toBe(true)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('renders the Approve assistant request sheet when confirmationId is passed', { timeout: 30_000 }, async () => {
+    const js = await bundle(undefined, 'conf-1', true)
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: detail } })
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      // The confirmation sheet opens on load and makes the review page inert,
+      // so wait for the dialog first; the page heading is hidden until close.
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('heading', { name: 'Approve assistant request' }).waitFor()
+      await dialog.getByText('Review the exact change requested before approving.').waitFor()
+      await dialog.getByText('Confirmation conf-1 for review r1').waitFor()
+      expect(await page.getByRole('dialog').count()).toBe(1)
+      // The card owns Close inside the sheet; the review page renders no duplicate footer Close.
+      expect(await dialog.getByRole('button', { name: 'Close', exact: true }).count()).toBe(0)
+      await dialog.getByRole('button', { name: 'Dismiss confirmation' }).click()
+      await page.getByRole('heading', { name: 'Approve assistant request' }).waitFor({ state: 'hidden' })
+      expect(await page.getByRole('dialog').count()).toBe(0)
+      expect(await page.getByText('Confirmation conf-1 for review r1').count()).toBe(0)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('closing via the confirmation card onClose closes the sheet cleanly', { timeout: 30_000 }, async () => {
+    const js = await bundle(undefined, 'conf-2', true)
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: detail } })
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('heading', { name: 'Approve assistant request' }).waitFor()
+      await dialog.getByText('Confirmation conf-2 for review r1').waitFor()
+      await dialog.getByRole('button', { name: 'Dismiss confirmation' }).click()
+      await page.getByRole('heading', { name: 'Approve assistant request' }).waitFor({ state: 'hidden' })
+      expect(await page.getByRole('dialog').count()).toBe(0)
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })
