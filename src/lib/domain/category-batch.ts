@@ -132,65 +132,74 @@ export async function previewCategoryGroup(db: Tx, userId: string, reviewId: str
     rows: selected.map(r => ({ id: r.id, categoryId: r.categoryId, category: r.category, projectId: r.projectId })) }
 }
 
-export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: string, input: CategoryCommit) {
-  return withReceipt(db, userId, input.idempotencyKey, { reviewId, input }, async tx => {
-    const ids = input.transactionIds
-    await lockRows(tx, userId, ids)
-    const p = await previewCategoryGroup(tx, userId, reviewId, input)
-    if (p.blockedRows.length) throw new DomainError(p.blockedRows[0].reason)
-    if (input.previewVersion !== p.previewVersion || ids.some(id => {
-      const expected = input.expectedVersions[id], live = p.expectedVersions[id]
-      return !expected || expected.updatedAt !== live.updatedAt || expected.splitRevision !== live.splitRevision
-    })) throw stale()
-    // The offer is decided before any writes and can never fail the commit:
-    // a flag-off, invalid or non-matching keyword, unverifiable client
-    // exclusions, or an already-winning rule (as for assignment batches)
-    // simply stores no offer while the manual category change proceeds.
-    // Excluded ids are derived server-side from the touched items minus the
-    // selection (p.excludedIds): any ids the client supplied must be a
-    // subset of that derived set, and the full derived set is stored.
-    let ruleOffer: { keyword: string; status: 'pending'; excludedIds: string[] } | null = null
-    if (input.offerRule && reviewRulesEnabled()) {
-      try {
-        const keyword = input.offerRule.keyword.trim()
-        const clientExcluded = input.offerRule.excludedIds ?? []
-        const serverExcluded = p.excludedIds
-        const validExcluded = clientExcluded.every(rowId => serverExcluded.includes(rowId) && !ids.includes(rowId))
-        if (validExcluded && isSpecificKeyword(keyword)) {
-          const described = (await loadRows(tx, userId, undefined, ids)).rows
-          const lowered = keyword.toLowerCase()
-          if (described.length === ids.length
-            && described.every(r => r.description.toLowerCase().includes(lowered))
-            && !(await hasWinningRule(tx, userId, described))) {
-            ruleOffer = { keyword, status: 'pending', excludedIds: [...serverExcluded] }
-          }
+/** Transaction-level core of `commitCategoryGroup` (M4 review act): the
+ * former `withReceipt` callback body verbatim (lockRows -> preview recheck
+ * -> version checks -> update -> item-state resolve), returning `Change`,
+ * so a caller-owned transaction can compose confirmation consumption +
+ * categorize + receipt atomically. `commitCategoryGroup` keeps its
+ * signature and wraps this in `withReceipt`, including the existing
+ * opt-in `offerRule` handling for web callers (MCP never passes it). */
+export async function commitCategoryGroupTx(tx: Tx, userId: string, reviewId: string, input: CategoryCommit): Promise<Change> {
+  const ids = input.transactionIds
+  await lockRows(tx, userId, ids)
+  const p = await previewCategoryGroup(tx, userId, reviewId, input)
+  if (p.blockedRows.length) throw new DomainError(p.blockedRows[0].reason)
+  if (input.previewVersion !== p.previewVersion || ids.some(id => {
+    const expected = input.expectedVersions[id], live = p.expectedVersions[id]
+    return !expected || expected.updatedAt !== live.updatedAt || expected.splitRevision !== live.splitRevision
+  })) throw stale()
+  // The offer is decided before any writes and can never fail the commit:
+  // a flag-off, invalid or non-matching keyword, unverifiable client
+  // exclusions, or an already-winning rule (as for assignment batches)
+  // simply stores no offer while the manual category change proceeds.
+  // Excluded ids are derived server-side from the touched items minus the
+  // selection (p.excludedIds): any ids the client supplied must be a
+  // subset of that derived set, and the full derived set is stored.
+  let ruleOffer: { keyword: string; status: 'pending'; excludedIds: string[] } | null = null
+  if (input.offerRule && reviewRulesEnabled()) {
+    try {
+      const keyword = input.offerRule.keyword.trim()
+      const clientExcluded = input.offerRule.excludedIds ?? []
+      const serverExcluded = p.excludedIds
+      const validExcluded = clientExcluded.every(rowId => serverExcluded.includes(rowId) && !ids.includes(rowId))
+      if (validExcluded && isSpecificKeyword(keyword)) {
+        const described = (await loadRows(tx, userId, undefined, ids)).rows
+        const lowered = keyword.toLowerCase()
+        if (described.length === ids.length
+          && described.every(r => r.description.toLowerCase().includes(lowered))
+          && !(await hasWinningRule(tx, userId, described))) {
+          ruleOffer = { keyword, status: 'pending', excludedIds: [...serverExcluded] }
         }
-      } catch { ruleOffer = null }
-    }
-    const targetProjectId = 'targetProjectId' in p ? p.targetProjectId : null
-    const saved = await tx.transaction.updateManyAndReturn({
-      where: { account: { userId }, id: { in: ids }, categoryId: null, splits: { none: {} } },
-      // Category and project land in the same atomic update.
-      data: { categoryId: p.targetCategoryId, category: p.targetCategoryName,
-        ...(targetProjectId ? { projectId: targetProjectId } : {}) },
-      select: { id: true, updatedAt: true, splitRevision: true },
-    })
-    if (saved.length !== ids.length) throw stale()
-    await tx.reviewItemState.updateMany({ where: { reviewId, itemKey: { in: p.itemKeys } }, data: {
-      disposition: 'RESOLVED', factsVersion: null, note: null,
-    } })
-    const targetProjectName = 'targetProjectName' in p ? p.targetProjectName : null
-    return { actionType: 'CATEGORY_BATCH_APPLY', reviewId, targetIds: ids,
-      summary: `${ids.length} entries · ${p.currency} ${p.totalAmount} → ${p.targetCategoryName}`
-        + (targetProjectId && targetProjectName ? ` · ${targetProjectName}` : ''),
-      before: { rows: p.rows, versions: p.expectedVersions },
-      after: { targetCategoryId: p.targetCategoryId, targetCategoryName: p.targetCategoryName, count: ids.length,
-        currency: p.currency, totalAmount: p.totalAmount, excludedCount: p.excludedCount, itemKeys: p.itemKeys,
-        undecidedAssignmentCount: p.undecidedAssignmentCount,
-        ...(targetProjectId ? { targetProjectId, targetProjectName } : {}),
-        ...(ruleOffer ? { ruleOffer } : {}),
-        versions: Object.fromEntries(saved.map(r => [r.id, version(r)])) } }
+      }
+    } catch { ruleOffer = null }
+  }
+  const targetProjectId = 'targetProjectId' in p ? p.targetProjectId : null
+  const saved = await tx.transaction.updateManyAndReturn({
+    where: { account: { userId }, id: { in: ids }, categoryId: null, splits: { none: {} } },
+    // Category and project land in the same atomic update.
+    data: { categoryId: p.targetCategoryId, category: p.targetCategoryName,
+      ...(targetProjectId ? { projectId: targetProjectId } : {}) },
+    select: { id: true, updatedAt: true, splitRevision: true },
   })
+  if (saved.length !== ids.length) throw stale()
+  await tx.reviewItemState.updateMany({ where: { reviewId, itemKey: { in: p.itemKeys } }, data: {
+    disposition: 'RESOLVED', factsVersion: null, note: null,
+  } })
+  const targetProjectName = 'targetProjectName' in p ? p.targetProjectName : null
+  return { actionType: 'CATEGORY_BATCH_APPLY', reviewId, targetIds: ids,
+    summary: `${ids.length} entries · ${p.currency} ${p.totalAmount} → ${p.targetCategoryName}`
+      + (targetProjectId && targetProjectName ? ` · ${targetProjectName}` : ''),
+    before: { rows: p.rows, versions: p.expectedVersions },
+    after: { targetCategoryId: p.targetCategoryId, targetCategoryName: p.targetCategoryName, count: ids.length,
+      currency: p.currency, totalAmount: p.totalAmount, excludedCount: p.excludedCount, itemKeys: p.itemKeys,
+      undecidedAssignmentCount: p.undecidedAssignmentCount,
+      ...(targetProjectId ? { targetProjectId, targetProjectName } : {}),
+      ...(ruleOffer ? { ruleOffer } : {}),
+      versions: Object.fromEntries(saved.map(r => [r.id, version(r)])) } }
+}
+
+export function commitCategoryGroup(db: PrismaClient, userId: string, reviewId: string, input: CategoryCommit) {
+  return withReceipt(db, userId, input.idempotencyKey, { reviewId, input }, tx => commitCategoryGroupTx(tx, userId, reviewId, input))
 }
 
 export async function reverseCategoryBatch(tx: Tx, userId: string, receipt: Receipt, write: boolean): Promise<Change> {

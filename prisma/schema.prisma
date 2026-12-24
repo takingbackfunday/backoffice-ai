@@ -2534,6 +2534,15 @@ enum ReviewActionType {
   RENT_PAYMENT_REVERSE
   DEPOSIT_HELD_RECORD
   DEPOSIT_HELD_REVERSE
+  DISPOSITION_SET
+}
+
+enum ReviewConfirmationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CONSUMED
+  EXPIRED
 }
 
 model FinancialReview {
@@ -2604,6 +2613,39 @@ model ReviewReceipt {
   @@unique([userId, idempotencyKey])
   @@index([userId, createdAt])
   @@index([reviewId, createdAt])
+}
+
+// M4 · MCP Monthly Review act: a short-lived, server-verifiable approval
+// artifact. The row itself is the artifact; `id` is only its lookup key.
+// Independent of live ledger relations (scalar ids only, like
+// LedgerChangeSet) so the audit record survives later edits. See
+// docs/proposals/sdd-m4-review-act.md §2.
+model ReviewConfirmation {
+  id               String                   @id @default(cuid())
+  userId           String
+  reviewId         String
+  clientId         String // verified OAuth client id, never clientInfo
+  clientName       String? // MCP clientInfo name, display only
+  status           ReviewConfirmationStatus @default(PENDING)
+  itemType         String
+  itemKey          String
+  itemVersion      String
+  actionKind       String // SET_DISPOSITION | CATEGORIZE
+  disposition      String? // OPEN | DEFERRED | DISMISSED (disposition branch)
+  targetCategoryId String? // categorize branch
+  projectId        String? // null = assignment unchanged (categorize)
+  bindingHash      String
+  previewHash      String
+  boundState       Json // display facts for the approval card; never trusted for binding
+  receiptId        String?
+  expiresAt        DateTime
+  approvedAt       DateTime?
+  consumedAt       DateTime?
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+
+  @@index([userId, status, expiresAt])
+  @@index([reviewId, itemKey])
 }
 
 // Stage C C1 · Proactive Monitoring & Cadence (HA-P1–P6, HA-D4). Gated by

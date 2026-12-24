@@ -62,8 +62,19 @@ export function receiptStamp(iso: string) {
   return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`
 }
 
-export function receiptNeedsCorrection(receipt: Pick<ReceiptData, 'reversesReceiptId' | 'reversedByReceipt'>) {
-  return !receipt.reversesReceiptId && !receipt.reversedByReceipt
+// Only the action types with a correction path in corrections.ts may show
+// a "Correct this" action. DISPOSITION_SET (M4) deliberately has none, so
+// it never needs correction here — correction preview already fails safe.
+const CORRECTABLE_ACTION_TYPES = new Set([
+  'ASSIGNMENT_SET',
+  'ASSIGNMENT_BATCH_APPLY',
+  'CATEGORY_BATCH_APPLY',
+  'RENT_PAYMENT_RECORD',
+  'DEPOSIT_HELD_RECORD',
+])
+
+export function receiptNeedsCorrection(receipt: Pick<ReceiptData, 'actionType' | 'reversesReceiptId' | 'reversedByReceipt'>) {
+  return CORRECTABLE_ACTION_TYPES.has(receipt.actionType) && !receipt.reversesReceiptId && !receipt.reversedByReceipt
 }
 
 export function finishOpenReasons(review: ReviewSummaryLike, undecidedOpen = 0) {

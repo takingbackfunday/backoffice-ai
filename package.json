@@ -25,6 +25,7 @@
     "test:property-postgres": "vitest run --config vitest.property-postgres.config.ts",
     "test:review-reads-postgres": "vitest run --config vitest.review-reads-postgres.config.ts",
     "test:review-prepare-postgres": "vitest run --config vitest.review-prepare-postgres.config.ts",
+    "test:review-apply-postgres": "vitest run --config vitest.review-apply-postgres.config.ts",
     "test:financial-statements-postgres": "vitest run --config vitest.financial-statements-postgres.config.ts",
     "test:splits-postgres": "vitest run --config vitest.splits-postgres.config.ts",
     "test:tax1099-postgres": "vitest run --config vitest.tax1099-postgres.config.ts",

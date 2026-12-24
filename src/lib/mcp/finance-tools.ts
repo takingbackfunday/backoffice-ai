@@ -31,6 +31,7 @@ import { changeAccount } from '@/lib/accounts'
 import { invalidateSnapshotCache } from '@/lib/agent/snapshot-cache'
 import { DomainError } from '@/lib/domain/errors'
 import { canUseFinance, FINANCE_WRITE, mcpDirectApprovalEnabled } from './finance-access'
+import { requireVerifiedOAuthClientId, verifiedOAuthClientId, type ToolContext } from './tool-context'
 import { toolOutputs, toolTitles } from './output-schemas'
 import { buildFinanceExport, exportReadsEnabled, financeExportResult, previewFinanceExport } from './finance-report'
 import { previewCategorizationRule, ruleChangeSetInput, rulePreviewSchema } from './finance-rule-preview'
@@ -199,15 +200,10 @@ function standardSchema<T extends z.ZodType>(schema: T): StandardSchemaWithJSON<
   }
 }
 
-type ToolContext = {
-  elicit?: (params: {
-    mode: 'form'
-    message: string
-    requestedSchema: Record<string, unknown>
-  }) => Promise<{ action: string; content?: Record<string, unknown> }>
-  clientName?: string | null
-  clientVersion?: string | null
-}
+// ToolContext lives in ./tool-context (shared with the review tools and
+// their fail-closed client-id guard); re-exported here so handlers may
+// import the context type and guard from the registrar module as well.
+export { requireVerifiedOAuthClientId, verifiedOAuthClientId, type ToolContext }
 
 type PropertyReviewPayload = Awaited<ReturnType<typeof propertyChanges.review>>['payload']
 
@@ -291,9 +287,16 @@ export function registerFinanceTools(server: McpServer) {
         const client = typeof (server as unknown as { getClientVersion?: () => { name: string; version: string } | undefined }).getClientVersion === 'function'
           ? (server as unknown as { getClientVersion: () => { name: string; version: string } | undefined }).getClientVersion()
           : undefined
+        // `auth` passed isClerkAuthInfo above, so its clientId is the
+        // Clerk-verified OAuth client id. It is null when absent/blank;
+        // only M4 act handlers fail closed on that (via
+        // requireVerifiedOAuthClientId) — existing tools are unaffected.
+        // clientName/clientVersion stay self-declared clientInfo, display only.
+        const oauthClientId = verifiedOAuthClientId(auth)
         const rawData = await run(userId, args, {
           elicit: typeof elicitation === 'function' ? elicitation : undefined,
           clientName: client?.name ?? null, clientVersion: client?.version ?? null,
+          oauthClientId, clientId: oauthClientId,
         })
         // No raw Date may cross the MCP boundary (output schemas are strings).
         const data = withProjectOutput(toolName, replaceDatesWithIsoStrings(rawData))

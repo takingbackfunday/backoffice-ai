@@ -13,6 +13,13 @@ import { TAX_CLASSIFICATION_VALUES } from '@/lib/tax-1099/compute'
 // so the schema is wired here for contract consumers without a legacy map entry.
 export { previewReviewDecisionOutputSchema } from './review-prepare-schemas'
 
+// Monthly Review act outputs (M4): descriptor-owned like the rest of the
+// Review family — re-exported here for contract consumers, never added to
+// the legacy `toolTitles`/`toolOutputs` maps.
+export {
+  applyReviewDecisionOutputSchema, requestReviewConfirmationOutputSchema,
+} from './review-apply-schemas'
+
 const text = z.string()
 const money = z.string()
 const day = z.string()

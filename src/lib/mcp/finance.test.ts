@@ -205,6 +205,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_REVIEW_HANDOFF_ENABLED', undefined)
     vi.stubEnv('MCP_REVIEW_READS_ENABLED', undefined)
     vi.stubEnv('MCP_REVIEW_PREPARE_ENABLED', undefined)
+    vi.stubEnv('MCP_REVIEW_APPLY_ENABLED', undefined)
     vi.stubEnv('NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY', publishableKey)
     mocks.authenticateRequest.mockImplementation(clerk.authenticateRequest)
     grant(FINANCE_READ, FINANCE_WRITE)
@@ -581,8 +582,9 @@ describe('finance MCP', () => {
   })
 
   it('assigns every registered tool and app page exactly one home in the parity inventory', async () => {
-    // All registration gates + M2 Review reads + M3 prepare: the full
-    // 132-tool catalog (131 with MCP_REVIEW_PREPARE_ENABLED off).
+    // All registration gates + M2 Review reads + M3 prepare + M4 apply: the
+    // full 134-tool catalog (132 with MCP_REVIEW_APPLY_ENABLED off, 131 with
+    // MCP_REVIEW_PREPARE_ENABLED also off).
     // (RPC signature/gate contract lives in finance-catalog-contract.test.ts;
     // this test solely owns tool+page inventory against the parity doc.)
     vi.stubEnv('MCP_SAVED_RULES_ENABLED', '1')
@@ -596,6 +598,7 @@ describe('finance MCP', () => {
     vi.stubEnv('MCP_REVIEW_HANDOFF_ENABLED', '1')
     vi.stubEnv('MCP_REVIEW_READS_ENABLED', '1')
     vi.stubEnv('MCP_REVIEW_PREPARE_ENABLED', '1')
+    vi.stubEnv('MCP_REVIEW_APPLY_ENABLED', '1')
     vi.stubEnv('MCP_TAX_CLOSE_ENABLED', '1')
     vi.stubEnv('MCP_STATEMENT_ATTESTATION_ENABLED', '1')
     vi.stubEnv('MCP_FINANCE_EXPORT_READS_ENABLED', '1')
@@ -613,12 +616,24 @@ describe('finance MCP', () => {
       .map(segments => '/' + segments.slice(0, -1).filter(segment => !segment.startsWith('(')).join('/'))
     const listedTools = await rpcBody(await rpc('tools/list'))
     const tools = listedTools.result.tools.map((tool: { name: string }) => tool.name)
-    expect(tools).toHaveLength(132)
+    expect(tools).toHaveLength(134)
     expect(tools).toContain('preview_review_decision')
+    expect(tools).toContain('request_review_confirmation')
+    expect(tools).toContain('apply_review_decision')
     expect(coverageInventory()).toEqual({ pages: pages.sort(), tools: tools.sort() })
 
-    // With prepare off (all other gates still on) the catalog is unchanged at
-    // the 131-tool M2 total and the M3 tool is absent.
+    // With apply off (all other gates still on) the catalog is unchanged at
+    // the 132-tool M3 total and the M4 tools are absent.
+    vi.stubEnv('MCP_REVIEW_APPLY_ENABLED', undefined)
+    const withoutApply = (await rpcBody(await rpc('tools/list'))).result.tools
+      .map((tool: { name: string }) => tool.name)
+    expect(withoutApply).toHaveLength(132)
+    expect(withoutApply).toContain('preview_review_decision')
+    expect(withoutApply).not.toContain('request_review_confirmation')
+    expect(withoutApply).not.toContain('apply_review_decision')
+
+    // With prepare also off (all other gates still on) the catalog is
+    // unchanged at the 131-tool M2 total and the M3 tool is absent.
     vi.stubEnv('MCP_REVIEW_PREPARE_ENABLED', undefined)
     const withoutPrepare = (await rpcBody(await rpc('tools/list'))).result.tools
       .map((tool: { name: string }) => tool.name)
