@@ -101,7 +101,11 @@ function Navigation({ options, pathname, collapsed, control, onNavigate }: {
   }
 
   return (
-    <nav aria-label="Main navigation" data-testid="sidebar" className="flex h-full flex-col bg-background">
+    <nav
+      aria-label="Main navigation"
+      data-testid="sidebar"
+      className="flex h-full flex-col bg-background md:bg-sidebar md:shadow-[inset_-12px_0_16px_-14px_rgba(27,24,56,0.24),inset_-3px_0_5px_-4px_rgba(27,24,56,0.16)]"
+    >
       <div className={cn('flex min-h-20 shrink-0 items-center', collapsed ? 'justify-center' : 'justify-between pl-5 pr-2')}>
         {!collapsed && (
           <div>
