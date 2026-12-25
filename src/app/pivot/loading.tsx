@@ -6,7 +6,7 @@ export default function PivotLoading() {
     <div className="flex min-h-screen">
       <Sidebar />
       <div className="flex flex-1 flex-col min-w-0">
-        <div className="border-b px-6 py-4">
+        <div className="border-b px-6 py-4 max-md:pl-14">
           <Shimmer className="h-5 w-32" />
         </div>
         <main className="flex-1 p-6 space-y-3">

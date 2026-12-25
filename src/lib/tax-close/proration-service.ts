@@ -19,9 +19,9 @@ import {
   prorateSharedOverhead, sharedOverheadPool,
 } from './proration'
 
-export function propertyAccountingEnabled(): boolean {
-  return process.env.PROPERTY_ACCOUNTING_ENABLED === '1'
-}
+// Re-exported for existing callers; the definition lives in the
+// import-free flag module so server components can read it DB-free.
+export { propertyAccountingEnabled } from './property-accounting'
 
 type PolicyRow = {
   id: string

@@ -3,8 +3,8 @@
  * owner gate, so this suite freezes what static markup can prove — year
  * switcher (+ bounds), the five progress steps, every download link, the
  * `#period-lock` / `#tax-documents` / `#vendor-tins` anchors, masked TIN
- * display, and the sidebar contract that Tax Hub stays hidden inside
- * More Options until expanded. Interactive edits (vendor PATCH refresh,
+ * display, and the sidebar contract that Tax Hub shows active inside
+ * Reports & tax when on /tax. Interactive edits (vendor PATCH refresh,
  * period-lock writes) are proven at the service layer on disposable
  * Postgres; see the tax-flow handover note.
  */
@@ -114,10 +114,13 @@ describe('/tax hub (P0 render proof)', () => {
     expect(markup).not.toContain('taxIdCipher')
   })
 
-  it('keeps Tax Hub hidden inside More Options until expanded (initial markup)', async () => {
+  it('shows Tax Hub active inside Reports & tax on /tax (initial markup)', async () => {
     const markup = await render('2026')
-    expect(markup).toContain('More Options')
-    expect(markup).not.toContain('aria-label="Tax Hub"')
+    expect(markup).toContain('Reports &amp; tax')
+    expect(markup).not.toContain('More Options')
+    const taxAnchors = markup.match(/<a\b[^>]*href="\/tax"[^>]*>/g) ?? []
+    expect(taxAnchors.some((tag) => tag.includes('aria-current="page"'))).toBe(true)
+    expect(markup.indexOf('Reports &amp; tax')).toBeLessThan(markup.indexOf('href="/tax"'))
   })
 
   it('bounds the year switcher to the accepted 2000–2100 range', async () => {
