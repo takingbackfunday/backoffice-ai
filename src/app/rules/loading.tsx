@@ -6,7 +6,7 @@ export default function RulesLoading() {
     <div className="flex min-h-screen">
       <Sidebar />
       <div className="flex flex-1 flex-col">
-        <div className="border-b px-6 py-4">
+        <div className="border-b px-6 py-4 max-md:pl-14">
           <Shimmer className="h-5 w-16" />
         </div>
         <main className="flex-1 p-6 max-w-4xl space-y-4">

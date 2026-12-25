@@ -7,7 +7,7 @@ export default function Loading() {
       <Sidebar />
       <div className="flex flex-1 flex-col">
         {/* Header skeleton */}
-        <div className="border-b px-6 py-4">
+        <div className="border-b px-6 py-4 max-md:pl-14">
           <Shimmer className="h-5 w-32" />
         </div>
         {/* Content skeleton */}

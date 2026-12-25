@@ -68,13 +68,9 @@ export function proactiveMonitorsEnabled() {
 }
 
 /**
- * Stage C C6: global IA (HA-U8) — top-level nav groups
- * `Review | My finances | Activity`, where `Activity` is a unified feed
- * over `ReviewReceipt` + `MonitorFinding`. Opt-in per deployment; off
- * unless GLOBAL_IA_V2_ENABLED=1. When off, navigation renders the Stage B
- * groups unchanged and /activity 404s. See goals + rich cards (HA-C5,
- * HA-U7) which ship ungated as additive UI; only the nav grouping and the
- * Activity surface are behind this flag.
+ * Stage C C6: Activity unifies ReviewReceipt and MonitorFinding.
+ * The profile-aware sidebar is shared. This opt-in flag controls the
+ * Activity link and endpoints independently from Review.
  */
 export function globalIaV2Enabled() {
   return process.env.GLOBAL_IA_V2_ENABLED === '1'

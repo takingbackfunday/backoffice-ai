@@ -44,8 +44,8 @@ export function ProjectPageShell({ project, slug, breadcrumb, children, contentW
 
   return (
     <div className="flex min-h-screen">
-      <Sidebar />
-      <div className="flex flex-1 flex-col">
+      <Sidebar projectHubHref={getHubRoute(project.type).href} />
+      <div className="flex min-w-0 flex-1 flex-col">
         <Header>
           <PageBreadcrumb items={breadcrumb} />
         </Header>

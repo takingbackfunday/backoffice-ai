@@ -3,11 +3,12 @@ import { unstable_rethrow } from 'next/navigation'
 import { getUserBusinessType } from '@/lib/business-type'
 import { globalIaV2Enabled, reviewPilotEnabled } from '@/lib/domain/review-pilot'
 import { logger } from '@/lib/log'
+import { propertyAccountingEnabled } from '@/lib/tax-close/property-accounting'
 import { SidebarClient } from './sidebar-client'
 
 // Resolve the navigation identity on the server so SSR and hydration render
 // the same IA instead of flashing the legacy sidebar before preferences load.
-export async function Sidebar() {
+export async function Sidebar({ projectHubHref }: { projectHubHref?: string } = {}) {
   let userId: string | null = null
   try {
     const session = await auth()
@@ -37,8 +38,10 @@ export async function Sidebar() {
   return (
     <SidebarClient
       businessType={businessType}
+      projectHubHref={projectHubHref}
       reviewEnabled={reviewPilotEnabled()}
       globalIaV2={globalIaV2Enabled()}
+      propertyAccountingEnabled={businessType === 'property' && propertyAccountingEnabled()}
     />
   )
 }
