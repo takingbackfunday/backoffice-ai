@@ -39,6 +39,7 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 
 ## Unbuilt proposals (`docs/proposals/`)
 
+- [From work to payment PRD](proposals/prd-connected-work.md) — Proposed connected billing, job costs and shared payment workflows for independent operators and landlords. R1 pilot scope and acceptance criteria; not a live capability inventory.
 - **Composable Finance MCP** — [PRD](proposals/prd-composable-finance-mcp.md) · [SDD](proposals/sdd-composable-finance-mcp.md) · [Assessment](proposals/mcp-architecture-assessment.md). Optional guidance and independently verifiable evidence across one connector. Monthly Review is the first read-only pilot.
 - [Canonical statement evidence status](proposals/sdd-canonical-evidence-status.md) — distinguish owner attestation from bank reconciliation in coverage, Review, Monitor and MCP.
 - [Periodic financial review PRD](proposals/prd-mcp-first-hitl-assistant.md) — Choose Personal, Property or Freelance once. Review selected accounts, assign transactions to properties or clients, and mark personal entries on business statements.
