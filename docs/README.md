@@ -39,7 +39,6 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 
 ## Unbuilt proposals (`docs/proposals/`)
 
-- [Job totals and scheduled rent](proposals/prd-connected-work.md) — Calculation rules and examples for job detail, Portfolio and property rows.
 - **Composable Finance MCP** — [PRD](proposals/prd-composable-finance-mcp.md) · [SDD](proposals/sdd-composable-finance-mcp.md) · [Assessment](proposals/mcp-architecture-assessment.md). Optional guidance and independently verifiable evidence across one connector. Monthly Review is the first read-only pilot.
 - [Canonical statement evidence status](proposals/sdd-canonical-evidence-status.md) — distinguish owner attestation from bank reconciliation in coverage, Review, Monitor and MCP.
 - [Periodic financial review PRD](proposals/prd-mcp-first-hitl-assistant.md) — Choose Personal, Property or Freelance once. Review selected accounts, assign transactions to properties or clients, and mark personal entries on business statements.
@@ -48,5 +47,7 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 - [`prd-rental-tax-close.md`](proposals/prd-rental-tax-close.md) & [`sdd-rental-tax-close.md`](proposals/sdd-rental-tax-close.md) — Multi-regime tax close proposal adding a **Schedule C (freelance)** regime alongside Schedule E. **Schedule C is not implemented** (0 references in `src/`); the rental (`SCHEDULE_E`) close core shipped separately and is documented under `docs/finance-mcp.md` and `docs/tax-close-final-approval.md`.
 
 ## Archived development logs (`docs/archive/`)
+
+- [Job totals and scheduled rent](archive/job-totals-and-scheduled-rent.md) — Calculation corrections retained from the retired Connected Work proposal.
 
 Point-in-time session handovers (`handover-*.md`), checkpoint reports (`checkpoint-*-report.md`), and historical verification/audit records (`accounting-depth-phase-one-verification.md`, `gate-7-connection-preflight.md`, `h5-splits-review-2026-12-08.md`, `mcp-live-audit-2026-11-29.md`, `mcp-pass-record-2026-12-10.md`), plus Stage B local verification (`stage-b.md`), Stage A hardening SDD (`sdd-stage-a-hardening.md`, shipped `v367`), and the Stage C C6 WCAG audit (`wcag-c6-audit.md`). Kept for traceability; do not treat them as current product status.

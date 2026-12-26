@@ -1,5 +1,7 @@
 # Job totals and scheduled rent
 
+**Archived · 26 December 2026.** The Connected Work proposal was retired. Only these two calculation corrections were implemented.
+
 ## Job detail
 
 Group issued invoices by currency. Exclude drafts, void invoices, forgiven lines and void payments. Show invoiced sales excluding tax, payments recorded and outstanding including tax. Calculate outstanding per invoice so a credit on one cannot hide another's balance.
