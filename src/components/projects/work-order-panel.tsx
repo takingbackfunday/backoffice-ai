@@ -1,8 +1,7 @@
 'use client'
 
 import { Plus } from 'lucide-react'
-import { toDisplay } from '@/lib/money'
-import { fmt } from '@/components/studio/studio-shared'
+import { workOrderBillCounts } from '@/lib/job-financials'
 import { useUploadThing } from '@/lib/uploadthing-client'
 import { useWorkOrders } from './hooks/use-work-orders'
 import { WorkOrderRow } from './work-order-row'
@@ -36,6 +35,8 @@ interface Props {
 
 export function WorkOrderPanel({ projectId, workOrders: initial, vendors, context }: Props) {
   const hook = useWorkOrders(initial, vendors, projectId, context)
+  const bills = hook.workOrders.flatMap(wo => wo.bills)
+  const { approved, paid } = workOrderBillCounts(bills)
   const { startUpload } = useUploadThing('billPdf')
 
   return (
@@ -44,9 +45,6 @@ export function WorkOrderPanel({ projectId, workOrders: initial, vendors, contex
         <div className="flex items-center gap-2">
           <h3 className="text-sm font-semibold">Work orders</h3>
           <span className="text-xs text-muted-foreground bg-muted rounded-full px-2 py-0.5">{hook.workOrders.length}</span>
-          {hook.totalCosts > 0 && (
-            <span className="text-xs text-muted-foreground">· {fmt(hook.totalCosts)} total costs</span>
-          )}
         </div>
         <button
           type="button"
@@ -57,6 +55,12 @@ export function WorkOrderPanel({ projectId, workOrders: initial, vendors, contex
           New work order
         </button>
       </div>
+
+      {bills.length > 0 && (
+        <p className="mb-3 text-xs text-muted-foreground">
+          Work-order bills: {approved} approved · {paid} paid. Amounts shown individually because currency isn’t recorded.
+        </p>
+      )}
 
       {hook.showWoForm && (
         <WorkOrderNewForm
@@ -85,9 +89,7 @@ export function WorkOrderPanel({ projectId, workOrders: initial, vendors, contex
         </div>
       ) : (
         <div className="space-y-2">
-          {hook.workOrders.map(wo => {
-            const woBilled = wo.bills.reduce((s, b) => s + toDisplay(b.amount), 0)
-            return (
+          {hook.workOrders.map(wo => (
               <WorkOrderRow
                 key={wo.id}
                 wo={wo}
@@ -106,7 +108,6 @@ export function WorkOrderPanel({ projectId, workOrders: initial, vendors, contex
                 onCancelCreateVendor={() => { hook.setPanelCreatingVendorForWoId(null); hook.setNewVendorName(''); hook.setNewVendorSpecialty('') }}
                 onSelectNewVendor={() => { hook.setPanelCreatingVendorForWoId(wo.id); hook.setNewVendorName(''); hook.setNewVendorSpecialty('') }}
                 onVendorChange={vendorId => hook.updateWoVendor(wo.id, vendorId || null)}
-                woBilled={woBilled}
                 showBillForm={hook.showBillForm === wo.id}
                 billForm={hook.billForm}
                 onBillFormChange={fn => hook.setBillForm(fn)}
@@ -125,8 +126,7 @@ export function WorkOrderPanel({ projectId, workOrders: initial, vendors, contex
                 onCloseTxnPicker={() => hook.setTxnPickerBillId(null)}
                 onLinkTransaction={(billId, transactionId) => hook.linkTransaction(wo.id, billId, transactionId)}
               />
-            )
-          })}
+          ))}
         </div>
       )}
     </section>

@@ -14,6 +14,7 @@ import {
   MAINTENANCE_STATUS_LABELS, LEASE_STATUS_LABELS, LEASE_STATUS_COLORS,
 } from '@/types'
 import { cn } from '@/lib/utils'
+import { formatLeaseRent, formatScheduledRent } from '@/lib/scheduled-rent'
 import { useRef, useEffect } from 'react'
 
 /* ------------------------------------------------------------------ */
@@ -39,11 +40,12 @@ interface RecentMessage {
 
 interface Unit {
   id: string; unitLabel: string; status: string;
-  monthlyRent: number | null; bedrooms: number | null;
+  bedrooms: number | null;
   tenant: { id: string; name: string; email: string; phone: string | null } | null
   leaseId: string | null;
   leaseEndDate: string | null; leaseStartDate: string | null;
   leaseStatus: string | null; leaseMonthlyRent: number | null;
+  leaseCurrency: string | null;
   paymentDueDay: number | null;
   openMaintenance: number; unreadMessages: number;
   maintenanceRequests: MaintenanceRequest[]
@@ -74,9 +76,6 @@ const fmtFull = (n: number) =>
 
 const fmtDate = (d: string) =>
   new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-
-const fmtMonthYear = (d: string) =>
-  new Date(d).toLocaleDateString('en-US', { month: 'short', year: '2-digit' })
 
 const fmtRelativeTime = (d: string) => {
   const diff = Date.now() - new Date(d).getTime()
@@ -159,7 +158,7 @@ export function PropertyOverview({ projectId, slug, address, city, state, proper
   }
 
   const leased = units.filter(u => u.status === 'LEASED').length
-  const monthlyRevenue = units.filter(u => u.status === 'LEASED' && u.monthlyRent).reduce((s, u) => s + (u.monthlyRent ?? 0), 0)
+  const monthlyRent = formatScheduledRent(units)
   const openMaintenance = units.reduce((s, u) => s + u.openMaintenance, 0)
   const unreadMessages = units.reduce((s, u) => s + u.unreadMessages, 0)
 
@@ -177,7 +176,7 @@ export function PropertyOverview({ projectId, slug, address, city, state, proper
           <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">{propertyType}</span>
         )}
         <span className="text-xs text-muted-foreground">{leased}/{units.length} leased</span>
-        {monthlyRevenue > 0 && <span className="text-xs font-medium">{fmt(monthlyRevenue)}/mo</span>}
+        <span className="text-xs font-medium">Scheduled rent/mo: {monthlyRent}</span>
         {openMaintenance > 0 && (
           <span className="flex items-center gap-1 text-xs text-orange-600">
             <Wrench className="h-3 w-3" />{openMaintenance} open
@@ -259,8 +258,8 @@ export function PropertyOverview({ projectId, slug, address, city, state, proper
                     )}
 
                     <div className="ml-auto flex items-center gap-4 shrink-0">
-                      {unit.monthlyRent && (
-                        <span className="text-xs font-medium tabular-nums hidden sm:block">{fmt(unit.monthlyRent)}/mo</span>
+                      {unit.leaseMonthlyRent != null && unit.leaseCurrency && (
+                        <span className="text-xs font-medium tabular-nums hidden sm:block">{formatLeaseRent(unit.leaseMonthlyRent, unit.leaseCurrency)}/mo</span>
                       )}
                       {(charged > 0 || paid > 0) && (
                         <span className={cn('text-xs font-medium tabular-nums hidden sm:block', balance > 0 ? 'text-red-600' : 'text-green-600')}>
@@ -297,7 +296,7 @@ export function PropertyOverview({ projectId, slug, address, city, state, proper
                               {unit.tenant.phone && <div className="flex justify-between"><span className="text-muted-foreground">Phone</span><a href={`tel:${unit.tenant.phone}`} className="text-primary hover:underline text-xs">{unit.tenant.phone}</a></div>}
                               {unit.leaseStartDate && unit.leaseEndDate && <div className="flex justify-between"><span className="text-muted-foreground">Period</span><span className="text-xs">{fmtDate(unit.leaseStartDate)} — {fmtDate(unit.leaseEndDate)}</span></div>}
                               {unit.leaseStatus && <div className="flex justify-between items-center"><span className="text-muted-foreground">Status</span><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', LEASE_STATUS_COLORS[unit.leaseStatus] ?? 'bg-muted')}>{LEASE_STATUS_LABELS[unit.leaseStatus] ?? unit.leaseStatus}</span></div>}
-                              {unit.leaseMonthlyRent && <div className="flex justify-between"><span className="text-muted-foreground">Rent</span><span className="font-medium">{fmt(unit.leaseMonthlyRent)}/mo</span></div>}
+                              {unit.leaseMonthlyRent != null && unit.leaseCurrency && <div className="flex justify-between"><span className="text-muted-foreground">Rent</span><span className="font-medium">{formatLeaseRent(unit.leaseMonthlyRent, unit.leaseCurrency)}/mo</span></div>}
                               {urgency && unit.leaseEndDate && (
                                 <div className={cn('mt-2 rounded-md border px-2.5 py-1.5 text-xs flex items-center gap-1.5', URGENCY_STYLES[urgency])}>
                                   <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -360,7 +359,7 @@ export function PropertyOverview({ projectId, slug, address, city, state, proper
                             </div>
                           ) : (
                             <div className="space-y-1.5">
-                              <p className="text-xs text-muted-foreground">No ledger records</p>
+                              <p className="text-xs text-muted-foreground">{unit.leaseId ? 'Not billed' : 'No ledger records'}</p>
                               <Link href={`/projects/${slug}/units/${unit.id}`} className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline">
                                 <ExternalLink className="h-3 w-3" /> Full ledger
                               </Link>

@@ -1,7 +1,6 @@
 'use client'
 
 import { useState } from 'react'
-import { toDisplay } from '@/lib/money'
 
 interface Vendor { id: string; name: string; specialty: string | null }
 interface Transaction { id: string; date: string; amount: string | number; description: string }
@@ -248,8 +247,6 @@ export function useWorkOrders(initial: WorkOrder[], vendors: Vendor[], projectId
     }
   }
 
-  const totalCosts = workOrders.flatMap(wo => wo.bills).reduce((s, b) => s + toDisplay(b.amount), 0)
-
   return {
     workOrders,
     showWoForm, setShowWoForm, savingWo,
@@ -266,6 +263,5 @@ export function useWorkOrders(initial: WorkOrder[], vendors: Vendor[], projectId
     woForm, setWoForm,
     createWorkOrder, updateWoStatus, updateWoVendor, handleCreateVendor,
     deleteWorkOrder, createBill, updateBillStatus, openTxnPicker, linkTransaction, deleteBill,
-    totalCosts,
   }
 }

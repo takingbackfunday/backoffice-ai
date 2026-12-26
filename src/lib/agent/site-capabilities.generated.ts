@@ -333,7 +333,7 @@ const _data: any[] = [
     "purpose": "Property portfolio dashboard showing occupancy rates, rent roll, and maintenance overview.",
     "jobsToBeDone": [
       "See occupancy rates across all properties",
-      "View total monthly rent and vacancy loss",
+      "View scheduled monthly rent by currency across the portfolio and for each property",
       "Check which leases are expiring soon",
       "See open maintenance requests across all properties",
       "Navigate to a specific property"
@@ -513,20 +513,21 @@ const _data: any[] = [
   {
     "route": "/projects/[slug]/jobs/[jobId]",
     "title": "Job detail",
-    "purpose": "View a single job — see linked quotes, invoices, work orders, cost margin summary, and manage subcontractor work orders.",
+    "purpose": "View job invoices, payments, quotes and time, and manage subcontractor work orders.",
     "jobsToBeDone": [
       "See all invoices and quotes linked to a specific job",
-      "View cost vs. revenue margin for this job",
+      "See invoiced sales excluding tax, payments recorded and outstanding including tax by currency",
       "Create a new work order for a subcontractor on this job",
       "Add a bill against an existing work order",
       "Change the job status (active, on hold, completed)",
-      "See total billed, total cost, and margin percentage"
+      "Check approved and paid work-order bills"
     ],
     "deepLinks": {},
     "reads": [
       "Job",
       "Invoice",
       "InvoiceLineItem",
+      "InvoicePayment",
       "Quote",
       "WorkOrder",
       "Bill",
@@ -1704,8 +1705,10 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     0,
     1,
     5,
+    12,
     14,
     16,
+    18,
     28
   ],
   "country": [
@@ -1850,6 +1853,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "each": [
     1,
     4,
+    12,
     19,
     33,
     51
@@ -1862,7 +1866,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     6
   ],
   "recorded": [
-    2
+    2,
+    18
   ],
   "review": [
     2,
@@ -2477,8 +2482,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     6
   ],
   "loss": [
-    6,
-    12
+    6
   ],
   "record": [
     6,
@@ -2795,7 +2799,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "summary": [
     9,
     13,
-    18,
     26
   ],
   "trip": [
@@ -2893,6 +2896,7 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "time": [
     11,
+    18,
     19,
     34,
     45
@@ -2977,19 +2981,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "properties": [
     12
   ],
-  "total": [
-    12,
-    18,
-    27,
-    29,
-    34,
-    58
-  ],
-  "vacancy": [
+  "scheduled": [
     12
   ],
   "check": [
     12,
+    18,
     20,
     23,
     31,
@@ -3072,7 +3069,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "single": [
     13,
     15,
-    18,
     22,
     24,
     26,
@@ -3207,7 +3203,8 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   ],
   "sales": [
     14,
-    16
+    16,
+    18
   ],
   "update": [
     14,
@@ -3325,12 +3322,14 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "paid": [
     15,
     17,
+    18,
     32,
     35,
     58
   ],
   "outstanding": [
     15,
+    18,
     26,
     32,
     35,
@@ -3419,6 +3418,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "drafts": [
     17
   ],
+  "payments": [
+    18,
+    48,
+    53,
+    57
+  ],
   "quotes": [
     18,
     19,
@@ -3429,6 +3434,13 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     30,
     31
   ],
+  "subcontractor": [
+    18,
+    37,
+    39,
+    46,
+    58
+  ],
   "orders": [
     18,
     19,
@@ -3437,25 +3449,15 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     57,
     58
   ],
-  "cost": [
-    18,
-    28,
-    37
-  ],
-  "margin": [
-    18,
-    28,
-    44
-  ],
-  "subcontractor": [
-    18,
-    37,
-    39,
-    46,
-    58
-  ],
-  "revenue": [
+  "invoiced": [
     18
+  ],
+  "excluding": [
+    18
+  ],
+  "including": [
+    18,
+    54
   ],
   "order": [
     18,
@@ -3502,13 +3504,14 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     23,
     37
   ],
-  "billed": [
-    18,
-    37
+  "approved": [
+    18
   ],
-  "percentage": [
+  "bills": [
     18,
-    28
+    22,
+    47,
+    57
   ],
   "jobs": [
     18,
@@ -3650,11 +3653,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "request": [
     22,
     23
-  ],
-  "bills": [
-    22,
-    47,
-    57
   ],
   "priority": [
     22,
@@ -3828,6 +3826,12 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     27,
     28
   ],
+  "total": [
+    27,
+    29,
+    34,
+    58
+  ],
   "before": [
     27,
     45,
@@ -3871,6 +3875,14 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     28,
     45
   ],
+  "cost": [
+    28,
+    37
+  ],
+  "margin": [
+    28,
+    44
+  ],
   "rules": [
     28,
     43,
@@ -3882,6 +3894,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     43
   ],
   "blended": [
+    28
+  ],
+  "percentage": [
     28
   ],
   "signatures": [
@@ -3981,6 +3996,9 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     37
   ],
   "agreed": [
+    37
+  ],
+  "billed": [
     37
   ],
   "actual": [
@@ -4326,11 +4344,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
   "network": [
     48
   ],
-  "payments": [
-    48,
-    53,
-    57
-  ],
   "potentially": [
     48
   ],
@@ -4527,9 +4540,6 @@ export const SITE_CAPABILITY_INDEX: Record<string, number[]> = {
     54
   ],
   "edited": [
-    54
-  ],
-  "including": [
     54
   ],
   "move": [

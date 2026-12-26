@@ -48,4 +48,6 @@ Design PRDs, SDDs, and roadmaps for features that are shipped or partially shipp
 
 ## Archived development logs (`docs/archive/`)
 
+- [Job totals and scheduled rent](archive/job-totals-and-scheduled-rent.md) — Calculation corrections retained from the retired Connected Work proposal.
+
 Point-in-time session handovers (`handover-*.md`), checkpoint reports (`checkpoint-*-report.md`), and historical verification/audit records (`accounting-depth-phase-one-verification.md`, `gate-7-connection-preflight.md`, `h5-splits-review-2026-12-08.md`, `mcp-live-audit-2026-11-29.md`, `mcp-pass-record-2026-12-10.md`), plus Stage B local verification (`stage-b.md`), Stage A hardening SDD (`sdd-stage-a-hardening.md`, shipped `v367`), and the Stage C C6 WCAG audit (`wcag-c6-audit.md`). Kept for traceability; do not treat them as current product status.

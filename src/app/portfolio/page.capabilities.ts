@@ -6,7 +6,7 @@ export const capability: PageCapability = {
   purpose: 'Property portfolio dashboard showing occupancy rates, rent roll, and maintenance overview.',
   jobsToBeDone: [
     'See occupancy rates across all properties',
-    'View total monthly rent and vacancy loss',
+    'View scheduled monthly rent by currency across the portfolio and for each property',
     'Check which leases are expiring soon',
     'See open maintenance requests across all properties',
     'Navigate to a specific property',
