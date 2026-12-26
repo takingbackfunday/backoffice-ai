@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma'
 import type { ToolDefinition } from '@/lib/llm/openrouter'
 import { toDisplay, money, computeInvoiceTotals } from '@/lib/money'
 import { deriveInvoiceStatus } from '@/lib/invoice-status'
+import { currentLease, scheduledRent } from '@/lib/scheduled-rent'
 import { getRentStatusAndCandidates } from '@/lib/domain/rent-status'
 import { DomainError } from '@/lib/domain/errors'
 import { activeReviewForMonth, monthRange, reviewMarkdownLink, reviewPath } from '@/lib/domain/review-links'
@@ -17,6 +18,15 @@ function formatCurrencyMap(map: Map<string, Decimal>, separator = ', '): string 
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([currency, amount]) => `${currency} ${toDisplay(amount).toLocaleString()}`)
     .join(separator)
+}
+
+const rentSelection = { ...currentLease, select: { currency: true, monthlyRent: true } }
+
+function scheduledRentSummary(units: { status: string; leases: { currency: string; monthlyRent: Decimal }[] }[]) {
+  const amounts = scheduledRent(units.map(({ status, leases }) => ({
+    status, leaseMonthlyRent: leases[0]?.monthlyRent, leaseCurrency: leases[0]?.currency,
+  })))
+  return amounts.size ? formatCurrencyMap(amounts) : 'No scheduled rent'
 }
 
 function formatCurrencyTotals(map: Map<string, { charged: Decimal; paid: Decimal }>): Record<string, { totalCharged: number; totalPaid: number; balance: number }> {
@@ -108,7 +118,7 @@ export const PROPERTY_TOOLS: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'get_occupancy_summary',
-      description: 'Get portfolio-wide or per-property occupancy rates and revenue summary.',
+      description: 'Get portfolio-wide or per-property occupancy rates and scheduled monthly rent by currency.',
       parameters: {
         type: 'object',
         properties: {
@@ -374,20 +384,14 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
   switch (toolName) {
     case 'list_properties': {
       const props = await prisma.propertyProfile.findMany({
-        where: { project: { userId, type: 'PROPERTY', isActive: true } },
+        where: { project: { userId, type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD' } },
         include: {
           project: { select: { name: true, slug: true } },
           units: {
             select: {
               id: true,
               status: true,
-              monthlyRent: true,
-              leases: {
-                where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
-                select: { currency: true },
-                orderBy: { startDate: 'desc' },
-                take: 1,
-              },
+              leases: rentSelection,
             },
           },
         },
@@ -396,13 +400,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       const rows = props.map(p => {
         const total = p.units.length
         const leased = p.units.filter(u => u.status === 'LEASED').length
-        const revenueByCurrency = new Map<string, Decimal>()
-        for (const u of p.units) {
-          if (u.status !== 'LEASED' || !u.monthlyRent) continue
-          const currency = u.leases[0]?.currency ?? 'USD'
-          addToCurrencyMap(revenueByCurrency, currency, money(u.monthlyRent))
-        }
-        return `${p.project.name} | ${p.address}${p.city ? ', ' + p.city : ''} | ${leased}/${total} occupied | ${formatCurrencyMap(revenueByCurrency)}/mo revenue`
+        return `${p.project.name} | ${p.address}${p.city ? ', ' + p.city : ''} | ${leased}/${total} occupied | Scheduled rent/mo: ${scheduledRentSummary(p.units)}`
       })
       return rows.join('\n')
     }
@@ -443,10 +441,8 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         include: {
           propertyProfile: { include: { project: { select: { name: true } } } },
           leases: {
-            where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
+            ...currentLease,
             include: { tenant: { select: { name: true } }, },
-            orderBy: { startDate: 'desc' },
-            take: 1,
           },
         },
         orderBy: [{ propertyProfile: { project: { name: 'asc' } } }, { unitLabel: 'asc' }],
@@ -454,38 +450,27 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
       if (!units.length) return 'No units found.'
       return units.map(u => {
         const lease = u.leases[0]
-        const currency = lease?.currency ?? 'USD'
-        return `${u.propertyProfile.project.name} / ${u.unitLabel} | ${u.status} | ${u.monthlyRent ? toDisplay(u.monthlyRent) : 0} ${currency}/mo | Tenant: ${lease?.tenant.name ?? 'none'} | Lease ends: ${lease?.endDate ? new Date(lease.endDate).toISOString().slice(0, 10) : 'n/a'}`
+        const rent = lease ? `Lease rent: ${toDisplay(lease.monthlyRent)} ${lease.currency}/mo` : 'No active lease'
+        return `${u.propertyProfile.project.name} / ${u.unitLabel} | ${u.status} | ${rent} | Tenant: ${lease?.tenant.name ?? 'none'} | Lease ends: ${lease?.endDate ? new Date(lease.endDate).toISOString().slice(0, 10) : 'n/a'}`
       }).join('\n')
     }
 
     case 'get_occupancy_summary': {
-      const propFilter = a.propertyName
-        ? { project: { userId, type: 'PROPERTY' as const, isActive: true, name: { contains: String(a.propertyName), mode: 'insensitive' as const } } }
-        : { project: { userId, type: 'PROPERTY' as const, isActive: true } }
       const units = await prisma.unit.findMany({
-        where: { propertyProfile: propFilter },
+        where: { propertyProfile: { project: {
+          userId, type: 'PROPERTY', isActive: true, accountingRole: 'STANDARD',
+          ...(a.propertyName ? { name: { contains: String(a.propertyName), mode: 'insensitive' as const } } : {}),
+        } } },
         select: {
           status: true,
-          monthlyRent: true,
-          leases: {
-            where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
-            select: { currency: true },
-            orderBy: { startDate: 'desc' },
-            take: 1,
-          },
+          leases: rentSelection,
         },
       })
       if (!units.length) return 'No units found.'
       const total = units.length
       const leased = units.filter(u => u.status === 'LEASED').length
       const vacant = units.filter(u => u.status === 'VACANT').length
-      const revenueByCurrency = new Map<string, Decimal>()
-      for (const u of units) {
-        if (u.status !== 'LEASED' || !u.monthlyRent) continue
-        addToCurrencyMap(revenueByCurrency, u.leases[0]?.currency ?? 'USD', money(u.monthlyRent))
-      }
-      return `Total units: ${total}\nLeased: ${leased} (${Math.round(leased / total * 100)}%)\nVacant: ${vacant}\nMonthly revenue: ${formatCurrencyMap(revenueByCurrency)}`
+      return `Total units: ${total}\nLeased: ${leased} (${Math.round(leased / total * 100)}%)\nVacant: ${vacant}\nScheduled rent/mo: ${scheduledRentSummary(units)}`
     }
 
     case 'list_leases': {
@@ -565,7 +550,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
         include: {
           propertyProfile: { include: { project: { select: { name: true } } } },
           leases: {
-            where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
+            ...currentLease,
             include: {
               tenant: { select: { name: true } },
               invoices: {
@@ -573,8 +558,6 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
                 include: { lineItems: true, payments: true },
               },
             },
-            orderBy: { startDate: 'desc' },
-            take: 1,
           },
         },
         orderBy: [{ propertyProfile: { project: { name: 'asc' } } }, { unitLabel: 'asc' }],
@@ -593,7 +576,7 @@ export async function dispatchPropertyTool(userId: string, toolName: string, arg
             addToCurrencyMap(balancesByCurrency, inv.currency, balance)
           }
         }
-        const rent = l ? `${toDisplay(l.monthlyRent)} ${l.currency}/mo` : '0 USD/mo'
+        const rent = l ? `${toDisplay(l.monthlyRent)} ${l.currency}/mo` : 'No active lease'
         return `${u.propertyProfile.project.name} / ${u.unitLabel} | ${u.status} | Tenant: ${l?.tenant.name ?? 'vacant'} | Rent: ${rent} | Balance: ${formatCurrencyMap(balancesByCurrency)} | Ends: ${l?.endDate ? l.endDate.toISOString().slice(0, 10) : 'n/a'}`
       }).join('\n')
     }

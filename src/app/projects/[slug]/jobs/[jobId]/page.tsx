@@ -11,7 +11,7 @@ import {
   INVOICE_STATUS_COLORS,
 } from '@/types'
 import { WorkOrderPanel } from '@/components/projects/work-order-panel'
-import Decimal from 'decimal.js'
+import { jobInvoiceTotals } from '@/lib/job-financials'
 import { computeInvoiceTotals, toDisplay } from '@/lib/money'
 
 interface PageParams { params: Promise<{ slug: string; jobId: string }> }
@@ -48,14 +48,6 @@ const fmt = (n: number, currency = 'USD') =>
 const fmtDate = (d: Date | string) =>
   new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
 
-function invoiceTotal(items: { quantity: Decimal.Value; unitPrice: Decimal.Value }[]) {
-  return items.reduce((s, i) => s + toDisplay(i.unitPrice) * toDisplay(i.quantity), 0)
-}
-
-function invoicePaid(payments: { amount: Decimal.Value }[]) {
-  return payments.reduce((s, p) => s + toDisplay(p.amount), 0)
-}
-
 function SectionHeader({ title, count }: { title: string; count: number }) {
   return (
     <div className="flex items-center gap-2 mb-3">
@@ -90,8 +82,8 @@ export default async function JobDetailPage({ params }: PageParams) {
     include: {
       invoices: {
         include: {
-          lineItems: { select: { quantity: true, unitPrice: true, isTaxLine: true } },
-          payments: { select: { amount: true } },
+          lineItems: { select: { quantity: true, unitPrice: true, isTaxLine: true, forgivenAt: true } },
+          payments: { select: { amount: true, voidedAt: true } },
         },
         orderBy: { issueDate: 'desc' },
       },
@@ -120,12 +112,9 @@ export default async function JobDetailPage({ params }: PageParams) {
 
   const currency = project.clientProfile.currency ?? 'USD'
 
-  const totalInvoiced = job.invoices.reduce((s, inv) => s + invoiceTotal(inv.lineItems), 0)
-  const totalPaid     = job.invoices.reduce((s, inv) => s + invoicePaid(inv.payments), 0)
+  const totals = [...jobInvoiceTotals(job.invoices)]
   const totalMinutes  = job.timeEntries.reduce((s, e) => s + e.minutes, 0)
   const totalHours    = totalMinutes / 60
-  const totalCosts    = job.workOrders.flatMap(wo => wo.bills).reduce((s, b) => s + toDisplay(b.amount), 0)
-  const margin        = totalInvoiced - totalCosts
 
   const hub = getHubRoute(project.type)
 
@@ -171,23 +160,25 @@ export default async function JobDetailPage({ params }: PageParams) {
         </div>
 
         {/* Summary strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-8">
-          <div className="rounded-lg border bg-card p-3">
-            <p className="text-xs text-muted-foreground mb-0.5">Invoiced</p>
-            <p className="text-sm font-semibold">{fmt(totalInvoiced, currency)}</p>
-          </div>
-          <div className="rounded-lg border bg-card p-3">
-            <p className="text-xs text-muted-foreground mb-0.5">Collected</p>
-            <p className="text-sm font-semibold">{fmt(totalPaid, currency)}</p>
-          </div>
-          <div className="rounded-lg border bg-card p-3">
-            <p className="text-xs text-muted-foreground mb-0.5">Costs</p>
-            <p className="text-sm font-semibold">{fmt(totalCosts, currency)}</p>
-          </div>
-          <div className={cn('rounded-lg border bg-card p-3', margin >= 0 ? '' : 'border-red-200')}>
-            <p className="text-xs text-muted-foreground mb-0.5">Margin</p>
-            <p className={cn('text-sm font-semibold', margin >= 0 ? 'text-green-700' : 'text-red-600')}>{fmt(margin, currency)}</p>
-          </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-8">
+          {([
+            ['invoiced', 'Invoiced excluding tax'],
+            ['recorded', 'Payments recorded'],
+            ['outstanding', 'Outstanding incl. tax'],
+          ] as const).map(([key, label]) => (
+            <div key={key} className="rounded-lg border bg-card p-3">
+              <p className="text-xs text-muted-foreground mb-0.5">{label}</p>
+              {totals.length === 0 && <p className="text-sm text-muted-foreground">No issued invoices</p>}
+              {totals.map(([code, amounts]) => (
+                <div key={code} className="text-sm font-semibold tabular-nums">
+                  {fmt(toDisplay(amounts[key]), code)}
+                  {key === 'outstanding' && amounts.credit.gt(0) && (
+                    <p className="text-xs font-normal">Credit: {fmt(toDisplay(amounts.credit), code)}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          ))}
           <div className="rounded-lg border bg-card p-3">
             <p className="text-xs text-muted-foreground mb-0.5">Time logged</p>
             <p className="text-sm font-semibold">{totalHours.toFixed(1)} hrs</p>
@@ -212,8 +203,8 @@ export default async function JobDetailPage({ params }: PageParams) {
                 {job.invoices.length === 0 ? (
                   <EmptyRow label="No invoices yet" />
                 ) : job.invoices.map(inv => {
-                  const total = invoiceTotal(inv.lineItems)
-                  const paid  = invoicePaid(inv.payments)
+                  const { total, paid } = computeInvoiceTotals(inv)
+                  const excluded = inv.status === 'DRAFT' || inv.status === 'VOID'
                   return (
                     <tr key={inv.id} className="hover:bg-muted/20">
                       <td className="px-3 py-2">
@@ -229,8 +220,8 @@ export default async function JobDetailPage({ params }: PageParams) {
                           {INVOICE_STATUS_LABELS[inv.status] ?? inv.status}
                         </span>
                       </td>
-                      <td className="px-3 py-2 text-right tabular-nums">{fmt(total, inv.currency)}</td>
-                      <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{fmt(paid, inv.currency)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">{fmt(toDisplay(total), inv.currency)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{excluded ? '—' : fmt(toDisplay(paid), inv.currency)}</td>
                       <td className="px-3 py-2 text-right text-muted-foreground">{fmtDate(inv.dueDate)}</td>
                     </tr>
                   )

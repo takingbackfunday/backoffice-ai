@@ -165,19 +165,21 @@ describe('Property read tools per-currency and overdue math (T05/T16)', () => {
     expect(JSON.parse(raw)).toMatchObject({ reviewLink: '/review?start=1', reviewMarkdownLink: '[Review](/review?start=1)' })
   })
 
-  it('list_properties groups monthly revenue by lease currency', async () => {
+  it('list_properties uses scheduled lease rent by currency, never the unit listing price', async () => {
     mocks.propertyProfileFindMany.mockResolvedValue([{
       project: { name: 'Oak', slug: 'oak' },
       address: '1 Oak St',
       city: 'Springfield',
       units: [
-        { id: 'u1', status: 'LEASED', monthlyRent: 100, leases: [{ currency: 'USD' }] },
-        { id: 'u2', status: 'LEASED', monthlyRent: 200, leases: [{ currency: 'EUR' }] },
+        { id: 'u1', status: 'LEASED', monthlyRent: 999, leases: [{ currency: 'USD', monthlyRent: 100 }] },
+        { id: 'u2', status: 'LEASED', monthlyRent: 999, leases: [{ currency: 'EUR', monthlyRent: 200 }] },
+        { id: 'u3', status: 'LEASED', monthlyRent: 999, leases: [] },
       ],
     }])
     const out = await dispatchPropertyTool('user-1', 'list_properties', {})
     expect(out).toContain('USD 100')
     expect(out).toContain('EUR 200')
+    expect(out).not.toContain('999')
     expect(out).not.toContain('$')
   })
 })

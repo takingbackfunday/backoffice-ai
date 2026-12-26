@@ -9,7 +9,7 @@ import {
   BILL_STATUS_LABELS,
   BILL_STATUS_COLORS,
 } from '@/types'
-import { toDisplay } from '@/lib/money'
+import { fmtMoney, toDisplay } from '@/lib/money'
 import { VendorCreateInline } from './vendor-create-inline'
 
 interface Vendor { id: string; name: string; specialty: string | null }
@@ -55,7 +55,6 @@ interface Props {
   onSelectNewVendor: () => void
   onVendorChange: (vendorId: string) => void
   // Bills
-  woBilled: number
   showBillForm: boolean
   billForm: BillForm
   onBillFormChange: (updater: (p: BillForm) => BillForm) => void
@@ -81,7 +80,7 @@ export function WorkOrderRow({
   vendorsList, creatingVendor, newVendorName, onNewVendorNameChange,
   newVendorSpecialty, onNewVendorSpecialtyChange, savingVendor,
   onCreateVendor, onCancelCreateVendor, onSelectNewVendor, onVendorChange,
-  woBilled, showBillForm, billForm, onBillFormChange, savingBill,
+  showBillForm, billForm, onBillFormChange, savingBill,
   uploadingBill, onBillFileChange, onSubmitBill, onShowBillForm,
   onHideBillForm, onUpdateBillStatus, onDeleteBill,
   txnPickerBillId, unlinkedTxns, loadingTxns, onOpenTxnPicker,
@@ -109,10 +108,7 @@ export function WorkOrderRow({
         </div>
         <div className="flex items-center gap-3 shrink-0">
           {wo.agreedCost && (
-            <span className="text-xs text-muted-foreground tabular-nums">{fmt(toDisplay(wo.agreedCost))}</span>
-          )}
-          {woBilled > 0 && (
-            <span className="text-xs tabular-nums font-medium">{fmt(woBilled)}</span>
+            <span className="text-xs text-muted-foreground tabular-nums">Agreed: {fmtMoney(wo.agreedCost)}</span>
           )}
           <select
             value={wo.status}
@@ -186,7 +182,7 @@ export function WorkOrderRow({
                       )}
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="font-medium tabular-nums">{fmt(toDisplay(bill.amount))}</span>
+                      <span className="font-medium tabular-nums">{fmtMoney(bill.amount)}</span>
                       <select
                         value={bill.status}
                         onChange={e => onUpdateBillStatus(bill.id, e.target.value)}

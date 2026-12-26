@@ -26,12 +26,13 @@ interface RecentMessage {
 }
 interface Unit {
   id: string; unitLabel: string; status: string;
-  monthlyRent: number | null; bedrooms: number | null;
+  bedrooms: number | null;
   bathrooms: number | null; squareFootage: number | null;
   tenant: { id: string; name: string; email: string; phone: string | null } | null
   leaseId: string | null;
   leaseEndDate: string | null; leaseStartDate: string | null;
   leaseStatus: string | null; leaseMonthlyRent: number | null;
+  leaseCurrency: string | null;
   paymentDueDay: number | null;
   openMaintenance: number; unreadMessages: number;
   hasOverdueRent: boolean; balance: number; paymentStatusScore: number;
@@ -111,7 +112,6 @@ export default async function PortfolioPage({ searchParams }: PageProps) {
       id: unit.id,
       unitLabel: unit.unitLabel,
       status: unit.status,
-      monthlyRent: unit.monthlyRent,
       bedrooms: unit.bedrooms,
       bathrooms: unit.bathrooms,
       squareFootage: unit.squareFootage,
@@ -121,6 +121,7 @@ export default async function PortfolioPage({ searchParams }: PageProps) {
       leaseStartDate: unit.leaseStartDate,
       leaseStatus: unit.leaseStatus,
       leaseMonthlyRent: unit.leaseMonthlyRent,
+      leaseCurrency: unit.leaseCurrency,
       paymentDueDay: unit.paymentDueDay,
       openMaintenance: unit.openMaintenance,
       unreadMessages: unit.unreadMessages,
@@ -140,7 +141,6 @@ export default async function PortfolioPage({ searchParams }: PageProps) {
     leasedUnits: kpis.leasedUnits,
     vacantUnits: kpis.vacantUnits,
     openMaintenance: kpis.openMaintenance,
-    monthlyRevenue: kpis.monthlyRevenue,
     expiringLeases: kpis.expiringLeases,
     unreadMessages: kpis.unreadMessages,
     overduePayments: kpis.overduePayments,

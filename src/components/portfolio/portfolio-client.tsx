@@ -15,6 +15,7 @@ import {
   MAINTENANCE_STATUS_LABELS, LEASE_STATUS_LABELS, LEASE_STATUS_COLORS,
 } from '@/types'
 import { cn } from '@/lib/utils'
+import { formatLeaseRent, formatScheduledRent } from '@/lib/scheduled-rent'
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -39,12 +40,13 @@ interface RecentMessage {
 
 interface Unit {
   id: string; unitLabel: string; status: string;
-  monthlyRent: number | null; bedrooms: number | null;
+  bedrooms: number | null;
   bathrooms: number | null; squareFootage: number | null;
   tenant: { id: string; name: string; email: string; phone: string | null } | null
   leaseId: string | null;
   leaseEndDate: string | null; leaseStartDate: string | null;
   leaseStatus: string | null; leaseMonthlyRent: number | null;
+  leaseCurrency: string | null;
   paymentDueDay: number | null;
   openMaintenance: number; unreadMessages: number;
   // Pre-computed payment status from SQL
@@ -69,7 +71,7 @@ interface Property {
 
 interface Kpis {
   totalUnits: number; leasedUnits: number; vacantUnits: number;
-  openMaintenance: number; monthlyRevenue: number; expiringLeases: number;
+  openMaintenance: number; expiringLeases: number;
   unreadMessages: number; overduePayments: number; activeApplicants: number;
   recentPaymentsCount?: number
 }
@@ -131,6 +133,7 @@ function paymentStatusScore(unit: Unit): number {
 
 function PaymentStatusBadge({ unit }: { unit: Unit }) {
   if (!unit.tenant) return <span className="text-muted-foreground/30 text-xs">—</span>
+  if (unit.paymentStatusScore === 0) return <span className="text-xs text-muted-foreground">Not billed</span>
   if (unit.balance === 0) return <span className="text-xs font-medium text-green-600">Paid</span>
   const score = paymentStatusScore(unit)
   const configs: Record<number, { label: string; bg: string; text: string }> = {
@@ -296,6 +299,7 @@ export function PortfolioClient({ properties, kpis, isOnboarding = false }: {
   }, [unitDetails, unitLoading])
 
   const occupancyPct = kpis.totalUnits > 0 ? Math.round((kpis.leasedUnits / kpis.totalUnits) * 100) : 0
+  const monthlyRent = useMemo(() => formatScheduledRent(properties.flatMap(p => p.units)), [properties])
 
   /* Notices (Studio pattern) */
   const notices = useMemo(() => {
@@ -433,7 +437,7 @@ export function PortfolioClient({ properties, kpis, isOnboarding = false }: {
             sub={`${kpis.leasedUnits} leased`}
             color={occupancyPct >= 80 ? 'teal' : occupancyPct >= 50 ? 'amber' : 'red'}
           />
-          <KpiCard label="Revenue/mo" value={fmt(kpis.monthlyRevenue)} color={kpis.monthlyRevenue > 0 ? 'teal' : 'neutral'} />
+          <KpiCard label="Scheduled rent/mo" value={monthlyRent} color={monthlyRent === '—' ? 'neutral' : 'teal'} />
           <KpiCard
             label="Leased"
             value={kpis.leasedUnits}
@@ -647,7 +651,7 @@ export function PortfolioClient({ properties, kpis, isOnboarding = false }: {
             const units = propertyFilter ? property.units.filter(u => matchesFilter(u)) : property.units
             const leasedCount = property.units.filter(u => u.status === 'LEASED').length
             const propOccupancyPct = property.units.length > 0 ? Math.round((leasedCount / property.units.length) * 100) : 0
-            const propRevenue = property.units.filter(u => u.status === 'LEASED' && u.monthlyRent).reduce((s, u) => s + (u.monthlyRent ?? 0), 0)
+            const propertyRent = formatScheduledRent(property.units)
             const propExpiring = property.units.filter(u => getLeaseUrgency(u.leaseEndDate) !== null).length
             const propOverdue = property.units.filter(u => hasOverdueRent(u)).length
             const propMaintenance = property.units.reduce((s, u) => s + u.openMaintenance, 0)
@@ -691,11 +695,11 @@ export function PortfolioClient({ properties, kpis, isOnboarding = false }: {
                     </div>
                   </div>
 
-                  {/* Revenue */}
+                  {/* Scheduled rent */}
                   <div style={{ textAlign: 'right' }}>
-                    <p style={{ fontSize: 10, color: '#aaa', margin: '0 0 1px', whiteSpace: 'nowrap' }}>Revenue/mo</p>
-                    <p style={{ fontSize: 14, fontWeight: 600, margin: 0, fontVariantNumeric: 'tabular-nums', color: propRevenue > 0 ? '#0d9488' : '#aaa' }}>
-                      {propRevenue > 0 ? fmt(propRevenue) : '—'}
+                    <p style={{ fontSize: 10, color: '#aaa', margin: '0 0 1px' }}>Scheduled rent/mo</p>
+                    <p style={{ fontSize: 14, fontWeight: 600, margin: 0, fontVariantNumeric: 'tabular-nums', color: propertyRent === '—' ? '#aaa' : '#0d9488' }}>
+                      {propertyRent}
                     </p>
                   </div>
 
@@ -936,7 +940,7 @@ function ExpandedPanel({ unit, property, detail, onCreateMaintenance, onSendMess
   const urgency = getLeaseUrgency(unit.leaseEndDate)
   const days = unit.leaseEndDate ? daysUntil(unit.leaseEndDate) : null
   const invoices = detail?.invoices ?? unit.invoices
-  const activeInvoices = invoices.filter(inv => inv.status !== 'VOID')
+  const activeInvoices = invoices.filter(inv => inv.status !== 'VOID' && inv.status !== 'DRAFT')
   const charged = activeInvoices.reduce((s, inv) => s + inv.lineItemTotal, 0)
   const paid = activeInvoices.reduce((s, inv) => s + inv.paymentTotal, 0)
   const balance = charged - paid
@@ -965,7 +969,7 @@ function ExpandedPanel({ unit, property, detail, onCreateMaintenance, onSendMess
               {unit.tenant.phone && <div className="flex justify-between"><span className="text-muted-foreground">Phone</span><a href={`tel:${unit.tenant.phone}`} className="text-primary hover:underline text-xs">{unit.tenant.phone}</a></div>}
               {unit.leaseStartDate && unit.leaseEndDate && <div className="flex justify-between"><span className="text-muted-foreground">Period</span><span className="text-xs">{fmtDate(unit.leaseStartDate)} — {fmtDate(unit.leaseEndDate)}</span></div>}
               {unit.leaseStatus && <div className="flex justify-between items-center"><span className="text-muted-foreground">Status</span><span className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', LEASE_STATUS_COLORS[unit.leaseStatus] ?? 'bg-muted')}>{LEASE_STATUS_LABELS[unit.leaseStatus] ?? unit.leaseStatus}</span></div>}
-              {unit.leaseMonthlyRent && <div className="flex justify-between"><span className="text-muted-foreground">Rent</span><span className="font-medium">{fmtFull(unit.leaseMonthlyRent)}/mo</span></div>}
+              {unit.leaseMonthlyRent != null && unit.leaseCurrency && <div className="flex justify-between"><span className="text-muted-foreground">Rent</span><span className="font-medium">{formatLeaseRent(unit.leaseMonthlyRent, unit.leaseCurrency)}/mo</span></div>}
               {urgency && unit.leaseEndDate && (
                 <div className={cn('mt-1 rounded-md border px-2.5 py-1.5 text-xs flex items-center gap-1.5', URGENCY_STYLES[urgency])}>
                   <AlertTriangle className="h-3 w-3 shrink-0" />
@@ -1028,7 +1032,7 @@ function ExpandedPanel({ unit, property, detail, onCreateMaintenance, onSendMess
             </div>
           ) : (
             <div className="space-y-1.5">
-              <p className="text-xs text-muted-foreground">No ledger records</p>
+              <p className="text-xs text-muted-foreground">{unit.leaseId && detail ? 'Not billed' : 'No ledger records'}</p>
               <Link href={`/projects/${property.slug}/units/${unit.id}`} className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline">
                 <ExternalLink className="h-3 w-3" /> Full ledger
               </Link>

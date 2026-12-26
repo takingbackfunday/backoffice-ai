@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma'
 import Decimal from 'decimal.js'
+import { toDisplay } from '@/lib/money'
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                               */
@@ -683,15 +684,13 @@ export interface PortfolioKpis {
   leasedUnits: number
   vacantUnits: number
   openMaintenance: number
-  monthlyRevenue: number
   expiringLeases: number
   unreadMessages: number
   overduePayments: number
 }
 
 /**
- * Computes all Portfolio KPIs in a single SQL pass.
- * Replaces the JS iteration over all units/leases/invoices.
+ * Portfolio counts. Scheduled rent rolls up the same unit summaries shown in each row.
  */
 export async function fetchPortfolioKpis(userId: string): Promise<PortfolioKpis> {
   const now = new Date()
@@ -703,7 +702,6 @@ export async function fetchPortfolioKpis(userId: string): Promise<PortfolioKpis>
     leased_units: bigint
     vacant_units: bigint
     open_maintenance: bigint
-    monthly_revenue: bigint | null
     expiring_leases: bigint
     unread_messages: bigint
     overdue_payments: bigint
@@ -715,7 +713,7 @@ export async function fetchPortfolioKpis(userId: string): Promise<PortfolioKpis>
       WHERE w."userId" = ${userId} AND w."accountingRole" = 'STANDARD' AND w."type" = 'PROPERTY' AND w."isActive" = true
     ),
     all_units AS (
-      SELECT u."id", u."status", u."monthlyRent"
+      SELECT u."id", u."status"
       FROM "Unit" u
       JOIN property_workspaces pw ON pw."pp_id" = u."propertyProfileId"
     ),
@@ -723,9 +721,7 @@ export async function fetchPortfolioKpis(userId: string): Promise<PortfolioKpis>
       SELECT
         l."id",
         l."unitId",
-        l."endDate",
-        l."monthlyRent",
-        l."status" AS lease_status
+        l."endDate"
       FROM "Lease" l
       JOIN all_units au ON au."id" = l."unitId"
       WHERE l."status" IN ('ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH')
@@ -773,9 +769,6 @@ export async function fetchPortfolioKpis(userId: string): Promise<PortfolioKpis>
       (SELECT COUNT(*) FROM "MaintenanceRequest" mr
        JOIN all_units au ON au."id" = mr."unitId"
        WHERE mr."status" IN ('OPEN', 'SCHEDULED', 'IN_PROGRESS')) AS open_maintenance,
-      (SELECT COALESCE(SUM(al."monthlyRent"), 0) FROM active_leases al
-       JOIN all_units au ON au."id" = al."unitId"
-       WHERE au."status" = 'LEASED' AND al."monthlyRent" IS NOT NULL) AS monthly_revenue,
       (SELECT COUNT(*) FROM active_leases al
        WHERE al."endDate" IS NOT NULL
          AND al."endDate" >= ${nowStr}::date
@@ -792,7 +785,6 @@ export async function fetchPortfolioKpis(userId: string): Promise<PortfolioKpis>
     leasedUnits: Number(row.leased_units),
     vacantUnits: Number(row.vacant_units),
     openMaintenance: Number(row.open_maintenance),
-    monthlyRevenue: Number(row.monthly_revenue ?? 0),
     expiringLeases: Number(row.expiring_leases),
     unreadMessages: Number(row.unread_messages),
     overduePayments: Number(row.overdue_payments),
@@ -807,7 +799,6 @@ export interface UnitSummary {
   id: string
   unitLabel: string
   status: string
-  monthlyRent: number | null
   bedrooms: number | null
   bathrooms: number | null
   squareFootage: number | null
@@ -820,6 +811,7 @@ export interface UnitSummary {
   leaseStartDate: string | null
   leaseStatus: string | null
   leaseMonthlyRent: number | null
+  leaseCurrency: string | null
   paymentDueDay: number | null
   openMaintenance: number
   unreadMessages: number
@@ -845,7 +837,6 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
     unit_id: string
     unit_label: string
     unit_status: string
-    monthly_rent: bigint | null
     bedrooms: number | null
     bathrooms: bigint | null
     square_footage: number | null
@@ -857,7 +848,8 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
     lease_end_date: Date | null
     lease_start_date: Date | null
     lease_status: string | null
-    lease_monthly_rent: bigint | null
+    lease_monthly_rent: Decimal | null
+    lease_currency: string | null
     payment_due_day: number | null
     open_maintenance: bigint
     unread_messages: bigint
@@ -877,7 +869,6 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
         u."id",
         u."unitLabel",
         u."status",
-        u."monthlyRent",
         u."bedrooms",
         u."bathrooms",
         u."squareFootage",
@@ -896,11 +887,11 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
     ),
     active_leases AS (
       SELECT DISTINCT ON (l."unitId")
-        l."id", l."unitId", l."endDate", l."startDate", l."status", l."monthlyRent", l."paymentDueDay", l."tenantId"
+        l."id", l."unitId", l."endDate", l."startDate", l."status", l."monthlyRent", l."currency", l."paymentDueDay", l."tenantId"
       FROM "Lease" l
       JOIN unit_data ud ON ud."id" = l."unitId"
       WHERE l."status" IN ('ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH')
-      ORDER BY l."unitId", l."startDate" DESC
+      ORDER BY l."unitId", l."startDate" DESC, l."id"
     ),
     invoice_agg AS (
       SELECT
@@ -932,8 +923,8 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
     payment_stats AS (
       SELECT
         di."leaseId",
-        SUM(CASE WHEN di.derived_status NOT IN ('VOID') THEN di.total ELSE 0 END) AS charged,
-        SUM(CASE WHEN di.derived_status NOT IN ('VOID') THEN di.paid ELSE 0 END) AS paid,
+        SUM(CASE WHEN di.derived_status NOT IN ('VOID', 'DRAFT') THEN di.total ELSE 0 END) AS charged,
+        SUM(CASE WHEN di.derived_status NOT IN ('VOID', 'DRAFT') THEN di.paid ELSE 0 END) AS paid,
         SUM(CASE WHEN di.derived_status = 'OVERDUE' THEN di.total - di.paid ELSE 0 END) AS overdue_balance,
         MAX(CASE WHEN di.derived_status = 'OVERDUE' THEN di."dueDate" END) AS oldest_overdue
       FROM derived_invoices di
@@ -943,7 +934,6 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
       ud."id" AS unit_id,
       ud."unitLabel" AS unit_label,
       ud."status" AS unit_status,
-      ud."monthlyRent" AS monthly_rent,
       ud."bedrooms",
       ud."bathrooms",
       ud."squareFootage" AS square_footage,
@@ -956,6 +946,7 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
       al."startDate" AS lease_start_date,
       al."status" AS lease_status,
       al."monthlyRent" AS lease_monthly_rent,
+      al."currency" AS lease_currency,
       al."paymentDueDay" AS payment_due_day,
       (SELECT COUNT(*) FROM "MaintenanceRequest" mr
        WHERE mr."unitId" = ud."id" AND mr."status" IN ('OPEN', 'SCHEDULED', 'IN_PROGRESS')) AS open_maintenance,
@@ -965,7 +956,7 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
       COALESCE(ps.charged - ps.paid, 0) AS balance,
       CASE
         WHEN t."id" IS NULL THEN 0
-        WHEN ps.charged = 0 THEN 0
+        WHEN COALESCE(ps.charged, 0) = 0 THEN 0
         WHEN ps.charged - ps.paid <= 0 THEN 1
         WHEN ps.paid > 0 AND ps.paid < ps.charged THEN 2
         WHEN ps.oldest_overdue IS NOT NULL AND CURRENT_DATE - ps.oldest_overdue::date >= 60 THEN 5
@@ -991,7 +982,6 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
     id: r.unit_id,
     unitLabel: r.unit_label,
     status: r.unit_status,
-    monthlyRent: r.monthly_rent ? Number(r.monthly_rent) : null,
     bedrooms: r.bedrooms,
     bathrooms: r.bathrooms ? Number(r.bathrooms) : null,
     squareFootage: r.square_footage,
@@ -1003,7 +993,8 @@ export async function fetchUnitSummaries(userId: string): Promise<UnitSummary[]>
     leaseEndDate: r.lease_end_date?.toISOString() ?? null,
     leaseStartDate: r.lease_start_date?.toISOString() ?? null,
     leaseStatus: r.lease_status,
-    leaseMonthlyRent: r.lease_monthly_rent ? Number(r.lease_monthly_rent) : null,
+    leaseMonthlyRent: r.lease_monthly_rent == null ? null : toDisplay(r.lease_monthly_rent),
+    leaseCurrency: r.lease_currency,
     paymentDueDay: r.payment_due_day,
     openMaintenance: Number(r.open_maintenance),
     unreadMessages: Number(r.unread_messages),
@@ -1106,8 +1097,12 @@ export async function fetchUnitDetail(userId: string, unitId: string): Promise<U
         COALESCE((SELECT SUM(CASE WHEN p."voidedAt" IS NULL THEN p."amount" ELSE 0 END) FROM "InvoicePayment" p WHERE p."invoiceId" = inv."id"), 0) AS paid
       FROM "Invoice" inv
       LEFT JOIN "InvoiceLineItem" li ON li."invoiceId" = inv."id"
-      WHERE inv."leaseId" IN (SELECT "id" FROM "Lease" WHERE "unitId" = ${unitId})
-        AND inv."status" != 'VOID'
+      WHERE inv."leaseId" = (
+        SELECT "id" FROM "Lease" WHERE "unitId" = ${unitId}
+          AND "status" IN ('ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH')
+        ORDER BY "startDate" DESC, "id" LIMIT 1
+      )
+        AND inv."status" NOT IN ('DRAFT', 'VOID')
       GROUP BY inv."id", inv."invoiceNumber", inv."status", inv."period", inv."dueDate"
       ORDER BY inv."dueDate" DESC
       LIMIT 12

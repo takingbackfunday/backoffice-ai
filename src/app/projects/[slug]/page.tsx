@@ -9,6 +9,7 @@ import { PropertySetupForm } from '@/components/projects/property-setup-form'
 import { JOB_STATUS_LABELS } from '@/types'
 import Link from 'next/link'
 import { toDisplay, computeInvoiceTotals } from '@/lib/money'
+import { currentLease } from '@/lib/scheduled-rent'
 
 interface PageParams { params: Promise<{ slug: string }> }
 
@@ -29,18 +30,16 @@ export default async function ProjectDetailPage({ params }: PageParams) {
           units: {
             include: {
               leases: {
-                where: { status: { in: ['ACTIVE', 'EXPIRING_SOON', 'MONTH_TO_MONTH'] } },
+                ...currentLease,
                 include: {
                   tenant: { select: { id: true, name: true, email: true, phone: true } },
                   invoices: {
-                    where: { status: { not: 'VOID' } },
+                    where: { status: { notIn: ['DRAFT', 'VOID'] } },
                     include: { lineItems: true, payments: true },
                     orderBy: { dueDate: 'desc' },
                     take: 12,
                   },
                 },
-                orderBy: { startDate: 'desc' },
-                take: 1,
               },
               maintenanceRequests: {
                 where: { status: { in: ['OPEN', 'SCHEDULED', 'IN_PROGRESS'] } },
@@ -152,14 +151,14 @@ export default async function ProjectDetailPage({ params }: PageParams) {
             id: u.id,
             unitLabel: u.unitLabel,
             status: u.status,
-            monthlyRent: u.monthlyRent ? toDisplay(u.monthlyRent) : null,
             bedrooms: u.bedrooms,
             tenant: u.leases[0]?.tenant ?? null,
             leaseId: u.leases[0]?.id ?? null,
             leaseEndDate: u.leases[0]?.endDate?.toISOString() ?? null,
             leaseStartDate: u.leases[0]?.startDate?.toISOString() ?? null,
             leaseStatus: u.leases[0]?.status ?? null,
-            leaseMonthlyRent: u.leases[0]?.monthlyRent ? toDisplay(u.leases[0].monthlyRent) : null,
+            leaseMonthlyRent: u.leases[0] ? toDisplay(u.leases[0].monthlyRent) : null,
+            leaseCurrency: u.leases[0]?.currency ?? null,
             paymentDueDay: u.leases[0]?.paymentDueDay ?? null,
             openMaintenance: u._count.maintenanceRequests,
             unreadMessages: u._count.messages,
