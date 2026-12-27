@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx'
 import { buildStatementsPreview } from './preview'
 import { buildStatementsWorkbook, StatementsSnapshotRow } from './render-xlsx'
 import { canonicalizePdfStreamOrder, generateStatementsPdf } from './render-pdf'
-import { AccountInfo, CategoryGroupInfo, StatementsPreview, StatementRowInput } from './types'
+import { AccountInfo, CategoryGroupInfo, MovementMatchInput, StatementsPreview, StatementRowInput } from './types'
 import type { StatementsEngineInput } from './preview'
 
 // ── A small complete fixture payload, mirroring what freeze persists ────────
@@ -180,6 +180,84 @@ describe('buildStatementsWorkbook — gate 11', () => {
     expect(rows).toContainEqual(['Variance note — Net income (VARIANCE)', 'January rent timing'])
     expect((await generateStatementsPdf(record)).equals(await generateStatementsPdf(record))).toBe(true)
   })
+
+  it('renders both lines of a partial match in Transactions instead of keying by transaction', () => {
+    const partialPreview = buildStatementsPreview({
+      ...engineInput,
+      movementMatchesByLineId: new Map<string, MovementMatchInput>([
+        ['draw-mar', { matchId: 'match-draw', kind: 'TRANSFER', matchedCents: -10_000, remainderCents: -10_000 }],
+      ]),
+    })
+    const record = snapshot({ payload: payloadFor(partialPreview) })
+    const workbook = XLSX.read(buildStatementsWorkbook(record), { type: 'buffer' })
+    const txRows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets.Transactions, { header: 1, defval: '' })
+    const drawRows = txRows.filter(entry => entry[0] === 'draw-mar')
+    expect(drawRows).toHaveLength(2)
+    expect(drawRows.map(entry => entry[3])).toEqual(['TRANSFER', 'UNCLASSIFIED'])
+    expect(drawRows.map(entry => entry[8])).toEqual([-100, -100])
+    const bridgeRows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets.Bridge, { header: 1, defval: '' })
+    expect(bridgeRows.find(entry => entry[0] === 'UNCLASSIFIED')).toEqual(['UNCLASSIFIED', -100, 1])
+    expect(bridgeRows.find(entry => entry[0] === 'TRANSFER')).toEqual(['TRANSFER', -100, 1])
+  })
+
+  it('shows prior unclassified gross beside the net only when a column carries it', () => {
+    const withPrior = buildStatementsPreview({
+      ...engineInput,
+      scope: { ...engineInput.scope, comparatives: ['PRIOR_YTD', 'PRIOR_FY'] },
+      comparativeRows: [
+        row('prior-rem-out', '2025-01-05', -11_000, cats.rent),
+        row('prior-rem-in', '2025-01-06', 11_000, cats.rent),
+      ],
+      movementMatchesByLineId: new Map<string, MovementMatchInput>([
+        ['prior-rem-out', { matchId: 'prior-match', kind: 'TRANSFER', matchedCents: -10_000, remainderCents: -1_000 }],
+        ['prior-rem-in', { matchId: 'prior-match', kind: 'TRANSFER', matchedCents: 10_000, remainderCents: 1_000 }],
+      ]),
+    })
+    const record = snapshot({ payload: { ...payloadFor(withPrior), version: '2026.2', comparatives: withPrior.comparatives } })
+    const workbook = XLSX.read(buildStatementsWorkbook(record), { type: 'buffer' })
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['Comparative P&L'], { header: 1, defval: '' })
+    const header = rows.find(entry => entry[0] === 'Column')
+    expect(header).toContain('Unclassified gross')
+    const priorRow = rows.find(entry => entry[0] === 'PRIOR_YTD' && entry[1] !== 'Coverage')
+    expect(priorRow).toMatchObject({ 4: 0, 5: 2, 6: 20 })
+    // CURRENT now carries line-derived fields: a true 0/0, shown as zeroes.
+    const currentRow = rows.find(entry => entry[0] === 'CURRENT')
+    expect(currentRow).toMatchObject({ 4: 0, 5: 0, 6: 0 })
+  })
+
+  it('leaves gross cells blank (never 0) for stored columns without gross fields', async () => {
+    const withPrior = buildStatementsPreview({
+      ...engineInput,
+      scope: { ...engineInput.scope, comparatives: ['PRIOR_YTD', 'PRIOR_FY'] },
+      comparativeRows: [
+        row('prior-rem-out', '2025-01-05', -11_000, cats.rent),
+        row('prior-rem-in', '2025-01-06', 11_000, cats.rent),
+      ],
+      movementMatchesByLineId: new Map<string, MovementMatchInput>([
+        ['prior-rem-out', { matchId: 'prior-match', kind: 'TRANSFER', matchedCents: -10_000, remainderCents: -1_000 }],
+        ['prior-rem-in', { matchId: 'prior-match', kind: 'TRANSFER', matchedCents: 10_000, remainderCents: 1_000 }],
+      ]),
+    })
+    // Simulate a historical stored payload: CURRENT predates the gross fields.
+    const legacyColumns = (withPrior.comparatives?.columns ?? []).map(column => {
+      if (column.id !== 'CURRENT') return column
+      const rest = { ...column }
+      delete rest.unclassifiedCount
+      delete rest.unclassifiedAbsCents
+      return rest
+    })
+    const legacyRecord = snapshot({ payload: { ...payloadFor(withPrior), version: '2026.2',
+      comparatives: { ...withPrior.comparatives, columns: legacyColumns } } })
+    const workbook = XLSX.read(buildStatementsWorkbook(legacyRecord), { type: 'buffer' })
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['Comparative P&L'], { header: 1, defval: '' })
+    expect(rows.find(entry => entry[0] === 'Column')).toContain('Unclassified gross')
+    expect(rows.find(entry => entry[0] === 'CURRENT')).toMatchObject({ 5: '', 6: '' })
+    expect(rows.find(entry => entry[0] === 'PRIOR_YTD')).toMatchObject({ 5: 2, 6: 20 })
+    // PDF likewise omits the segment for the field-less column: the same
+    // payload with a true CURRENT 0/0 renders identical PDF bytes.
+    const trueZeroRecord = snapshot({ payload: { ...payloadFor(withPrior), version: '2026.2', comparatives: withPrior.comparatives } })
+    expect((await generateStatementsPdf(legacyRecord)).equals(await generateStatementsPdf(trueZeroRecord))).toBe(true)
+  }, 30_000)
 
   it('changes with the payload and shows the equity tie in the workbook', () => {
     const changed = snapshot({ payload: payloadFor({ ...preview, grossActivityCents: preview.grossActivityCents + 100 }) })

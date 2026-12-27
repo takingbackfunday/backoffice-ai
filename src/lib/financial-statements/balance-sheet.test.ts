@@ -72,7 +72,10 @@ const baseInput = (over: Partial<StatementsEngineInput> = {}): StatementsEngineI
   rows: baseRows,
   balanceRows: baseRows,
   anchors: baseAnchors,
-  movementMatchesByLineId: new Map([['card-pay-out', 'CARD_SETTLEMENT'], ['card-pay-in', 'CARD_SETTLEMENT']]),
+  movementMatchesByLineId: new Map([
+    ['card-pay-out', { matchId: 'match-card', kind: 'CARD_SETTLEMENT' as const, matchedCents: -25_000, remainderCents: 0 }],
+    ['card-pay-in', { matchId: 'match-card', kind: 'CARD_SETTLEMENT' as const, matchedCents: 25_000, remainderCents: 0 }],
+  ]),
   debts: [],
   balanceItems: baseItems,
   properties: [{ workspaceId: 'prop-a', name: 'Duplex', purchasePriceCents: 2_000_000, purchaseDate: '2024-06-01' }],
@@ -117,6 +120,44 @@ describe('buildBalanceSheet — the equity tie (SDD §6)', () => {
     expect(sheet.attribution.transfersCents).toBe(-100_000)
     expect(sheet.attribution.totalCents).toBe(sheet.unreconciledDifferenceCents)
     expect(preview.readiness.steps.classify.blockers.some(b => b.code === 'TRANSFER_RESIDUAL')).toBe(true)
+  })
+
+  it('keeps the signed attribution identity with opposite partial remainders and surfaces every leg', () => {
+    const partialRows = [
+      row('partial-out', 'checking', '2026-04-01', -11_000, CAT.transfer),
+      row('partial-in', 'card', '2026-04-01', 10_000, CAT.transfer),
+      row('partial-out-2', 'checking', '2026-05-01', -10_000, CAT.transfer),
+      row('partial-in-2', 'card', '2026-05-01', 11_000, CAT.transfer),
+    ]
+    const preview = build({
+      rows: [...baseRows, ...partialRows],
+      balanceRows: [...baseRows, ...partialRows],
+      anchors: baseAnchors.map(anchor => anchor.id === 'ck-d' ? { ...anchor, balanceCents: 1_144_000 }
+        : anchor.id === 'card-d' ? { ...anchor, balanceCents: -179_000 } : anchor),
+      movementMatchesByLineId: new Map([
+        ...baseInput().movementMatchesByLineId!,
+        ['partial-out', { matchId: 'match-p1', kind: 'TRANSFER' as const, matchedCents: -10_000, remainderCents: -1_000 }],
+        ['partial-in', { matchId: 'match-p1', kind: 'TRANSFER' as const, matchedCents: 10_000, remainderCents: 0 }],
+        ['partial-out-2', { matchId: 'match-p2', kind: 'TRANSFER' as const, matchedCents: -10_000, remainderCents: 0 }],
+        ['partial-in-2', { matchId: 'match-p2', kind: 'TRANSFER' as const, matchedCents: 10_000, remainderCents: 1_000 }],
+      ]),
+    })
+    const sheet = preview.balanceSheet
+    // Signed buckets net to zero, so attribution stays signed and tied — the
+    // remainders are visible as lines/blocker, never folded into the buckets.
+    expect(preview.bucketTotals.UNCLASSIFIED).toBe(0)
+    expect(preview.bucketTotals.TRANSFER).toBe(0)
+    expect(sheet.attribution.transfersCents).toBe(0)
+    expect(sheet.attribution.unclassifiedCents).toBe(0)
+    expect(sheet.attribution.totalCents).toBe(sheet.unreconciledDifferenceCents)
+    expect(sheet.unreconciledDifferenceCents).toBe(0)
+    expect(sheet.attribution.subjects.transactionIds).toEqual(expect.arrayContaining([
+      'partial-out', 'partial-in', 'partial-out-2', 'partial-in-2',
+    ]))
+    const remainders = preview.classified.filter(line => line.warnings.includes('PARTIAL_MOVEMENT_REMAINDER'))
+    expect(remainders.map(line => line.amountCents)).toEqual([-1_000, 1_000])
+    const blocker = preview.readiness.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker).toMatchObject({ amountCents: 2_000, lineCount: 2, waivable: false })
   })
 
   it('keeps the identity when a card carries a credit (positive) balance', () => {
@@ -357,7 +398,10 @@ describe('difference attribution — identity property test (gate 2)', () => {
           { id: 'card-o', accountId: 'card', date: '2025-12-31', balanceCents: 0, source: 'STATEMENT', evidence: null },
           { id: 'card-d', accountId: 'card', date: '2026-06-30', balanceCents: card, source: 'STATEMENT', evidence: null },
         ],
-        movementMatchesByLineId: new Map([['pay-out', 'CARD_SETTLEMENT'], ['pay-in', 'CARD_SETTLEMENT']]),
+        movementMatchesByLineId: new Map([
+          ['pay-out', { matchId: 'match-pay', kind: 'CARD_SETTLEMENT' as const, matchedCents: -30_000, remainderCents: 0 }],
+          ['pay-in', { matchId: 'match-pay', kind: 'CARD_SETTLEMENT' as const, matchedCents: 30_000, remainderCents: 0 }],
+        ]),
         debts: [{
           id: 'debt-1', creditor: 'Bank', kind: 'MORTGAGE', workspaceId: 'prop-a', currency: 'USD',
           originalAmountCents: 2_500_000, originationDate: '2023-01-01', interestRatePct: 6, monthlyPaymentCents: 30_000,

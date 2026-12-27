@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildStatementsPreview, StatementsEngineInput } from './preview'
-import { AccountInfo, CategoryGroupInfo, StatementRowInput } from './types'
+import { AccountInfo, CategoryGroupInfo, MovementMatchInput, StatementRowInput } from './types'
 import { priorPeriodRanges, varianceBasisPoints } from './comparative-pnl'
 
 // ── A complete, ready-to-issue month-end fixture ────────────────────────────
@@ -96,6 +96,134 @@ describe('comparative columns and deposit adjustments', () => {
     expect(result.balanceSheet.opening.depositsHeldCents).toBe(40_000)
     expect(result.balanceSheet.attribution.depositsCents).toBe(0)
     expect(result.balanceSheet.attribution.totalCents).toBe(result.balanceSheet.unreconciledDifferenceCents)
+  })
+})
+
+describe('partial movement remainders (slice C)', () => {
+  const movement = (kind: MovementMatchInput['kind'], matchedCents: number, remainderCents: number, matchId: string): MovementMatchInput =>
+    ({ matchId, kind, matchedCents, remainderCents })
+
+  it('blocks readiness non-waivably when opposite partial remainders net both buckets to zero', () => {
+    const checkingRows = [
+      row('partial-out-1', '2026-02-15', -11_000, cats.draw),
+      row('partial-out-2', '2026-03-15', -10_000, cats.draw),
+    ]
+    const savingsRows = [
+      { ...row('partial-in-1', '2026-02-15', 10_000, cats.draw), accountId: 'savings' },
+      { ...row('partial-in-2', '2026-03-15', 11_000, cats.draw), accountId: 'savings' },
+    ]
+    const rows = [...input.rows, ...checkingRows, ...savingsRows]
+    const view = buildStatementsPreview({
+      ...input,
+      scope: { ...input.scope, accountIds: ['checking', 'savings'] },
+      accounts: [...accounts, { id: 'savings', name: 'Savings', kind: 'CASH', currency: 'USD' }],
+      rows,
+      balanceRows: rows.map(entry => ({ transactionId: entry.transactionId, accountId: entry.accountId, date: entry.date, amountCents: entry.amountCents })),
+      anchors: [
+        ...input.anchors.map(anchor => anchor.id === 'ck-d' ? { ...anchor, balanceCents: 259_000 } : anchor),
+        { id: 'sv-o', accountId: 'savings', date: '2025-12-31', balanceCents: 0, source: 'STATEMENT' as const, evidence: null },
+        { id: 'sv-d', accountId: 'savings', date: '2026-03-31', balanceCents: 21_000, source: 'STATEMENT' as const, evidence: null },
+      ],
+      movementMatchesByLineId: new Map([
+        ['partial-out-1', movement('TRANSFER', -10_000, -1_000, 'match-1')],
+        ['partial-in-1', movement('TRANSFER', 10_000, 0, 'match-1')],
+        ['partial-out-2', movement('TRANSFER', -10_000, 0, 'match-2')],
+        ['partial-in-2', movement('TRANSFER', 10_000, 1_000, 'match-2')],
+      ]),
+      waivers: [{ code: 'UNCLASSIFIED', subjectKey: 'unclassified', explanation: 'Try to waive the remainders.', byUserId: 'u', at: '2026-04-01' }],
+    })
+    expect(view.bucketTotals.UNCLASSIFIED).toBe(0)
+    expect(view.bucketTotals.TRANSFER).toBe(0)
+    const remainders = view.classified.filter(line => line.warnings.includes('PARTIAL_MOVEMENT_REMAINDER'))
+    expect(remainders.map(line => line.amountCents)).toEqual([-1_000, 1_000])
+    const blocker = view.readiness.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker).toMatchObject({ amountCents: 2_000, lineCount: 2, waivable: false, waived: false })
+    expect(view.readiness.ready).toBe(false)
+    expect(view.readiness.steps.classify.warnings.filter(warning => warning.code === 'PARTIAL_MOVEMENT_REMAINDER')).toHaveLength(2)
+  })
+
+  it('shows prior-year opposite remainders gross in the comparative columns, not as zero', () => {
+    const priorRows = [
+      row('prior-rem-out', '2025-01-05', -11_000, cats.draw),
+      row('prior-rem-in', '2025-01-06', 11_000, cats.draw),
+    ]
+    const view = buildStatementsPreview({
+      ...input,
+      comparativeRows: priorRows,
+      movementMatchesByLineId: new Map([
+        ['prior-rem-out', movement('TRANSFER', -10_000, -1_000, 'prior-match')],
+        ['prior-rem-in', movement('TRANSFER', 10_000, 1_000, 'prior-match')],
+      ]),
+    })
+    const byId = new Map((view.comparatives?.columns ?? []).map(column => [column.id, column]))
+    // CURRENT gross is line-derived too: a true 0/0 here, proven from classified lines.
+    expect(byId.get('CURRENT')).toMatchObject({ unclassifiedCents: 0, unclassifiedCount: 0, unclassifiedAbsCents: 0 })
+    for (const id of ['PRIOR_YTD', 'PRIOR_FY'] as const) {
+      expect(byId.get(id)).toMatchObject({ unclassifiedCents: 0, unclassifiedCount: 2, unclassifiedAbsCents: 2_000 })
+    }
+    // Prior partials never leak into current-period readiness.
+    expect(view.readiness.ready).toBe(true)
+    expect(view.classified.some(line => line.warnings.includes('PARTIAL_MOVEMENT_REMAINDER'))).toBe(false)
+  })
+
+  it('shows opposite current remainders gross on the CURRENT comparative column, not as zero', () => {
+    const currentRemainders = [
+      row('cur-rem-out', '2026-01-05', -11_000, cats.draw),
+      row('cur-rem-in', '2026-01-06', 11_000, cats.draw),
+    ]
+    const view = buildStatementsPreview({
+      ...input,
+      rows: [...input.rows, ...currentRemainders],
+      comparativeRows: [],
+      movementMatchesByLineId: new Map([
+        ['cur-rem-out', movement('TRANSFER', -10_000, -1_000, 'cur-match')],
+        ['cur-rem-in', movement('TRANSFER', 10_000, 1_000, 'cur-match')],
+      ]),
+    })
+    const current = view.comparatives?.columns.find(column => column.id === 'CURRENT')
+    expect(current).toMatchObject({ unclassifiedCents: 0, unclassifiedCount: 2, unclassifiedAbsCents: 2_000 })
+    expect(view.bucketTotals.UNCLASSIFIED).toBe(0)
+    const blocker = view.readiness.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker).toMatchObject({ amountCents: 2_000, lineCount: 2, waivable: false })
+  })
+
+  it('keeps a conflicting allocation non-waivable at preview level despite a wildcard waiver', () => {
+    const conflictRow = row('conflict-leg', '2026-02-15', -11_000, cats.insurance, 'prop-a')
+    const view = buildStatementsPreview({
+      ...input,
+      rows: [...input.rows, conflictRow],
+      allocationsByLineId: new Map([['conflict-leg', [
+        { amountCents: -10_000, treatment: 'expense' as const },
+        { amountCents: -1_000, treatment: 'excluded' as const },
+      ]]]),
+      movementMatchesByLineId: new Map([
+        ['conflict-leg', movement('TRANSFER', -10_000, -1_000, 'conflict-match')],
+      ]),
+      waivers: [{ code: 'UNCLASSIFIED', subjectKey: '*', explanation: 'Old wildcard waiver.', byUserId: 'u', at: '2026-04-01' }],
+    })
+    const lines = view.classified.filter(line => line.transactionId === 'conflict-leg')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ bucket: 'UNCLASSIFIED', rule: 2, amountCents: -11_000, warnings: ['CONFLICTING_MOVEMENT_ALLOCATION'] })
+    const blocker = view.readiness.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker).toMatchObject({ amountCents: 11_000, lineCount: 1, waivable: false, waived: false })
+    expect(blocker?.message).toContain('conflicting movement allocation')
+    expect(blocker?.message).toContain('cannot be waived')
+    expect(blocker?.message).not.toContain('when waived')
+    expect(blocker?.message).not.toContain('$')
+    expect(view.readiness.ready).toBe(false)
+    expect(view.readiness.steps.classify.warnings.some(warning => warning.code === 'CONFLICTING_MOVEMENT_ALLOCATION')).toBe(true)
+  })
+
+  it('pins the one-leg-in-scope asymmetry at preview level: no entry means category classification', () => {
+    // Loader boundary: a match whose counterpart account is outside the set
+    // scope is dropped before preview, so this leg classifies as the expense
+    // its category states — there is no rule-2 entry and no remainder line.
+    const leg = row('one-leg-out', '2026-02-15', -11_000, cats.insurance, 'prop-a')
+    const view = buildStatementsPreview({ ...input, rows: [...input.rows, leg] })
+    const lines = view.classified.filter(line => line.transactionId === 'one-leg-out')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({ bucket: 'EXPENSE', rule: 5, amountCents: -11_000 })
+    expect(lines[0].warnings).not.toContain('PARTIAL_MOVEMENT_REMAINDER')
   })
 })
 

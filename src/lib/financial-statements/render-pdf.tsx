@@ -101,7 +101,11 @@ function ComparativePnlSection({ comparison, scoped }: { comparison: Record<stri
     {scoped && <Text style={S.small}>Coverage refers to selected-account ledger activity, not non-cash items. See Notes for deposit scope.</Text>}
     {columns.map(column => {
       const period = asRecord(column.incomeStatement)
-      return <Text style={S.small} key={String(column.id)}>{names[column.id as ColumnName]}: {String(period.from)} – {String(period.to)} · {String(column.coverageStatus)} · unclassified net {fmt(column.unclassifiedCents)} · {asArray(column.coverageGaps).length} coverage gaps</Text>
+      // Gross segment only from carried numeric fields: absent fields render
+      // nothing (unknown), never a 0.00 gross.
+      const grossCount = typeof column.unclassifiedCount === 'number' ? column.unclassifiedCount : undefined
+      const grossAbs = typeof column.unclassifiedAbsCents === 'number' ? column.unclassifiedAbsCents : undefined
+      return <Text style={S.small} key={String(column.id)}>{names[column.id as ColumnName]}: {String(period.from)} – {String(period.to)} · {String(column.coverageStatus)} · unclassified net {fmt(column.unclassifiedCents)}{grossCount !== undefined && grossCount > 0 && grossAbs !== undefined ? ` · unclassified gross ${fmt(grossAbs)} across ${grossCount} lines` : ''} · {asArray(column.coverageGaps).length} coverage gaps</Text>
     })}
     <View style={[S.row, S.bold]}>
       <Text style={S.label}>Line</Text><Text style={cell}>Current YTD</Text>

@@ -31,7 +31,7 @@ import { loadStatementInputs, parseWaivers, type LoadedStatements } from './load
 import { buildStatementsPreview } from './preview'
 import { suggestImprovements, suggestStatementRoles, RoleSuggestion, ImprovementSuggestion } from './role-suggestions'
 import {
-  COMPARATIVE_IDS, ComparativeId, StatementsPreview, WaiverInput, centsFromDecimal, AllocationPortionInput,
+  COMPARATIVE_IDS, ComparativeId, MovementMatchInput, StatementsPreview, WaiverInput, centsFromDecimal, AllocationPortionInput,
 } from './types'
 
 export { FinancialStatementsError }
@@ -187,6 +187,18 @@ function snapshotSummary(row: {
   }
 }
 
+/**
+ * Signed movement legs for hashing, sorted by lineId: identity, kind and both
+ * signed cent fields. Editing `matchedAmount` (or swapping the match) must
+ * change every fingerprint/digest that embeds movements — lineId+kind alone
+ * would silently reuse a stale preview hash across a partial-match edit.
+ */
+export function movementFingerprintRows(movements: ReadonlyMap<string, MovementMatchInput> | undefined) {
+  return [...(movements ?? [])]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .map(([lineId, match]) => [lineId, match.matchId, match.kind, match.matchedCents, match.remainderCents])
+}
+
 export function statementInputFingerprints(loaded: LoadedStatements) {
   const { engine, categories } = loaded
   const set = engine.scope
@@ -199,7 +211,7 @@ export function statementInputFingerprints(loaded: LoadedStatements) {
     ...(engine.escrowEntries?.length ? { escrowEntries: engine.escrowEntries } : {}),
     ...(engine.escrowAnchors?.length ? { escrowAnchors: engine.escrowAnchors } : {}),
     taxonomy: [engine.groups, categories], properties: engine.properties, deposits: [engine.leases, engine.depositEvents?.filter(event => event.date <= set.asOfDate) ?? []],
-    allocations: [...(engine.allocationsByLineId ?? [])], movements: [...(engine.movementMatchesByLineId ?? [])],
+    allocations: [...(engine.allocationsByLineId ?? [])], movements: movementFingerprintRows(engine.movementMatchesByLineId),
   })
 }
 
@@ -447,7 +459,7 @@ export function createFinancialStatementsService(db: Db) {
       roles: loaded.categories.map(category => [category.id, category.statementRole]),
       allocations: [...(loaded.engine.allocationsByLineId ?? new Map<string, AllocationPortionInput[]>())]
         .map(([lineId, portions]) => [lineId, portions.map(portion => [portion.amountCents, portion.treatment])]),
-      movements: [...(loaded.engine.movementMatchesByLineId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>())],
+      movements: movementFingerprintRows(loaded.engine.movementMatchesByLineId),
       ...(loaded.engine.fixedAssets?.length ? { fixedAssets: loaded.engine.fixedAssets } : {}),
       ...(loaded.engine.escrowEntries?.length ? { escrowEntries: loaded.engine.escrowEntries } : {}),
       ...(loaded.engine.escrowAnchors?.length ? { escrowAnchors: loaded.engine.escrowAnchors } : {}),

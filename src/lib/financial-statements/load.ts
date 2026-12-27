@@ -29,7 +29,7 @@ import { FinancialStatementsError } from './errors'
 import {
   AccountAnchorInput, AccountInfo, AllocationPortionInput, BalanceItemInput, CategoryGroupInfo,
   CategoryInfo, ComparativeId, COMPARATIVE_IDS, DebtInput, DebtKind, DebtStatus, EscrowAnchorInput, EscrowEntryInput, FixedAssetInput, LeaseInput,
-  PropertyInput, StatementRole, StatementPeriodInput, StatementRowInput, WaiverInput,
+  MovementMatchInput, PropertyInput, StatementRole, StatementPeriodInput, StatementRowInput, WaiverInput,
 } from './types'
 import type { EscrowEntryKind } from '@/lib/debts/escrow'
 import { centsFromDecimal } from './types'
@@ -492,7 +492,15 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     legCounts.set(match.fromTransactionId, (legCounts.get(match.fromTransactionId) ?? 0) + 1)
     legCounts.set(match.toTransactionId, (legCounts.get(match.toTransactionId) ?? 0) + 1)
   }
-  const movementMatchesByLineId = new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>()
+  // Signed per-leg inputs: each leg carries the covered cents signed to its
+  // own direction plus `leg - matched` as the remainder, so a partial match
+  // (e.g. −€110 against +€100) leaves a visible −€10 remainder downstream.
+  // One-leg-in-scope boundary: when only one leg's account is in
+  // `set.accountIds`, `txById` omits the absent leg and the match is skipped
+  // here — its currency, splits and duplicate-match validity cannot be
+  // verified inside scope. The in-scope leg then classifies on its own
+  // category/allocation (the loader asymmetry pinned in classify/preview tests).
+  const movementMatchesByLineId = new Map<string, MovementMatchInput>()
   for (const match of matches) {
     const from = txById.get(match.fromTransactionId)
     const to = txById.get(match.toTransactionId)
@@ -504,8 +512,20 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     if (fromCents * toCents >= 0 || matchedCents <= 0 || matchedCents > Math.min(Math.abs(fromCents), Math.abs(toCents))) continue
     if (legCounts.get(from.id) !== 1 || legCounts.get(to.id) !== 1) continue
     if (movementMatchesByLineId.has(from.id) || movementMatchesByLineId.has(to.id)) continue
-    movementMatchesByLineId.set(from.id, match.kind)
-    movementMatchesByLineId.set(to.id, match.kind)
+    const fromSigned = fromCents < 0 ? -matchedCents : matchedCents
+    const toSigned = toCents < 0 ? -matchedCents : matchedCents
+    movementMatchesByLineId.set(from.id, {
+      matchId: match.id,
+      kind: match.kind,
+      matchedCents: fromSigned,
+      remainderCents: fromCents - fromSigned,
+    })
+    movementMatchesByLineId.set(to.id, {
+      matchId: match.id,
+      kind: match.kind,
+      matchedCents: toSigned,
+      remainderCents: toCents - toSigned,
+    })
   }
 
   const periodRows = rowsRaw.filter(row => iso(row.date) >= periodFrom && iso(row.date) <= asOf).flatMap(toLineRows)

@@ -531,6 +531,7 @@ const itemWrite = z.object({
 const deletedRecord = z.object({ id: text, deleted: z.boolean() })
 const statementBlocker = z.object({
   code: text, step: text, subjectKey: text, message: text, amountCents: money.nullable(),
+  lineCount: z.number().int().optional(),
   waivable: z.boolean(), waived: z.boolean(), waiverExplanation: text.nullable(),
 })
 const statementWarning = z.object({ code: text, step: text, subjectKey: text, message: text, amountCents: money.nullable() })
@@ -551,7 +552,8 @@ const statementsPreview = z.object({
   bucketTotals: z.record(text, money), grossActivityCents: money,
   taxWarnings: scopedTaxWarningsOutput.optional(),
   comparatives: z.object({ columns: z.array(z.object({ id: z.enum(['CURRENT', 'PRIOR_YTD', 'PRIOR_FY']),
-    incomeStatement: z.unknown(), coverageStatus: z.enum(['complete', 'partial', 'empty']), unclassifiedCents: money, coverageGaps: z.array(z.unknown()) })),
+    incomeStatement: z.unknown(), coverageStatus: z.enum(['complete', 'partial', 'empty']), unclassifiedCents: money,
+    unclassifiedCount: z.number().int().optional(), unclassifiedAbsCents: money.optional(), coverageGaps: z.array(z.unknown()) })),
   lines: z.array(z.object({ key: text, label: text, kind: z.enum(['group', 'category', 'total']), section: text, currentCents: money,
     priorYtdCents: money.nullable(), priorFyCents: money.nullable(), varianceCents: money.nullable(), variancePctBps: z.number().int().nullable() })),
   issuedPrior: z.object({ revision: z.number().int(), netIncomeCents: money, differenceCents: money, scopeDiffers: z.boolean() }).optional() }).optional(),

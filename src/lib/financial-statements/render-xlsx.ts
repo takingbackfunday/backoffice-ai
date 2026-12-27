@@ -71,10 +71,19 @@ export function buildStatementsWorkbook(snapshot: StatementsSnapshotRow): Buffer
     for (const line of asArray(comparison.lines).map(asRecord)) rows.push([text(line.section), text(line.kind === 'category' ? `  ${line.label}` : line.label), money(line.currentCents),
       ...(hasYtd ? [money(line.priorYtdCents), money(line.varianceCents), line.variancePctBps == null ? text('') : { t: 'n' as const, v: Number(line.variancePctBps) / 10_000, z: '0.00%' }] : []),
       ...(hasFy ? [money(line.priorFyCents)] : [])])
-    rows.push([], ['Column', 'Coverage', 'Start', 'End', 'Unclassified net'].map(text))
+    // Gross unclassified columns appear only when a stored/new column carries
+    // non-offsettable totals, so pre-existing payloads render byte-identically.
+    const hasUnclassifiedGross = columns.some(column => Number(column.unclassifiedCount ?? 0) > 0)
+    rows.push([], ['Column', 'Coverage', 'Start', 'End', 'Unclassified net', ...(hasUnclassifiedGross ? ['Unclassified lines', 'Unclassified gross'] : [])].map(text))
     for (const column of columns) {
       const period = asRecord(column.incomeStatement)
-      rows.push([text(column.id), text(column.coverageStatus), text(period.from), text(period.to), money(column.unclassifiedCents)])
+      // Blank, never 0, when a stored column carries no gross fields: absent
+      // is unknown, not a proven zero (count() would otherwise print 0).
+      rows.push([text(column.id), text(column.coverageStatus), text(period.from), text(period.to), money(column.unclassifiedCents),
+        ...(hasUnclassifiedGross ? [
+          typeof column.unclassifiedCount === 'number' ? count(column.unclassifiedCount) : text(''),
+          typeof column.unclassifiedAbsCents === 'number' ? money(column.unclassifiedAbsCents) : text(''),
+        ] : [])])
       for (const gap of asArray(column.coverageGaps).map(asRecord)) rows.push([text(column.id), text(gap.message)])
     }
     rows.push([text('Expense increases are positive. Empty or partial coverage does not establish zero activity.')])

@@ -398,6 +398,67 @@ it('freezes the same hash after the in-scope account is archived', async () => {
   expect(second.contentHash).toBe(first.contentHash)
 })
 
+it('carries signed partial-match remainders from the loader and rehashes on a matchedAmount edit (slice C)', async () => {
+  const close = await db.taxClose.create({
+    data: { userId: f.userId, taxYear: 2026, accountIds: [f.checking.id, f.savings.id], status: 'DRAFT' },
+  })
+  const outId = `${f.token}-partial-out`
+  const inId = `${f.token}-partial-in`
+  await db.transaction.createMany({ data: [
+    {
+      id: outId, accountId: f.checking.id, date: day('2026-01-20'), amount: '-110.00',
+      description: 'Transfer to savings', categoryId: f.transferCategory.id, duplicateHash: `dup-${f.token}-partial-out`, rawData: {},
+    },
+    {
+      id: inId, accountId: f.savings.id, date: day('2026-01-20'), amount: '100.00',
+      description: 'Transfer from checking', categoryId: f.transferCategory.id, duplicateHash: `dup-${f.token}-partial-in`, rawData: {},
+    },
+  ] })
+  const match = await db.movementMatch.create({
+    data: {
+      userId: f.userId, closeId: close.id, kind: 'TRANSFER',
+      fromTransactionId: outId, toTransactionId: inId, matchedAmount: '100.00',
+    },
+  })
+  const set = await service.createSet(f.userId, {
+    entityName: 'GMAS Properties', fiscalYear: 2026, asOfDate: '2026-01-31',
+    accountIds: [f.checking.id, f.savings.id], comparatives: [], includeDepreciation: false,
+  })
+  const first = await service.previewStatements(f.userId, set.id)
+  expect(first.preview.classified.filter(line => line.transactionId === outId)).toMatchObject([
+    { bucket: 'TRANSFER', rule: 2, amountCents: -10_000 },
+    { bucket: 'UNCLASSIFIED', rule: 2, amountCents: -1_000, warnings: ['PARTIAL_MOVEMENT_REMAINDER'] },
+  ])
+  expect(first.preview.classified.filter(line => line.transactionId === inId)).toMatchObject([
+    { bucket: 'TRANSFER', rule: 2, amountCents: 10_000 },
+  ])
+  const blocker = first.preview.readiness.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+  expect(blocker).toMatchObject({ amountCents: 1_000, lineCount: 1, waivable: false })
+
+  const frozen = await service.freezeStatements(f.userId, set.id)
+  const storedRow = await db.financialStatementSnapshot.findUniqueOrThrow({ where: { id: frozen.id } })
+  const storedBytes = buildStatementsWorkbook({
+    id: storedRow.id, revision: storedRow.revision, contentHash: storedRow.contentHash,
+    isDraft: storedRow.isDraft, createdAt: storedRow.createdAt, attestation: storedRow.attestation, payload: storedRow.payload,
+  })
+
+  await db.movementMatch.update({ where: { id: match.id }, data: { matchedAmount: '90.00' } })
+  const second = await service.previewStatements(f.userId, set.id)
+  expect(second.preview.classified.filter(line => line.transactionId === outId)).toMatchObject([
+    { bucket: 'TRANSFER', rule: 2, amountCents: -9_000 },
+    { bucket: 'UNCLASSIFIED', rule: 2, amountCents: -2_000, warnings: ['PARTIAL_MOVEMENT_REMAINDER'] },
+  ])
+  const refrozen = await service.freezeStatements(f.userId, set.id)
+  expect(refrozen.contentHash).not.toBe(frozen.contentHash)
+
+  // The previously frozen snapshot still renders its stored payload verbatim.
+  const reread = await db.financialStatementSnapshot.findUniqueOrThrow({ where: { id: frozen.id } })
+  expect(buildStatementsWorkbook({
+    id: reread.id, revision: reread.revision, contentHash: reread.contentHash,
+    isDraft: reread.isDraft, createdAt: reread.createdAt, attestation: reread.attestation, payload: reread.payload,
+  }).equals(storedBytes)).toBe(true)
+})
+
 it('deletes a set with snapshots only with force', async () => {
   await service.freezeStatements(f.userId, f.set.id)
   await expect(service.deleteSet(f.userId, f.set.id)).rejects.toMatchObject({ status: 409 })

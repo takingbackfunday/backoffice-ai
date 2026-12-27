@@ -77,6 +77,8 @@ export type StatementWarningCode =
   | 'CAPITAL_CANDIDATE'
   | 'OVERDRAFT'
   | 'MATCHED_MOVEMENT_ON_PL'
+  | 'PARTIAL_MOVEMENT_REMAINDER'
+  | 'CONFLICTING_MOVEMENT_ALLOCATION'
   | 'ALLOCATION_IGNORES_SPLITS'
   | 'ESCROW_NEGATIVE'
   | 'ESCROW_ANCHOR_MISMATCH'
@@ -158,6 +160,20 @@ export type StatementRowInput = {
 export type AllocationPortionInput = {
   amountCents: Cents
   treatment: 'rent_income' | 'expense' | 'refundable_deposit' | 'excluded' | 'unresolved'
+}
+
+/**
+ * One validated tax-close movement-match leg (rule 2), signed to this leg.
+ * `matchedCents` is the portion of the row the counterpart leg covers
+ * (`0 < |matchedCents| <= |row.amountCents|`, same sign as the row);
+ * `remainderCents = row.amountCents - matchedCents` (0 when exact) stays
+ * visible as UNCLASSIFIED instead of being folded into the movement bucket.
+ */
+export type MovementMatchInput = {
+  matchId: string
+  kind: 'TRANSFER' | 'CARD_SETTLEMENT'
+  matchedCents: Cents
+  remainderCents: Cents
 }
 
 export type ClassifiedLine = {
@@ -643,6 +659,8 @@ export type Blocker = {
   amountCents: Cents | null
   /** Whether a signed explanation may waive this blocker. */
   waivable: boolean
+  /** Line count behind an aggregate blocker (e.g. UNCLASSIFIED); optional for stored payloads. */
+  lineCount?: number
 }
 
 export type ReadinessWarning = {

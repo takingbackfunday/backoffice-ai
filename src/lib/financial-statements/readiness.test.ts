@@ -202,7 +202,10 @@ describe('readiness — classify (R3)', () => {
     buckets.UNCLASSIFIED = -7_000
     buckets.TRANSFER = -100_000
     const result = readiness({ bucketTotals: buckets })
-    expect(result.steps.classify.blockers.find(blocker => blocker.code === 'UNCLASSIFIED')?.amountCents).toBe(7_000)
+    const unclassifiedBlocker = result.steps.classify.blockers.find(blocker => blocker.code === 'UNCLASSIFIED')
+    expect(unclassifiedBlocker?.amountCents).toBe(7_000)
+    expect(unclassifiedBlocker?.message).toContain('when waived')
+    expect(unclassifiedBlocker?.message).not.toContain('$')
     const transfer = result.steps.classify.blockers.find(blocker => blocker.code === 'TRANSFER_RESIDUAL')
     expect(transfer?.amountCents).toBe(100_000)
     expect(transfer?.waivable).toBe(true)
@@ -214,6 +217,84 @@ describe('readiness — classify (R3)', () => {
       ],
     })
     expect(waived.ready).toBe(true)
+  })
+
+  it('blocks on unclassified line count even when opposite remainders net the bucket to zero', () => {
+    const result = readiness({
+      unclassified: { count: 2, absCents: 2_000 },
+      partialMovementRemainders: { count: 0, absCents: 0 },
+    })
+    const blocker = result.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker).toMatchObject({ amountCents: 2_000, lineCount: 2, waivable: true })
+    expect(blocker?.message).toContain('when waived')
+    expect(blocker?.message).not.toContain('$')
+    expect(result.ready).toBe(false)
+    const waived = readiness({
+      unclassified: { count: 2, absCents: 2_000 },
+      waivers: [{ code: 'UNCLASSIFIED', subjectKey: 'unclassified', explanation: 'Explained.', byUserId: 'u', at: 'x' }],
+    })
+    expect(waived.ready).toBe(true)
+  })
+
+  it('makes partial movement remainders non-waivable so they can never be signed away', () => {
+    const result = readiness({
+      unclassified: { count: 2, absCents: 2_000 },
+      partialMovementRemainders: { count: 2, absCents: 2_000 },
+      waivers: [{ code: 'UNCLASSIFIED', subjectKey: 'unclassified', explanation: 'Try to waive.', byUserId: 'u', at: 'x' }],
+    })
+    const blocker = result.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker).toMatchObject({ code: 'UNCLASSIFIED', amountCents: 2_000, lineCount: 2, waivable: false, waived: false })
+    expect(blocker?.message).toContain('cannot be waived')
+    expect(blocker?.message).not.toContain('when waived')
+    expect(blocker?.message).not.toContain('$')
+    expect(blocker?.message).toContain('partial movement remainder')
+    expect(result.ready).toBe(false)
+    expect(result.nextActions.find(action => action.code === 'UNCLASSIFIED')).toBeDefined()
+  })
+
+  it('makes conflicting movement allocations non-waivable even under an old wildcard waiver', () => {
+    const result = readiness({
+      unclassified: { count: 1, absCents: 11_000 },
+      conflictingMovementAllocations: { count: 1, absCents: 11_000 },
+      waivers: [{ code: 'UNCLASSIFIED', subjectKey: '*', explanation: 'Old wildcard waiver.', byUserId: 'u', at: 'x' }],
+    })
+    const blocker = result.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker).toMatchObject({ amountCents: 11_000, lineCount: 1, waivable: false, waived: false })
+    expect(blocker?.message).toContain('conflicting movement allocation')
+    expect(blocker?.message).toContain('cannot be waived')
+    expect(blocker?.message).not.toContain('when waived')
+    expect(blocker?.message).not.toContain('$')
+    expect(result.ready).toBe(false)
+  })
+
+  it('derives conflict non-waivability from classifyWarnings when aggregates are absent', () => {
+    const buckets = emptyBucketTotals()
+    buckets.UNCLASSIFIED = 0 // signed net zero must not hide flagged lines in the fallback
+    const result = readiness({
+      bucketTotals: buckets,
+      classifyWarnings: [
+        { code: 'CONFLICTING_MOVEMENT_ALLOCATION', transactionId: 'conflict-1', subjectKey: 'conflict-1', amountCents: -11_000, message: 'conflict' },
+        { code: 'PARTIAL_MOVEMENT_REMAINDER', transactionId: 'rem-1', subjectKey: 'rem-1', amountCents: 1_000, message: 'remainder' },
+      ],
+      waivers: [{ code: 'UNCLASSIFIED', subjectKey: '*', explanation: 'Old wildcard waiver.', byUserId: 'u', at: 'x' }],
+    })
+    const blocker = result.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker).toMatchObject({ amountCents: 12_000, lineCount: 2, waivable: false, waived: false })
+    expect(blocker?.message).toContain('conflicting movement allocation')
+    expect(blocker?.message).toContain('partial movement remainder')
+    expect(blocker?.message).not.toContain('when waived')
+    expect(result.ready).toBe(false)
+  })
+
+  it('keeps the whole UNCLASSIFIED blocker non-waivable while any partial remainder is present', () => {
+    const result = readiness({
+      unclassified: { count: 3, absCents: 9_000 },
+      partialMovementRemainders: { count: 1, absCents: 1_000 },
+    })
+    const blocker = result.steps.classify.blockers.find(entry => entry.code === 'UNCLASSIFIED')
+    expect(blocker?.waivable).toBe(false)
+    expect(blocker?.lineCount).toBe(3)
+    expect(blocker?.amountCents).toBe(9_000)
   })
 })
 

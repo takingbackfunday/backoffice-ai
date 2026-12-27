@@ -3,7 +3,12 @@
  * in exactly one bucket; the first matching precedence rule wins:
  *
  *   1. Active tax-close allocation (rent income / expense / refundable deposit).
- *   2. `MovementMatch` leg (TRANSFER → TRANSFER, CARD_SETTLEMENT → CARD_PAYMENT).
+ *   2. `MovementMatch` leg (TRANSFER → TRANSFER, CARD_SETTLEMENT → CARD_PAYMENT)
+ *      for the signed `matchedCents` portion only; any remainder of the row is
+ *      an UNCLASSIFIED `PARTIAL_MOVEMENT_REMAINDER`, never folded into the
+ *      movement bucket. An allocation whose fallthrough portions cannot cover
+ *      `matchedCents` fails closed as one UNCLASSIFIED row
+ *      (`CONFLICTING_MOVEMENT_ALLOCATION`).
  *   3. Personal project → owner equity (draw / contribution).
  *   4. `Category.statementRole`.
  *   5. Category group `taxType`.
@@ -20,6 +25,7 @@ import {
   AllocationPortionInput,
   Cents,
   ClassifiedLine,
+  MovementMatchInput,
   StatementBucketId,
   STATEMENT_BUCKETS,
   StatementRole,
@@ -41,8 +47,8 @@ export type ClassifyInput = {
   rows: StatementRowInput[]
   /** Rule 1 portions keyed by `lineId` (`transactionId` or `${transactionId}:${splitId}`). */
   allocationsByLineId?: ReadonlyMap<string, AllocationPortionInput[]>
-  /** Rule 2 movement kinds keyed by `lineId`. */
-  movementMatchesByLineId?: ReadonlyMap<string, 'TRANSFER' | 'CARD_SETTLEMENT'>
+  /** Rule 2 signed movement legs keyed by `lineId`. */
+  movementMatchesByLineId?: ReadonlyMap<string, MovementMatchInput>
   personalWorkspaceIds?: string[]
   /** Repairs/maintenance at or above this amount are flagged, never reclassified. */
   capitalThresholdCents?: number
@@ -115,7 +121,7 @@ function baseLine(row: StatementRowInput, amountCents: Cents): ClassifiedLine {
 export function classifyRows(input: ClassifyInput): ClassifyResult {
   const personal = new Set(input.personalWorkspaceIds ?? [])
   const allocations = input.allocationsByLineId ?? new Map<string, AllocationPortionInput[]>()
-  const movements = input.movementMatchesByLineId ?? new Map<string, 'TRANSFER' | 'CARD_SETTLEMENT'>()
+  const movements = input.movementMatchesByLineId ?? new Map<string, MovementMatchInput>()
   const lineKey = (row: StatementRowInput) => row.lineId ?? row.transactionId
   const lines: ClassifiedLine[] = []
   const warnings: ClassifyWarning[] = []
@@ -131,21 +137,61 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
     }
   }
 
-  /** Rules 2–6 for one amount. */
+  /** Rule 2 portion: only the cents a validated movement match covers. */
+  const emitMatchedPortion = (row: StatementRowInput, amountCents: Cents, match: MovementMatchInput) => {
+    const line = baseLine(row, amountCents)
+    const plTyped = row.category?.groupTaxType === 'income' || row.category?.groupTaxType === 'expense'
+    evaluate(row, line, { amountCents, description: row.description, categoryName: null, groupName: null, plTyped, matchedMovement: true })
+    lines.push({
+      ...line,
+      bucket: match.kind === 'TRANSFER' ? 'TRANSFER' : 'CARD_PAYMENT',
+      rule: 2, groupId: null, groupName: null, categoryId: null, categoryName: null,
+    })
+  }
+
+  /** The uncovered remainder of a matched leg: visible, never movement-bucketed. */
+  const emitPartialRemainder = (row: StatementRowInput, amountCents: Cents) => {
+    if (amountCents === 0) return
+    const line = baseLine(row, amountCents)
+    const classified: ClassifiedLine = {
+      ...line, bucket: 'UNCLASSIFIED', rule: 2, groupId: null, groupName: null,
+      categoryId: null, categoryName: null, unclassifiedReason: 'UNCLASSIFIED',
+    }
+    lines.push(classified)
+    warn({
+      code: 'PARTIAL_MOVEMENT_REMAINDER',
+      transactionId: row.transactionId,
+      subjectKey: lineKey(row),
+      amountCents,
+      message: 'Only part of this entry is covered by a matched transfer or card payment; the remainder is unclassified until separately supported.',
+    }, classified)
+  }
+
+  /** Allocated row whose fallthrough cannot cover the matched cents: fail closed. */
+  const emitConflictingRow = (row: StatementRowInput) => {
+    const line = baseLine(row, row.amountCents)
+    const classified: ClassifiedLine = {
+      ...line, bucket: 'UNCLASSIFIED', rule: 2, groupId: null, groupName: null,
+      categoryId: null, categoryName: null, unclassifiedReason: 'UNCLASSIFIED',
+    }
+    lines.push(classified)
+    warn({
+      code: 'CONFLICTING_MOVEMENT_ALLOCATION',
+      transactionId: row.transactionId,
+      subjectKey: lineKey(row),
+      amountCents: row.amountCents,
+      message: 'This allocation conflicts with the matched movement amount, so the whole entry is unclassified until the allocation or match is corrected.',
+    }, classified)
+  }
+
+  /** Rules 3–6 for one amount (rule 2 portions are emitted by the helpers above). */
   const classifyAmount = (
     row: StatementRowInput,
     amountCents: Cents,
     line: ClassifiedLine,
-    movementKind: 'TRANSFER' | 'CARD_SETTLEMENT' | undefined,
   ): LineClassification => {
     const role = row.category?.statementRole ?? null
     const plTyped = row.category?.groupTaxType === 'income' || row.category?.groupTaxType === 'expense'
-
-    // Rule 2 — movement match.
-    if (movementKind) {
-      evaluate(row, line, { amountCents, description: row.description, categoryName: null, groupName: null, plTyped, matchedMovement: true })
-      return { bucket: movementKind === 'TRANSFER' ? 'TRANSFER' : 'CARD_PAYMENT', rule: 2, groupId: null, groupName: null, categoryId: null, categoryName: null }
-    }
 
     // Rule 3 — personal project rows are owner equity, never P&L.
     if (row.workspaceId !== null && personal.has(row.workspaceId) && role !== 'TRANSFER' && role !== 'CARD_PAYMENT') {
@@ -199,17 +245,16 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
     if (!Number.isSafeInteger(row.amountCents)) throw new Error(`row ${row.transactionId} is not integer cents`)
     grossActivityCents += row.amountCents
     const portions = allocations.get(lineKey(row))
-    const movementKind = movements.get(lineKey(row))
+    const movement = movements.get(lineKey(row))
 
     if (portions && portions.length > 0) {
-      let allocatedCents = 0
       const firstLineIndex = lines.length
-      for (const portion of portions) {
+      const assertPortion = (portion: AllocationPortionInput) => {
         if (!Number.isSafeInteger(portion.amountCents)) {
           throw new Error(`allocation portion for ${row.transactionId} is not integer cents`)
         }
-        if (portion.amountCents === 0) continue
-        allocatedCents += portion.amountCents
+      }
+      const emitRule1Portion = (portion: AllocationPortionInput) => {
         const line = baseLine(row, portion.amountCents)
         if (portion.treatment === 'rent_income') {
           lines.push({ ...line, bucket: 'REVENUE', rule: 1, ...pnlGroupFor(row, 'REVENUE') })
@@ -218,14 +263,73 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
         } else if (portion.treatment === 'refundable_deposit') {
           lines.push({ ...line, bucket: portion.amountCents >= 0 ? 'DEPOSIT_HELD' : 'DEPOSIT_RETURNED', rule: 1 })
         } else {
-          // excluded / unresolved fall through to rule 2 for their amount
-          lines.push({ ...line, ...classifyAmount(row, portion.amountCents, line, movementKind) })
+          return false
         }
+        return true
       }
-      const residualCents = row.amountCents - allocatedCents
-      if (residualCents !== 0) {
-        const line = baseLine(row, residualCents)
-        lines.push({ ...line, ...classifyAmount(row, residualCents, line, movementKind) })
+      if (movement) {
+        // Portion-level matched budget (parity with tax-close/report.ts):
+        // rule-1 portions classify normally, but the excluded/unresolved
+        // fallthrough (plus the row residual) must cover the matched cents.
+        // When it cannot, rule 1 would claim cents the movement already
+        // claimed — fail closed with the whole row UNCLASSIFIED.
+        let allocatedCents = 0
+        const fallthroughAmounts: Cents[] = []
+        for (const portion of portions) {
+          assertPortion(portion)
+          allocatedCents += portion.amountCents
+          if (portion.amountCents !== 0 && (portion.treatment === 'excluded' || portion.treatment === 'unresolved')) {
+            fallthroughAmounts.push(portion.amountCents)
+          }
+        }
+        const residualCents = row.amountCents - allocatedCents
+        if (residualCents !== 0) fallthroughAmounts.push(residualCents)
+        const matchedSign = Math.sign(movement.matchedCents)
+        const matchedAbs = Math.abs(movement.matchedCents)
+        const sameSignCover = fallthroughAmounts
+          .filter(amount => Math.sign(amount) === matchedSign)
+          .reduce((total, amount) => total + Math.abs(amount), 0)
+        if (sameSignCover < matchedAbs) {
+          emitConflictingRow(row)
+        } else {
+          let remainingMatchedAbs = matchedAbs
+          const emitFallthrough = (amountCents: Cents) => {
+            if (amountCents === 0) return
+            // Opposite-sign cents can never be part of the matched movement.
+            if (Math.sign(amountCents) !== matchedSign) {
+              emitPartialRemainder(row, amountCents)
+              return
+            }
+            const takeAbs = Math.min(Math.abs(amountCents), remainingMatchedAbs)
+            remainingMatchedAbs -= takeAbs
+            const matchedPortion = Math.sign(amountCents) * takeAbs
+            const leftoverCents = amountCents - matchedPortion
+            if (matchedPortion !== 0) emitMatchedPortion(row, matchedPortion, movement)
+            if (leftoverCents !== 0) emitPartialRemainder(row, leftoverCents)
+          }
+          for (const portion of portions) {
+            assertPortion(portion)
+            if (portion.amountCents === 0) continue
+            if (!emitRule1Portion(portion)) emitFallthrough(portion.amountCents)
+          }
+          emitFallthrough(residualCents)
+        }
+      } else {
+        let allocatedCents = 0
+        for (const portion of portions) {
+          assertPortion(portion)
+          if (portion.amountCents === 0) continue
+          allocatedCents += portion.amountCents
+          if (!emitRule1Portion(portion)) {
+            const line = baseLine(row, portion.amountCents)
+            lines.push({ ...line, ...classifyAmount(row, portion.amountCents, line) })
+          }
+        }
+        const residualCents = row.amountCents - allocatedCents
+        if (residualCents !== 0) {
+          const line = baseLine(row, residualCents)
+          lines.push({ ...line, ...classifyAmount(row, residualCents, line) })
+        }
       }
       // A legacy transaction-level allocation on a split row applies at
       // transaction level but warns (SDD §3.9).
@@ -239,9 +343,14 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
           message: 'This allocation was recorded at transaction level and ignores the row’s split lines; re-derive it from the splits.',
         })
       }
+    } else if (movement) {
+      // Unallocated matched leg: the covered cents are the movement bucket,
+      // the signed remainder stays UNCLASSIFIED on its own line.
+      if (movement.matchedCents !== 0) emitMatchedPortion(row, movement.matchedCents, movement)
+      emitPartialRemainder(row, row.amountCents - movement.matchedCents)
     } else {
       const line = baseLine(row, row.amountCents)
-      lines.push({ ...line, ...classifyAmount(row, row.amountCents, line, movementKind) })
+      lines.push({ ...line, ...classifyAmount(row, row.amountCents, line) })
     }
   }
 

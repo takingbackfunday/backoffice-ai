@@ -45,6 +45,8 @@ const WARNING_STEP: Record<StatementWarningCode, StatementStep> = {
   INTEREST_AS_RENT: 'classify',
   CAPITAL_CANDIDATE: 'classify',
   ALLOCATION_IGNORES_SPLITS: 'classify',
+  PARTIAL_MOVEMENT_REMAINDER: 'classify',
+  CONFLICTING_MOVEMENT_ALLOCATION: 'classify',
   DEBT_BALANCE_FAR: 'assets_debts',
   PRINCIPAL_NOT_RECORDED: 'assets_debts',
   DEPOSIT_MISMATCH: 'assets_debts',
@@ -135,6 +137,16 @@ export type ReadinessInput = {
   rollForward: RollForwardCheck[]
   classifyWarnings: ClassifyWarning[]
   bucketTotals: Record<StatementBucketId, Cents>
+  /**
+   * Non-offsettable unclassified totals from the classified lines. Optional
+   * for direct callers: when absent, derived from the signed bucket net (the
+   * pre-partial-match behavior). Preview always passes line-derived values.
+   */
+  unclassified?: { count: number; absCents: Cents }
+  /** Partial movement remainders among the unclassified lines; absent = derived from classifyWarnings. */
+  partialMovementRemainders?: { count: number; absCents: Cents }
+  /** Rows failed closed for a conflicting movement allocation; absent = derived from classifyWarnings. */
+  conflictingMovementAllocations?: { count: number; absCents: Cents }
   balanceSheet: BalanceSheet
   debts: DebtInput[]
   balanceItems: BalanceItemInput[]
@@ -151,8 +163,9 @@ function blocker(
   message: string,
   amountCents: Cents | null,
   waivable: boolean,
+  lineCount?: number,
 ): Blocker {
-  return { code, step, subjectKey, message, amountCents, waivable }
+  return { code, step, subjectKey, message, amountCents, waivable, ...(lineCount !== undefined ? { lineCount } : {}) }
 }
 
 export function buildReadiness(input: ReadinessInput): Readiness {
@@ -230,9 +243,52 @@ export function buildReadiness(input: ReadinessInput): Readiness {
   }
 
   // ── Classify ─────────────────────────────────────────────────────────────
-  const unclassifiedCents = input.bucketTotals.UNCLASSIFIED ?? 0
-  if (unclassifiedCents !== 0) {
-    blockers.push(blocker('UNCLASSIFIED', 'classify', 'unclassified', `$${(Math.abs(unclassifiedCents) / 100).toFixed(2)} of activity has no statement line; it prints separately when waived.`, Math.abs(unclassifiedCents), true))
+  // Non-offsettable: trigger on the line count, never the signed net, so two
+  // opposite partial remainders (−€10 / +€10) cannot net to a silent pass.
+  // The blocker keeps code 'UNCLASSIFIED' to preserve stored waiver keys, but
+  // is non-waivable while any partial movement remainder or conflicting
+  // movement allocation is present (so no wildcard waiver can clear it).
+  const signedUnclassifiedCents = input.bucketTotals.UNCLASSIFIED ?? 0
+  const fromWarnings = (code: 'PARTIAL_MOVEMENT_REMAINDER' | 'CONFLICTING_MOVEMENT_ALLOCATION') => {
+    const hits = input.classifyWarnings.filter(warning => warning.code === code)
+    return { count: hits.length, absCents: sumCents(hits.map(warning => Math.abs(warning.amountCents ?? 0))) }
+  }
+  const partialRemainders = input.partialMovementRemainders ?? fromWarnings('PARTIAL_MOVEMENT_REMAINDER')
+  const conflictingAllocations = input.conflictingMovementAllocations ?? fromWarnings('CONFLICTING_MOVEMENT_ALLOCATION')
+  let unclassified = input.unclassified ?? {
+    count: signedUnclassifiedCents !== 0 ? 1 : 0,
+    absCents: Math.abs(signedUnclassifiedCents),
+  }
+  if (!input.unclassified) {
+    // Fallback only: partial/conflict warning lines are unclassified lines by
+    // construction, so never let a zero signed net hide them from the blocker.
+    const flaggedAbs = partialRemainders.absCents + conflictingAllocations.absCents
+    const flaggedCount = partialRemainders.count + conflictingAllocations.count
+    if (flaggedCount > unclassified.count || flaggedAbs > unclassified.absCents) {
+      unclassified = {
+        count: Math.max(unclassified.count, flaggedCount),
+        absCents: Math.max(unclassified.absCents, flaggedAbs),
+      }
+    }
+  }
+  if (unclassified.count > 0) {
+    const waivable = partialRemainders.count === 0 && conflictingAllocations.count === 0
+    // No currency symbol: amounts are cents in the set's own currency, which
+    // the blocker does not carry. Waivable language appears only when waivable.
+    const plain = (cents: Cents) => (cents / 100).toFixed(2)
+    const notes: string[] = []
+    if (partialRemainders.count > 0) {
+      notes.push(` Includes ${partialRemainders.count} partial movement remainder line(s) (${plain(partialRemainders.absCents)} gross) that must be separately supported or corrected before issuing.`)
+    }
+    if (conflictingAllocations.count > 0) {
+      notes.push(` Includes ${conflictingAllocations.count} conflicting movement allocation line(s) (${plain(conflictingAllocations.absCents)} gross) that must be corrected (allocation or match) before issuing.`)
+    }
+    const tail = waivable ? ' It prints separately when waived.' : ' It cannot be waived.'
+    blockers.push(blocker(
+      'UNCLASSIFIED', 'classify', 'unclassified',
+      `${plain(unclassified.absCents)} of activity across ${unclassified.count} line(s) has no statement line.${notes.join('')}${tail}`,
+      unclassified.absCents, waivable, unclassified.count,
+    ))
   }
   const transfersCents = (input.bucketTotals.TRANSFER ?? 0) + (input.bucketTotals.CARD_PAYMENT ?? 0)
   if (transfersCents !== 0) {

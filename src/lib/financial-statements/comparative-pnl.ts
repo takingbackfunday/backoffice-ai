@@ -10,6 +10,13 @@ export const PNL_COLUMN_LABEL: Record<PnlColumnId, string> = { CURRENT: 'Current
 export type ComparativeColumn = {
   id: PnlColumnId; incomeStatement: IncomeStatement; coverageStatus: 'complete' | 'partial' | 'empty';
   unclassifiedCents: number; coverageGaps: CoverageGap[];
+  /**
+   * Non-offsettable unclassified totals (optional so stored historical
+   * snapshot payloads stay compatible): opposite-signed remainders net
+   * `unclassifiedCents` to 0 but remain visible here. Absent means unknown
+   * (older payload), never a proven zero.
+   */
+  unclassifiedCount?: number; unclassifiedAbsCents?: number;
 }
 export type AlignedPnlLine = {
   key: string; label: string; kind: 'group' | 'category' | 'total'; section: 'Revenue' | 'Operating expenses' | 'Interest' | 'Totals';
@@ -78,13 +85,23 @@ export function alignComparativePnl(columns: ComparativeColumn[]): AlignedPnlLin
   })
 }
 
-export function buildComparativePnl(input: StatementsEngineInput, current: IncomeStatement, priorLines: ClassifiedLine[], currentGaps: CoverageGap[]): ComparativePnl | undefined {
+export function buildComparativePnl(input: StatementsEngineInput, current: IncomeStatement, priorLines: ClassifiedLine[], currentGaps: CoverageGap[], currentLines?: ClassifiedLine[]): ComparativePnl | undefined {
   if (!input.comparativeRows || !input.scope.comparatives.length) return undefined
-  function column(id: PnlColumnId, statement: IncomeStatement, rows: StatementRowInput[], gaps: CoverageGap[]): ComparativeColumn {
+  function column(id: PnlColumnId, statement: IncomeStatement, rows: StatementRowInput[], gaps: CoverageGap[],
+    columnLines?: ClassifiedLine[], from?: string, through?: string): ComparativeColumn {
+    const unclassifiedLines = columnLines && from && through
+      ? columnLines.filter(line => line.bucket === 'UNCLASSIFIED' && line.date >= from && line.date <= through)
+      : undefined
     return { id, incomeStatement: statement, coverageStatus: !rows.length ? 'empty' : gaps.length ? 'partial' : 'complete',
-      unclassifiedCents: statement.unclassified.netCents, coverageGaps: gaps }
+      unclassifiedCents: statement.unclassified.netCents, coverageGaps: gaps,
+      ...(unclassifiedLines ? {
+        unclassifiedCount: unclassifiedLines.length,
+        unclassifiedAbsCents: unclassifiedLines.reduce((total, line) => total + Math.abs(line.amountCents), 0),
+      } : {}) }
   }
-  const columns = [column('CURRENT', current, input.rows, currentGaps)]
+  // CURRENT gross comes from the current classified lines when supplied;
+  // without them the fields stay absent rather than implying a proven zero.
+  const columns = [column('CURRENT', current, input.rows, currentGaps, currentLines, `${input.scope.fiscalYear}-01-01`, input.scope.asOfDate)]
   for (const { id, from, through } of priorPeriodRanges(input.scope.fiscalYear, input.scope.asOfDate, input.scope.comparatives)) {
     const rows = input.comparativeRows.filter(row => row.date >= from && row.date <= through)
     const depreciationCents = -periodDepreciationCents(input.balanceItems, input.fixedAssets ?? [], `${input.scope.fiscalYear - 2}-12-31`, through)
@@ -95,7 +112,7 @@ export function buildComparativePnl(input: StatementsEngineInput, current: Incom
         ...disposalNonCashItems(input.fixedAssets ?? [], from, through),
         ...escrowNonCashItems(input.escrowEntries ?? [], from, through),
       ] })
-    columns.push(column(id, statement, rows, coverageGaps(input.accounts, rows, input.scope.fiscalYear - 1, through)))
+    columns.push(column(id, statement, rows, coverageGaps(input.accounts, rows, input.scope.fiscalYear - 1, through), priorLines, from, through))
   }
   return { columns, lines: alignComparativePnl(columns) }
 }

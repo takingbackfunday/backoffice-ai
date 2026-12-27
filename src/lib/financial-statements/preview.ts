@@ -21,6 +21,7 @@ import {
   EscrowEntryInput,
   FixedAssetInput,
   LeaseInput,
+  MovementMatchInput,
   PropertyInput,
   StatementScope,
   StatementRowInput,
@@ -53,8 +54,8 @@ export type StatementsEngineInput = {
   anchors: AccountAnchorInput[]
   /** Rule 1 portions keyed by lineId (see ledger-lines.ts). */
   allocationsByLineId?: ReadonlyMap<string, AllocationPortionInput[]>
-  /** Rule 2 movement kinds keyed by lineId. */
-  movementMatchesByLineId?: ReadonlyMap<string, 'TRANSFER' | 'CARD_SETTLEMENT'>
+  /** Rule 2 signed movement legs keyed by lineId (see MovementMatchInput). */
+  movementMatchesByLineId?: ReadonlyMap<string, MovementMatchInput>
   debts: DebtInput[]
   balanceItems: BalanceItemInput[]
   /** Fixed-asset register rows (R2 single-source); absent = legacy items only. */
@@ -162,6 +163,11 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     lines: classified.lines,
   })
 
+  // Non-offsettable readiness inputs, from the current-period lines only:
+  // opposite-signed remainders can net a bucket to 0 without ever matching.
+  const unclassifiedLines = classified.lines.filter(line => line.bucket === 'UNCLASSIFIED')
+  const partialRemainderLines = classified.lines.filter(line => line.warnings.includes('PARTIAL_MOVEMENT_REMAINDER'))
+  const conflictingAllocationLines = classified.lines.filter(line => line.warnings.includes('CONFLICTING_MOVEMENT_ALLOCATION'))
   const readiness = buildReadiness({
     scope,
     today: input.today,
@@ -172,6 +178,18 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     rollForward,
     classifyWarnings: classified.warnings,
     bucketTotals: classified.bucketTotals,
+    unclassified: {
+      count: unclassifiedLines.length,
+      absCents: sumCents(unclassifiedLines.map(line => Math.abs(line.amountCents))),
+    },
+    partialMovementRemainders: {
+      count: partialRemainderLines.length,
+      absCents: sumCents(partialRemainderLines.map(line => Math.abs(line.amountCents))),
+    },
+    conflictingMovementAllocations: {
+      count: conflictingAllocationLines.length,
+      absCents: sumCents(conflictingAllocationLines.map(line => Math.abs(line.amountCents))),
+    },
     balanceSheet,
     debts: input.debts,
     balanceItems: input.balanceItems,
@@ -179,7 +197,7 @@ export function buildStatementsPreview(input: StatementsEngineInput): Statements
     properties: input.properties,
     waivers: input.waivers ?? [],
   })
-  const comparatives = buildComparativePnl(input, incomeStatement, input.comparativeRows ? allClassified.lines.filter(line => !rowsById.has(line.transactionId)) : [], coverage)
+  const comparatives = buildComparativePnl(input, incomeStatement, input.comparativeRows ? allClassified.lines.filter(line => !rowsById.has(line.transactionId)) : [], coverage, classified.lines)
 
   return {
     scope,

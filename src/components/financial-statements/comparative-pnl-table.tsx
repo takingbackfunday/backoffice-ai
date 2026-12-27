@@ -19,6 +19,8 @@ export function ComparativePnlTable({ comparison, handle }: { comparison: Compar
     <ul className="flex flex-wrap gap-3 text-xs">{comparison.columns.map(column => <li key={column.id} className="space-y-1 rounded border p-2">
       <p className="font-medium">{columns[column.id]} · {column.coverageStatus}</p>
       <p>{column.incomeStatement.from} to {column.incomeStatement.to} · Unclassified net {cell(column.unclassifiedCents)}</p>
+      {column.unclassifiedCount !== undefined && column.unclassifiedCount > 0 && column.unclassifiedAbsCents !== undefined &&
+        <p>Unclassified gross {cell(column.unclassifiedAbsCents)} across {column.unclassifiedCount} entries</p>}
       {column.coverageGaps.length > 0 && <details><summary>{column.coverageGaps.length} coverage gap(s)</summary>
         <ul>{column.coverageGaps.slice(0, 10).map(gap => <li key={gap.subjectKey}>{gap.message}</li>)}</ul>
       </details>}
