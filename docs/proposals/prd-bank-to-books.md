@@ -14,7 +14,7 @@ Keep changes that prevent a material error, remove work repeated across accounts
 |---|---|---|---|
 | P0 · Correctness | **C1–C3** trustworthy receipt links, safe deletion, transfer remainders | Fix each reproduced failure separately. | No redesign required. |
 | P0 · Foundation | **I1–I2** safe overlapping imports; **M1–M5** account-month evidence | An upload-only owner can explain a month, even without Tax Close. | Can progress in parallel; C1 before relying on automatic receipt matches. |
-| P1 · Bank access | **B1–B2** owner-controlled bank sync for the US, UK and EU | Manual refresh of posted entries into existing accounts. | Evaluate each region now; require I1–I2 before live import. |
+| P1 · Bank access | **B1–B2** bring your own connection for the US, UK and EU | SimpleFIN setup tokens and an optional direct Enable Banking key for eligible owners. | Evaluate each region now; require I1–I2 before live import. |
 | P1 · Repeated work | **R1–R3** saved views, transfer review, payee and rule previews | Fewer searches and repeated corrections next month. | R2 depends on a safe movement scope; C3 before downstream reporting. |
 | P1 · Proof | **H1–H2** trace a result and preserve a handoff | Owner can explain a figure and reproduce what was handed over. | Use the same evidence and classification rules as M and C. No bank feed required. |
 | Conditional · Settlement | **S1 or S2** vendor instalments or net invoice deposits | One demonstrated business payment pattern reconciles end to end. | Select by frequency and cost of errors in the pilot; neither blocks the shared work. |
@@ -109,19 +109,30 @@ The [existing file importer](../../src/lib/dedup.ts) distinguishes repeated iden
 
 **I2 · Preserve the owner’s work.** Keep both genuine repeats. Keep categories, project splits, notes, links and prior corrections on a matched entry. Recheck changed or locked rows before commit; a retry must not repeat a committed import. Show what actually changed. A refund is a separate event. Identifying an overlap does not authorize editing a previous period.
 
-**B1 · Validate US, UK and EU sync at equal priority.** Prefer one SimpleFIN integration that accepts owner connections from different services. Evaluate [SimpleFIN Bridge](https://bridge.simplefin.org/) for Chase US (USD) and [Lunch Flow via SimpleFIN](https://www.lunchflow.app/docs/guides/destinations/simplefin-bridge) for a priority UK bank (GBP) and N26 Germany (EUR). Actual can serve as an independent no-code test client. [Enable Banking](https://enablebanking.com/terms) is a fallback for eligible European personal evaluation.
+**B1 · Evaluate Actual’s two-connector approach.** Give US, UK and EU sync equal priority. The owner sets up their own connection. Both routes feed the same import review. Use Actual as a no-code test client before committing to a second integration.
+
+| Pilot | Owner supplies | Candidate route |
+|---|---|---|
+| Chase US (USD) | One-time setup token | [SimpleFIN Bridge](https://bridge.simplefin.org/info/developers) |
+| N26 Germany (EUR) | Application ID and private key for the owner’s own restricted application, followed by bank authorization | [Enable Banking direct](https://enablebanking.com/docs/api/linked-accounts/); compare against Lunch Flow via SimpleFIN |
+| Priority UK bank (GBP) | Separate one-time setup token | [Lunch Flow via SimpleFIN](https://www.lunchflow.app/docs/guides/destinations/simplefin-bridge). The UK is absent from [Enable Banking’s published EEA coverage](https://enablebanking.com/knowledge-base). |
+
+SimpleFIN is one protocol with multiple possible services. Enable Banking is a separate integration. Compare setup time, cost, data quality and reauthorization burden with a SimpleFIN-only pilot. Keep direct Enable Banking if it offers a meaningful advantage for eligible accounts and the deployment is permitted; otherwise keep the simpler route.
 
 For each bank, compare a complete closed statement and a subsequent refresh. Record supported account types, oldest obtainable date, missing/extra postings, balance timestamp if supplied, consent renewal and cost. A bank directory listing or demo token is insufficient. Report results separately and retain file import wherever coverage is unverified.
 
 **B2 · Owner-controlled refresh.** The pilot owner connects their own bank through the provider and selects which account to share. Backoffice never asks for the bank login. Explicitly match the external account to an active local account. Reject currency conflicts. Support **Refresh now**, consent expiry, disconnect and reconnect. Import posted entries through I1–I2, with the owner reviewing before commit. Distinguish last successful fetch, last committed import and statement coverage. A failed or incomplete fetch must not appear current or commit a partial result. Disconnect stops Backoffice access; explain any separate provider revocation step. Local history and manual imports remain. Keep connection secrets out of shared links, logs and exports.
 
+**Credential boundary:** Borrow [Actual’s setup flow](https://github.com/actualbudget/actual/blob/v26.12.0/packages/docs/docs/advanced/bank-sync/enable-banking.md), not its server-wide Enable Banking credential. Connections must be isolated by owner and provider connection. No global key, cross-owner fallback or replacement of another connection when adding a second token. Restrict the pilot to read-only account information. Do not accept third-party private keys on hosted Backoffice without confirmed permission for that arrangement.
+
 | Check | Pass condition |
 |---|---|
 | I · Replay across sources | Upload November with two identical purchases, edit and split one, then preview an overlapping feed with a changed memo and a refund. Resolve uncertainty once. Both purchases survive, the refund appears once, the split survives and a repeat adds zero rows. |
 | B · Regional coverage | Run the replay and refresh checks independently for Chase US (USD), the selected UK bank (GBP) and N26 Germany (EUR). No unexplained missing or extra postings. Identical source IDs from different services must never merge entries across accounts. |
+| B · Isolation | Using test credentials, connect two SimpleFIN services and one Enable Banking application. Revoke one token or rotate the key. Only that connection changes. A second owner cannot see or refresh any of the first owner’s accounts. |
 | B · Recover without damage | Interrupt the last page, revoke consent, then reconnect the same account. No partial commit, false fresh status or duplicate history. The owner can still upload. A different account with the same name cannot inherit the connection. |
 
-**Commercial boundary:** Personal testing does not settle permission to serve others, even in a free beta. Before that decision, verify the provider permits the intended service, whose consent and credentials are used, onboarding requirements, data retention and whether Backoffice can pay directly at viable minimum and per-connection costs. No provider contract, production onboarding or real-account access is requested by this PRD.
+**Commercial boundary:** [Enable Banking’s free terms](https://enablebanking.com/terms) restrict production use to linked accounts for evaluation or private personal use and restrict third-party API access. Bringing a key is not permission to offer a hosted service, even in a free beta. Before serving others, verify each provider permits the intended service, whose consent and credentials are used, onboarding requirements, data retention and whether Backoffice can pay directly at viable minimum and per-connection costs. No provider contract, production onboarding or real-account access is requested by this PRD.
 
 ## 6. Remove repeat work (R)
 
