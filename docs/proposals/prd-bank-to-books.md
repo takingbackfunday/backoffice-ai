@@ -1,6 +1,6 @@
 # PRD: From bank activity to books an owner can explain
 
-**Proposed · 26 December 2026 · Owner-facing web app · Awaiting independent review**
+**Proposed · 26 December 2026 · Updated 27 December 2026 · Owner-facing web app · Awaiting independent review**
 
 **Decision requested:** Which improvements from Actual Budget and Wave belong in Backoffice, in what order, and which are already solved? Recommend an SDD only for work that survives review. This is a product proposal, not an implementation authorization.
 
@@ -14,12 +14,12 @@ Keep changes that prevent a material error, remove work repeated across accounts
 |---|---|---|---|
 | P0 · Correctness | **C1–C3** trustworthy receipt links, safe deletion, transfer remainders | Fix each reproduced failure separately. | No redesign required. |
 | P0 · Foundation | **I1–I2** safe overlapping imports; **M1–M5** account-month evidence | An upload-only owner can explain a month, even without Tax Close. | Can progress in parallel; C1 before relying on automatic receipt matches. |
-| P1 · Bank access | **B1–B2** one owner-controlled bank connection | Manual refresh of posted entries into an existing account. | Evaluate providers now; require I1–I2 before live import. |
+| P1 · Bank access | **B1–B2** owner-controlled bank sync for the US, UK and EU | Manual refresh of posted entries into existing accounts. | Evaluate each region now; require I1–I2 before live import. |
 | P1 · Repeated work | **R1–R3** saved views, transfer review, payee and rule previews | Fewer searches and repeated corrections next month. | R2 depends on a safe movement scope; C3 before downstream reporting. |
 | P1 · Proof | **H1–H2** trace a result and preserve a handoff | Owner can explain a figure and reproduce what was handed over. | Use the same evidence and classification rules as M and C. No bank feed required. |
 | Conditional · Settlement | **S1 or S2** vendor instalments or net invoice deposits | One demonstrated business payment pattern reconciles end to end. | Select by frequency and cost of errors in the pilot; neither blocks the shared work. |
 
-**Recommended first increment:** reproduce C1–C3; establish the import replay cases; connect an existing account, its month and its exact supporting evidence. Compare that with simply improving links in Monthly Review before adding a dedicated screen. Evaluate bank access in parallel so the original UK/European connectivity question is answered early.
+**Recommended first increment:** reproduce C1–C3; establish the import replay cases; connect an existing account, its month and its exact supporting evidence. Compare that with simply improving links in Monthly Review before adding a dedicated screen. Evaluate US, UK and EU bank access in parallel.
 
 ## 1. The owner’s job
 
@@ -109,13 +109,16 @@ The [existing file importer](../../src/lib/dedup.ts) distinguishes repeated iden
 
 **I2 · Preserve the owner’s work.** Keep both genuine repeats. Keep categories, project splits, notes, links and prior corrections on a matched entry. Recheck changed or locked rows before commit; a retry must not repeat a committed import. Show what actually changed. A refund is a separate event. Identifying an overlap does not authorize editing a previous period.
 
-**B1 · Validate one route.** First check one priority UK bank and N26 Germany, subject to owner eligibility. [Lunch Flow via SimpleFIN](https://www.lunchflow.app/docs/guides/destinations/simplefin-bridge) is a candidate for both, with Actual as an independent no-code test client. [Enable Banking](https://enablebanking.com/terms) is a candidate for eligible personal evaluation; do not assume UK or business-account eligibility. Compare a complete closed statement and a subsequent refresh. Record supported account types, oldest obtainable date, missing/extra postings, balance timestamp if supplied, consent renewal and cost. A bank directory listing or demo token is insufficient. Choose **one** provider for the pilot, or retain file-only if the evidence is poor.
+**B1 · Validate US, UK and EU sync at equal priority.** Prefer one SimpleFIN integration that accepts owner connections from different services. Evaluate [SimpleFIN Bridge](https://bridge.simplefin.org/) for Chase US (USD) and [Lunch Flow via SimpleFIN](https://www.lunchflow.app/docs/guides/destinations/simplefin-bridge) for a priority UK bank (GBP) and N26 Germany (EUR). Actual can serve as an independent no-code test client. [Enable Banking](https://enablebanking.com/terms) is a fallback for eligible European personal evaluation.
+
+For each bank, compare a complete closed statement and a subsequent refresh. Record supported account types, oldest obtainable date, missing/extra postings, balance timestamp if supplied, consent renewal and cost. A bank directory listing or demo token is insufficient. Report results separately and retain file import wherever coverage is unverified.
 
 **B2 · Owner-controlled refresh.** The pilot owner connects their own bank through the provider and selects which account to share. Backoffice never asks for the bank login. Explicitly match the external account to an active local account. Reject currency conflicts. Support **Refresh now**, consent expiry, disconnect and reconnect. Import posted entries through I1–I2, with the owner reviewing before commit. Distinguish last successful fetch, last committed import and statement coverage. A failed or incomplete fetch must not appear current or commit a partial result. Disconnect stops Backoffice access; explain any separate provider revocation step. Local history and manual imports remain. Keep connection secrets out of shared links, logs and exports.
 
 | Check | Pass condition |
 |---|---|
 | I · Replay across sources | Upload November with two identical purchases, edit and split one, then preview an overlapping feed with a changed memo and a refund. Resolve uncertainty once. Both purchases survive, the refund appears once, the split survives and a repeat adds zero rows. |
+| B · Regional coverage | Run the replay and refresh checks independently for Chase US (USD), the selected UK bank (GBP) and N26 Germany (EUR). No unexplained missing or extra postings. Identical source IDs from different services must never merge entries across accounts. |
 | B · Recover without damage | Interrupt the last page, revoke consent, then reconnect the same account. No partial commit, false fresh status or duplicate history. The owner can still upload. A different account with the same name cannot inherit the connection. |
 
 **Commercial boundary:** Personal testing does not settle permission to serve others, even in a free beta. Before that decision, verify the provider permits the intended service, whose consent and credentials are used, onboarding requirements, data retention and whether Backoffice can pay directly at viable minimum and per-connection costs. No provider contract, production onboarding or real-account access is requested by this PRD.
@@ -158,7 +161,7 @@ Both must preserve [cash-row exclusivity](../../src/lib/cash-row-exclusivity.ts)
 
 If links alone perform comparably, skip the new screen. If obtaining records takes the most time, prioritize B after I. If repeated corrections dominate, prioritize R. If the preparer can already reproduce the figures, narrow H to the unresolved gap. If neither settlement case is common, defer both.
 
-**Outside the product direction:** budgeting, cash-flow forecasting and recurring transactions. **Long tail excluded from this proposal:** multiple live providers, unattended sync, pending items, additional file-format catalogs, general backup/restore, collaboration portals, multiple legal entities, payroll, a local-first rewrite, double-entry or accrual conversion and jurisdiction-specific tax expansion. No new agent approval flow or assistant-only workflow is proposed.
+**Outside the product direction:** budgeting, cash-flow forecasting and recurring transactions. **Long tail excluded from this proposal:** separate custom integrations for each bank, unattended sync, pending items, additional file-format catalogs, general backup/restore, collaboration portals, multiple legal entities, payroll, a local-first rewrite, double-entry or accrual conversion and jurisdiction-specific tax expansion. No new agent approval flow or assistant-only workflow is proposed.
 
 ## 10. Handoff to the reviewing agent
 
