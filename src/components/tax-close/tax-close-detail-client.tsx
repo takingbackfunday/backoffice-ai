@@ -9,17 +9,22 @@ import { ReportSection } from './report-section'
 import { ReviewProgressSection } from './review-progress-section'
 
 export function TaxCloseDetailClient({
-  initialStatus, accounts, projects,
+  initialStatus, accounts, projects, initialPeriodId,
 }: {
   initialStatus: CloseStatus
   accounts: { id: string; name: string }[]
   projects: { id: string; name: string }[]
+  /** URL-preselected period id, validated server-side (Slice D3). */
+  initialPeriodId?: string | null
 }) {
   const router = useRouter()
   const [status, setStatus] = useState(initialStatus)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
+  // A URL-preselected period (`?periodId=`) lands with Bank statement
+  // verification expanded so the read-only preview is visible on arrival.
+  const [reconOpen, setReconOpen] = useState(Boolean(initialPeriodId))
 
   const refresh = useCallback(async () => {
     try {
@@ -86,9 +91,9 @@ export function TaxCloseDetailClient({
 
       <ReportSection closeId={status.closeId} onChanged={refresh} />
 
-      <details className="space-y-3">
+      <details className="space-y-3" open={reconOpen} onToggle={event => setReconOpen(event.currentTarget.open)}>
         <summary className="cursor-pointer text-sm font-semibold">Bank statement verification</summary>
-        <ReconciliationSection closeId={status.closeId} status={status} accounts={accounts} onChanged={refresh} />
+        <ReconciliationSection closeId={status.closeId} status={status} accounts={accounts} onChanged={refresh} initialPeriodId={initialPeriodId} />
       </details>
     </div>
   )

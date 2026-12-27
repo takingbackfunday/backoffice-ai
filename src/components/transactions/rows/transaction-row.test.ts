@@ -5,10 +5,11 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
-  auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), findMany: vi.fn(), count: vi.fn(),
+  auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn(),
+  accountFindMany: vi.fn(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
-vi.mock('@/lib/prisma', () => ({ prisma: { transaction: mocks } }))
+vi.mock('@/lib/prisma', () => ({ prisma: { transaction: mocks, account: { findMany: mocks.accountFindMany } } }))
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: vi.fn() }))
 vi.mock('@/lib/receipt-matching', () => ({ matchReceiptTransactions: vi.fn() }))
 
@@ -126,6 +127,13 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
       (where.OR ?? where.AND?.find(c => c.OR)?.OR)?.[0]?.description?.contains === 'no-match'
     mocks.count.mockImplementation(async ({ where }) => isNoMatchSearch(where) ? 0 : stored.length)
     mocks.findMany.mockImplementation(async ({ where }) => isNoMatchSearch(where) ? [] : stored)
+    // The list route now also loads full-set currency totals (group-by basis).
+    mocks.groupBy.mockImplementation(async ({ where }) => isNoMatchSearch(where) ? [] : stored.map(row => ({
+      accountId: row.accountId,
+      _sum: { amount: row.amount },
+      _count: { _all: 1 },
+    })))
+    mocks.accountFindMany.mockResolvedValue([{ id: 'synthetic-account', currency: 'USD' }])
   })
 
   afterEach(async () => {
@@ -212,6 +220,8 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
 
   it('re-reads a filtered view instead of inserting a non-matching new transaction', async () => {
     await mount()
+    // D4: rows without receipts say so plainly instead of implying missing evidence.
+    await expect.poll(() => page.getByText('No receipt linked', { exact: true }).count()).toBe(2)
     await page.evaluate("window.fixtureMount(true, { projectId: 'project-1' })")
     await expect.poll(() => transactionGets).toBe(1)
     await page.getByTestId('new-transaction-btn').click()

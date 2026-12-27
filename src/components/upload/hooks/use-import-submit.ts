@@ -4,6 +4,7 @@ import { useUploadStore } from '@/stores/upload-store'
 import type { CsvMapping } from '@/lib/csv-processor'
 import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 import { ACCOUNT_ARCHIVED_MESSAGE, isAccountArchivedError } from '../account-destinations'
+import type { ReconciliationMeta } from '../reconciliation-notices'
 
 export function useImportSubmit({
   reviewId,
@@ -15,6 +16,7 @@ export function useImportSubmit({
   source,
   unreadableCount,
   defaults, perFile,
+  reconciliations,
   onAccountArchived,
 }: {
   accountId: string | null
@@ -27,6 +29,8 @@ export function useImportSubmit({
   unreadableCount: number
   defaults: Record<number, string>
   perFile: FilePreviewMeta[]
+  /** Declared-totals comparison shown in preview; carried into the done dialog so its outcome stays honest. */
+  reconciliations?: ReconciliationMeta[]
   /** Called when the commit target turned out archived (409): drop it from destinations. */
   onAccountArchived?: (accountId: string) => void
 }) {
@@ -104,6 +108,8 @@ export function useImportSubmit({
         excluded: json.data?.excluded,
         perFile: json.data?.perFile?.map((file: object, i: number) => ({ ...file, unreadable: perFile[i]?.unreadable ?? 0 })),
         unreadable: unreadableCount,
+        fileCount: files.length,
+        reconciliations,
         jobIds: json.data?.jobIds ?? [],
         lockedRows: json.data?.lockedRows,
       })

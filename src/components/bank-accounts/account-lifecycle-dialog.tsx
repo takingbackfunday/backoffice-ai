@@ -3,7 +3,7 @@
 import { useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { accountRef } from './account-ref'
+import { accountDistinguishingRef } from './account-links'
 import type { AccountData } from './bank-accounts-client'
 
 export interface AccountBlocker { label: string; count: number }
@@ -57,7 +57,7 @@ export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, o
   // Cancel stays available while a delete review loads, so a slow check can be abandoned.
   const loading = state?.kind === 'delete' && state.phase === 'loading'
   const cancelDisabled = busy && !loading
-  const ref = account ? accountRef(account.id) : ''
+  const ref = account ? accountDistinguishingRef(account) : ''
 
   function submitRename(event: FormEvent) {
     event.preventDefault()
@@ -111,7 +111,7 @@ export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, o
       footer = footers({ primaryLabel: 'Retry', onPrimary: () => onRetryReview(account) })
     } else if (state.review) {
       const review = state.review
-      const reviewedRef = accountRef(review.id)
+      const reviewedRef = ref
       if (review.blockers.length > 0) {
         const reviewedArchived = review.archivedAt !== null
         title = `Delete ${review.name} (${reviewedRef})?`

@@ -27,10 +27,15 @@ it('returns observed-only rows with no tier fields when the flag is off', async 
   expect(statementIntervalCoverageEnabled()).toBe(false)
   const coverage = await coverageFor(f.userId, f.scope)
   expect(coverage).toMatchObject({ rowCountInPeriod: 1, hasTrailingGap: true })
-  // Flag off: tier fields are absent (byte-identical Stage B payload).
+  // Flag off (Slice D1): tier/evidence fields are absent — never zero
+  // counts that read as missing statements — and the basis is marked
+  // unavailable instead.
+  expect(coverage.evidenceBasisUnavailable).toBe(true)
+  expect(coverage.statementEvidence).toBeUndefined()
   expect(coverage.statementIntervalTier).toBeUndefined()
   expect(coverage.statementInterval).toBeUndefined()
   expect(coverage.statementIntervalUnknown).toBeUndefined()
+  expect(coverage.overlappingCloses).toBeUndefined()
 })
 
 it('proves each tier against real rows, marks missing evidence unknown, and never writes', async () => {
@@ -63,12 +68,18 @@ it('proves each tier against real rows, marks missing evidence unknown, and neve
   const reconciled = await coverageFor(f.userId, scope)
   expect(reconciled).toMatchObject({ statementIntervalTier: 'reconciled',
     statementInterval: { source: 'statement-period', periodStart: '2026-12-01', periodEnd: '2026-12-31' } })
+  // Canonical breakdown (Slice D1): one month, bank-reconciled, counted once.
+  expect(reconciled.statementEvidence).toEqual({ months: 1, bankReconciled: 1, ownerAttested: 0, mismatched: 0, unresolved: 0 })
+  expect(reconciled.overlappingCloses).toBeUndefined()
 
   // mismatched: a TaxClose mismatch is a hard negative, never masked.
   await db.statementPeriod.updateMany({ where: { closeId: close.id, period: '2026-12' }, data: { status: 'MISMATCHED' } })
   const mismatched = await coverageFor(f.userId, scope)
   expect(mismatched).toMatchObject({ statementIntervalTier: 'mismatched',
     statementInterval: { source: 'statement-period', periodStart: '2026-12-01', periodEnd: '2026-12-31' } })
+  expect(mismatched.statementEvidence).toEqual({ months: 1, bankReconciled: 0, ownerAttested: 0, mismatched: 1, unresolved: 0 })
+  // Single covering close: Review links straight to it.
+  expect(mismatched.mismatchedClose).toMatchObject({ closeId: close.id, period: '2026-12', status: 'MISMATCHED' })
 
   // Read-only: nothing was written by the reads.
   expect(await db.transaction.count({ where: { accountId: f.checking.id } })).toBe(1)
@@ -98,6 +109,36 @@ it('cannot mask an owned mismatch with a second close for the same month', async
     periods.mockRestore()
   }
   expect(tiers).toEqual(['mismatched', 'mismatched'])
+})
+
+it('counts an attested-only month as owner-attested, never bank-reconciled, and surfaces same-status overlaps', async () => {
+  const { userId, checking, scope } = await owner('personal')
+  const attestedClose = await db.taxClose.create({ data: { userId, taxYear: 2026, accountIds: [checking.id] } })
+  await db.statementPeriod.create({ data: {
+    userId, closeId: attestedClose.id, accountId: checking.id, period: '2026-12',
+    currency: 'USD', openingBalance: '0.00', closingBalance: '0.00', status: 'OWNER_ATTESTED',
+  } })
+
+  const attested = await coverageFor(userId, scope)
+  // Legacy tier preserved, but the breakdown keeps the basis honest.
+  expect(attested.statementIntervalTier).toBe('reconciled')
+  expect(attested.statementEvidence).toEqual({ months: 1, bankReconciled: 0, ownerAttested: 1, mismatched: 0, unresolved: 0 })
+
+  // A second close covering the same month (even agreeing) is an overlap:
+  // listed for owner choice, month still counted once (attested wins over
+  // nothing here — both closes are attested/bank in turn below).
+  const secondClose = await db.taxClose.create({ data: { userId, taxYear: 2027, accountIds: [checking.id] } })
+  await db.statementPeriod.create({ data: {
+    userId, closeId: secondClose.id, accountId: checking.id, period: '2026-12',
+    currency: 'USD', openingBalance: '0.00', closingBalance: '0.00', status: 'OWNER_ATTESTED',
+  } })
+  const overlapped = await coverageFor(userId, scope)
+  expect(overlapped.statementEvidence).toEqual({ months: 1, bankReconciled: 0, ownerAttested: 1, mismatched: 0, unresolved: 0 })
+  expect(overlapped.overlappingCloses).toHaveLength(2)
+  expect(new Set(overlapped.overlappingCloses?.map(c => c.closeId))).toEqual(new Set([attestedClose.id, secondClose.id]))
+
+  // Foreign periods never surface as overlaps for this owner.
+  expect((await coverageFor(userId, scope)).overlappingCloses?.every(c => c.period === '2026-12')).toBe(true)
 })
 
 it('leaves a partial header as observed with unknown=false (evidence, not coverage)', async () => {

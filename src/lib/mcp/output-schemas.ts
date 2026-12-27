@@ -1,4 +1,5 @@
 import { z } from 'zod/v4'
+import { coverageEvidenceFields } from './coverage-evidence'
 import { attributionPreviewOutput } from '@/lib/attribution/contracts'
 import { groupedScopedTaxWarningsOutput, groupedTaxWarningsOutput, scopedTaxWarningsOutput, taxWarningsOutput } from '@/lib/tax-warnings/contracts'
 import { bulkAllocationPreviewOutput } from '@/lib/tax-close/bulk-allocation-preview'
@@ -475,6 +476,22 @@ const priorityStatementAccount = z.object({
   accountId: text, accountName: text, months: z.array(text), ledgerRowsInThoseMonths: z.number().int(),
 }).nullable()
 const periodDetail = z.object({
+  preview: z.object({
+    basis: z.enum(['owner_attested', 'bank_comparison', 'missing_statement']),
+    status: periodStatus, storedStatus: periodStatus, staleAgainstStoredStatus: z.boolean(),
+    asOf: timestamp, statementProvided: z.boolean(),
+    statementActivityCents: z.number().int(), ledgerActivityCents: z.number().int(),
+    openingBalanceCents: z.number().int(), closingBalanceCents: z.number().int(),
+    expectedClosingCents: z.number().int(), balanceDifferenceCents: z.number().int(), balanceTies: z.boolean(),
+    matches: z.array(z.object({ statementLineId: text, ledgerEntryId: text })),
+    unmatchedStatementLineIds: z.array(text), unmatchedLedgerEntryIds: z.array(text),
+    unexplainedLedgerEntryIds: z.array(text),
+    timingItems: z.array(z.object({
+      id: text.nullable(), amountCents: z.number().int(), reason: text,
+      cleared: z.boolean(), explainsLedgerEntryId: text.nullable(),
+    })),
+    unexplainedDifferenceCents: z.number().int(), reasons: z.array(text),
+  }).optional(),
   periodId: text, closeId: text, accountId: text, period: text, currency: text, status: periodStatus,
   openingBalanceCents: z.number().int(), closingBalanceCents: z.number().int(), statementActivityCents: z.number().int(),
   attestationKind: z.enum(['ZERO_ACTIVITY', 'CLOSED_ACCOUNT', 'BALANCE_DECLARED']).nullable(),
@@ -669,6 +686,7 @@ const suggestedScope = z.object({
   periodStart: day, periodEnd: day, periodLabel: text, accountIds: z.array(text),
 })
 const reviewCoverageRow = z.object({
+  ...coverageEvidenceFields,
   accountId: text, accountName: text, currency: text,
   rowCountInPeriod: z.number().int(),
   earliestTxDateInPeriod: day.nullable(), latestTxDateInPeriod: day.nullable(),

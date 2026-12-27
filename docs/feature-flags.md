@@ -1,6 +1,6 @@
 # Feature-flag audit (Stage A)
 
-Date: 2026-12-17 · Scope: every `process.env.*_ENABLED*` read in `src/` (25 vars). Stage C rows updated 2026-12-17; 22 vars at audit time.
+Date: 2026-12-17 · Scope: every `process.env.*_ENABLED*` read in `src/` (25 vars). Stage C rows updated 2026-12-17; 22 vars at audit time. `REVIEW_PILOT_ENABLED` and `STATEMENT_INTERVAL_COVERAGE_ENABLED` rows added 2026-12-27 (bank-to-books Slice D1) — both were read in `src/lib/domain/review-pilot.ts` but missing from this audit.
 Audit command:
 
 ```bash
@@ -36,9 +36,11 @@ Decisions:
 | `MCP_TAX_INTAKE_ENABLED` | `src/lib/mcp/tax-intake-data.ts` | Keep | Only flag explicitly enabled in `fly.toml`; MCP tax intake gate. |
 | `PERIOD_LOCKS_ENABLED` | `src/lib/period-locks/guard.ts` | Graduate | Shipped period locks; DB triggers are already installed via `docs/sql/period-lock-guard.sql`. |
 | `PROPERTY_ACCOUNTING_ENABLED` | `src/lib/tax-close/proration-service.ts` | Graduate | Shipped Schedule E Phase 3 property accounting/proration. |
+| `REVIEW_PILOT_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Default-on kill switch (`!== '0'`): Monthly Review is available to all owners unless explicitly set to `0` as an emergency off. Not an opt-in rollout gate. |
 | `REVIEW_BROAD_BATCH_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C5a owner-selectable multi-row assignment batching (gated pilot **+** broad-batch) + C5b cross-group category batches and existing-rule dry-run (pilot-only gate, no independent broad-batch rollback — rollback is code revert/redeploy); default off. C5c tax-close bridge is domain-only/read-only and ships no new gate. |
 | `REVIEW_FREELANCER_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C3 freelancer invoice follow-up drafts (read-only candidate credits + editable `DRAFT_NOT_SENT` draft, no email send); default off, requires `REVIEW_PILOT_ENABLED` (kill switch). |
 | `REVIEW_SPENDING_FX_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C4 personal spending & FX explanations (read-only per-currency summary; spending separated from transfers, card settlements and loan principal; explicit ECB/Frankfurter FX only). Domain `spending-summary.ts` + gated POST preview route + `SpendingFxPanel` in /review; default off, requires `REVIEW_PILOT_ENABLED` (kill switch). No MCP surface yet. |
+| `STATEMENT_INTERVAL_COVERAGE_ENABLED` | `src/lib/domain/review-pilot.ts`, `src/lib/domain/observed-coverage.ts` | Keep | Default-off opt-in (`=== '1'`): 4-tier statement-interval coverage plus the canonical statement-evidence breakdown, overlapping-close detection and mismatch links (Slice D1). Off → observed-only rows carry `evidenceBasisUnavailable: true` and no tier/evidence fields (never zero counts), and no statement-header/period reads run. Owner verified `=1` on production 2026-12-27; no flag change in Slice D. |
 | `TAX_1099_ENABLED` | `src/lib/tax-1099/config.ts` | Graduate | Shipped Phase 2 1099 readiness service with dedicated Postgres suite. |
 | `TAX_CLOSE_FINAL_APPROVAL_ENABLED` | `src/app/api/finance/tax-close/[closeId]/approve/route.ts`, `.../report/route.ts` | Keep | Tax-close final approval pilot; explicitly off in prod per `docs/tax-close-final-approval.md`. |
 

@@ -10,6 +10,7 @@
  * fresh snapshot and carries only opaque cursors and version tokens.
  */
 import { z } from 'zod/v4'
+import { coverageEvidenceFields } from './coverage-evidence'
 
 // SDD §3 notation: IDs, item keys and versions share the domain constraint
 // (nonempty, max 200 chars — see `src/lib/domain/review-schemas.ts`).
@@ -196,6 +197,7 @@ export const scopedListReviewsOutputSchema = z.strictObject({
 
 // ── CAP-5 · get_review_status output ────────────────────────────────────────
 const statusCoverageRow = z.strictObject({
+  ...coverageEvidenceFields,
   accountId: idOutput,
   evidence: z.enum(['full', 'unverified', 'mismatched']),
   statementIntervalTier: z.enum(['observed', 'source-declared', 'reconciled', 'mismatched']).optional(),

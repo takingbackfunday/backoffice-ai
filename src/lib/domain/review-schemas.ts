@@ -79,6 +79,28 @@ export const SpendingPreviewBodySchema = z.object({
   targetCurrency: z.string().trim().regex(/^[A-Za-z]{3}$/).optional().nullable(),
 }).strict()
 const text = z.string()
+
+// Mirror these fields in the Zod 4 MCP coverage contract.
+const coverageEvidenceFields = {
+  statementEvidence: z.object({
+    months: z.number().int().nonnegative(), bankReconciled: z.number().int().nonnegative(),
+    ownerAttested: z.number().int().nonnegative(), mismatched: z.number().int().nonnegative(),
+    unresolved: z.number().int().nonnegative(),
+  }).optional(),
+  overlappingCloses: z.array(z.object({
+    closeId: id, periodId: id, period: text,
+    status: z.enum(['UNVERIFIED', 'RECONCILED', 'OWNER_ATTESTED', 'NEEDS_REVIEW', 'MISMATCHED']),
+  })).optional(),
+  mismatchedClose: z.object({
+    closeId: id, periodId: id, period: text,
+    status: z.enum(['UNVERIFIED', 'RECONCILED', 'OWNER_ATTESTED', 'NEEDS_REVIEW', 'MISMATCHED']),
+  }).optional(),
+  evidenceBasisUnavailable: z.boolean().optional(),
+  archivedAt: text.nullable().optional(),
+  institutionName: text.nullable().optional(),
+  bankAccountHint: text.nullable().optional(),
+  accountRef: text.optional(),
+}
 const amount = text.regex(/^-?\d+\.\d{2}$/)
 // Release 3 (rules in Review): request bodies and wire contracts.
 export const RuleCheckBodySchema = z.object({
@@ -324,6 +346,7 @@ export const ReviewDetailSchema = CreateReviewBodySchema.extend({
     statementInterval: z.object({ tier: z.enum(['observed', 'source-declared', 'reconciled', 'mismatched']),
       periodStart: text, periodEnd: text, source: z.enum(['header', 'statement-period']) }).nullable().optional(),
     statementIntervalUnknown: z.boolean().optional(),
+    ...coverageEvidenceFields,
     evidence: z.enum(['full', 'unverified', 'mismatched']).optional() }).array(),
   totals: z.object({ currency: text, transactionCount: z.number(), truncated: z.boolean(), inflow: amount, outflow: amount,
     net: amount, assignedInflow: amount, assignedOutflow: amount, personalNet: amount, overheadNet: amount, undecidedLines: z.number(),

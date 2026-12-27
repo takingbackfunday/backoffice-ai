@@ -811,10 +811,15 @@ describe('get_review_status: counts, nextAction priority, lifecycle', () => {
     const a = baseWith([{ id: 'g1', description: 'Bright Cleaning' }, { id: 'g2', description: 'Bright Cleaning' }])
     coveringHeader(a.id)
     db.statementPeriods.push({
+      id: 'period-nov', closeId: 'close-2026',
       accountId: a.id, period: '2026-11', status: 'MISMATCHED', userId: OWNER, close: { userId: OWNER },
     })
     const data = await statusOf()
-    expect(data.coverage[0]).toMatchObject({ evidence: 'mismatched', statementIntervalTier: 'mismatched' })
+    expect(data.coverage[0]).toMatchObject({
+      evidence: 'mismatched', statementIntervalTier: 'mismatched',
+      mismatchedClose: { closeId: 'close-2026', periodId: 'period-nov' },
+      statementEvidence: { bankReconciled: 0, mismatched: 1 },
+    })
     expect(data.mismatchCount).toBe(1)
     expect(data.gapCount).toBe(0)
     expect(data.nextAction.kind).toBe('RESOLVE_STATEMENT_MISMATCH')

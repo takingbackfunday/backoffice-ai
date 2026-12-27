@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateAction } from 'react'
 import type { TransactionWithRelations } from '@/types'
 import { normalizeTransactionRows, resolveFilterProjectId } from '../transaction-project'
 
@@ -36,32 +36,86 @@ function normalizeInitialFilters(filters?: ColumnFilters): ColumnFilters {
 
 type DatePreset = 'this-month' | 'last-month' | 'last-3-months' | 'last-6-months' | 'ytd'
 
+/** One currency bucket of the full-filtered-set parent-basis totals (SDD §5 D2). */
+export interface TotalsByCurrencyEntry {
+  currency: string
+  /** Signed net activity, fixed-2 decimal string (e.g. `"150.00"`, `"-12.50"`). */
+  netActivity: string
+  entryCount: number
+}
+
+/** Drop malformed totals entries instead of rendering a guessed figure; `undefined` = unavailable. */
+function normalizeTotalsByCurrency(value: unknown): TotalsByCurrencyEntry[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const entries: TotalsByCurrencyEntry[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const { currency, netActivity, entryCount } = entry as Record<string, unknown>
+    if (typeof currency !== 'string' || !/^[A-Za-z]{3}$/.test(currency)) continue
+    if (typeof netActivity !== 'string' || !/^-?\d+(?:\.\d{1,2})?$/.test(netActivity.trim())) continue
+    if (typeof entryCount !== 'number' || !Number.isInteger(entryCount) || entryCount < 0) continue
+    entries.push({ currency: currency.toUpperCase(), netActivity: netActivity.trim(), entryCount })
+  }
+  return entries
+}
+
+/** Totals cover the whole filtered set, so page/sort are deliberately excluded from the key. */
+function totalsKeyFor(filters: ColumnFilters, search: string, dateFrom: string, dateTo: string): string {
+  return JSON.stringify([
+    search, dateFrom, dateTo,
+    filters.description ?? '', filters.accountId ?? '', filters.accountName ?? '',
+    filters.payeeName ?? '', filters.notes ?? '', filters.categoryId ?? '',
+    filters.categoryGroupId ?? '', filters.projectId ?? '', filters.amountMin ?? '', filters.amountMax ?? '',
+  ])
+}
+
 const todayISO = new Date().toISOString().slice(0, 10)
 
 export function useTransactionData(initialProps: {
   initialRows?: TransactionWithRelations[]
   initialTotal?: number
+  initialPage?: number
   initialSearch?: string
   /** Prefilter deep-link support (e.g. from a statement blocker). */
   initialFilters?: ColumnFilters
   initialDateFrom?: string
   initialDateTo?: string
+  /** Full-filtered-set parent-basis totals seeded by the server page (absent under a line-level filter). */
+  initialTotalsByCurrency?: TotalsByCurrencyEntry[]
+  /** Validated return destination from the server page; preserved across URL syncs. */
+  returnTo?: string | null
 }) {
-  const { initialRows, initialTotal, initialSearch, initialFilters, initialDateFrom, initialDateTo } = initialProps
+  const { initialRows, initialTotal, initialSearch, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, returnTo } = initialProps
 
-  const [localRows, setLocalRows] = useState<TransactionWithRelations[]>(() =>
+  const [localRows, setLocalRowsState] = useState<TransactionWithRelations[]>(() =>
     initialRows ? normalizeTransactionRows(initialRows) : [],
   )
   const [total, setTotal] = useState(initialTotal ?? 0)
-  const [page, setPage] = useState(1)
+  const [page, setPage] = useState(initialProps.initialPage ?? 1)
   const [loading, setLoading] = useState(!initialRows)
   const [error, setError] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
 
+  // Parent-basis totals are only displayed while they still describe the
+  // applied filter set (`totalsKey`); any external row mutation, refetch, or
+  // failed refresh invalidates the key so stale figures are never shown.
+  const normalizedInitialTotals = normalizeTotalsByCurrency(initialTotalsByCurrency)
+  const [totalsByCurrencyState, setTotalsByCurrencyState] = useState<TotalsByCurrencyEntry[] | undefined>(normalizedInitialTotals)
+  const [totalsKey, setTotalsKey] = useState<string | null>(() =>
+    normalizedInitialTotals
+      ? totalsKeyFor(normalizeInitialFilters(initialFilters), initialSearch ?? '', initialDateFrom ?? '', initialDateTo ?? '')
+      : null,
+  )
+
+  const setLocalRows = useCallback<Dispatch<SetStateAction<TransactionWithRelations[]>>>((update) => {
+    setLocalRowsState(update)
+    setTotalsKey(null)
+  }, [])
+
   const [search, setSearch] = useState(initialSearch ?? '')
   const [debouncedSearch, setDebouncedSearch] = useState(initialSearch ?? '')
   const [filters, setFilters] = useState<ColumnFilters>(() => normalizeInitialFilters(initialFilters))
-  const [debouncedFilters, setDebouncedFilters] = useState<ColumnFilters>(() => normalizeInitialFilters(initialFilters))
+  const [debouncedFilters, setDebouncedFilters] = useState<ColumnFilters>(filters)
   const [openFilterCol, setOpenFilterCol] = useState<string | null>(null)
 
   const [sortBy, setSortBy] = useState<SortField>('date')
@@ -75,17 +129,50 @@ export function useTransactionData(initialProps: {
   const pageSize = 200
   const isFirstRender = useRef(true)
 
-  // Debounce search at 400ms
+  // Reset pagination only on a changed filter, including under Strict Mode replay.
   useEffect(() => {
-    const t = setTimeout(() => { setDebouncedSearch(search); setPage(1) }, 400)
+    if (search === debouncedSearch) return
+    const t = setTimeout(() => {
+      setDebouncedSearch(search)
+      setPage(1)
+    }, 400)
     return () => clearTimeout(t)
-  }, [search])
+  }, [search, debouncedSearch])
 
-  // Debounce text filters at 600ms
   useEffect(() => {
-    const t = setTimeout(() => { setDebouncedFilters(filters); setPage(1) }, 600)
+    if (filters === debouncedFilters) return
+    const t = setTimeout(() => {
+      setDebouncedFilters(filters)
+      setPage(1)
+    }, 600)
     return () => clearTimeout(t)
-  }, [filters])
+  }, [filters, debouncedFilters])
+
+  const hasRowsRef = useRef(localRows.length > 0)
+  useEffect(() => { hasRowsRef.current = localRows.length > 0 }, [localRows])
+
+  // Sync the allowlisted filter params (accountId, categoryId, projectId,
+  // dateFrom, dateTo, page) plus the validated returnTo to the URL so the
+  // view survives navigation/refresh. `history.replaceState` is used instead
+  // of `router.replace`: Next patches it so `useSearchParams` stays current,
+  // but no RSC fetch/remount occurs — client-only state (search text,
+  // non-URL column filters, sort, page) is preserved and no fetch loop can
+  // start. The server seeds both the filters and the requested page.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams()
+    if (debouncedFilters.accountId) params.set('accountId', debouncedFilters.accountId)
+    if (debouncedFilters.categoryId) params.set('categoryId', debouncedFilters.categoryId)
+    if (debouncedFilters.projectId) params.set('projectId', debouncedFilters.projectId)
+    if (dateFrom) params.set('dateFrom', dateFrom)
+    if (dateTo) params.set('dateTo', dateTo)
+    if (page > 1) params.set('page', String(page))
+    if (returnTo) params.set('returnTo', returnTo)
+    const query = params.toString()
+    const target = `${window.location.pathname}${query ? `?${query}` : ''}`
+    const current = `${window.location.pathname}${window.location.search}`
+    if (current !== target) window.history.replaceState(null, '', target)
+  }, [debouncedFilters, dateFrom, dateTo, page, returnTo])
 
   function applyPreset(preset: DatePreset) {
     const now = new Date()
@@ -156,25 +243,60 @@ export function useTransactionData(initialProps: {
       ...(dateTo ? { dateTo } : {}),
     })
 
+    const fetchTotalsKey = totalsKeyFor(debouncedFilters, debouncedSearch, dateFrom, dateTo)
+
     fetch(`/api/transactions?${params}`, { signal: controller.signal })
       .then((r) => r.json())
       .then((json) => {
         if (controller.signal.aborted) return
-        if (json.error) { setError(json.error); return }
-        setLocalRows(normalizeTransactionRows(json.data ?? []))
+        if (json.error) {
+          setError(json.error)
+          setTotalsByCurrencyState(undefined)
+          setTotalsKey(null)
+          return
+        }
+        // A deletion can remove the last page. Fetch the new last page before
+        // publishing rows, so a populated account never looks empty.
+        const lastPage = Math.max(1, Math.ceil((json.meta?.total ?? 0) / pageSize))
+        if (page > lastPage) {
+          setPage(lastPage)
+          return
+        }
+        setLocalRowsState(normalizeTransactionRows(json.data ?? []))
         setTotal(json.meta?.total ?? 0)
+        // The API omits `totalsByCurrency` under a line-level filter; treat a
+        // missing key as unavailable (hidden), never as the previous totals.
+        const totals = normalizeTotalsByCurrency(json.meta?.totalsByCurrency)
+        setTotalsByCurrencyState(totals)
+        setTotalsKey(totals ? fetchTotalsKey : null)
       })
-      .catch((e) => { if (e.name !== 'AbortError') setError('Failed to load transactions') })
+      .catch((e) => {
+        if (e.name !== 'AbortError') {
+          setError(hasRowsRef.current ? 'Could not refresh — figures may be out of date' : 'Failed to load transactions')
+          setTotalsByCurrencyState(undefined)
+          setTotalsKey(null)
+        }
+      })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
 
     return () => controller.abort()
   }, [page, pageSize, debouncedSearch, debouncedFilters, sortBy, sortDir, dateFrom, dateTo, initialRows])
 
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps, react-hooks/set-state-in-effect
   useEffect(() => fetchTransactions(), [fetchTransactions, refreshKey])
 
   const activeFilterCount = Object.values(debouncedFilters).filter(Boolean).length + (debouncedSearch ? 1 : 0) + (dateFrom || dateTo ? 1 : 0)
   const hasActiveFilters = activeFilterCount > 0
+
+  // Line-level filters (project/category/category group) match split-line
+  // portions, so parent-basis totals are hidden while one is active in the
+  // immediate filter state; totals loaded for a different applied filter set
+  // (or invalidated by a mutation/failed refresh) are likewise hidden.
+  const hasLineLevelFilter = Boolean(filters.projectId || filters.categoryId || filters.categoryGroupId)
+  const currentTotalsKey = totalsKeyFor(debouncedFilters, debouncedSearch, dateFrom, dateTo)
+  const visibleTotalsByCurrency = hasLineLevelFilter || totalsKey === null || totalsKey !== currentTotalsKey
+    ? undefined
+    : totalsByCurrencyState
 
   function clearAllFilters() {
     setSearch(''); setDebouncedSearch('')
@@ -194,9 +316,13 @@ export function useTransactionData(initialProps: {
     setPage(1)
   }
 
-  function refetch() {
+  const refetch = useCallback(() => {
+    // A mutation may already have changed the server totals: drop the cached
+    // figures immediately and let the refetch repopulate them.
+    setTotalsByCurrencyState(undefined)
+    setTotalsKey(null)
     setRefreshKey((k) => k + 1)
-  }
+  }, [])
 
   return {
     localRows, setLocalRows,
@@ -216,6 +342,8 @@ export function useTransactionData(initialProps: {
     customFrom, setCustomFrom,
     customTo, setCustomTo,
     activeFilterCount, hasActiveFilters,
+    totalsByCurrency: visibleTotalsByCurrency,
+    hasLineLevelFilter,
     applyPreset, applyCustomDates, clearDateFilter, clearAllFilters,
     handleSort,
     refetch,

@@ -422,6 +422,7 @@ it('matches previewCategoryGroup for whole-item categorize: personal category-on
     addRow(property.checking.id, '2026-12-04', 'Harbor Repairs 30003', '-60.00', { projectId: propertyLegacy.id }),
   ])
   const invoice = await prisma.invoice.create({ data: {
+    tenant: { create: { userId: property.userId, name: 'Oak tenant', email: `${randomUUID()}@example.test` } },
     invoiceNumber: `INV-${randomUUID()}`, status: 'SENT', dueDate: new Date('2026-12-31'), period: '2026-12',
   } })
   await prisma.invoicePaymentSuggestion.create({ data: {

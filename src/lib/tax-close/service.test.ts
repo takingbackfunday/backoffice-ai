@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { money } from '@/lib/money'
-import { allocationDelta, applyAllocation, attestationTieHolds, evaluateBalanceAttestation, periodRange, previewAllocation, TaxCloseServiceError, toIsoDate } from './service'
+import { allocationDelta, applyAllocation, attestationTieHolds, evaluateBalanceAttestation, getStatementPeriodDetail, periodRange, previewAllocation, TaxCloseServiceError, toIsoDate } from './service'
 
 const mocks = vi.hoisted(() => ({
   taxCloseFindFirst: vi.fn(),
   transactionFindFirst: vi.fn(),
+  transactionFindMany: vi.fn(),
+  periodFindFirst: vi.fn(),
+  periodUpdate: vi.fn(),
+  periodCreate: vi.fn(),
   setFindFirst: vi.fn(),
   setCreate: vi.fn(),
   setUpdate: vi.fn(),
@@ -15,7 +19,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/prisma', () => ({
   prisma: {
     taxClose: { findFirst: mocks.taxCloseFindFirst },
-    transaction: { findFirst: mocks.transactionFindFirst },
+    transaction: { findFirst: mocks.transactionFindFirst, findMany: mocks.transactionFindMany },
+    statementPeriod: { findFirst: mocks.periodFindFirst, update: mocks.periodUpdate, create: mocks.periodCreate },
     allocationSet: { findFirst: mocks.setFindFirst, create: mocks.setCreate, update: mocks.setUpdate },
     project: { findMany: mocks.projectFindMany },
     $transaction: mocks.runTransaction,
@@ -36,6 +41,7 @@ beforeEach(() => {
   mocks.setCreate.mockResolvedValue({ id: 'set-new', transactionId: 'tx-2940', version: 1, currency: 'USD' })
   mocks.setUpdate.mockResolvedValue({})
   mocks.projectFindMany.mockResolvedValue([])
+  mocks.transactionFindMany.mockResolvedValue([])
   mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
     allocationSet: { findFirst: mocks.setFindFirst, create: mocks.setCreate, update: mocks.setUpdate },
     project: { findMany: mocks.projectFindMany },
@@ -264,5 +270,176 @@ describe('allocation project ownership', () => {
     })).rejects.toMatchObject({ status: 404, message: 'Record not found.' })
     await expect(previewAllocation('user-1', input(null))).rejects.toMatchObject({ status: 404, message: 'Record not found.' })
     expect(mocks.setCreate).not.toHaveBeenCalled()
+  })
+})
+
+// Slice D3: pure read-only preview inside `getStatementPeriodDetail`.
+describe('getStatementPeriodDetail preview (D3)', () => {
+  const day = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
+  const line = (id: string, date: string, amount: string) => ({
+    id, date: day(date), amount: money(amount), reference: null, transactionId: null,
+  })
+  const ledgerRow = (id: string, date: string, amount: string) => ({
+    id, date: day(date), amount: money(amount), description: `entry ${id}`,
+  })
+  const periodRow = (over: Record<string, unknown> = {}) => ({
+    id: 'period-1', closeId: 'close-1', accountId: 'acct-1', period: '2025-01', currency: 'EUR',
+    status: 'RECONCILED',
+    openingBalance: money('1000.00'), closingBalance: money('1300.00'),
+    // Stored activity is deliberately stale (upsert seeds 0.00 on create).
+    statementActivity: money('0.00'),
+    attestationKind: null, attestationNote: null, attestedAt: null, attestedVia: null,
+    sourceEvidence: 'january-statement.pdf',
+    lines: [line('s1', '2025-01-05', '500.00'), line('s2', '2025-01-10', '-200.00')],
+    timingItems: [],
+    ...over,
+  })
+  const load = async (period: ReturnType<typeof periodRow>, ledger: ReturnType<typeof ledgerRow>[]) => {
+    mocks.periodFindFirst.mockResolvedValue(period)
+    mocks.transactionFindMany.mockResolvedValue(ledger)
+    return getStatementPeriodDetail('user-1', 'period-1')
+  }
+
+  it('recomputes activity live from lines, scopes by owner, and writes nothing', async () => {
+    const detail = await load(periodRow(), [
+      ledgerRow('l1', '2025-01-05', '500.00'), ledgerRow('l2', '2025-01-10', '-200.00'),
+    ])
+    expect(mocks.periodFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'period-1', userId: 'user-1' },
+    }))
+    expect(mocks.transactionFindMany.mock.calls[0][0].where).toMatchObject({
+      accountId: 'acct-1', account: { userId: 'user-1' },
+    })
+    // Live line sum (+€300.00) wins over the stale stored 0.00 — this is the
+    // §7 A2 preview half: a return visit after an overlapping import sees the
+    // updated activity without any stored-status change.
+    expect(detail.statementActivityCents).toBe(30_000)
+    expect(detail.preview).toMatchObject({
+      basis: 'bank_comparison', status: 'reconciled', storedStatus: 'reconciled',
+      staleAgainstStoredStatus: false, statementProvided: true,
+      statementActivityCents: 30_000, ledgerActivityCents: 30_000,
+      balanceTies: true, balanceDifferenceCents: 0, unexplainedDifferenceCents: 0,
+      unmatchedStatementLineIds: [], unmatchedLedgerEntryIds: [], unexplainedLedgerEntryIds: [],
+      reasons: [],
+    })
+    expect(detail.preview.matches).toEqual([
+      { statementLineId: 's1', ledgerEntryId: 'l1' },
+      { statementLineId: 's2', ledgerEntryId: 'l2' },
+    ])
+    expect(detail.preview.asOf).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+    expect(mocks.periodCreate).not.toHaveBeenCalled()
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+  })
+
+  it('reports a false-zero net difference with unmatched lines, never a pass (A3)', async () => {
+    // Statement +€500/−€200 vs ledger +€800/−€500: nets both +€300.00.
+    const detail = await load(periodRow({ status: 'RECONCILED' }), [
+      ledgerRow('l1', '2025-01-06', '800.00'), ledgerRow('l2', '2025-01-11', '-500.00'),
+    ])
+    expect(detail.preview).toMatchObject({
+      basis: 'bank_comparison', status: 'mismatched', storedStatus: 'reconciled',
+      staleAgainstStoredStatus: true, unexplainedDifferenceCents: 0,
+      unmatchedStatementLineIds: ['s1', 's2'], unmatchedLedgerEntryIds: ['l1', 'l2'],
+      unexplainedLedgerEntryIds: ['l1', 'l2'], matches: [],
+    })
+    expect(detail.preview.reasons).toContain('unmatched_statement_lines')
+    expect(detail.preview.reasons).toContain('unmatched_ledger_entries')
+    expect(detail.preview.reasons).not.toContain('unexplained_difference')
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+  })
+
+  it('explains a timing-documented ledger entry exactly once', async () => {
+    const detail = await load(periodRow({
+      closingBalance: money('1500.00'),
+      lines: [line('s1', '2025-01-05', '500.00')],
+      timingItems: [{
+        id: 't1', amount: money('-200.00'), reason: 'outstanding check',
+        state: 'OUTSTANDING', clearedTransactionId: null,
+      }],
+    }), [ledgerRow('l1', '2025-01-05', '500.00'), ledgerRow('l2', '2025-01-31', '-200.00')])
+    expect(detail.preview).toMatchObject({
+      status: 'reconciled', unexplainedDifferenceCents: 0,
+      unmatchedLedgerEntryIds: ['l2'], unexplainedLedgerEntryIds: [],
+    })
+    expect(detail.preview.timingItems).toEqual([{
+      id: 't1', amountCents: -20_000, reason: 'outstanding check',
+      cleared: false, explainsLedgerEntryId: 'l2',
+    }])
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+  })
+
+  it('keeps an internal balance_mismatch distinct from a ledger mismatch', async () => {
+    const detail = await load(periodRow({ closingBalance: money('9999.99') }), [
+      ledgerRow('l1', '2025-01-05', '500.00'), ledgerRow('l2', '2025-01-10', '-200.00'),
+    ])
+    expect(detail.preview).toMatchObject({
+      status: 'mismatched', balanceTies: false, balanceDifferenceCents: 869_999,
+      unmatchedStatementLineIds: [], unexplainedLedgerEntryIds: [],
+      unexplainedDifferenceCents: 0, reasons: ['balance_mismatch'],
+    })
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+  })
+
+  it('preserves the empty-statement sentinel as missing evidence, not a failure', async () => {
+    const detail = await load(periodRow({
+      status: 'UNVERIFIED', sourceEvidence: null, lines: [],
+      openingBalance: money('0.00'), closingBalance: money('0.00'), statementActivity: money('0.00'),
+    }), [ledgerRow('l1', '2025-01-05', '50.00')])
+    expect(detail.preview).toMatchObject({
+      basis: 'missing_statement', status: 'unverified', storedStatus: 'unverified',
+      staleAgainstStoredStatus: false, statementProvided: false,
+      statementActivityCents: 0, ledgerActivityCents: 5_000,
+      unmatchedStatementLineIds: [], unexplainedLedgerEntryIds: ['l1'],
+      reasons: ['missing_statement'],
+    })
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+  })
+
+  it('never relabels owner-attested periods as reconciled and never marks them stale', async () => {
+    const zero = await load(periodRow({
+      status: 'OWNER_ATTESTED', attestationKind: 'ZERO_ACTIVITY',
+      attestationNote: 'Confirmed empty January', sourceEvidence: null, lines: [],
+      openingBalance: money('0.00'), closingBalance: money('0.00'), statementActivity: money('0.00'),
+    }), [])
+    expect(zero.status).toBe('owner_attested')
+    expect(zero.preview).toMatchObject({
+      basis: 'owner_attested', status: 'owner_attested', storedStatus: 'owner_attested',
+      staleAgainstStoredStatus: false,
+    })
+    expect(zero.preview.status).not.toBe('reconciled')
+
+    const balance = await load(periodRow({
+      status: 'OWNER_ATTESTED', attestationKind: 'BALANCE_DECLARED',
+      attestationNote: 'From January statement', lines: [],
+      openingBalance: money('0.00'), closingBalance: money('100.00'), statementActivity: money('100.00'),
+    }), [ledgerRow('l1', '2025-01-05', '100.00')])
+    expect(balance.preview).toMatchObject({
+      basis: 'owner_attested', status: 'owner_attested', staleAgainstStoredStatus: false,
+      // Live statement activity is the line sum (no lines), never the stored figure.
+      statementActivityCents: 0, ledgerActivityCents: 10_000,
+    })
+    expect(balance.statementActivityCents).toBe(0)
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+  })
+
+  it('flags stored status that no longer matches the live preview as stale', async () => {
+    const detail = await load(periodRow({ status: 'NEEDS_REVIEW' }), [
+      ledgerRow('l1', '2025-01-05', '500.00'), ledgerRow('l2', '2025-01-10', '-200.00'),
+    ])
+    expect(detail.preview).toMatchObject({
+      storedStatus: 'needs_review', status: 'reconciled', staleAgainstStoredStatus: true,
+    })
+    // Top-level status remains the stored one; only the preview is live.
+    expect(detail.status).toBe('needs_review')
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 for a missing or foreign period without querying the ledger', async () => {
+    mocks.periodFindFirst.mockResolvedValue(null)
+    await expect(getStatementPeriodDetail('user-1', 'period-foreign'))
+      .rejects.toMatchObject({ status: 404, message: 'Record not found.' })
+    expect(mocks.transactionFindMany).not.toHaveBeenCalled()
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
   })
 })

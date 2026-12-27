@@ -66,6 +66,7 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'lib/tax-1099/service.ts': { classification: 'migrated', reason: '1099 candidates aggregate expanded ledger lines; split lines carry their own category/project' },
   'lib/tax-warnings/service.ts': { classification: 'exempt', reason: 'guardrail scan only, no totals; line-level warning parity is outside the §3.9 inventory' },
   'lib/transactions/delete-transactions.ts': { classification: 'exempt', reason: 'atomic delete writer; loads owned rows for blocker checks and per-row deletes, no aggregation totals' },
+  'lib/transactions/query.ts': { classification: 'amount/time-only', reason: 'parent-basis currency totals sum each transaction amount once per account (Σ invariant); callers omit totals under line-level project/category filters' },
   'lib/widgets/data-fetcher.ts': { classification: 'migrated', reason: 'line-aware widget data' },
 }
 

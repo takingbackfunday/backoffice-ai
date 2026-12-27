@@ -31,7 +31,10 @@ export function resolveActiveAccountId<T extends Pick<Account, 'id' | 'archivedA
 }
 
 export function accountOptionLabels(accounts: readonly Account[]): Map<string, string> {
-  return accountLabels(accounts, a => `${a.name} · ${a.institution.name} · ${a.currency}`)
+  return accountLabels(accounts, a => {
+    const hint = a.bankAccountHint?.trim()
+    return `${a.name} · ${a.institution.name} · ${a.currency}${hint ? ` · ${hint}` : ''}`
+  })
 }
 
 /** True for the server's 409 ACCOUNT_ARCHIVED response (top-level `code`). */

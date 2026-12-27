@@ -3,6 +3,7 @@
 import type { FilePreviewMeta } from '@/types'
 import type { ReconciliationMeta } from './reconciliation-notices'
 import { ReconciliationNotices } from './reconciliation-notices'
+import { classifyImportEvidence, previewEvidenceMessage } from './import-outcome'
 
 export function PreviewSummary({
   previewLoading,
@@ -31,6 +32,12 @@ export function PreviewSummary({
   perFile: FilePreviewMeta[]
   parseErrors: string[]
 }) {
+  const evidence = classifyImportEvidence(reconciliations, perFile.length || undefined)
+  const partialMatched = evidence.kind === 'statement_totals_matched' && evidence.totalFiles > evidence.checked
+  // Partial coverage must not read as “all files matched”: replace the
+  // per-file green ticks with one counted line in that case.
+  const showChecks = !previewLoading && isValid && !!accountId && totalRows > 0 && !previewError
+  const showOutcomeLine = showChecks && (evidence.kind !== 'statement_totals_matched' || partialMatched)
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-4 text-xs min-h-5 flex-wrap" aria-live="polite">
@@ -54,10 +61,16 @@ export function PreviewSummary({
           </span>
         )}
         {previewError && <span className="text-red-600">{previewError}</span>}
-        {!previewLoading && <ReconciliationNotices items={reconciliations.filter((item) => item.matched)} />}
+        {showChecks && !showOutcomeLine && <ReconciliationNotices items={reconciliations.filter((item) => item.matched)} />}
       </div>
 
-      {!previewLoading && <ReconciliationNotices items={reconciliations.filter((item) => !item.matched)} variant="banner" />}
+      {showChecks && <ReconciliationNotices items={reconciliations.filter((item) => !item.matched)} variant="banner" />}
+
+      {showOutcomeLine && (
+        <p className={evidence.kind === 'statement_totals_mismatch' ? 'text-xs text-amber-700' : 'text-xs text-muted-foreground'} role="status">
+          {previewEvidenceMessage(evidence)}
+        </p>
+      )}
 
       {perFile.length > 1 && !previewLoading && (
         <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">

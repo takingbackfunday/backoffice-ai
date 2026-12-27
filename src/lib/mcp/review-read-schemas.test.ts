@@ -332,6 +332,10 @@ describe('JSON Schema conversion (MCP registration)', () => {
 
 describe('legacy review outputs in output-schemas.ts', () => {
   const coverageRow = {
+    statementEvidence: { months: 1, bankReconciled: 0, ownerAttested: 1, mismatched: 0, unresolved: 0 },
+    overlappingCloses: ['a', 'b'].map(closeId => ({
+      closeId, periodId: `nov-${closeId}`, period: '2026-11', status: 'OWNER_ATTESTED',
+    })),
     accountId: 'acc-1', accountName: 'Checking', currency: 'USD',
     rowCountInPeriod: 3, earliestTxDateInPeriod: '2026-11-01', latestTxDateInPeriod: '2026-11-30',
     latestTxDateOverall: '2026-11-30', lastImportAt: null,

@@ -12,6 +12,7 @@ import { PaymentSuggestionsPanel, type PaymentSuggestion } from './payment-sugge
 import { StarterRules } from './starter-rules'
 import { detectRuleConflicts, groupConflictsByRule } from '@/lib/rules/rule-conflicts'
 import { updatedAtIso, userRuleToLike } from './rule-types'
+import { safeReturnTo } from '@/lib/safe-return-to'
 
 /**
  * Strict internal return target for links into Rules from Monthly Review:
@@ -19,10 +20,7 @@ import { updatedAtIso, userRuleToLike } from './rule-types'
  * protocol-relative, backslash, traversal and whitespace variants are rejected.
  */
 export function reviewReturnTo(value: string | null | undefined): string | null {
-  if (!value) return null
-  if (!/^\/review\/[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)) return null
-  if (value.startsWith('//') || value.includes('\\') || value.includes('..')) return null
-  return value
+  return value?.startsWith('/review/') ? safeReturnTo(value) : null
 }
 
 export function RulesManager({

@@ -43,3 +43,27 @@ it('leads with mismatches and attributes each level of statement evidence to the
   expect(summary).toMatch(/unknown[^.]*: Bank C\./)
   expect(summary).toMatch(/only part of the period: Bank D\./)
 })
+
+it('splits the legacy reconciled tier by evidence basis (bank-only, attested-only, mixed, legacy-unknown)', () => {
+  const summary = monitorCoverageSummary([
+    account('BankOnly', { statementIntervalTier: 'reconciled',
+      statementEvidence: { months: 12, bankReconciled: 12, ownerAttested: 0, mismatched: 0, unresolved: 0 } }),
+    account('AttestedOnly', { statementIntervalTier: 'reconciled',
+      statementEvidence: { months: 12, bankReconciled: 0, ownerAttested: 12, mismatched: 0, unresolved: 0 } }),
+    account('Mixed', { statementIntervalTier: 'reconciled',
+      statementEvidence: { months: 12, bankReconciled: 9, ownerAttested: 3, mismatched: 0, unresolved: 0 } }),
+    account('Legacy', { statementIntervalTier: 'reconciled' }),
+  ])
+  expect(summary).toContain('Bank-reconciled in Tax Close: BankOnly.')
+  expect(summary).toContain('Owner-attested in Tax Close (none bank-reconciled): AttestedOnly.')
+  expect(summary).toContain('Covered in Tax Close (mixed bank-reconciled and owner-attested): Mixed.')
+  expect(summary).toContain('Covered in Tax Close by bank reconciliation, owner attestation, or both: Legacy.')
+  // An attested-only account is never listed as bank-reconciled.
+  expect(summary).not.toMatch(/Bank-reconciled in Tax Close: [^.]*AttestedOnly/)
+})
+
+it('labels flag-off rows basis-unavailable instead of observed-only', () => {
+  const summary = monitorCoverageSummary([account('Checking', { evidenceBasisUnavailable: true })])
+  expect(summary).toContain('Statement coverage basis unavailable: Checking.')
+  expect(summary).not.toMatch(/observed bank records only/i)
+})

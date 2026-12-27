@@ -4,8 +4,10 @@ const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   txCount: vi.fn(),
   txFindMany: vi.fn(),
+  txGroupBy: vi.fn(),
   txCreate: vi.fn(),
   accountFindUnique: vi.fn(),
+  accountFindMany: vi.fn(),
   categoryFindFirst: vi.fn(),
   payeeFindFirst: vi.fn(),
   projectFindFirst: vi.fn(),
@@ -18,8 +20,8 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
-  transaction: { count: mocks.txCount, findMany: mocks.txFindMany, create: mocks.txCreate },
-  account: { findUnique: mocks.accountFindUnique },
+  transaction: { count: mocks.txCount, findMany: mocks.txFindMany, groupBy: mocks.txGroupBy, create: mocks.txCreate },
+  account: { findUnique: mocks.accountFindUnique, findMany: mocks.accountFindMany },
   category: { findFirst: mocks.categoryFindFirst },
   payee: { findFirst: mocks.payeeFindFirst },
   project: { findFirst: mocks.projectFindFirst },
@@ -57,6 +59,10 @@ beforeEach(() => {
     splits: [{ id: 'split-1', projectId: 'proj-2', project: { id: 'proj-2', name: 'Client B', userId: 'user-1' } }],
   }])
   mocks.accountFindUnique.mockResolvedValue({ id: 'acct-1', userId: 'user-1' })
+  mocks.txGroupBy.mockResolvedValue([
+    { accountId: 'acct-1', _sum: { amount: '100.00' }, _count: { _all: 2 } },
+  ])
+  mocks.accountFindMany.mockResolvedValue([{ id: 'acct-1', currency: 'EUR' }])
   mocks.categoryFindFirst.mockResolvedValue({ id: 'cat-1' })
   mocks.payeeFindFirst.mockResolvedValue({ id: 'payee-1' })
   mocks.projectFindFirst.mockResolvedValue({
@@ -289,6 +295,205 @@ describe('GET /api/transactions account filter', () => {
     expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
       account: { userId: 'user-1', name: 'Checking' },
     })
+  })
+})
+
+describe('GET /api/transactions date range', () => {
+  it('applies UTC half-open bounds covering the whole dateTo day', async () => {
+    const response = await get('?dateFrom=2026-01-01&dateTo=2026-01-31')
+    expect(response.status).toBe(200)
+    const where = mocks.txFindMany.mock.calls[0][0].where
+    expect(where.date).toEqual({
+      gte: new Date('2026-01-01T00:00:00.000Z'),
+      lt: new Date('2026-02-01T00:00:00.000Z'),
+    })
+    expect(mocks.txCount.mock.calls[0][0].where).toEqual(where)
+    expect(mocks.txGroupBy.mock.calls[0][0].where).toEqual(where)
+  })
+
+  it.each([
+    '?dateFrom=garbage',
+    '?dateTo=2026-02-30',
+    '?dateFrom=2026-02-01&dateTo=2026-01-31',
+    '?dateFrom=2026-01-01&dateFrom=2026-01-02',
+    '?dateFrom=',
+    '?dateTo=',
+  ])('rejects %s with 400 before querying', async (qs) => {
+    const response = await get(qs)
+    expect(response.status).toBe(400)
+    expect(mocks.txCount).not.toHaveBeenCalled()
+    expect(mocks.txFindMany).not.toHaveBeenCalled()
+    expect(mocks.txGroupBy).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/transactions totalsByCurrency', () => {
+  it('returns full-set parent-basis totals under the account currencies', async () => {
+    const response = await get()
+    expect(response.status).toBe(200)
+    const json = await response.json()
+    expect(json.meta.totalsByCurrency).toEqual([
+      { currency: 'EUR', netActivity: '100.00', entryCount: 2 },
+    ])
+    // The group-by spans the whole filtered set: same where, no pagination.
+    const groupArgs = mocks.txGroupBy.mock.calls[0][0]
+    expect(groupArgs.by).toEqual(['accountId'])
+    expect(groupArgs._sum).toEqual({ amount: true })
+    expect(groupArgs._count).toEqual({ _all: true })
+    expect(groupArgs).not.toHaveProperty('skip')
+    expect(groupArgs).not.toHaveProperty('take')
+    expect(mocks.accountFindMany).toHaveBeenCalledWith({
+      where: { userId: 'user-1', id: { in: ['acct-1'] } },
+      select: { id: true, currency: true },
+    })
+  })
+
+  it('keeps totals identical across pages', async () => {
+    const first = await (await get('?page=1')).json()
+    const second = await (await get('?page=2')).json()
+    expect(first.meta.totalsByCurrency).toEqual(second.meta.totalsByCurrency)
+  })
+
+  it.each([
+    '?projectId=proj-1',
+    '?projectId=unassigned',
+    '?categoryId=cat-1',
+    '?categoryGroupId=grp-1',
+  ])('omits totals (and skips the group-by) under line-level filter %s', async (qs) => {
+    const response = await get(qs)
+    expect(response.status).toBe(200)
+    const json = await response.json()
+    expect(json.meta).not.toHaveProperty('totalsByCurrency')
+    expect(mocks.txGroupBy).not.toHaveBeenCalled()
+  })
+
+  it('still returns totals under transaction-level filters', async () => {
+    for (const qs of ['?search=Coffee', '?description=Coffee', '?amountMin=-5', '?dateFrom=2026-01-01']) {
+      vi.clearAllMocks()
+      mocks.txCount.mockResolvedValue(1)
+      mocks.txFindMany.mockResolvedValue([{ id: 'tx-1', projectId: null, project: null, splits: [] }])
+      mocks.txGroupBy.mockResolvedValue([{ accountId: 'acct-1', _sum: { amount: '100.00' }, _count: { _all: 2 } }])
+      mocks.accountFindMany.mockResolvedValue([{ id: 'acct-1', currency: 'EUR' }])
+      const json = await (await get(qs)).json()
+      expect(json.meta.totalsByCurrency).toEqual([
+        { currency: 'EUR', netActivity: '100.00', entryCount: 2 },
+      ])
+    }
+  })
+})
+
+describe('GET /api/transactions fail-closed filters', () => {
+  it('owner-scopes category and group filters so foreign ids match nothing', async () => {
+    let response = await get('?categoryId=cat-foreign')
+    expect(response.status).toBe(200)
+    expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
+      categoryId: 'cat-foreign',
+      categoryRef: { is: { id: 'cat-foreign', userId: 'user-1' } },
+    })
+
+    vi.clearAllMocks()
+    mocks.txCount.mockResolvedValue(1)
+    mocks.txFindMany.mockResolvedValue([{ id: 'tx-1', projectId: null, project: null, splits: [] }])
+    mocks.txGroupBy.mockResolvedValue([])
+    response = await get('?categoryGroupId=grp-foreign')
+    expect(response.status).toBe(200)
+    expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
+      categoryRef: { is: { groupId: 'grp-foreign', userId: 'user-1' } },
+    })
+  })
+
+  it('owner-scopes the payeeName filter', async () => {
+    const response = await get('?payeeName=Coffee')
+    expect(response.status).toBe(200)
+    expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
+      payee: { is: { userId: 'user-1', name: { contains: 'Coffee', mode: 'insensitive' } } },
+    })
+  })
+
+  it.each([
+    '?search=',
+    '?description=a&description=b',
+    '?categoryId=',
+    '?amountMin=abc',
+    '?amountMax=12x',
+    '?amountMin=10&amountMax=5',
+    '?amountMax=',
+  ])('rejects %s with 400 before querying', async (qs) => {
+    const response = await get(qs)
+    expect(response.status).toBe(400)
+    expect(mocks.txCount).not.toHaveBeenCalled()
+    expect(mocks.txFindMany).not.toHaveBeenCalled()
+    expect(mocks.txGroupBy).not.toHaveBeenCalled()
+  })
+
+  it('parses European amount bounds via the shared parser', async () => {
+    const response = await get('?amountMin=12%2C50&amountMax=100')
+    expect(response.status).toBe(200)
+    expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
+      amount: { gte: 12.5, lte: 100 },
+    })
+  })
+})
+
+describe('GET /api/transactions pagination and ordering', () => {
+  it.each([
+    '?page=abc',
+    '?page=',
+    '?page=0',
+    '?page=-1',
+    '?page=1.5',
+    '?page=1&page=2',
+    '?page=1000001',
+    '?page=99999999999999999999',
+    '?pageSize=abc',
+    '?pageSize=',
+    '?pageSize=0',
+    '?pageSize=-5',
+    '?pageSize=2.5',
+    '?pageSize=5&pageSize=6',
+    '?pageSize=99999999999999999999',
+  ])('rejects malformed pagination %s with 400 before querying', async (qs) => {
+    const response = await get(qs)
+    expect(response.status).toBe(400)
+    expect(mocks.txCount).not.toHaveBeenCalled()
+    expect(mocks.txFindMany).not.toHaveBeenCalled()
+    expect(mocks.txGroupBy).not.toHaveBeenCalled()
+  })
+
+  it('applies valid page/pageSize to skip/take and meta', async () => {
+    const response = await get('?page=3&pageSize=25')
+    expect(response.status).toBe(200)
+    const args = mocks.txFindMany.mock.calls[0][0]
+    expect(args.skip).toBe(50)
+    expect(args.take).toBe(25)
+    const json = await response.json()
+    expect(json.meta).toMatchObject({ page: 3, pageSize: 25 })
+  })
+
+  it('keeps the existing pageSize cap for large valid values', async () => {
+    const response = await get('?page=2&pageSize=999')
+    expect(response.status).toBe(200)
+    const args = mocks.txFindMany.mock.calls[0][0]
+    expect(args.take).toBe(200)
+    expect(args.skip).toBe(200)
+    const json = await response.json()
+    expect(json.meta.pageSize).toBe(200)
+  })
+
+  it('orders by the requested field with a stable secondary id ordering', async () => {
+    await get()
+    expect(mocks.txFindMany.mock.calls[0][0].orderBy).toEqual([{ date: 'desc' }, { id: 'desc' }])
+  })
+
+  it.each([
+    ['?sortBy=date&sortDir=asc', [{ date: 'asc' }, { id: 'asc' }]],
+    ['?sortBy=amount&sortDir=desc', [{ amount: 'desc' }, { id: 'desc' }]],
+    ['?sortBy=description&sortDir=asc', [{ description: 'asc' }, { id: 'asc' }]],
+    ['?sortBy=nonsense&sortDir=nonsense', [{ date: 'desc' }, { id: 'desc' }]],
+  ])('orders %s with secondary id in the same direction', async (qs, orderBy) => {
+    const response = await get(qs)
+    expect(response.status).toBe(200)
+    expect(mocks.txFindMany.mock.calls[0][0].orderBy).toEqual(orderBy)
   })
 })
 

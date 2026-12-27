@@ -5,7 +5,7 @@ import type { Project } from '@/generated/prisma/client'
 import type { TransactionWithRelations } from '@/types'
 import type { CategoryGroup, Payee } from '@/components/rules/rule-editor'
 import { TransactionModals } from './toolbar/transaction-modals'
-import { useTransactionData } from './hooks/use-transaction-data'
+import { useTransactionData, type TotalsByCurrencyEntry } from './hooks/use-transaction-data'
 import { useInlineEdit } from './hooks/use-inline-edit'
 import { useBulkSelect } from './hooks/use-bulk-select'
 import { useBulkCreateInvoice } from './hooks/use-bulk-create-invoice'
@@ -29,6 +29,7 @@ import {
 interface Props {
   initialRows?: TransactionWithRelations[]
   initialTotal?: number
+  initialPage?: number
   initialProjects?: Project[]
   initialCategoryGroups?: CategoryGroup[]
   initialPayees?: Payee[]
@@ -38,10 +39,29 @@ interface Props {
   initialFilters?: import('./hooks/use-transaction-data').ColumnFilters
   initialDateFrom?: string
   initialDateTo?: string
+  initialTotalsByCurrency?: TotalsByCurrencyEntry[]
+  returnTo?: string | null
 }
 
-export function TransactionTable({ initialRows, initialTotal, initialProjects, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo }: Props) {
-  const data = useTransactionData({ initialRows, initialTotal, initialFilters, initialDateFrom, initialDateTo })
+const CURRENCY_SYMBOLS: Record<string, string> = { EUR: '€', USD: '$', GBP: '£' }
+
+/** `"Observed net activity (2 entries): +€150.00"` — never a balance label. */
+function formatObservedNetActivity({ currency, netActivity, entryCount }: TotalsByCurrencyEntry): string {
+  const trimmed = netActivity.trim()
+  const negative = trimmed.startsWith('-')
+  const bare = negative ? trimmed.slice(1) : trimmed
+  const [intPart = '', fracPart = ''] = bare.split('.')
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  const amount = /^\d+$/.test(intPart) ? `${grouped}.${(fracPart + '00').slice(0, 2)}` : bare
+  const sign = negative ? '-' : '+'
+  const code = currency.toUpperCase()
+  const symbol = CURRENCY_SYMBOLS[code]
+  const signed = symbol ? `${sign}${symbol}${amount}` : `${sign}${amount} ${code}`
+  return `Observed net activity (${entryCount} ${entryCount === 1 ? 'entry' : 'entries'}): ${signed}`
+}
+
+export function TransactionTable({ initialRows, initialTotal, initialPage, initialProjects, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, returnTo }: Props) {
+  const data = useTransactionData({ initialRows, initialTotal, initialPage, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, returnTo })
 
   const [accounts, setAccounts] = useState<TransactionAccountOption[]>(initialAccounts ?? [])
   const [loadedProjects, setProjects] = useState<Project[]>([])
@@ -63,6 +83,16 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
     onRefresh: data.refetch,
   })
 
+  // A server-confirmed bulk delete updates rows locally inside the bulk hook
+  // but leaves the currency totals behind; refetch so totals (and the list)
+  // re-read from the server instead of showing stale figures. The hook only
+  // sets `deleteStatus` after a successful response, and clears it when the
+  // next confirmation opens, so this fires exactly once per deletion.
+  const refetchTransactions = data.refetch
+  useEffect(() => {
+    if (bulk.deleteStatus) refetchTransactions()
+  }, [bulk.deleteStatus, refetchTransactions])
+
   const bulkCreate = useBulkCreateInvoice({
     localRows: data.localRows as unknown as Array<Record<string, unknown> & { id: string }>,
     selectedIds: bulk.selectedIds, projects, onExitSelectMode: bulk.exitSelectMode,
@@ -70,7 +100,7 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
 
   // Inline edit
   const edit = useInlineEdit({
-    onAssignmentChanged: data.filters.projectId ? data.refetch : undefined,
+    onRowsChanged: data.refetch,
     localRows: data.localRows,
     setLocalRows: data.setLocalRows,
     setError: data.setError,
@@ -234,7 +264,6 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
         <div className="flex-1" />
 
         <BulkDeleteBar
-          deleteUnknown={bulk.deleteUnknown}
           selectMode={bulk.selectMode}
           selectedIds={bulk.selectedIds}
           bulkDeleting={bulk.bulkDeleting}
@@ -246,6 +275,7 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
           onSetAddingRow={startEntry}
           addingRow={addingRow}
           onCreateInvoice={bulkCreate.openPicker}
+          deleteUnknown={bulk.deleteUnknown}
         />
 
         {/* Rules group */}
@@ -285,6 +315,24 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
           {data.loading && data.total === 0 ? 'Loading…' : `${data.total} transaction${data.total !== 1 ? 's' : ''}`}
         </p>
       </div>
+
+      {returnTo && (
+        <p>
+          <a href={returnTo} className="text-sm text-primary underline hover:no-underline">← Back</a>
+        </p>
+      )}
+
+      {data.hasLineLevelFilter ? (
+        <p data-testid="totals-hidden-line-filter" className="text-xs text-muted-foreground">
+          Filtered by project/category — full-account net activity hidden to avoid counting unallocated split portions
+        </p>
+      ) : data.totalsByCurrency && data.totalsByCurrency.length > 0 ? (
+        <div data-testid="observed-net-activity" className="flex flex-wrap gap-x-4 gap-y-1">
+          {data.totalsByCurrency.map((t) => (
+            <p key={t.currency} className="text-xs text-muted-foreground">{formatObservedNetActivity(t)}</p>
+          ))}
+        </div>
+      ) : null}
 
       {data.error && (
         <div className="flex items-center gap-3 rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">

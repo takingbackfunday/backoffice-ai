@@ -69,7 +69,7 @@ async function bundleClient() {
         import { createRoot } from 'react-dom/client'
         import { BankAccountsClient } from '@/components/bank-accounts/bank-accounts-client'
         createRoot(document.getElementById('root')).render(
-          <BankAccountsClient accounts={${JSON.stringify(ACCOUNTS)}} onboarding={false} bankImportEnabled={false} />
+          <BankAccountsClient accounts={${JSON.stringify(ACCOUNTS)}} onboarding={false} bankImportEnabled={false} renderToken="harness-token" />
         )
       `,
     },
@@ -164,6 +164,35 @@ describe('bank accounts management UI', () => {
       // Identical names carry the short ID reference in the row.
       expect(await page.getByText(/· #acc-1/).count()).toBe(1)
 
+      // Active rows offer month links back to Bank Accounts and an upload link
+      // preselected for that account (D2).
+      expect(await page.locator('a[href="/upload?accountId=acc-1"]').count()).toBe(1)
+      const monthHrefs = await page.locator('a[href^="/transactions?accountId=acc-1&dateFrom="]')
+        .evaluateAll((els) => els.map((el) => el.getAttribute('href') ?? ''))
+      expect(monthHrefs).toHaveLength(2)
+      const ranges = monthHrefs.map((href) => {
+        const url = new URL(href, 'http://localhost')
+        return {
+          from: url.searchParams.get('dateFrom') ?? '',
+          to: url.searchParams.get('dateTo') ?? '',
+          returnTo: url.searchParams.get('returnTo') ?? '',
+        }
+      }).sort((a, b) => a.from.localeCompare(b.from))
+      expect(ranges.every((r) => r.returnTo === '/bank-accounts')).toBe(true)
+      expect(ranges[0].from.slice(-2)).toBe('01')
+      expect(ranges[1].from.slice(-2)).toBe('01')
+      const dayAfterLastMonth = new Date(`${ranges[0].to}T00:00:00.000Z`)
+      dayAfterLastMonth.setUTCDate(dayAfterLastMonth.getUTCDate() + 1)
+      expect(dayAfterLastMonth.toISOString().slice(0, 10)).toBe(ranges[1].from)
+
+      // Archived account: history links stay, upload is replaced by the restore
+      // explanation, and no upload link targets the archived account (D1/D2).
+      await page.getByLabel('Show archived (1)').click()
+      await page.getByText('Archived account — restore in Bank Accounts before importing.').waitFor()
+      expect(await page.locator('a[href="/upload?accountId=acc-2"]').count()).toBe(0)
+      expect(await page.locator('a[href^="/transactions?accountId=acc-2&dateFrom="]').count()).toBe(2)
+      expect(await page.locator('a[href="/transactions?accountId=acc-2"]').count()).toBe(1)
+
       // Keyboard: ArrowDown on the trigger opens to the first item, arrows/Home/End move, Escape refocuses.
       const focusedText = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? '')
       await page.getByRole('button', { name: 'Actions for Checking (#acc-1) at Chase' }).focus()
@@ -192,6 +221,7 @@ describe('bank accounts management UI', () => {
       await nameInput.fill('Main Checking')
       await page.getByRole('button', { name: 'Cancel' }).click()
       await page.waitForFunction(() => !document.body.innerText.includes('Save name'))
+      await page.getByText('Action cancelled — no changes saved.').waitFor()
       expect(log.patches).toEqual([])
       expect(await page.locator('a[href="/transactions?accountId=acc-1"]').innerText()).toBe('Checking')
 
@@ -285,6 +315,10 @@ describe('bank accounts management UI', () => {
       // Restore is offered in the success message and uses the PATCH-returned revision.
       await page.getByRole('button', { name: 'Restore' }).click()
       await page.getByText('Checking restored.').waitFor()
+      // router.refresh() returns void, so the client must not claim the figures
+      // are current: it shows a pending state until a new server render lands.
+      // The harness token never changes, so no landed refresh is ever signalled.
+      await page.getByText('Refreshing…').waitFor()
       expect(log.patches[1]).toEqual({ id: 'acc-1', body: { archived: false, expectedUpdatedAt: T1B } })
       await page.getByRole('button', { name: 'Actions for Checking (#acc-1) at Chase' }).waitFor()
 
@@ -298,6 +332,12 @@ describe('bank accounts management UI', () => {
       expect(await page.getByRole('menuitem', { name: 'Restore' }).count()).toBe(1)
       expect(await page.getByRole('menuitem', { name: 'Delete account…' }).count()).toBe(1)
       expect(await page.getByRole('menuitem', { name: 'Rename' }).count()).toBe(0)
+
+      // No new server render arrived within the refresh window: say the
+      // figures may be out of date and offer an explicit reload (8s timeout).
+      await page.getByText('Could not refresh. Figures may be out of date.').waitFor({ timeout: 15_000 })
+      expect(await page.getByRole('button', { name: 'Reload page' }).count()).toBe(1)
+      expect(await page.getByRole('button', { name: 'Refresh again' }).count()).toBe(1)
       expect(errors).toEqual([])
     } finally {
       await browser.close()

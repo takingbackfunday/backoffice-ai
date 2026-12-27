@@ -8,10 +8,16 @@ import { BulkAllocationPreview } from '@/components/tax-close/bulk-allocation-pr
 import { ScheduleEPanel } from '@/components/tax-close/schedule-e-panel'
 import { prisma } from '@/lib/prisma'
 import { scopeOptions } from '@/lib/account-labels'
+import { safeReturnTo } from '@/lib/safe-return-to'
 import { getCloseStatus, TaxCloseServiceError } from '@/lib/tax-close/service'
 import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 
-export default async function TaxCloseDetailPage({ params }: { params: Promise<{ closeId: string }> }) {
+export default async function TaxCloseDetailPage({
+  params, searchParams,
+}: {
+  params: Promise<{ closeId: string }>
+  searchParams: Promise<{ periodId?: string | string[]; returnTo?: string | string[] }>
+}) {
   const { closeId } = await params
   const { userId } = await auth()
   if (!userId) redirect('/sign-in')
@@ -23,6 +29,18 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
     if (error instanceof TaxCloseServiceError && error.status === 404) notFound()
     throw error
   }
+
+  // Slice D3 URL preselection: `?periodId=` selects a period of this close
+  // only. An unknown/foreign id renders a visible alert and selects nothing
+  // (never silently falls back to another period). `returnTo` is validated
+  // through the shared allowlist; invalid values are dropped, not honoured.
+  const resolvedSearchParams = await searchParams
+  const requestedPeriodId = resolvedSearchParams.periodId
+  const preselectedPeriodId = typeof requestedPeriodId === 'string' && status.periods.some(period => period.periodId === requestedPeriodId)
+    ? requestedPeriodId
+    : null
+  const invalidPeriodId = requestedPeriodId !== undefined && !preselectedPeriodId
+  const returnTo = safeReturnTo(resolvedSearchParams.returnTo)
 
   const velocityEnabled = closeVelocityEnabled()
   const [accounts, projects, batches] = await Promise.all([
@@ -46,10 +64,22 @@ export default async function TaxCloseDetailPage({ params }: { params: Promise<{
       <div className="flex flex-1 flex-col min-w-0">
         <Header title={`Rental tax close — ${status.taxYear}`} />
         <main className="flex-1 p-6" role="main">
+          {returnTo && (
+            <p className="mb-4 text-sm">
+              <a className="underline" href={returnTo}>Back</a>
+            </p>
+          )}
+          {invalidPeriodId && (
+            <p role="alert" className="mb-4 rounded-lg border border-red-300 p-3 text-sm text-red-700">
+              This link does not identify one period in this tax close. Choose a period below.
+            </p>
+          )}
           <TaxCloseDetailClient
+            key={preselectedPeriodId ?? 'no-period'}
             initialStatus={status}
             accounts={scopeOptions(accounts)}
             projects={projects}
+            initialPeriodId={preselectedPeriodId}
           />
           {velocityEnabled && <BulkAllocationPreview closeId={closeId} projects={projects} />}
           <ScheduleEPanel closeId={closeId} />

@@ -247,7 +247,9 @@ describe('review workspace in Chrome', () => {
       expect(coverageText).not.toContain('tax-ready')
       const uploadLinks = coverage.getByRole('link', { name: 'Upload a statement' })
       expect(await uploadLinks.count()).toBe(2)
-      expect(await uploadLinks.first().getAttribute('href')).toBe('/upload?reviewId=r1')
+      // Slice D2: per-account uploads pin the account as well as the review.
+      expect(await uploadLinks.first().getAttribute('href')).toBe('/upload?reviewId=r1&accountId=a2')
+      expect(await uploadLinks.nth(1).getAttribute('href')).toBe('/upload?reviewId=r1&accountId=a3')
       await page.getByText('Transactions: 2 left · 1 later · 2 dismissed').waitFor()
       await page.getByText('Statements: 2 of 5 accounts covered · 2 coverage unverified · 1 mismatched').first().waitFor()
       await page.getByText('Changes since review').waitFor()
@@ -264,6 +266,96 @@ describe('review workspace in Chrome', () => {
       await dialog.getByText('2 coverage unverified', { exact: true }).waitFor()
       await dialog.getByText('1 statement mismatch', { exact: true }).waitFor()
       await dialog.getByRole('button', { name: 'Finish with open items' }).waitFor()
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('shows canonical evidence basis, overlapping-close choice, archived and flag-off honesty (Slice D1/D2)', { timeout: 30_000 }, async () => {
+    const quiet = (over: Record<string, unknown>) => ({
+      accountId: 'x', accountName: 'X', currency: 'USD', rowCountInPeriod: 1,
+      earliestTxDateInPeriod: '2026-12-05', latestTxDateInPeriod: '2026-12-05', latestTxDateOverall: '2026-12-05',
+      lastImportAt: null, hasZeroRowsInPeriod: false, hasTrailingGap: false,
+      reconciliationNote: 'Observed from bank records. Statement reconciliation is separate in Tax Close.', ...over,
+    })
+    const evidenceDetail = {
+      ...detail,
+      canComplete: false, gapCount: 3, statementMismatchCount: 2,
+      coverage: [
+        quiet({ accountId: 'a1', accountName: 'BasisOff', evidence: 'unverified', evidenceBasisUnavailable: true }),
+        quiet({ accountId: 'a2', accountName: 'ArchivedOne', evidence: 'unverified', archivedAt: '2026-11-30T00:00:00.000Z' }),
+        quiet({ accountId: 'a3', accountName: 'ActiveSparse', evidence: 'unverified' }),
+        quiet({ accountId: 'a4', accountName: 'AttestedOnly', evidence: 'full', statementIntervalTier: 'reconciled',
+          statementEvidence: { months: 1, bankReconciled: 0, ownerAttested: 1, mismatched: 0, unresolved: 0 } }),
+        quiet({ accountId: 'a5', accountName: 'BankOnly', evidence: 'full', statementIntervalTier: 'reconciled',
+          statementEvidence: { months: 1, bankReconciled: 1, ownerAttested: 0, mismatched: 0, unresolved: 0 } }),
+        quiet({ accountId: 'a6', accountName: 'Overlapped', evidence: 'mismatched', statementIntervalTier: 'mismatched',
+          statementInterval: { tier: 'mismatched', periodStart: '2026-12-01', periodEnd: '2026-12-31', source: 'statement-period' },
+          overlappingCloses: [
+            { closeId: 'aaaaaaaaaaaa', periodId: 'sp-a', period: '2026-12', status: 'MISMATCHED' },
+            { closeId: 'bbbbbbbbbbbb', periodId: 'sp-b', period: '2026-12', status: 'RECONCILED' },
+          ] }),
+        quiet({ accountId: 'a7', accountName: 'SingleMismatch', evidence: 'mismatched', statementIntervalTier: 'mismatched',
+          statementInterval: { tier: 'mismatched', periodStart: '2026-12-01', periodEnd: '2026-12-31', source: 'statement-period' },
+          mismatchedClose: { closeId: 'close-x', periodId: 'sp-x', period: '2026-12', status: 'MISMATCHED' } }),
+      ],
+    }
+    const js = await bundle()
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const page = await browser.newPage({ viewport: { width: 375, height: 812 } })
+      page.setDefaultTimeout(8000)
+      const errors: Error[] = []
+      page.on('pageerror', error => errors.push(error))
+      await page.route('**/*', async route => {
+        const request = route.request()
+        const path = new URL(request.url()).pathname
+        if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
+        if (path === '/api/reviews/r1' && request.method() === 'GET') return route.fulfill({ json: { data: evidenceDetail } })
+        return route.fulfill({ json: { data: null } })
+      })
+      await page.goto('http://localhost/')
+      await page.addStyleTag({ content: '[role="dialog"]{position:fixed!important;z-index:40!important;inset:0;margin:auto;width:min(32rem,calc(100% - 2rem));max-height:90vh;overflow:auto;background:white;padding:1rem}' })
+      await page.addScriptTag({ content: js })
+      await page.getByRole('heading', { name: 'December 2026' }).waitFor()
+      const coverage = page.locator('#coverage')
+      await coverage.locator('summary').click()
+
+      // Flag-off honesty: basis unavailable, environment explanation, no upload prompt for that account.
+      await coverage.getByText('Basis unavailable', { exact: true }).waitFor()
+      await coverage.getByText('Statement coverage evidence is disabled in this environment.').waitFor()
+      // Archived account explains the restore path and offers no upload.
+      await coverage.getByText('Archived account — restore in Bank Accounts before importing.').waitFor()
+      const uploadLinks = coverage.getByRole('link', { name: 'Upload a statement' })
+      expect(await uploadLinks.count()).toBe(1)
+      expect(await uploadLinks.first().getAttribute('href')).toBe('/upload?reviewId=r1&accountId=a3')
+
+      // Attested-only keeps the legacy Covered label + honest basis note, never "Bank-reconciled".
+      await coverage.getByText('Covered', { exact: true }).waitFor()
+      await coverage.getByText('1 of 1 month owner-attested; none bank-reconciled.').waitFor()
+      // Fully bank-reconciled scope is the only one earning that label.
+      await coverage.getByText('Bank-reconciled', { exact: true }).waitFor()
+      await coverage.getByText('Bank-reconciled for all 1 month.').waitFor()
+      expect((await coverage.textContent()) ?? '').not.toContain('exact basis is unavailable')
+
+      // Overlapping closes: choose a close, each linked individually, no generic resolve link for that account.
+      await coverage.getByText('Multiple Tax Closes cover 2026-12 — choose a close before viewing close-specific figures.').waitFor()
+      const closeA = coverage.getByRole('link', { name: /Tax Close aaaaaa for 2026-12 \(mismatched\)/ })
+      await closeA.waitFor()
+      expect(await closeA.getAttribute('href')).toBe('/tax-close/aaaaaaaaaaaa?periodId=sp-a&returnTo=%2Freview%2Fr1')
+      const closeB = coverage.getByRole('link', { name: /Tax Close bbbbbb for 2026-12 \(bank-reconciled\)/ })
+      await closeB.waitFor()
+      expect(await closeB.getAttribute('href')).toBe('/tax-close/bbbbbbbbbbbb?periodId=sp-b&returnTo=%2Freview%2Fr1')
+
+      // Single-close mismatch links straight to that close + period, back to this review.
+      const single = coverage.getByRole('link', { name: 'Resolve in Tax Close' })
+      await single.waitFor()
+      expect(await single.getAttribute('href')).toBe('/tax-close/close-x?periodId=sp-x&returnTo=%2Freview%2Fr1')
+
+      // Account headings link to the scoped transactions view with returnTo.
+      const accountLink = coverage.getByRole('link', { name: 'AttestedOnly' })
+      await accountLink.waitFor()
+      expect(await accountLink.getAttribute('href'))
+        .toBe('/transactions?accountId=a4&dateFrom=2026-12-01&dateTo=2026-12-31&returnTo=%2Freview%2Fr1')
       expect(errors).toEqual([])
     } finally { await browser.close() }
   })

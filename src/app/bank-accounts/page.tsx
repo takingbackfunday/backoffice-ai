@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { auth } from '@clerk/nextjs/server'
 import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
@@ -29,6 +30,7 @@ export default async function BankAccountsPage({
     name: a.name,
     type: a.type,
     currency: a.currency,
+    bankAccountHint: a.bankAccountHint,
     lastImportAt: a.lastImportAt?.toISOString() ?? null,
     archivedAt: a.archivedAt?.toISOString() ?? null,
     updatedAt: a.updatedAt.toISOString(),
@@ -49,6 +51,7 @@ export default async function BankAccountsPage({
             accounts={serialized}
             onboarding={onboarding === '1'}
             bankImportEnabled={bankImportEnabledForUser(userId)}
+            renderToken={randomUUID()}
           />
         </main>
       </div>

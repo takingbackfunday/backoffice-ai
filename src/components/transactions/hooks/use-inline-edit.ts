@@ -15,7 +15,7 @@ export type EditableField = 'description' | 'category' | 'categoryId' | 'payeeId
 const SUGGEST_DELAY_MS = 30000
 
 export function useInlineEdit(opts: {
-  onAssignmentChanged?: () => void
+  onRowsChanged?: () => void
   localRows: TransactionWithRelations[]
   setLocalRows: React.Dispatch<React.SetStateAction<TransactionWithRelations[]>>
   setError: React.Dispatch<React.SetStateAction<string | null>>
@@ -158,7 +158,7 @@ export function useInlineEdit(opts: {
         if (!await confirmAssignment(id, rawValue)) return
         const project = projects.find(p => p.id === rawValue) ?? null
         setLocalRows(rows => rows.map(r => r.id === id ? { ...r, projectId: rawValue, project } : r))
-        opts.onAssignmentChanged?.()
+        opts.onRowsChanged?.()
       } catch (err) { setError(err instanceof Error ? err.message : 'Could not load assignment.') }
       return
     }
@@ -266,6 +266,7 @@ export function useInlineEdit(opts: {
       setErrorIds((s) => new Set(s).add(id))
       setTimeout(() => setErrorIds((s) => { const n = new Set(s); n.delete(id); return n }), 1500)
     } finally {
+      opts.onRowsChanged?.()
       setSavingIds((s) => { const n = new Set(s); n.delete(id); return n })
     }
   }

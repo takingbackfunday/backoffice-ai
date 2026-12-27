@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StatementPeriodStatus } from '@/generated/prisma/client'
-import { getObservedCoverage, resolveCoverageTier, scopeMonths, tierNote, type TierEvidence } from './observed-coverage'
+import { getObservedCoverage, isFullyBankReconciled, resolveCoverageTier, resolveStatementEvidence, scopeMonths, statementEvidenceNote, tierNote, type TierEvidence } from './observed-coverage'
 import type { Tx } from './scope'
 import { draftToHeaderData, headerSourceFromProfile } from './statement-header'
 
@@ -113,12 +113,19 @@ describe('getObservedCoverage', () => {
   beforeEach(() => vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1'))
   afterEach(() => vi.unstubAllEnvs())
 
-  async function coverageFor(periods: { period: string; status: StatementPeriodStatus }[], atScope = scope) {
+  async function coverageFor(
+    periods: { period: string; status: StatementPeriodStatus; closeId?: string; periodId?: string }[],
+    atScope = scope,
+    accountRow: Record<string, unknown> = { id: 'acc-1', name: 'Checking', currency: 'USD', lastImportAt: null },
+  ) {
     const db = {
-      account: { findMany: async () => [{ id: 'acc-1', name: 'Checking', currency: 'USD', lastImportAt: null }] },
+      account: { findMany: async () => [accountRow] },
       transaction: { groupBy: async () => [] },
       importStatementHeader: { findMany: async () => [] },
-      statementPeriod: { findMany: async () => periods.map(p => ({ accountId: 'acc-1', ...p })) },
+      statementPeriod: { findMany: async () => periods.map((p, i) => ({
+        accountId: 'acc-1', period: p.period, status: p.status,
+        closeId: p.closeId ?? `close-${i}`, id: p.periodId ?? `sp-${i}`,
+      })) },
     } as unknown as Tx
     const [coverage] = await getObservedCoverage(db, 'user-1', atScope, '2026-12-31')
     return coverage
@@ -154,6 +161,133 @@ describe('getObservedCoverage', () => {
     expect(await coverageFor(periods, multi)).toMatchObject(unknown)
     periods.push({ period: '2026-12', status: 'OWNER_ATTESTED' })
     expect((await coverageFor(periods, multi)).statementIntervalTier).toBe('reconciled')
+  })
+
+  // Canonical evidence status (Slice D1): strict precedence makes a month
+  // covered by both a reconciliation and an attestation count exactly once,
+  // as bank-reconciled, regardless of which close is read first.
+  it.each([
+    ['RECONCILED', 'OWNER_ATTESTED'],
+    ['OWNER_ATTESTED', 'RECONCILED'],
+  ] as const)('counts %s + %s month once as bank-reconciled', async (first, second) => {
+    const coverage = await coverageFor([
+      { period: '2026-12', status: first, closeId: 'close-a', periodId: 'sp-a' },
+      { period: '2026-12', status: second, closeId: 'close-b', periodId: 'sp-b' },
+    ])
+    expect(coverage.statementEvidence).toEqual({ months: 1, bankReconciled: 1, ownerAttested: 0, mismatched: 0, unresolved: 0 })
+    expect(isFullyBankReconciled(coverage.statementEvidence)).toBe(true)
+  })
+
+  it('never presents an attested-only month as bank-reconciled (legacy tier preserved)', async () => {
+    const coverage = await coverageFor([{ period: '2026-12', status: 'OWNER_ATTESTED' }])
+    expect(coverage.statementIntervalTier).toBe('reconciled')
+    expect(coverage.statementEvidence).toEqual({ months: 1, bankReconciled: 0, ownerAttested: 1, mismatched: 0, unresolved: 0 })
+    expect(isFullyBankReconciled(coverage.statementEvidence)).toBe(false)
+    expect(statementEvidenceNote(coverage.statementEvidence!)).toBe('1 of 1 month owner-attested; none bank-reconciled.')
+  })
+
+  it('counts absent months unresolved and conserves the month total', async () => {
+    const multi = { ...scope, periodStart: '2026-11-01' }
+    const coverage = await coverageFor([{ period: '2026-11', status: 'RECONCILED' }], multi)
+    expect(coverage.statementEvidence).toEqual({ months: 2, bankReconciled: 1, ownerAttested: 0, mismatched: 0, unresolved: 1 })
+    const { months, ...buckets } = coverage.statementEvidence!
+    expect(Object.values(buckets).reduce((a, b) => a + b, 0)).toBe(months)
+  })
+
+  it('surfaces overlapping closes even when both closes agree, counting the month once', async () => {
+    const coverage = await coverageFor([
+      { period: '2026-12', status: 'RECONCILED', closeId: 'close-b', periodId: 'sp-b' },
+      { period: '2026-12', status: 'RECONCILED', closeId: 'close-a', periodId: 'sp-a' },
+    ])
+    expect(coverage.statementEvidence).toEqual({ months: 1, bankReconciled: 1, ownerAttested: 0, mismatched: 0, unresolved: 0 })
+    expect(coverage.overlappingCloses).toEqual([
+      { closeId: 'close-a', periodId: 'sp-a', period: '2026-12', status: 'RECONCILED' },
+      { closeId: 'close-b', periodId: 'sp-b', period: '2026-12', status: 'RECONCILED' },
+    ])
+    expect(coverage.mismatchedClose).toBeUndefined()
+  })
+
+  it('omits overlappingCloses when a single close covers the month', async () => {
+    const coverage = await coverageFor([{ period: '2026-12', status: 'RECONCILED', closeId: 'close-a', periodId: 'sp-a' }])
+    expect(coverage.overlappingCloses).toBeUndefined()
+  })
+
+  it('exposes the sole mismatched close so Review can link to it directly', async () => {
+    const coverage = await coverageFor([{ period: '2026-12', status: 'MISMATCHED', closeId: 'close-a', periodId: 'sp-a' }])
+    expect(coverage.mismatchedClose).toEqual({ closeId: 'close-a', periodId: 'sp-a', period: '2026-12', status: 'MISMATCHED' })
+    expect(coverage.overlappingCloses).toBeUndefined()
+  })
+
+  it('withholds mismatchedClose when two closes cover the mismatched month (owner must choose)', async () => {
+    const coverage = await coverageFor([
+      { period: '2026-12', status: 'RECONCILED', closeId: 'close-a', periodId: 'sp-a' },
+      { period: '2026-12', status: 'MISMATCHED', closeId: 'close-b', periodId: 'sp-b' },
+    ])
+    expect(coverage.statementIntervalTier).toBe('mismatched')
+    expect(coverage.mismatchedClose).toBeUndefined()
+    expect(coverage.overlappingCloses).toHaveLength(2)
+  })
+
+  it('carries archived/institution/hint display fields for lookalike accounts', async () => {
+    const coverage = await coverageFor([], scope, {
+      id: 'acc-1', name: 'Checking', currency: 'GBP', lastImportAt: null,
+      archivedAt: new Date('2026-11-30T00:00:00.000Z'), type: 'CHECKING',
+      bankAccountHint: '  ··1234 ', institution: { name: 'Monzo' },
+    })
+    expect(coverage).toMatchObject({
+      archivedAt: '2026-11-30T00:00:00.000Z', institutionName: 'Monzo',
+      bankAccountHint: '··1234', accountRef: '··1234',
+    })
+  })
+
+  it('falls back to the id ref and nulls when no hint/institution/archival exist', async () => {
+    const coverage = await coverageFor([], scope, {
+      id: 'acc-1', name: 'Checking', currency: 'USD', lastImportAt: null,
+      archivedAt: null, bankAccountHint: '   ', institution: undefined,
+    })
+    expect(coverage).toMatchObject({ archivedAt: null, institutionName: null, bankAccountHint: null, accountRef: '#acc-1' })
+  })
+
+  it('emits evidenceBasisUnavailable with flag off and no zero counts or tier fields', async () => {
+    vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '0')
+    const coverage = await coverageFor([
+      { period: '2026-12', status: 'MISMATCHED', closeId: 'close-a', periodId: 'sp-a' },
+      { period: '2026-12', status: 'RECONCILED', closeId: 'close-b', periodId: 'sp-b' },
+    ])
+    expect(coverage.evidenceBasisUnavailable).toBe(true)
+    expect(coverage.statementEvidence).toBeUndefined()
+    expect(coverage.statementIntervalTier).toBeUndefined()
+    expect(coverage.statementInterval).toBeUndefined()
+    expect(coverage.overlappingCloses).toBeUndefined()
+    expect(coverage.mismatchedClose).toBeUndefined()
+  })
+})
+
+describe('resolveStatementEvidence / statementEvidenceNote', () => {
+  it('counts each resolved month once (headers never change counts)', () => {
+    expect(resolveStatementEvidence(scope, {
+      headers: [{ periodStart: '2026-12-01', periodEnd: '2026-12-31' }],
+      statementMonths: { '2026-12': 'NEEDS_REVIEW' },
+    })).toEqual({ months: 1, bankReconciled: 0, ownerAttested: 0, mismatched: 0, unresolved: 1 })
+  })
+
+  it.each([
+    [{ months: 12, bankReconciled: 12, ownerAttested: 0, mismatched: 0, unresolved: 0 }, 'Bank-reconciled for all 12 months.'],
+    [{ months: 12, bankReconciled: 0, ownerAttested: 12, mismatched: 0, unresolved: 0 }, '12 of 12 months owner-attested; none bank-reconciled.'],
+    [{ months: 12, bankReconciled: 9, ownerAttested: 3, mismatched: 0, unresolved: 0 }, 'Covered: 9 months bank-reconciled, 3 months owner-attested.'],
+    [{ months: 12, bankReconciled: 9, ownerAttested: 0, mismatched: 0, unresolved: 3 }, '9 months bank-reconciled, 3 months unresolved.'],
+    [{ months: 12, bankReconciled: 9, ownerAttested: 2, mismatched: 1, unresolved: 0 }, '1 month mismatched in Tax Close. 9 months bank-reconciled, 2 months owner-attested.'],
+    [{ months: 12, bankReconciled: 0, ownerAttested: 0, mismatched: 0, unresolved: 12 }, '12 months unresolved; no bank reconciliation recorded.'],
+    [{ months: 0, bankReconciled: 0, ownerAttested: 0, mismatched: 0, unresolved: 0 }, 'Statement interval unknown; no bank reconciliation recorded.'],
+  ])('renders %o as %s', (evidence, note) => {
+    expect(statementEvidenceNote(evidence)).toBe(note)
+  })
+
+  it('reserves fully bank-reconciled strictly for all-bank scopes', () => {
+    expect(isFullyBankReconciled({ months: 12, bankReconciled: 12, ownerAttested: 0, mismatched: 0, unresolved: 0 })).toBe(true)
+    expect(isFullyBankReconciled({ months: 12, bankReconciled: 11, ownerAttested: 1, mismatched: 0, unresolved: 0 })).toBe(false)
+    expect(isFullyBankReconciled({ months: 0, bankReconciled: 0, ownerAttested: 0, mismatched: 0, unresolved: 0 })).toBe(false)
+    expect(isFullyBankReconciled(undefined)).toBe(false)
   })
 })
 

@@ -29,7 +29,8 @@ export async function ownedAccounts(db: Tx, userId: string, scope: Scope) {
   if (!scope.accountIds.length || scope.periodEnd < scope.periodStart || !IsoDateSchema.safeParse(scope.periodStart).success ||
     !IsoDateSchema.safeParse(scope.periodEnd).success) throw invalid('Select accounts and a valid date range.')
   const accounts = await db.account.findMany({ where: { userId, id: { in: scope.accountIds } },
-    select: { id: true, name: true, currency: true, lastImportAt: true }, orderBy: { id: 'asc' } })
+    select: { id: true, name: true, currency: true, lastImportAt: true, archivedAt: true, type: true,
+      bankAccountHint: true, institution: { select: { name: true } } }, orderBy: { id: 'asc' } })
   if (accounts.length !== scope.accountIds.length) throw missing()
   return accounts
 }

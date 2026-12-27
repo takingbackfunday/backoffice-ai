@@ -3,12 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
   findMany: vi.fn(),
+  receiptFindFirst: vi.fn(),
+  transactionFindFirst: vi.fn(),
 }))
 
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({
   prisma: {
-    receipt: { findMany: mocks.findMany },
+    receipt: { findMany: mocks.findMany, findFirst: mocks.receiptFindFirst },
+    transaction: { findFirst: mocks.transactionFindFirst },
   },
 }))
 vi.mock('@/lib/log', () => ({ logger: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } }))
@@ -34,6 +37,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.auth.mockResolvedValue({ userId: 'u1' })
   mocks.findMany.mockResolvedValue([sampleReceipt()])
+  mocks.transactionFindFirst.mockResolvedValue({ id: 'tx-1' })
+  mocks.receiptFindFirst.mockResolvedValue({ id: 'receipt-1', transactionId: 'tx-1' })
 })
 
 describe('GET /api/receipts', () => {
@@ -176,5 +181,90 @@ describe('GET /api/receipts', () => {
     const res = await get('http://localhost/api/receipts')
     const json = await res.json()
     expect(json.data[0]).toMatchObject({ projectId: null, workspaceId: null, project: null, workspace: null })
+  })
+
+  // ── Exact receipt navigation (D4) ──────────────────────────────────
+
+  it('scopes strictly to an owned transactionId after owner validation', async () => {
+    const res = await get('http://localhost/api/receipts?transactionId=tx-1')
+    expect(res.status).toBe(200)
+    expect(mocks.transactionFindFirst).toHaveBeenCalledWith({
+      where: { id: 'tx-1', account: { userId: 'u1' } },
+      select: { id: true },
+    })
+    expect(mocks.findMany.mock.calls[0][0].where).toMatchObject({ userId: 'u1', transactionId: 'tx-1' })
+  })
+
+  it('returns 404 for a foreign or missing transactionId and never falls back to unfiltered receipts', async () => {
+    mocks.transactionFindFirst.mockResolvedValue(null)
+    const res = await get('http://localhost/api/receipts?transactionId=tx-foreign')
+    expect(res.status).toBe(404)
+    expect(mocks.findMany).not.toHaveBeenCalled()
+  })
+
+  it('scopes strictly to an owned receiptId even without a transactionId', async () => {
+    mocks.receiptFindFirst.mockResolvedValue({ id: 'receipt-1', transactionId: null })
+    const res = await get('http://localhost/api/receipts?receiptId=receipt-1')
+    expect(res.status).toBe(200)
+    expect(mocks.receiptFindFirst).toHaveBeenCalledWith({
+      where: { id: 'receipt-1', userId: 'u1' },
+      select: { id: true, transactionId: true },
+    })
+    expect(mocks.findMany.mock.calls[0][0].where).toMatchObject({ userId: 'u1', id: 'receipt-1' })
+    expect(mocks.findMany.mock.calls[0][0].where).not.toHaveProperty('transactionId')
+  })
+
+  it('returns 404 for a foreign or missing receiptId and never falls back to unfiltered receipts', async () => {
+    mocks.receiptFindFirst.mockResolvedValue(null)
+    const res = await get('http://localhost/api/receipts?receiptId=receipt-foreign')
+    expect(res.status).toBe(404)
+    expect(mocks.findMany).not.toHaveBeenCalled()
+  })
+
+  it('requires receiptId and transactionId to describe the same link when both are supplied', async () => {
+    const res = await get('http://localhost/api/receipts?transactionId=tx-1&receiptId=receipt-1')
+    expect(res.status).toBe(200)
+    expect(mocks.findMany.mock.calls[0][0].where).toMatchObject({
+      userId: 'u1', transactionId: 'tx-1', id: 'receipt-1',
+    })
+  })
+
+  it('returns 404 when a both-supplied receipt is attached to a different transaction', async () => {
+    mocks.receiptFindFirst.mockResolvedValue({ id: 'receipt-1', transactionId: 'tx-other' })
+    const res = await get('http://localhost/api/receipts?transactionId=tx-1&receiptId=receipt-1')
+    expect(res.status).toBe(404)
+    expect(mocks.findMany).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 when a both-supplied receipt is attached to no transaction', async () => {
+    mocks.receiptFindFirst.mockResolvedValue({ id: 'receipt-1', transactionId: null })
+    const res = await get('http://localhost/api/receipts?transactionId=tx-1&receiptId=receipt-1')
+    expect(res.status).toBe(404)
+    expect(mocks.findMany).not.toHaveBeenCalled()
+  })
+
+  it('intersects a project filter with the exact transaction scope instead of widening it', async () => {
+    const res = await get('http://localhost/api/receipts?projectId=proj-123&transactionId=tx-1')
+    expect(res.status).toBe(200)
+    expect(mocks.findMany.mock.calls[0][0].where).toMatchObject({
+      userId: 'u1',
+      projectId: 'proj-123',
+      project: { is: { id: 'proj-123', userId: 'u1' } },
+      transactionId: 'tx-1',
+    })
+  })
+
+  it('rejects repeated transactionId keys with 400 before any lookup', async () => {
+    const res = await get('http://localhost/api/receipts?transactionId=tx-1&transactionId=tx-2')
+    expect(res.status).toBe(400)
+    expect(mocks.transactionFindFirst).not.toHaveBeenCalled()
+    expect(mocks.findMany).not.toHaveBeenCalled()
+  })
+
+  it('rejects an empty receiptId with 400 before any lookup', async () => {
+    const res = await get('http://localhost/api/receipts?receiptId=')
+    expect(res.status).toBe(400)
+    expect(mocks.receiptFindFirst).not.toHaveBeenCalled()
+    expect(mocks.findMany).not.toHaveBeenCalled()
   })
 })

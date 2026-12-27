@@ -107,6 +107,7 @@ export function ColumnMapper({
   const [discarding, setDiscarding] = useState(false)
   const [discardError, setDiscardError] = useState<string | null>(null)
   const [partialImportOpen, setPartialImportOpen] = useState(false)
+  const [cancelledNotice, setCancelledNotice] = useState<string | null>(null)
 
   const touchedRef = useRef<Set<string>>(new Set())
   const aiColumnHelp = useAiColumnHelp()
@@ -141,6 +142,7 @@ export function ColumnMapper({
     source,
     unreadableCount: skippedCount,
     defaults, perFile,
+    reconciliations,
     onAccountArchived: handleAccountArchived,
   })
   const {
@@ -233,6 +235,7 @@ export function ColumnMapper({
 
   const requestImport = () => {
     if (discarding || startOverOpen) return
+    setCancelledNotice(null)
     keepAiChanges()
     if (skippedCount > 0 || hasMismatch) setPartialImportOpen(true)
     else void handleImport()
@@ -355,6 +358,7 @@ export function ColumnMapper({
             data-testid="cancel-import-btn">
             Start over
           </button>
+          {cancelledNotice && <p className="text-sm text-muted-foreground" role="status">{cancelledNotice}</p>}
           {importError && <p className="text-sm text-red-600" role="alert">{importError}
             {importErrorCode === 'ACCOUNT_ARCHIVED'
               ? <> {' '}<a className="underline" href="/bank-accounts">Bank Accounts</a></>
@@ -394,7 +398,7 @@ export function ColumnMapper({
         cancelLabel="Keep editing"
         destructive
         pending={discarding}
-        onCancel={() => { setStartOverOpen(false); setDiscardError(null) }}
+        onCancel={() => { setStartOverOpen(false); setDiscardError(null); setCancelledNotice('Action cancelled — no changes saved. Your preview is unchanged.') }}
         onConfirm={() => { void discard() }}
       >
         {discardError && <p className="text-sm text-destructive" role="alert">{discardError}</p>}
@@ -404,8 +408,8 @@ export function ColumnMapper({
         title="Some rows won't be imported"
         confirmLabel={`Import ${newCount} transactions anyway`}
         cancelLabel="Go back and fix"
-        onCancel={() => setPartialImportOpen(false)}
-        onConfirm={() => { setPartialImportOpen(false); void handleImport() }}
+        onCancel={() => { setPartialImportOpen(false); setCancelledNotice('Import cancelled — no changes saved. Your preview is unchanged.') }}
+        onConfirm={() => { setPartialImportOpen(false); setCancelledNotice(null); void handleImport() }}
       >
         <div className="space-y-3 text-sm">
           {skippedCount > 0 && (

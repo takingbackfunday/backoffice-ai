@@ -1,6 +1,7 @@
 'use client'
 
 import React from 'react'
+import { usePathname, useSearchParams } from 'next/navigation'
 import type { TransactionWithRelations } from '@/types'
 import type { Payee } from '@/components/rules/rule-editor'
 import type { CategoryGroup } from '@/components/rules/rule-editor'
@@ -20,6 +21,7 @@ import { usePayeeCreatePrompt, upsertPayee } from '../hooks/use-payee-create-pro
 import { RuleEditorSubRow } from './rule-editor-sub-row'
 import { SplitAffordanceRow } from './split-affordance-row'
 import { assignmentName } from '@/lib/assignments'
+import { safeReturnTo } from '@/lib/safe-return-to'
 import { useAssignmentType } from '@/components/assignment-label'
 
 export function renderEditableCell(
@@ -41,9 +43,11 @@ export function renderEditableCell(
     payeeDraftRef: React.RefObject<PayeeDraftHandle | null>
     payeeAnchorRef: React.RefObject<HTMLTableCellElement | null>
     dateDraftRef: React.RefObject<{ rowId: string; value: string } | null>
+    /** Validated current-page URL (nested `returnTo` stripped) for receipt links. */
+    receiptsReturnTo?: string | null
   }
 ) {
-  const { editingRowId, editingRowInitialField, savingIds, errorIds, projects, categoryGroups, payees, startEdit, exitRowEdit, commitEdit, setPayees, payeeDraftRef, payeeAnchorRef, dateDraftRef } = opts
+  const { editingRowId, editingRowInitialField, savingIds, errorIds, projects, categoryGroups, payees, startEdit, exitRowEdit, commitEdit, setPayees, payeeDraftRef, payeeAnchorRef, dateDraftRef, receiptsReturnTo } = opts
   const isEditing = editingRowId === row.id
   const isInitialField = editingRowInitialField === field
   const isSaving = savingIds.has(row.id)
@@ -165,6 +169,19 @@ export function renderEditableCell(
       />
     )
   }
+  // Exact receipt navigation (D4): one receipt links to that receipt, several
+  // link to this transaction's receipts only, and none shows an honest empty
+  // state — never a bare `/receipts` that loses the transaction context.
+  const receiptCount = row.receipts?.length ?? 0
+  const receiptHref = (() => {
+    if (receiptCount === 0) return null
+    const params = new URLSearchParams()
+    params.set('transactionId', row.id)
+    const [onlyReceipt] = row.receipts ?? []
+    if (receiptCount === 1 && onlyReceipt?.id) params.set('receiptId', onlyReceipt.id)
+    if (receiptsReturnTo) params.set('returnTo', receiptsReturnTo)
+    return `/receipts?${params.toString()}`
+  })()
   return (
     <td
       key={field}
@@ -179,19 +196,18 @@ export function renderEditableCell(
         </span>
       ) : field === 'notes' ? (
         <span className="flex items-center gap-1 max-w-[200px]">
-          {(row.receipts?.length ?? 0) > 0 && (
+          {receiptCount === 0 ? (
+            <span className="shrink-0 text-xs text-muted-foreground">No receipt linked</span>
+          ) : receiptHref && (
             <a
-              href="/receipts"
+              href={receiptHref}
               onClick={(e) => e.stopPropagation()}
-              title={`${row.receipts.length} receipt${row.receipts.length > 1 ? 's' : ''} attached`}
-              className="shrink-0 text-muted-foreground hover:text-foreground"
+              className="shrink-0 text-muted-foreground hover:text-foreground flex items-center gap-1 text-xs"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
               </svg>
-              {(row.receipts?.length ?? 0) > 1 && (
-                <span className="text-[10px] ml-0.5">{row.receipts.length}</span>
-              )}
+              <span>{receiptCount} receipt{receiptCount > 1 ? 's' : ''} attached</span>
             </a>
           )}
           <span className="truncate block" title={displayValue}>{displayValue}</span>
@@ -264,6 +280,18 @@ export function TransactionRow({
 }) {
   const isDeleting = deletingIds.has(row.id)
   const emptyAssignment = useAssignmentType() === 'personal' ? 'No project' : 'Unassigned'
+  // Receipt links return to the exact current transactions view. The nested
+  // `returnTo` is stripped first so returning here cannot loop, and the
+  // remainder must still pass the shared allowlist validator.
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const receiptsReturnTo = (() => {
+    if (!pathname) return null
+    const query = new URLSearchParams(searchParams?.toString() ?? '')
+    query.delete('returnTo')
+    const candidate = query.toString() ? `${pathname}?${query.toString()}` : pathname
+    return safeReturnTo(candidate)
+  })()
   const isSelected = selectedIds.has(row.id)
   const isRowEditing = editingRowId === row.id
   const payeePrompt = usePayeeCreatePrompt({
@@ -274,7 +302,7 @@ export function TransactionRow({
     commitEdit,
     exitRowEdit,
   })
-  const cellOpts = { editingRowId, editingRowInitialField, savingIds, errorIds, projects, categoryGroups, payees, startEdit, exitRowEdit, commitEdit, setPayees, payeeDraftRef: payeePrompt.payeeDraftRef, payeeAnchorRef: payeePrompt.payeeAnchorRef, dateDraftRef }
+  const cellOpts = { editingRowId, editingRowInitialField, savingIds, errorIds, projects, categoryGroups, payees, startEdit, exitRowEdit, commitEdit, setPayees, payeeDraftRef: payeePrompt.payeeDraftRef, payeeAnchorRef: payeePrompt.payeeAnchorRef, dateDraftRef, receiptsReturnTo }
   return (
     <>
       <tr

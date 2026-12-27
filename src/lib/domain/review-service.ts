@@ -124,6 +124,14 @@ async function snapshot(db: Tx, userId: string, reviewId: string) {
     statementIntervalTier: a.statementIntervalTier,
     statementInterval: a.statementInterval,
     statementIntervalUnknown: a.statementIntervalUnknown,
+    // Slice D1: an appearing overlap changes what the owner must choose, so
+    // it reopens via preparedVersion. A pure basis change (attested vs
+    // bank-reconciled at the same tier) is deliberately NOT fingerprinted:
+    // it updates live copy without reopening the review (canonical SDD).
+    // Preserve the original fingerprint for all reviews without overlaps.
+    ...(a.overlappingCloses?.length ? {
+      overlappingCloses: a.overlappingCloses.map(c => [c.closeId, c.periodId, c.period]),
+    } : {}),
   }))
   const preparedVersion = fingerprint([scope, businessType, withoutAccountNames(queue), coverageFingerprint])
   const status = review.status !== 'IN_PROGRESS' && review.preparedVersion !== preparedVersion ? 'IN_PROGRESS' : review.status
@@ -211,6 +219,17 @@ export async function reviewReadSnapshot(db: Tx, userId: string, reviewId: strin
     evidence: a.evidence,
     ...(a.statementIntervalTier !== undefined ? { statementIntervalTier: a.statementIntervalTier } : {}),
     ...(a.statementIntervalUnknown !== undefined ? { statementIntervalUnknown: a.statementIntervalUnknown } : {}),
+    // Slice D1 optional fields, projected only when the domain row carries
+    // them (flag-off rows carry evidenceBasisUnavailable instead). The MCP
+    // output schemas must mirror these exact shapes.
+    ...(a.statementEvidence !== undefined ? { statementEvidence: a.statementEvidence } : {}),
+    ...(a.overlappingCloses !== undefined ? { overlappingCloses: a.overlappingCloses } : {}),
+    ...(a.mismatchedClose !== undefined ? { mismatchedClose: a.mismatchedClose } : {}),
+    ...(a.evidenceBasisUnavailable !== undefined ? { evidenceBasisUnavailable: a.evidenceBasisUnavailable } : {}),
+    ...(a.archivedAt !== undefined ? { archivedAt: a.archivedAt } : {}),
+    ...(a.institutionName !== undefined ? { institutionName: a.institutionName } : {}),
+    ...(a.bankAccountHint !== undefined ? { bankAccountHint: a.bankAccountHint } : {}),
+    ...(a.accountRef !== undefined ? { accountRef: a.accountRef } : {}),
     rowCountInPeriod: a.rowCountInPeriod,
     earliestTxDateInPeriod: a.earliestTxDateInPeriod,
     latestTxDateInPeriod: a.latestTxDateInPeriod,

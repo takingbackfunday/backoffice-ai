@@ -11,11 +11,12 @@ export class ApiError extends Error {
 
 type Envelope<T> = { data: T | null; error: string | null; meta?: { code?: string } }
 
-export async function taxApi<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function taxApi<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const res = await fetch(path, {
     method: init.method ?? 'GET',
     headers: init.body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    signal: init.signal,
   })
   const envelope = (await res.json().catch(() => null)) as Envelope<T> | null
   if (!res.ok || !envelope || envelope.error) {
@@ -84,13 +85,41 @@ export type CloseTransaction = {
   description: string; currency: string
   allocation: { version: number; revision: number; lines: AllocationLineDto[] } | null
 }
+/** Mirror of `StatementPeriodPreview` in `@/lib/tax-close/service` (Slice D3). */
+export type PeriodPreview = {
+  basis: 'owner_attested' | 'bank_comparison' | 'missing_statement'
+  status: string
+  storedStatus: string
+  staleAgainstStoredStatus: boolean
+  asOf: string
+  statementProvided: boolean
+  statementActivityCents: number
+  ledgerActivityCents: number
+  openingBalanceCents: number
+  closingBalanceCents: number
+  expectedClosingCents: number
+  balanceDifferenceCents: number
+  balanceTies: boolean
+  matches: { statementLineId: string; ledgerEntryId: string }[]
+  unmatchedStatementLineIds: string[]
+  unmatchedLedgerEntryIds: string[]
+  unexplainedLedgerEntryIds: string[]
+  timingItems: { id: string | null; amountCents: number; reason: string; cleared: boolean; explainsLedgerEntryId: string | null }[]
+  unexplainedDifferenceCents: number
+  reasons: string[]
+}
 export type PeriodDetail = {
   periodId: string; closeId: string; accountId: string; period: string; currency: string; status: string
   openingBalanceCents: number; closingBalanceCents: number; statementActivityCents: number
   sourceEvidence: string | null
+  attestationKind?: string | null
+  attestationNote?: string | null
+  attestedAt?: string | null
   lines: { id: string; date: string; amountCents: number; reference: string | null; transactionId: string | null }[]
   timingItems: { id: string; amountCents: number; reason: string; state: string; clearedTransactionId: string | null }[]
   ledgerEntries: { id: string; date: string; amountCents: number; description: string }[]
+  /** Read-only live preview; absent only on legacy cached payloads. */
+  preview?: PeriodPreview
 }
 export type TaxCloseReportDto = {
   closeId: string; taxYear: number; projectId?: string | null; workspaceId?: string | null; generatedAt: string

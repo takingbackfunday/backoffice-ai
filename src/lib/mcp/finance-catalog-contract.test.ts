@@ -508,6 +508,14 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
 
   it('pins the all-enabled R-on/P-on/A-on catalog at exactly 134 tools (75 read / 59 write, 114 with output schemas)', async () => {
     const tools = await expectCatalog(ALL_FLAGS)
+    const output = (name: string) => tools.find(tool => tool.name === name)?.outputSchema
+    expect(output('get_statement_period_detail')).toHaveProperty('properties.preview.properties.unexplainedLedgerEntryIds')
+    for (const name of ['get_review', 'get_review_status', 'get_observed_coverage']) {
+      const row = 'properties.coverage.items.properties'
+      expect(output(name)).toHaveProperty(`${row}.statementEvidence.properties.ownerAttested`)
+      expect(output(name)).toHaveProperty(`${row}.overlappingCloses`)
+      expect(output(name)).toHaveProperty(`${row}.evidenceBasisUnavailable`)
+    }
     expect(tools).toHaveLength(134)
     expect(tools.filter(tool => tool.annotations?.readOnlyHint)).toHaveLength(75)
     expect(tools.filter(tool => tool.annotations?.readOnlyHint === false)).toHaveLength(59)

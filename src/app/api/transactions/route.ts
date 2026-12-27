@@ -8,53 +8,119 @@ import { parseAmount } from '@/lib/amount'
 import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
 import { projectFilter, withProjectAlias, withOwnedProjectRelation } from '@/lib/project-fields'
-import { transactionProjectScope } from '@/lib/transaction-project-scope'
+import {
+  buildTransactionWhere, hasLineLevelFilter, loadTotalsByCurrency,
+  type TransactionFilters,
+} from '@/lib/transactions/query'
 import { requireActiveAccount } from '@/lib/accounts'
 import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
 import { DomainError } from '@/lib/domain/errors'
-import type { Prisma } from '@/generated/prisma/client'
 
 const SORT_FIELDS = ['date', 'amount', 'description', 'category'] as const
 type SortField = typeof SORT_FIELDS[number]
+
+/**
+ * Single-valued query params only: a repeated key is malformed and must fail
+ * closed (400) rather than pick one value and silently broaden/narrow. The
+ * present-but-empty case is left in the value for the shared builder, which
+ * rejects it the same way.
+ */
+function singleParam(
+  searchParams: URLSearchParams,
+  name: string,
+): { ok: true; value?: string } | { ok: false; error: string } {
+  const values = searchParams.getAll(name)
+  if (values.length > 1) {
+    const error = name === 'accountId' || name === 'accountName'
+      ? 'Choose a single account filter.'
+      : `Choose a single ${name} filter.`
+    return { ok: false, error }
+  }
+  return { ok: true, value: values[0] }
+}
+
+const MAX_PAGE = 1_000_000
+const MAX_PAGE_SIZE = 200
+
+/**
+ * Strict pagination parsing: repeated, empty, non-integer, non-positive, or
+ * unsafe-huge values are a 400 — never a NaN `skip`/`take` that surfaces as a
+ * Prisma 500. `page` is bounded so `(page - 1) * pageSize` stays well inside
+ * 32-bit range; `pageSize` keeps its existing 200 cap (clamped, not rejected)
+ * once it is a valid positive integer.
+ */
+function paginationParam(
+  searchParams: URLSearchParams,
+  name: 'page' | 'pageSize',
+  fallback: number,
+): { ok: true; value: number } | { ok: false; error: string } {
+  const single = singleParam(searchParams, name)
+  if (!single.ok) return single
+  if (single.value === undefined) return { ok: true, value: fallback }
+  const raw = single.value.trim()
+  if (!/^\d+$/.test(raw)) return { ok: false, error: `Invalid ${name} filter.` }
+  const value = Number(raw)
+  if (!Number.isSafeInteger(value) || value < 1) return { ok: false, error: `Invalid ${name} filter.` }
+  if (name === 'page' && value > MAX_PAGE) return { ok: false, error: `Invalid ${name} filter.` }
+  return { ok: true, value: name === 'pageSize' ? Math.min(MAX_PAGE_SIZE, value) : value }
+}
+
+/** Amount bounds go through the shared format-aware parser; garbage fails closed. */
+function amountParam(raw: string | undefined): { ok: true; value?: number } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true }
+  const value = parseAmount(raw, false)
+  if (value === null || !Number.isFinite(value)) return { ok: false, error: 'Invalid amount filter.' }
+  return { ok: true, value }
+}
 
 export const GET = authedRoute({
   handler: async ({ userId, request }) => {
     const { searchParams } = new URL(request.url)
     const filter = projectFilter(searchParams)
     if (!filter.ok) return badRequest(filter.error)
-    const page = Math.max(1, parseInt(searchParams.get('page') ?? '1'))
-    const pageSize = Math.min(200, Math.max(1, parseInt(searchParams.get('pageSize') ?? '50')))
+    const pageParam = paginationParam(searchParams, 'page', 1)
+    if (!pageParam.ok) return badRequest(pageParam.error)
+    const pageSizeParam = paginationParam(searchParams, 'pageSize', 50)
+    if (!pageSizeParam.ok) return badRequest(pageSizeParam.error)
+    const page = pageParam.value
+    const pageSize = pageSizeParam.value
+
     // A present-but-empty or repeated account filter is malformed: reject it
     // rather than letting it broaden into an unfiltered list. A well-formed
-    // ID (owned or not, archived or not) filters history exactly as given.
-    const accountIds = searchParams.getAll('accountId')
-    if (accountIds.length > 1 || (accountIds.length === 1 && !accountIds[0].trim())) {
-      return badRequest('Choose a single account filter.')
+    // ID (owned or not, archived or not) filters history exactly as given,
+    // owner-scoped by the shared builder.
+    const singles = {} as Record<string, string | undefined>
+    for (const name of [
+      'accountId', 'accountName', 'dateFrom', 'dateTo', 'search', 'description',
+      'notes', 'payeeName', 'categoryId', 'categoryGroupId', 'amountMin', 'amountMax',
+    ]) {
+      const single = singleParam(searchParams, name)
+      if (!single.ok) return badRequest(single.error)
+      singles[name] = single.value
     }
-    const accountId = accountIds[0] ?? undefined
-    const accountNames = searchParams.getAll('accountName')
-    if (accountNames.length > 1 || (accountNames.length === 1 && !accountNames[0].trim())) {
-      return badRequest('Choose a single account filter.')
+    const amountMin = amountParam(singles.amountMin)
+    if (!amountMin.ok) return badRequest(amountMin.error)
+    const amountMax = amountParam(singles.amountMax)
+    if (!amountMax.ok) return badRequest(amountMax.error)
+
+    const filters: TransactionFilters = {
+      ...(singles.accountId !== undefined ? { accountId: singles.accountId } : {}),
+      ...(singles.accountName !== undefined ? { accountName: singles.accountName } : {}),
+      ...(filter.projectId !== undefined ? { projectId: filter.projectId } : {}),
+      ...(singles.dateFrom !== undefined ? { dateFrom: singles.dateFrom } : {}),
+      ...(singles.dateTo !== undefined ? { dateTo: singles.dateTo } : {}),
+      ...(singles.search !== undefined ? { search: singles.search } : {}),
+      ...(singles.description !== undefined ? { description: singles.description } : {}),
+      ...(singles.notes !== undefined ? { notes: singles.notes } : {}),
+      ...(singles.payeeName !== undefined ? { payeeName: singles.payeeName } : {}),
+      ...(singles.categoryId !== undefined ? { categoryId: singles.categoryId } : {}),
+      ...(singles.categoryGroupId !== undefined ? { categoryGroupId: singles.categoryGroupId } : {}),
+      ...(amountMin.value !== undefined ? { amountMin: amountMin.value } : {}),
+      ...(amountMax.value !== undefined ? { amountMax: amountMax.value } : {}),
     }
-    const projectId = filter.projectId
-    const dateFrom = searchParams.get('dateFrom') ?? undefined
-    const dateTo = searchParams.get('dateTo') ?? undefined
-
-    // Global search
-    const search = searchParams.get('search') ?? undefined
-    const searchAsNumber = search !== undefined ? parseFloat(search) : NaN
-
-    // Targeted column filters
-    const description = searchParams.get('description') ?? undefined
-    const notes = searchParams.get('notes') ?? undefined
-    const accountName = searchParams.get('accountName') ?? undefined
-    const payeeName = searchParams.get('payeeName') ?? undefined
-    const categoryId = searchParams.get('categoryId') ?? undefined
-    const categoryGroupId = searchParams.get('categoryGroupId') ?? undefined
-    const amountMinRaw = searchParams.get('amountMin') ?? undefined
-    const amountMaxRaw = searchParams.get('amountMax') ?? undefined
-    const amountMin = amountMinRaw !== undefined ? parseFloat(amountMinRaw) : undefined
-    const amountMax = amountMaxRaw !== undefined ? parseFloat(amountMaxRaw) : undefined
+    const built = buildTransactionWhere(userId, filters)
+    if (!built.ok) return badRequest(built.error)
+    const where = built.where
 
     const rawSortBy = searchParams.get('sortBy') ?? 'date'
     const sortBy: SortField = (SORT_FIELDS as readonly string[]).includes(rawSortBy)
@@ -62,47 +128,14 @@ export const GET = authedRoute({
       : 'date'
     const sortDir = searchParams.get('sortDir') === 'asc' ? 'asc' : 'desc'
 
-    const searchClause = search ? {
-      OR: [
-        { description: { contains: search, mode: 'insensitive' as const } },
-        { notes: { contains: search, mode: 'insensitive' as const } },
-        { category: { contains: search, mode: 'insensitive' as const } },
-        { payee: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
-        { account: { name: { contains: search, mode: 'insensitive' as const } } },
-        { categoryRef: { is: { name: { contains: search, mode: 'insensitive' as const } } } },
-        { project: { is: { userId, name: { contains: search, mode: 'insensitive' as const } } } },
-        ...(!isNaN(searchAsNumber) ? [{ amount: searchAsNumber }, { amount: -searchAsNumber }] : []),
-      ],
-    } : null
-    const andClauses: Prisma.TransactionWhereInput[] = []
-    if (projectId) andClauses.push(transactionProjectScope(userId, projectId))
-    if (searchClause) andClauses.push(searchClause)
+    // Parent-basis totals over the entire filtered set. Omitted (key absent)
+    // while a line-level filter is active, where the parent amount would
+    // misrepresent the filtered split portions.
+    const totals = hasLineLevelFilter(filters)
+      ? undefined
+      : loadTotalsByCurrency(prisma, userId, where)
 
-    const where = {
-      account: { userId, ...(accountName ? { name: accountName } : {}) },
-      ...(accountId ? { accountId } : {}),
-      ...(andClauses.length ? { AND: andClauses } : {}),
-      ...(dateFrom || dateTo ? {
-        date: {
-          ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
-          ...(dateTo ? { lte: new Date(new Date(dateTo).setHours(23, 59, 59, 999)) } : {}),
-        },
-      } : {}),
-      ...(description ? { description: { contains: description, mode: 'insensitive' as const } } : {}),
-      ...(notes ? { notes: { contains: notes, mode: 'insensitive' as const } } : {}),
-      ...(payeeName ? { payee: { is: { name: { contains: payeeName, mode: 'insensitive' as const } } } } : {}),
-      ...(categoryId ? { categoryId } : {}),
-      ...(categoryGroupId ? { categoryRef: { is: { groupId: categoryGroupId } } } : {}),
-      ...(amountMin !== undefined && !isNaN(amountMin) ? { amount: { gte: amountMin } } : {}),
-      ...(amountMax !== undefined && !isNaN(amountMax) ? {
-        amount: {
-          ...(amountMin !== undefined && !isNaN(amountMin) ? { gte: amountMin } : {}),
-          lte: amountMax,
-        },
-      } : {}),
-    }
-
-    const [total, transactions] = await Promise.all([
+    const [total, transactions, totalsByCurrency] = await Promise.all([
       prisma.transaction.count({ where }),
       prisma.transaction.findMany({
         where,
@@ -114,10 +147,14 @@ export const GET = authedRoute({
           receipts: { select: { id: true } },
           splits: { include: { project: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
         },
-        orderBy: { [sortBy]: sortDir },
+        // Secondary id ordering keeps identical primary keys (e.g. many
+        // same-day entries) deterministic across pages — and identical to
+        // the SSR initial list, which orders by date desc, id desc.
+        orderBy: [{ [sortBy]: sortDir }, { id: sortDir }],
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
+      totals,
     ])
 
     return ok(transactions.map((tx) => ({
@@ -128,6 +165,7 @@ export const GET = authedRoute({
       pageSize,
       total,
       totalPages: Math.ceil(total / pageSize),
+      ...(totalsByCurrency !== undefined ? { totalsByCurrency } : {}),
     })
   },
 })

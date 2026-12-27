@@ -233,6 +233,25 @@ it('absorbs trailing gaps with source-declared and reconciled statement coverage
   })).status).toBe('COMPLETED')
 })
 
+it('keeps a completed review for a basis-only change but reopens on a new overlapping close', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
+  const { userId, checking, reviewId, period } = await statementReviewFixture()
+  await categorizedPersonalRow(checking.id, userId, '2026-11-30')
+  const statement = await createStatementPeriod(userId, checking.id, period, 'RECONCILED')
+  const { preparedVersion } = await reviewDetail(db, userId, reviewId)
+  await patchReview(db, userId, reviewId, { status: 'COMPLETED', preparedVersion })
+  await db.statementPeriod.update({ where: { id: statement.id }, data: { status: 'OWNER_ATTESTED' } })
+  const attested = await reviewDetail(db, userId, reviewId)
+  expect(attested).toMatchObject({ preparedVersion, status: 'COMPLETED', canComplete: true, gapCount: 0 })
+  expect(attested.coverage[0].statementEvidence).toMatchObject({ bankReconciled: 0, ownerAttested: 1 })
+
+  await createStatementPeriod(userId, checking.id, period, 'RECONCILED')
+  const overlap = await reviewDetail(db, userId, reviewId)
+  expect(overlap.preparedVersion).not.toBe(preparedVersion)
+  expect(overlap.status).toBe('IN_PROGRESS')
+  expect(overlap.coverage[0].overlappingCloses).toHaveLength(2)
+})
+
 it('invalidates a completed review when reconciled statement evidence becomes mismatched', async () => {
   vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '1')
   const { userId, checking, reviewId, period } = await statementReviewFixture()

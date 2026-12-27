@@ -75,6 +75,15 @@ describe('accountOptionLabels', () => {
     expect(labels.get('acc-eur')).toBe('Checking · Chase · EUR')
   })
 
+  it('shows the owner hint in the label so lookalikes differ without an id reference', () => {
+    const labels = accountOptionLabels([
+      account({ id: 'acc-a', bankAccountHint: '4321' }),
+      account({ id: 'acc-b', bankAccountHint: '9876' }),
+    ])
+    expect(labels.get('acc-a')).toBe('Checking · Chase · USD · 4321')
+    expect(labels.get('acc-b')).toBe('Checking · Chase · USD · 9876')
+  })
+
   it('disambiguates lookalike duplicates by type and short reference', () => {
     const labels = accountOptionLabels([
       account({ id: 'acc-checking-111111' }),

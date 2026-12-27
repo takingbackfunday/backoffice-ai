@@ -20,6 +20,8 @@ import { useBankImportHandoff } from '@/components/upload/hooks/use-bank-import-
 import { discardBankImportSession } from '@/lib/bank-import/discard'
 import { OriginalFileDialog } from './original-file-dialog'
 import { activeAccountDestinations, resolveActiveAccountId } from './account-destinations'
+import { classifyImportEvidence, committedOutcomeMessage, importOutcomeMessage } from './import-outcome'
+import { ReconciliationNotices } from './reconciliation-notices'
 import type { UploadFile } from '@/types'
 
 interface BackgroundJob {
@@ -71,7 +73,7 @@ function toDisplayStep(step: string): DisplayStep {
 }
 
 export function UploadPageClient({ initialAccounts, onboarding, bankImportId, bankImportEnabled, initialAccountId, assignments,
-  reviewId, reviewLabel, reviewEnabled, sidebar }: {
+  reviewId, reviewLabel, reviewEnabled, sidebar, returnTo }: {
   sidebar: ReactNode
   reviewId?: string
   reviewLabel?: string
@@ -83,6 +85,8 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   bankImportEnabled?: boolean
   /** Deep-link from a statement blocker: preselect this account for the import. */
   initialAccountId?: string
+  /** Already validated by `safeReturnTo` on the server page; rendered only when present. */
+  returnTo?: string
 }) {
   const router = useRouter()
   const [opening, setOpening] = useState(false)
@@ -134,6 +138,16 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   const handleAccountArchived = useCallback((id: string) => {
     setAccounts((prev) => prev.filter((a) => a.id !== id))
   }, [])
+
+  /** Rebuild this upload URL without dropping the review, deep-linked account, or validated return target. */
+  function uploadHref(): string {
+    const params = new URLSearchParams()
+    if (reviewId) params.set('reviewId', reviewId)
+    if (initialAccountId && resolveActiveAccountId(initialAccountId, accounts)) params.set('accountId', initialAccountId)
+    if (returnTo) params.set('returnTo', returnTo)
+    const query = params.toString()
+    return query ? `/upload?${query}` : '/upload'
+  }
 
   // Poll only jobs created by this import, and never longer than two minutes.
   useEffect(() => {
@@ -216,7 +230,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
     reset()
     setHandoffError('')
     if (initialAccountId && resolveActiveAccountId(initialAccountId, accounts)) setAccountId(initialAccountId)
-    if (onboarding || bankImportId) router.replace(reviewId ? `/upload?reviewId=${reviewId}` : '/upload')
+    if (onboarding || bankImportId || returnTo) router.replace(uploadHref())
   }
 
   async function openReview() {
@@ -247,10 +261,14 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
     bankImportHandoff.reset()
     resetUploadDropzone()
     reset()
-    if (bankImportId) router.replace(reviewId ? `/upload?reviewId=${reviewId}` : '/upload')
+    if (bankImportId || returnTo) router.replace(uploadHref())
   }
 
   const displayStep = toDisplayStep(step)
+  const importEvidence = classifyImportEvidence(
+    lastImport?.reconciliations,
+    lastImport?.fileCount ?? lastImport?.perFile?.length ?? undefined,
+  )
 
   return (
     <div className="flex min-h-screen">
@@ -263,6 +281,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
           </Link>}
           {assignments && <AssignmentUpgrade {...assignments} />}
           {reviewId && <p className="mb-4 text-sm">Adding files to your review. <Link className="underline" href={`/review/${reviewId}`}>← Back to review{reviewLabel ? `: ${reviewLabel}` : ''}</Link>. Choose an account in this review.</p>}
+          {!reviewId && returnTo && <p className="mb-4 text-sm"><a className="underline" href={returnTo}>← Back</a></p>}
 
           {onboarding && (
             <OnboardingBanner
@@ -356,6 +375,19 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
           {lastImport?.perFile?.map((f, i) => <p key={i} className="break-all text-sm">
             {i + 1}. {f.filename}: {f.imported} imported · {f.duplicates} duplicates · {f.excluded} excluded · {f.locked} locked · {f.unreadable} unreadable
           </p>)}
+          {lastImport && (
+            <div className="space-y-2">
+              <p className={importEvidence.kind === 'statement_totals_mismatch' && lastImport.imported > 0 ? 'text-sm text-amber-800' : 'text-sm text-muted-foreground'} role="status">
+                {committedOutcomeMessage({ imported: lastImport.imported, duplicates: lastImport.duplicates, evidence: importEvidence })}
+              </p>
+              {importEvidence.kind === 'statement_totals_mismatch' && lastImport.imported <= 0 && (
+                <p className="text-sm text-amber-800" role="status">{importOutcomeMessage(importEvidence)}</p>
+              )}
+              {importEvidence.kind === 'statement_totals_mismatch' && (
+                <ReconciliationNotices items={importEvidence.mismatched} variant="banner" />
+              )}
+            </div>
+          )}
           {lastImport?.lockedRows?.count ? <p className="rounded border border-amber-500 p-2 text-sm" role="status">
             {lastImport.lockedRows.count} row(s) from {lastImport.lockedRows.firstDate} to {lastImport.lockedRows.lastDate} were not imported because the period is locked.
             These rows may be missing from the closed books. <Link className="underline" href="/tax#period-lock">Review the period lock</Link>.
@@ -389,6 +421,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
               <Button disabled={opening} className="min-h-11" onClick={openReview}>{reviewId ? 'Back to review' : 'Review imported transactions'}</Button>}
             <Button disabled={opening} className="min-h-11" variant="outline" onClick={handleImportAnother}>Import another file</Button>
             <Button disabled={opening} className="min-h-11" variant={reviewEnabled ? 'ghost' : 'default'} onClick={handleGoToTransactions}>Go to transactions</Button>
+            {returnTo && <Button disabled={opening} className="min-h-11" variant="ghost" onClick={() => router.push(returnTo)}>Back</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>

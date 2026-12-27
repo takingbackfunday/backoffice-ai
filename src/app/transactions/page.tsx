@@ -10,7 +10,11 @@ import { prisma } from '@/lib/prisma'
 import { parsePreferences } from '@/types/preferences'
 import { resolveAiSettings } from '@/lib/ai-settings'
 import { projectFilter, redactProjectRelation } from '@/lib/project-fields'
-import { transactionProjectScope } from '@/lib/transaction-project-scope'
+import {
+  buildTransactionWhere, hasLineLevelFilter, loadTotalsByCurrency,
+  type TransactionFilters,
+} from '@/lib/transactions/query'
+import { safeReturnTo } from '@/lib/safe-return-to'
 
 const PAGE_SIZE = 200
 
@@ -36,17 +40,24 @@ export default async function TransactionsPage({
 }: {
   searchParams: Promise<{
     accountId?: string | string[]
-    categoryId?: string
+    page?: string | string[]
+    categoryId?: string | string[]
     projectId?: string | string[]
     workspaceId?: string | string[]
-    dateFrom?: string
-    dateTo?: string
+    dateFrom?: string | string[]
+    dateTo?: string | string[]
+    returnTo?: string | string[]
   }>
 }) {
   const { userId } = await auth()
   if (!userId) redirect('/sign-in')
 
   const params = await searchParams
+  const rawPage = params.page ?? '1'
+  if (typeof rawPage !== 'string' || !/^\d+$/.test(rawPage) || Number(rawPage) < 1 || Number(rawPage) > 1_000_000) {
+    return <FilterAlert message="That page number is invalid." linkLabel="Open transactions" />
+  }
+  const initialPage = Number(rawPage)
   // Both link spellings are accepted, but a conflict (or an empty/repeated
   // filter) is a visible failure — never silently drop it into "unfiltered".
   const project = projectFilter(params)
@@ -70,17 +81,38 @@ export default async function TransactionsPage({
     return <FilterAlert message="That account link is not valid. Choose an account from Bank Accounts or open all transactions." linkLabel="Open transactions without the account filter" />
   }
 
+  // A repeated or present-but-empty category/date filter is a visible
+  // failure, never a silent drop into the unfiltered list (same rule as the
+  // account link above). Valid values flow into the shared builder, which
+  // re-validates them and owns all owner scoping.
+  const categoryParam = params.categoryId
+  if (Array.isArray(categoryParam) || (categoryParam !== undefined && !categoryParam.trim())) {
+    return <FilterAlert message="That category link is not valid. Choose a category filter or open all transactions." linkLabel="Open transactions without the category filter" />
+  }
+  const categoryId = typeof categoryParam === 'string' ? categoryParam : undefined
+  if (Array.isArray(params.dateFrom) || Array.isArray(params.dateTo)) {
+    return <FilterAlert message="Choose a single date range: give one dateFrom and one dateTo." linkLabel="Open transactions without the date filter" />
+  }
+  const dateFrom = typeof params.dateFrom === 'string' ? params.dateFrom : undefined
+  const dateTo = typeof params.dateTo === 'string' ? params.dateTo : undefined
+
+  const filters: TransactionFilters = {
+    ...(accountLinkAccountId ? { accountId: accountLinkAccountId } : {}),
+    ...(categoryId ? { categoryId } : {}),
+    ...(project.projectId ? { projectId: project.projectId } : {}),
+    ...(dateFrom !== undefined ? { dateFrom } : {}),
+    ...(dateTo !== undefined ? { dateTo } : {}),
+  }
+  const built = buildTransactionWhere(userId, filters)
+  if (!built.ok) {
+    return <FilterAlert message={built.error} linkLabel="Open transactions without the date filter" />
+  }
+  const where = built.where
+
   const initialFilters = {
     ...(accountLinkAccountId ? { accountId: accountLinkAccountId } : {}),
-    ...(params.categoryId ? { categoryId: params.categoryId } : {}),
+    ...(categoryId ? { categoryId } : {}),
     ...(project.projectId ? { projectId: project.projectId } : {}),
-  }
-
-  const where = {
-    account: { userId },
-    ...(accountLinkAccountId ? { accountId: accountLinkAccountId } : {}),
-    ...(params.categoryId ? { categoryId: params.categoryId } : {}),
-    ...(project.projectId ? { AND: [transactionProjectScope(userId, project.projectId)] } : {}),
   }
 
   const [projects, categoryGroups, payees, accounts, total, transactions, prefRow] = await Promise.all([
@@ -118,12 +150,21 @@ export default async function TransactionsPage({
         splits: { include: { project: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
         receipts: { select: { id: true } },
       },
-      orderBy: { date: 'desc' },
+      // Secondary id ordering keeps same-day entries deterministic and
+      // identical to the paginated API's date-desc order.
+      orderBy: [{ date: 'desc' }, { id: 'desc' }],
       take: PAGE_SIZE,
+      skip: (initialPage - 1) * PAGE_SIZE,
     }),
     prisma.userPreference.findUnique({ where: { userId } }),
   ])
   const aiSuggestionsEnabled = resolveAiSettings(parsePreferences(prefRow?.data)).ruleSuggestions
+  // Full-filtered-set parent-basis totals (archived accounts included via the
+  // owner-scoped lookup). Omitted while a line-level filter is active.
+  const initialTotalsByCurrency = hasLineLevelFilter(filters)
+    ? undefined
+    : await loadTotalsByCurrency(prisma, userId, where)
+  const returnTo = safeReturnTo(params.returnTo)
 
   return (
     <div className="flex min-h-screen">
@@ -134,7 +175,8 @@ export default async function TransactionsPage({
           <AssignmentUpgrade projects={projects} businessType={prefRow?.businessType ?? null} />
           <AssignmentLabelProvider value={assignmentLabel(prefRow?.businessType, projects)} businessType={prefRow?.businessType}>
             <TransactionTable
-              key={JSON.stringify([initialFilters, params.dateFrom, params.dateTo])}
+              key={JSON.stringify([initialFilters, dateFrom, dateTo, returnTo, initialPage])}
+              initialPage={initialPage}
               initialRows={transactions.map(tx => ({
                 ...redactProjectRelation(userId, tx),
                 splits: tx.splits.map(split => redactProjectRelation(userId, split)),
@@ -154,8 +196,10 @@ export default async function TransactionsPage({
               aiSuggestionsEnabled={aiSuggestionsEnabled}
               splitsEnabled={process.env.LEDGER_SPLITS_ENABLED === '1'}
               initialFilters={Object.keys(initialFilters).length > 0 ? initialFilters : undefined}
-              initialDateFrom={params.dateFrom}
-              initialDateTo={params.dateTo}
+              initialDateFrom={dateFrom}
+              initialDateTo={dateTo}
+              initialTotalsByCurrency={initialTotalsByCurrency}
+              returnTo={returnTo}
             />
           </AssignmentLabelProvider>
         </main>

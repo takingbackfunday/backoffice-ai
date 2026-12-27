@@ -20,6 +20,10 @@
  *     inheritance vs conflict, locked rows, stale previews, idempotent
  *     replay after the sources are deleted, receipt name snapshots, and the
  *     owner-erasure sweep for receipts.
+ *   * Slice D3 §7 A2: a €50-mismatch statement period is completed by an
+ *     overlapping CSV import (existing `dedup.ts` adds only the missing
+ *     −50 row), the read-only preview then recomputes +150 activity, and
+ *     repeating the complete file adds zero rows.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -36,8 +40,10 @@ vi.mock('@/lib/prisma', async () => {
 import { prisma as db } from '@/lib/prisma'
 import {
   attestStatementPeriod, bulkAttestZeroActivityPeriods, createTaxClose, getStatementPeriodDetail, reconcileStatementPeriod,
-  updateTaxClose,
+  updateTaxClose, upsertStatementPeriod,
 } from './service'
+import { processCSV } from '@/lib/csv-processor'
+import { importHistory } from '@/lib/dedup'
 import { approveFinalTaxClose, freezeTaxClose, getTaxCloseSnapshot, previewFinalTaxClose } from './report'
 import {
   applyPayeeMerge, eraseOwnerPayeeMergeReceipts, previewPayeeMerge,
@@ -482,4 +488,142 @@ describe('historical scope locks (archived accounts)', () => {
       await client.end().catch(() => undefined)
     }
   }, 15_000)
+})
+
+describe('Slice D3 A2 — overlapping CSV import completed by dedup, then live preview', () => {
+  const febRange = { gte: day('2025-02-01'), lt: day('2025-03-01') }
+
+  function csvRows(csv: string) {
+    const result = processCSV(csv, {
+      dateCol: 'Date', descCol: 'Description', amountCol: 'Amount', amountSign: 'normal',
+    }, f.account.id)
+    expect(result.errors).toEqual([])
+    return result.rows
+  }
+
+  // The dedup commit core of POST /api/transactions/import (route.ts:130-205):
+  // history snapshot → reconcile the complete file → allocate fresh rows →
+  // createMany skipDuplicates. Rules/categorization/jobs are orthogonal to
+  // duplicate detection and intentionally out of this scenario.
+  async function commitImport(rows: ReturnType<typeof csvRows>) {
+    return db.$transaction(async tx => {
+      const history = await importHistory(tx, f.account.id, rows)
+      const candidates = history.reconcile(rows)
+      const fresh = candidates.filter(row => !row.isDuplicate)
+      const allocated = history.allocate(fresh)
+      const { count } = allocated.length
+        ? await tx.transaction.createMany({
+            data: allocated.map(row => ({
+              accountId: f.account.id,
+              date: row.date,
+              amount: row.amount,
+              description: row.description,
+              duplicateHash: row.duplicateHash,
+              rawData: row.rawData,
+              tags: [],
+            })),
+            skipDuplicates: true,
+          })
+        : { count: 0 }
+      return { candidates, count }
+    })
+  }
+
+  const febTransactions = () => db.transaction.findMany({
+    where: { accountId: f.account.id, date: febRange },
+    orderBy: [{ date: 'asc' }, { id: 'asc' }],
+  })
+
+  it('adds only the missing −50 on overlap, previews +150 activity, then repeats with zero duplicates', async () => {
+    const feb = await periodFor('2025-02')
+    await upsertStatementPeriod(f.userId, {
+      closeId: f.close.id, accountId: f.account.id, period: '2025-02',
+      openingBalanceCents: 100_000, closingBalanceCents: 115_000,
+      sourceEvidence: 'february-statement.pdf',
+      lines: [
+        { date: '2025-02-05', amountCents: 20_000, reference: 'top-up' },
+        { date: '2025-02-20', amountCents: -5_000, reference: 'fee' },
+      ],
+      timingItems: [],
+    })
+    // upsert seeds stored statementActivity at 0.00 on create — the €50
+    // mismatch below must be visible only through the live recomputation.
+    expect(Number((await periodFor('2025-02')).statementActivity)).toBe(0)
+
+    const partialCsv = 'Date,Description,Amount\n2025-02-05,Top-up credit,200.00\n'
+    const completeCsv = `${partialCsv}2025-02-20,Bank fee,-50.00\n`
+
+    const first = await commitImport(csvRows(partialCsv))
+    expect(first.count).toBe(1)
+    expect((await febTransactions()).map(tx => tx.description)).toEqual(['Top-up credit'])
+
+    // Pre-seeded mismatch: statement activity +150 (live from lines) vs
+    // ledger +200 — the −50 fee line is statement-only, unexplained +50.
+    const before = await getStatementPeriodDetail(f.userId, feb.id)
+    expect(before).toMatchObject({ status: 'unverified', statementActivityCents: 15_000 })
+    expect(before.preview).toMatchObject({
+      basis: 'bank_comparison', status: 'mismatched', storedStatus: 'unverified',
+      staleAgainstStoredStatus: true, statementProvided: true,
+      statementActivityCents: 15_000, ledgerActivityCents: 20_000, balanceTies: true,
+      unexplainedDifferenceCents: 5_000, unmatchedLedgerEntryIds: [], unexplainedLedgerEntryIds: [],
+    })
+    expect(before.preview.matches).toEqual([
+      { statementLineId: expect.any(String), ledgerEntryId: before.ledgerEntries[0].id },
+    ])
+    expect(before.preview.unmatchedStatementLineIds).toHaveLength(1)
+    expect(before.preview.reasons).toEqual(expect.arrayContaining([
+      'unmatched_statement_lines', 'unexplained_difference',
+    ]))
+    // The preview is read-only: stored status/activity are untouched.
+    expect((await periodFor('2025-02')).status).toBe('UNVERIFIED')
+    expect(Number((await periodFor('2025-02')).statementActivity)).toBe(0)
+
+    // Overlapping complete file: dedup adds only the missing −50 row.
+    const overlap = await commitImport(csvRows(completeCsv))
+    expect(overlap.candidates.map(candidate => ({
+      description: candidate.description,
+      isDuplicate: candidate.isDuplicate,
+      existingCount: candidate.existingCount,
+    }))).toEqual([
+      { description: 'Top-up credit', isDuplicate: true, existingCount: 1 },
+      { description: 'Bank fee', isDuplicate: false, existingCount: 0 },
+    ])
+    expect(overlap.count).toBe(1)
+    const febTxs = await febTransactions()
+    expect(febTxs.map(tx => tx.description)).toEqual(['Top-up credit', 'Bank fee'])
+    expect(febTxs.map(tx => Number(tx.amount))).toEqual([200, -50])
+
+    // Return + preview: activity updates to +150 and both lines match.
+    const after = await getStatementPeriodDetail(f.userId, feb.id)
+    expect(after.statementActivityCents).toBe(15_000)
+    expect(after.preview).toMatchObject({
+      basis: 'bank_comparison', status: 'reconciled', storedStatus: 'unverified',
+      staleAgainstStoredStatus: true, statementActivityCents: 15_000, ledgerActivityCents: 15_000,
+      balanceTies: true, unexplainedDifferenceCents: 0,
+      unmatchedStatementLineIds: [], unmatchedLedgerEntryIds: [], unexplainedLedgerEntryIds: [],
+      reasons: [],
+    })
+    expect(after.preview.matches).toHaveLength(2)
+    // Still read-only: the stored period was not silently reconciled by a GET.
+    expect((await periodFor('2025-02')).status).toBe('UNVERIFIED')
+
+    // Repeating the complete file adds zero rows (hashes are stable).
+    const totalBeforeRepeat = await db.transaction.count({ where: { accountId: f.account.id } })
+    const repeatRows = csvRows(completeCsv)
+    expect(repeatRows.map(row => row.duplicateHash)).toEqual(
+      csvRows(completeCsv).map(row => row.duplicateHash),
+    )
+    const repeat = await commitImport(repeatRows)
+    expect(repeat.candidates.map(candidate => candidate.isDuplicate)).toEqual([true, true])
+    expect(repeat.candidates.map(candidate => candidate.existingCount)).toEqual([1, 1])
+    expect(repeat.count).toBe(0)
+    expect(await db.transaction.count({ where: { accountId: f.account.id } })).toBe(totalBeforeRepeat)
+    expect(await febTransactions()).toHaveLength(2)
+
+    const repeated = await getStatementPeriodDetail(f.userId, feb.id)
+    expect(repeated.preview).toMatchObject({
+      status: 'reconciled', statementActivityCents: 15_000, ledgerActivityCents: 15_000,
+    })
+    expect(repeated.preview.matches).toHaveLength(2)
+  })
 })

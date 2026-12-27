@@ -1122,6 +1122,53 @@ export async function bulkAttestZeroActivityPeriods(userId: string, input: BulkA
   })
 }
 
+/**
+ * Read-only live reconciliation preview for one statement period (Slice D3).
+ * Computed in memory by the pure `reconcilePeriod` during a GET — it never
+ * writes, and opening it never changes the stored verification status.
+ * `basis` is authoritative for evidence claims: only `bank_comparison` with
+ * `status: 'reconciled'` may be described as bank-reconciled. An
+ * `owner_attested` basis keeps `status: 'owner_attested'` and is never
+ * relabelled reconciled; `missing_statement` means the comparison basis is
+ * unavailable (insufficient evidence), not a failed check.
+ */
+export type StatementPeriodPreviewBasis = 'owner_attested' | 'bank_comparison' | 'missing_statement'
+
+export type StatementPeriodPreview = {
+  basis: StatementPeriodPreviewBasis
+  /** Live preview status; `owner_attested` iff basis is `owner_attested`. */
+  status: StatementPeriodStatus
+  /** Stored period status at read time (lowercase service union). */
+  storedStatus: StatementPeriodStatus
+  /** Stored status no longer matches the live preview (attested periods never stale). */
+  staleAgainstStoredStatus: boolean
+  /** ISO timestamp the preview was computed. */
+  asOf: string
+  /** False only for the empty-statement sentinel (no statement supplied). */
+  statementProvided: boolean
+  /** Live sum of statement line amounts — never the stored `statementActivity`. */
+  statementActivityCents: Cents
+  /** Live sum of ledger entry amounts in the period. */
+  ledgerActivityCents: Cents
+  openingBalanceCents: Cents
+  closingBalanceCents: Cents
+  /** Opening + live statement activity. */
+  expectedClosingCents: Cents
+  /** Stored closing − expected closing (statement-internal tie check). */
+  balanceDifferenceCents: Cents
+  balanceTies: boolean
+  matches: { statementLineId: string; ledgerEntryId: string }[]
+  unmatchedStatementLineIds: string[]
+  /** Raw unmatched ledger ids from `reconcilePeriod` (timing-explained included). */
+  unmatchedLedgerEntryIds: string[]
+  /** `unmatchedLedgerEntryIds` minus entries a timing item explains (each explained once). */
+  unexplainedLedgerEntryIds: string[]
+  timingItems: { id: string | null; amountCents: Cents; reason: string; cleared: boolean; explainsLedgerEntryId: string | null }[]
+  /** Ledger net − live statement net − documented timing items. */
+  unexplainedDifferenceCents: Cents
+  reasons: string[]
+}
+
 export type StatementPeriodDetail = {
   periodId: string
   closeId: string
@@ -1131,6 +1178,7 @@ export type StatementPeriodDetail = {
   status: StatementPeriodStatus
   openingBalanceCents: Cents
   closingBalanceCents: Cents
+  /** Live sum of statement line amounts (recomputed; stored value is not trusted). */
   statementActivityCents: Cents
   attestationKind: StatementAttestationKind | null
   attestationNote: string | null
@@ -1140,6 +1188,8 @@ export type StatementPeriodDetail = {
   lines: { id: string; date: string; amountCents: Cents; reference: string | null; transactionId: string | null }[]
   timingItems: { id: string; amountCents: Cents; reason: string; state: 'OUTSTANDING' | 'CLEARED'; clearedTransactionId: string | null }[]
   ledgerEntries: { id: string; date: string; amountCents: Cents; description: string }[]
+  /** Pure computed reconciliation preview (zero DB writes on read). */
+  preview: StatementPeriodPreview
 }
 
 export async function getStatementPeriodDetail(userId: string, periodId: string): Promise<StatementPeriodDetail> {
@@ -1156,28 +1206,95 @@ export async function getStatementPeriodDetail(userId: string, periodId: string)
     orderBy: { date: 'asc' },
   })
 
+  const lines = period.lines.map(line => ({
+    id: line.id,
+    date: toIsoDate(line.date),
+    amountCents: centsFromDecimal(line.amount),
+    reference: line.reference,
+    transactionId: line.transactionId,
+  }))
+  const ledgerEntries = ledger.map(entry => ({
+    id: entry.id,
+    date: toIsoDate(entry.date),
+    amountCents: centsFromDecimal(entry.amount),
+    description: entry.description,
+  }))
+  const storedStatus = STATUS_FROM_DB[period.status]
+  // Exact empty-statement sentinel shared with `reconcileStatementPeriod`:
+  // no evidence ref, no lines, and every stored balance/activity at zero
+  // means no statement was supplied, however the row was created.
+  const emptyStatement = !period.sourceEvidence?.trim() && period.lines.length === 0 &&
+    period.statementActivity.equals(0) && period.openingBalance.equals(0) && period.closingBalance.equals(0)
+
+  // Pure in-memory preview (Slice D3): zero DB writes, stored status untouched.
+  // The stored `statementActivity` is never trusted — `upsertStatementPeriod`
+  // seeds it at 0.00 on create and leaves it stale on update/ledger edits, so
+  // activity is recomputed live from the statement lines by `reconcilePeriod`.
+  const live = reconcilePeriod({
+    statement: emptyStatement
+      ? null
+      : {
+          accountId: period.accountId,
+          period: period.period,
+          currency: period.currency,
+          openingBalanceCents: centsFromDecimal(period.openingBalance),
+          closingBalanceCents: centsFromDecimal(period.closingBalance),
+          lines,
+          timingItems: period.timingItems.map(item => ({
+            id: item.id,
+            amountCents: centsFromDecimal(item.amount),
+            reason: item.reason,
+            clearedByTransactionId: item.clearedTransactionId,
+          } satisfies TimingItemInput)),
+        },
+    ledgerEntries,
+  })
+  const explainedLedgerEntryIds = new Set(
+    live.timingItems.map(item => item.explainsLedgerEntryId).filter((id): id is string => id !== null),
+  )
+  const basis: StatementPeriodPreviewBasis = storedStatus === 'owner_attested'
+    ? 'owner_attested'
+    : emptyStatement ? 'missing_statement' : 'bank_comparison'
+  const previewStatus: StatementPeriodStatus = basis === 'owner_attested' ? 'owner_attested' : live.status
+  const preview: StatementPeriodPreview = {
+    basis,
+    status: previewStatus,
+    storedStatus,
+    staleAgainstStoredStatus: storedStatus !== 'owner_attested' && storedStatus !== live.status,
+    asOf: new Date().toISOString(),
+    statementProvided: live.statementProvided,
+    statementActivityCents: live.statementActivityCents,
+    ledgerActivityCents: ledgerEntries.reduce((sum, entry) => sum + entry.amountCents, 0),
+    openingBalanceCents: centsFromDecimal(period.openingBalance),
+    closingBalanceCents: centsFromDecimal(period.closingBalance),
+    expectedClosingCents: live.expectedClosingCents,
+    balanceDifferenceCents: live.balanceDifferenceCents,
+    balanceTies: live.balanceTies,
+    matches: live.matches,
+    unmatchedStatementLineIds: live.unmatchedStatementLineIds,
+    unmatchedLedgerEntryIds: live.unmatchedLedgerEntryIds,
+    unexplainedLedgerEntryIds: live.unmatchedLedgerEntryIds.filter(id => !explainedLedgerEntryIds.has(id)),
+    timingItems: live.timingItems,
+    unexplainedDifferenceCents: live.unexplainedDifferenceCents,
+    reasons: live.reasons,
+  }
+
   return {
     periodId: period.id,
     closeId: period.closeId,
     accountId: period.accountId,
     period: period.period,
     currency: period.currency,
-    status: STATUS_FROM_DB[period.status],
-    openingBalanceCents: centsFromDecimal(period.openingBalance),
-    closingBalanceCents: centsFromDecimal(period.closingBalance),
-    statementActivityCents: centsFromDecimal(period.statementActivity),
+    status: storedStatus,
+    openingBalanceCents: preview.openingBalanceCents,
+    closingBalanceCents: preview.closingBalanceCents,
+    statementActivityCents: live.statementActivityCents,
     attestationKind: period.attestationKind ?? null,
     attestationNote: period.attestationNote ?? null,
     attestedAt: period.attestedAt?.toISOString() ?? null,
     attestedVia: period.attestedVia ?? null,
     sourceEvidence: period.sourceEvidence,
-    lines: period.lines.map(line => ({
-      id: line.id,
-      date: toIsoDate(line.date),
-      amountCents: centsFromDecimal(line.amount),
-      reference: line.reference,
-      transactionId: line.transactionId,
-    })),
+    lines,
     timingItems: period.timingItems.map(item => ({
       id: item.id,
       amountCents: centsFromDecimal(item.amount),
@@ -1185,12 +1302,8 @@ export async function getStatementPeriodDetail(userId: string, periodId: string)
       state: item.state,
       clearedTransactionId: item.clearedTransactionId,
     })),
-    ledgerEntries: ledger.map(entry => ({
-      id: entry.id,
-      date: toIsoDate(entry.date),
-      amountCents: centsFromDecimal(entry.amount),
-      description: entry.description,
-    })),
+    ledgerEntries,
+    preview,
   }
 }
 

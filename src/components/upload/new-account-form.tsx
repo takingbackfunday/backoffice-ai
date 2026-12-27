@@ -6,6 +6,8 @@ export interface Account {
   id: string
   name: string
   currency: string
+  /** Owner-supplied distinguishing hint (e.g. last digits) when the caller loaded it. */
+  bankAccountHint?: string | null
   /** Account type enum (e.g. CHECKING) when the caller loaded it. */
   type?: string
   /** Non-null means the account is archived and must not be offered for new uploads. */

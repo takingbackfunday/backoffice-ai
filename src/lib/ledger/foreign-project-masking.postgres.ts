@@ -96,6 +96,43 @@ function findInitialRows(node: unknown): InitialRow[] | null {
   return findInitialRows(children)
 }
 
+it('keeps owner-scoped monthly activity identical across SSR and both API pages', async () => {
+  const userId = randomUUID()
+  authState.userId = userId
+  const bank = await db.institutionSchema.create({ data: { name: userId, country: 'DE', csvMapping: {} } })
+  const account = await db.account.create({ data: {
+    userId, institutionSchemaId: bank.id, name: 'Checking', type: 'CHECKING', currency: 'EUR',
+  } })
+  const base = { accountId: account.id, amount: '-1.50', rawData: {}, description: 'Coffee' }
+  const rows = Array.from({ length: 202 }, (_, i) => ({
+    ...base, id: randomUUID(), duplicateHash: randomUUID(),
+    date: new Date(i === 201 ? '2026-12-01' : '2026-11-30'),
+  }))
+  await db.transaction.createMany({ data: rows })
+  const transactionId = rows[0].id
+  await db.$transaction(async tx => {
+    await tx.transaction.update({ where: { id: transactionId }, data: { splitRevision: 1 } })
+    await tx.transactionSplit.createMany({ data: ['-1.00', '-0.50'].map((amount, sortOrder) => ({
+      transactionId, userId, amount, sortOrder,
+    })) })
+  })
+  const filters = { accountId: account.id, dateFrom: '2026-11-01', dateTo: '2026-11-30' }
+  const props = findPropsWithKey(await TransactionsPage({ searchParams: Promise.resolve(filters) }), 'initialRows')
+  const totals = [{ currency: 'EUR', netActivity: '-301.50', entryCount: 201 }]
+  expect(props).toMatchObject({ initialTotal: 201, initialTotalsByCurrency: totals })
+  const pages = await Promise.all(['1', '2'].map(async page => {
+    const query = new URLSearchParams({ ...filters, page, pageSize: '200' })
+    const response = await listTransactions(new Request(`http://localhost/api/transactions?${query}`))
+    const result = await response.json()
+    expect(result.meta).toMatchObject({ total: 201, totalsByCurrency: totals })
+    return result.data.map((row: InitialRow) => row.id) as string[]
+  }))
+  expect(pages[0]).toEqual((props?.initialRows as InitialRow[]).map(row => row.id))
+  const second = await TransactionsPage({ searchParams: Promise.resolve({ ...filters, page: '2' }) })
+  expect(findInitialRows(second)?.map(row => row.id)).toEqual(pages[1])
+  expect(pages.flat().sort()).toEqual(rows.slice(0, 201).map(row => row.id).sort())
+})
+
 it('nulls foreign project relations on live read DTOs while preserving owned values and safe controls', async () => {
   const ownerId = `masking-owner-${randomUUID()}`
   const victimId = `masking-victim-${randomUUID()}`

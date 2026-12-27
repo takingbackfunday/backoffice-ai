@@ -100,18 +100,27 @@ export function ReceiptsPageClient({
   projects,
   filterName,
   initialProjectId,
+  initialTransactionId,
+  initialReceiptId,
+  returnTo,
   initialShowUpload,
 }: {
   projects: Project[]
   filterName?: string
   initialProjectId?: string
+  /** Exact scope from a validated transaction deep link (D4); never widened client-side. */
+  initialTransactionId?: string
+  /** Exact single receipt from a validated deep link; auto-expanded when loaded. */
+  initialReceiptId?: string
+  /** Already validated by `safeReturnTo` on the server; rendered only when present. */
+  returnTo?: string
   initialShowUpload?: boolean
 }) {
   const [receipts, setReceipts] = useState<Receipt[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [showUpload, setShowUpload] = useState(initialShowUpload ?? false)
-  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [expandedId, setExpandedId] = useState<string | null>(initialReceiptId ?? null)
   const [retrying, setRetrying] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
@@ -135,9 +144,14 @@ export function ReceiptsPageClient({
 
   const loadReceipts = useCallback(async (signal?: AbortSignal) => {
     setLoadError(null)
-    const url = projectFilter
-      ? `/api/receipts?projectId=${encodeURIComponent(projectFilter)}`
-      : '/api/receipts'
+    // The validated transaction/receipt scope is always sent alongside any
+    // project filter, so clearing the project pill can never widen the list.
+    const params = new URLSearchParams()
+    if (projectFilter) params.set('projectId', projectFilter)
+    if (initialTransactionId) params.set('transactionId', initialTransactionId)
+    if (initialReceiptId) params.set('receiptId', initialReceiptId)
+    const query = params.toString()
+    const url = query ? `/api/receipts?${query}` : '/api/receipts'
     try {
       const res = await fetch(url, { signal })
       const json = await res.json()
@@ -149,7 +163,7 @@ export function ReceiptsPageClient({
       setLoadError('Network error — please check your connection')
     }
     setLoading(false)
-  }, [projectFilter])
+  }, [projectFilter, initialTransactionId, initialReceiptId])
 
   useEffect(() => {
     setLoading(true)
@@ -188,7 +202,9 @@ export function ReceiptsPageClient({
 
   function handleUploadSuccess(receipt: ReceiptData) {
     const row = normalizeReceipt(receipt)
-    if (!projectFilter || row.projectId === projectFilter) setReceipts(prev => [row, ...prev])
+    // A fresh upload is not attached to the scoped transaction/receipt, so it
+    // must not appear inside an exact-scope view (it shows in the full list).
+    if (!initialTransactionId && !initialReceiptId && (!projectFilter || row.projectId === projectFilter)) setReceipts(prev => [row, ...prev])
     setShowUpload(false)
   }
 
@@ -293,7 +309,9 @@ export function ReceiptsPageClient({
     })
     const json = await res.json()
     if (res.ok) {
-      setReceipts((prev) => prev.map((r) => (r.id === receiptId ? normalizeReceipt(json.data, r) : r)))
+      setReceipts(prev => initialTransactionId && transactionId !== initialTransactionId
+        ? prev.filter(r => r.id !== receiptId)
+        : prev.map(r => r.id === receiptId ? normalizeReceipt(json.data, r) : r))
       closeLinking()
     }
     setLinkingTxId(null)
@@ -306,7 +324,9 @@ export function ReceiptsPageClient({
       body: JSON.stringify({ transactionId: null }),
     })
     const json = await res.json()
-    if (res.ok) setReceipts((prev) => prev.map((r) => (r.id === receiptId ? normalizeReceipt(json.data, r) : r)))
+    if (res.ok) setReceipts(prev => initialTransactionId
+      ? prev.filter(r => r.id !== receiptId)
+      : prev.map(r => r.id === receiptId ? normalizeReceipt(json.data, r) : r))
   }
 
   async function handleTxSearch(query: string) {
@@ -364,6 +384,19 @@ export function ReceiptsPageClient({
         </div>
       )}
 
+      {(returnTo || initialTransactionId || initialReceiptId) && (
+        <div className="space-y-1">
+          {returnTo && (
+            <p>
+              <a href={returnTo} className="text-sm text-primary underline hover:no-underline">← Back</a>
+            </p>
+          )}
+          {(initialTransactionId || initialReceiptId) && (
+            <p className="text-xs text-muted-foreground">Attached receipt — receipts support a charge and do not establish bank reconciliation.</p>
+          )}
+        </div>
+      )}
+
       {/* Toolbar */}
       <div className="flex items-center gap-3 flex-wrap">
         <Button disabled={!!projectFilter && !activeProject} onClick={() => setShowUpload((v) => !v)}>
@@ -402,7 +435,9 @@ export function ReceiptsPageClient({
 
       {receipts.length === 0 && !showUpload && (
         <div className="text-sm text-muted-foreground text-center py-12">
-          No receipts{activeProject ? ` for ${activeProject.name}` : ''}. Upload your first one above.
+          {initialTransactionId
+            ? 'No receipts are attached to this transaction.'
+            : <>No receipts{activeProject ? ` for ${activeProject.name}` : ''}. Upload your first one above.</>}
         </div>
       )}
 

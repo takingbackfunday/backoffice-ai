@@ -80,7 +80,11 @@ export interface UploadState {
   signature: string | null
   profileHit: ImportProfile | null
   lastImport: { imported: number; skipped: number; unreadable: number; jobIds: string[];
-    batchIds?: string[]; duplicates?: number; excluded?: number
+    batchIds?: string[]; duplicates?: number; excluded?: number; fileCount?: number
+    /** Per-file declared-totals comparison from the preview, carried into the done dialog. */
+    reconciliations?: { filename: string; expectedCredits: number | null; expectedDebits: number | null;
+      actualCredits: number; actualDebits: number; creditsMatch: boolean | null; debitsMatch: boolean | null;
+      matched: boolean }[]
     perFile?: { filename: string; imported: number; duplicates: number; excluded: number; locked: number; unreadable: number }[]
     lockedRows?: { count: number; firstDate: string | null; lastDate: string | null } } | null
   profileStatus: 'idle' | 'loading' | 'done'

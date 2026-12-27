@@ -1740,6 +1740,9 @@ describe('finance MCP', () => {
     mocks.listTransactions.mockResolvedValue([])
     const detail = await rpcBodyForTool('get_statement_period_detail', { periodId: 'period-1' })
     expect(JSON.parse(detail.result.content[0].text)).toMatchObject({ periodId: 'period-1', status: 'unverified' })
+    expect(detail.result.structuredContent).toMatchObject({
+      preview: { basis: 'missing_statement', reasons: ['missing_statement'] },
+    })
   })
 
   it('triages close scope by activity and pages every unresolved item', async () => {

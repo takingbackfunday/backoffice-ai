@@ -4,7 +4,7 @@ import { useRef, useState } from 'react'
 import { MoreHorizontal } from 'lucide-react'
 import { PortalDropdown } from '@/components/ui/portal-dropdown'
 import { useOutsideClick } from '@/hooks/use-outside-click'
-import { accountRef } from './account-ref'
+import { accountDistinguishingRef, accountTransactionsHref } from './account-links'
 import type { AccountData } from './bank-accounts-client'
 
 const itemClass = 'flex w-full items-center text-left text-sm px-3 py-2 min-h-[44px] rounded hover:bg-muted/50'
@@ -24,7 +24,7 @@ export function AccountActionsMenu({ account, disabled, onRename, onArchive, onR
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const archived = account.archivedAt !== null
-  const label = `Actions for ${account.name} (${accountRef(account.id)}) at ${account.institution.name}`
+  const label = `Actions for ${account.name} (${accountDistinguishingRef(account)}) at ${account.institution.name}`
 
   useOutsideClick(triggerRef, () => setOpen(false), { enabled: open, ignoreSelector: '[data-portal-dropdown]' })
 
@@ -78,7 +78,7 @@ export function AccountActionsMenu({ account, disabled, onRename, onArchive, onR
           node?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
         }} role="menu" aria-label={label} className="flex flex-col" onKeyDown={onMenuKeyDown}>
           {archived && (
-            <a role="menuitem" className={itemClass} href={`/transactions?accountId=${account.id}`} onClick={() => setOpen(false)}>
+            <a role="menuitem" className={itemClass} href={accountTransactionsHref(account.id)} onClick={() => setOpen(false)}>
               View transactions
             </a>
           )}

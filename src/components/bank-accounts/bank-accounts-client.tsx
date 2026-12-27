@@ -1,19 +1,30 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { OnboardingBanner } from '@/components/onboarding/onboarding-banner'
 import { BankAccountImportActions } from './bank-import-actions'
 import { AccountActionsMenu } from './account-actions-menu'
-import { accountRef } from './account-ref'
+import {
+  accountDistinguishingRef, accountMonthTransactionsHref, accountTransactionsHref, accountUploadHref,
+} from './account-links'
 import { AccountLifecycleDialog, type AccountImpact, type LifecycleAction, type LifecycleDialogState } from './account-lifecycle-dialog'
 
 export interface AccountData {
   id: string; name: string; type: string; currency: string
+  bankAccountHint?: string | null
   lastImportAt: string | null; archivedAt: string | null; updatedAt: string; createdAt: string
   institution: { name: string }
 }
-interface Props { accounts: AccountData[]; onboarding: boolean; bankImportEnabled: boolean }
+
+export const ARCHIVED_ACCOUNT_UPLOAD_MESSAGE =
+  'Archived account — restore in Bank Accounts before importing.'
+export const REFRESH_FAILED_MESSAGE = 'Could not refresh. Figures may be out of date.'
+export const REFRESH_PENDING_MESSAGE = 'Refreshing…'
+/** How long to wait for a new server render before calling a refresh failed. */
+export const REFRESH_TIMEOUT_MS = 8000
+export const ACTION_CANCELLED_MESSAGE = 'Action cancelled — no changes saved.'
+interface Props { accounts: AccountData[]; onboarding: boolean; bankImportEnabled: boolean; renderToken?: string }
 interface Body { error?: string; code?: string; data?: unknown; captureId?: string }
 
 async function readBody(response: Response): Promise<Body> {
@@ -46,7 +57,7 @@ function isPatchData(data: unknown, id: string): data is AccountData {
     && (d.archivedAt === null || typeof d.archivedAt === 'string' || d.archivedAt === undefined)
 }
 
-function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled }: Props) {
+function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled, renderToken }: Props) {
   const router = useRouter()
   const [overrides, setOverrides] = useState<Record<string, AccountData>>({})
   const [deletedIds, setDeletedIds] = useState<ReadonlySet<string>>(new Set())
@@ -56,7 +67,40 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
   const [dialogError, setDialogError] = useState<string | null>(null)
   const [dialogNotice, setDialogNotice] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ text: string; restoreAccountId?: string } | null>(null)
+  // `router.refresh()` returns void: it cannot report failure. A refresh only
+  // counts as landed when the server sends a new render token; if none arrives
+  // in time we say so, and a hard render failure surfaces in error.tsx instead.
+  const [refreshState, setRefreshState] = useState<'idle' | 'pending' | 'failed'>('idle')
+  const seenRenderToken = useRef(renderToken)
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const reviewRequest = useRef(0)
+
+  useEffect(() => {
+    if (renderToken === seenRenderToken.current) return
+    seenRenderToken.current = renderToken
+    if (refreshTimer.current) clearTimeout(refreshTimer.current)
+    refreshTimer.current = null
+    setRefreshState('idle')
+  }, [renderToken])
+
+  useEffect(() => () => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current)
+  }, [])
+
+  function refreshSafely() {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current)
+    setRefreshState('pending')
+    try {
+      router.refresh()
+    } catch {
+      setRefreshState('failed')
+      return
+    }
+    refreshTimer.current = setTimeout(() => {
+      refreshTimer.current = null
+      setRefreshState((state) => (state === 'pending' ? 'failed' : state))
+    }, REFRESH_TIMEOUT_MS)
+  }
 
   // A local override never shadows a newer refreshed prop.
   const accounts = initialAccounts.filter((a) => !deletedIds.has(a.id)).map((a) => {
@@ -78,6 +122,13 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
     reviewRequest.current += 1
     setDialog(null); setDialogError(null); setDialogNotice(null); setBusy(false)
   }
+
+  /** Cancel honesty: say nothing was saved instead of leaving a silent, stale-looking page. */
+  function cancelDialog() {
+    const wasActionDialog = dialog !== null && dialog.kind !== 'pending'
+    closeDialog()
+    if (wasActionDialog) setNotice({ text: ACTION_CANCELLED_MESSAGE })
+  }
   function fail(message: string, surface: 'dialog' | 'notice') {
     if (surface === 'dialog') setDialogError(message); else setNotice({ text: message })
   }
@@ -96,14 +147,14 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
         const data = { ...account, ...body.data }
         setOverrides((prev) => ({ ...prev, [data.id]: data }))
         onSuccess(data)
-        router.refresh()
+        refreshSafely()
         return
       }
       const message = response.ok ? 'Could not verify the change. Refresh this page.' : (body.error ?? 'Could not save this account. Please try again.')
       if (response.status === 412) {
         closeDialog()
         setNotice({ text: 'This account changed elsewhere. The list has been refreshed — please try again.' })
-        router.refresh()
+        refreshSafely()
       } else if (body.code === 'ACCOUNT_PENDING_IMPORT') {
         setDialog({ kind: 'pending', account, captureId: body.captureId })
       } else fail(message, surface)
@@ -161,7 +212,7 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
       const response = await fetch(`/api/accounts/${account.id}?expectedUpdatedAt=${encodeURIComponent(expectedUpdatedAt)}`, { method: 'DELETE' })
       if (response.status === 204) {
         setDeletedIds((prev) => new Set(prev).add(account.id))
-        closeDialog(); setNotice({ text: `${account.name} deleted.` }); router.refresh()
+        closeDialog(); setNotice({ text: `${account.name} deleted.` }); refreshSafely()
         return
       }
       const body = await readBody(response)
@@ -185,6 +236,16 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
         <p className="text-sm text-muted-foreground">Accounts are used to group transactions. Each account belongs to an institution.</p>
         <a href={addHref} className="shrink-0 rounded-md bg-[#3C3489] px-4 py-1.5 text-sm font-medium text-[#EEEDFE] hover:bg-[#2d2770] transition-colors" data-testid="add-account-btn">+ Add account</a>
       </div>
+      {refreshState === 'pending' && (
+        <p className="mb-4 text-sm text-muted-foreground" role="status">{REFRESH_PENDING_MESSAGE}</p>
+      )}
+      {refreshState === 'failed' && (
+        <p className="mb-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">
+          <span>{REFRESH_FAILED_MESSAGE}</span>
+          <button type="button" className="underline underline-offset-2" onClick={refreshSafely}>Refresh again</button>
+          <button type="button" className="underline underline-offset-2" onClick={() => window.location.reload()}>Reload page</button>
+        </p>
+      )}
       {notice && (
         <p className="mb-4 flex flex-wrap items-center gap-2 text-sm" role="status">
           <span>{notice.text}</span>
@@ -206,13 +267,19 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
             <li key={a.id} className="flex flex-col gap-3 rounded-lg border bg-background px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="text-sm font-medium">
-                  <a href={`/transactions?accountId=${a.id}`} className="hover:underline underline-offset-2">{a.name}</a>
+                  <a href={accountTransactionsHref(a.id)} className="hover:underline underline-offset-2">{a.name}</a>
                   {a.archivedAt !== null && <span className="ml-2 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">Archived</span>}
                 </p>
-                <p className="text-xs text-muted-foreground">{a.institution.name} · {a.type.replace(/_/g, ' ')} · {a.currency} · {accountRef(a.id)}</p>
+                <p className="text-xs text-muted-foreground">{a.institution.name} · {a.type.replace(/_/g, ' ')} · {a.currency} · {accountDistinguishingRef(a)}</p>
+                {a.archivedAt !== null && <p className="text-xs text-muted-foreground">{ARCHIVED_ACCOUNT_UPLOAD_MESSAGE}</p>}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-3">
                 <span className="text-xs text-muted-foreground">{a.lastImportAt ? `Last import: ${a.lastImportAt.slice(0, 10)} UTC` : 'Never imported'}</span>
+                <a className="text-xs text-primary hover:underline" href={accountMonthTransactionsHref(a.id, new Date(), 0)}>This month</a>
+                <a className="text-xs text-primary hover:underline" href={accountMonthTransactionsHref(a.id, new Date(), -1)}>Last month</a>
+                {a.archivedAt === null && (
+                  <a className="text-xs text-primary hover:underline" href={accountUploadHref(a.id)}>Upload file</a>
+                )}
                 {bankImportEnabled && a.archivedAt === null && <BankAccountImportActions account={a} />}
                 <AccountActionsMenu account={a} disabled={busy}
                   onRename={(account) => openDialog({ kind: 'rename', account })}
@@ -225,19 +292,19 @@ function AccountsTab({ accounts: initialAccounts, onboarding, bankImportEnabled 
         </ul>
       )}
       <AccountLifecycleDialog key={dialog?.kind ?? 'closed'} state={dialog} busy={busy} error={dialogError} notice={dialogNotice}
-        onCancel={closeDialog} onSubmit={submitAction} onRetryReview={(account) => void loadReview(account, false)} />
+        onCancel={cancelDialog} onSubmit={submitAction} onRetryReview={(account) => void loadReview(account, false)} />
     </>
   )
 }
 
-export function BankAccountsClient({ accounts, onboarding, bankImportEnabled }: Props) {
+export function BankAccountsClient({ accounts, onboarding, bankImportEnabled, renderToken }: Props) {
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold">Bank Accounts &amp; Cards</h1>
         <p className="text-sm text-muted-foreground mt-1">Manage accounts and fetch supported bank transactions.</p>
       </div>
-      <AccountsTab accounts={accounts} onboarding={onboarding} bankImportEnabled={bankImportEnabled} />
+      <AccountsTab accounts={accounts} onboarding={onboarding} bankImportEnabled={bankImportEnabled} renderToken={renderToken} />
     </div>
   )
 }
