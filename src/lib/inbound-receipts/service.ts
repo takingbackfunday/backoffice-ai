@@ -9,7 +9,7 @@ import {
   type ExtractedReceiptData,
 } from '@/lib/ocr/extract-receipt'
 import { UTApi } from 'uploadthing/server'
-import { toDisplay } from '@/lib/money'
+import { runUniqueReceiptAutoLinks, toAutoLinkCandidateReceipt } from '@/lib/receipt-matching'
 import {
   ACCEPTED_MIME_TYPES, DAILY_EMAIL_LIMIT, INBOUND_ALIAS_PURPOSE, INBOUND_DOMAIN,
   MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, PREVIOUS_TOKEN_GRACE_DAYS,
@@ -274,37 +274,32 @@ async function maybeCreateEmailBill(userId: string, data: ExtractedReceiptData):
   return bill.id
 }
 
-/** HIGH-confidence auto-link mirrors receipt-matching thresholds; verified senders only. */
+/**
+ * Batch HIGH-confidence auto-link for the receipts just created from one
+ * email, via the shared bidirectional-uniqueness selector. Callers persist
+ * every attachment/receipt first so identical attachments in one email
+ * cannot arbitrarily claim the same transaction. Verified senders only.
+ */
 async function maybeAutoLink(
-  receiptId: string,
   userId: string,
   senderTrust: string,
-  data: ExtractedReceiptData,
-): Promise<boolean> {
-  if (senderTrust !== 'OWNER_VERIFIED') return false
-  if (typeof data.total !== 'number' || !data.date || !/^\d{4}-\d{2}-\d{2}$/.test(data.date)) return false
-  const dayMs = 24 * 60 * 60 * 1000
-  const center = Date.parse(`${data.date}T00:00:00Z`)
-  const candidates = await prisma.transaction.findMany({
-    where: {
-      account: { userId },
-      receipts: { none: {} },
-      date: {
-        gte: new Date(center - dayMs),
-        lte: new Date(center + dayMs + 23 * 60 * 60 * 1000 + 59 * 60 * 1000),
-      },
-    },
-    select: { id: true, amount: true, date: true },
-    orderBy: [{ date: 'asc' }, { id: 'asc' }],
+  created: readonly { id: string; data: ExtractedReceiptData }[],
+): Promise<void> {
+  if (senderTrust !== 'OWNER_VERIFIED' || created.length === 0) return
+  const days = created
+    .map(receipt => toAutoLinkCandidateReceipt({
+      id: receipt.id,
+      status: 'NEEDS_REVIEW',
+      extractedData: receipt.data,
+    }).date)
+    .filter((date): date is string => date !== null)
+    .sort()
+  if (days.length === 0) return
+  await runUniqueReceiptAutoLinks(userId, {
+    targetReceiptIds: created.map(receipt => receipt.id),
+    rangeStart: days[0],
+    rangeEnd: days[days.length - 1],
   })
-  for (const tx of candidates) {
-    if (Math.abs(Math.abs(toDisplay(tx.amount)) - data.total) > 0.01) continue
-    const txDay = new Date(tx.date.toISOString().slice(0, 10)).getTime()
-    if (Math.abs(txDay - center) > dayMs) continue
-    await prisma.receipt.update({ where: { id: receiptId }, data: { transactionId: tx.id } })
-    return true
-  }
-  return false
 }
 
 export interface ProcessInboundResult {
@@ -338,6 +333,7 @@ export async function processInboundEmail(
     let receiptCount = 0
     let acceptedAttachments = 0
     let sawUsableAttachment = false
+    const createdReceipts: { id: string; data: ExtractedReceiptData }[] = []
 
     for (const att of email.attachments.slice(0, MAX_ATTACHMENTS)) {
       const mimeType = attachmentMime(att)
@@ -379,8 +375,8 @@ export async function processInboundEmail(
         select: { id: true },
       })
       receiptCount += 1
+      createdReceipts.push({ id: receipt.id, data: extracted })
       await maybeCreateEmailBill(row.userId, extracted)
-      await maybeAutoLink(receipt.id, row.userId, row.senderTrust, extracted)
     }
 
     if (!sawUsableAttachment) {
@@ -408,10 +404,16 @@ export async function processInboundEmail(
             select: { id: true },
           })
           receiptCount += 1
+          createdReceipts.push({ id: receipt.id, data: extracted })
           await maybeCreateEmailBill(row.userId, extracted)
-          await maybeAutoLink(receipt.id, row.userId, row.senderTrust, extracted)
         }
       }
+    }
+
+    // Every receipt from this email is persisted before auto-linking runs
+    // once for the batch, so uniqueness is judged over the whole email.
+    if (receiptCount > 0) {
+      await maybeAutoLink(row.userId, row.senderTrust, createdReceipts)
     }
 
     if (receiptCount === 0) {
