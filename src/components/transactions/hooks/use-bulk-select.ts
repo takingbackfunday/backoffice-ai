@@ -206,27 +206,26 @@ export async function executeBulkDelete(opts: {
   const fetchFn = opts.fetchFn ?? fetch
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? BULK_DELETE_TIMEOUT_MS)
-  let response: Response
   try {
-    response = await fetchFn('/api/transactions/bulk-delete', {
+    const response = await fetchFn('/api/transactions/bulk-delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: opts.ids, confirmCascade: opts.confirmCascade }),
       signal: controller.signal,
     })
+    if (response.status >= 500) return { kind: 'unknown' }
+    const outcome = parseBulkDeleteResponse(response.status, await response.json())
+    if (outcome.kind === 'success') {
+      const deleted = new Set(outcome.deletedIds)
+      if (deleted.size !== outcome.deletedCount || deleted.size !== opts.ids.length ||
+          opts.ids.some(id => !deleted.has(id))) return { kind: 'unknown' }
+    }
+    return outcome
   } catch {
     return { kind: 'unknown' }
   } finally {
     clearTimeout(timer)
   }
-  if (response.status >= 500) return { kind: 'unknown' }
-  let body: unknown = null
-  try {
-    body = await response.json()
-  } catch {
-    body = null
-  }
-  return parseBulkDeleteResponse(response.status, body)
 }
 
 export function useBulkSelect(opts: {
@@ -263,6 +262,7 @@ export function useBulkSelect(opts: {
     setPrevLocalRows(localRows)
     if (awaitingReconcile) {
       setAwaitingReconcile(false)
+      setDeleteUnknown(false)
       setSelectedIds((prev) => pruneSelection(prev, localRows))
     }
   }
@@ -393,7 +393,6 @@ export function useBulkSelect(opts: {
   }
 
   function refreshAfterUnknown() {
-    setDeleteUnknown(false)
     setAwaitingReconcile(true)
     onRefresh?.()
   }

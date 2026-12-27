@@ -214,6 +214,15 @@ describe('executeBulkDelete', () => {
     expect(JSON.parse(String(init.body))).toEqual({ ids: ['a'], confirmCascade: { splitCount: 0, receiptCount: 1 } })
   })
 
+  it('does not claim success for a different selection of the same size', async () => {
+    const fetchFn = async () => jsonResponse(200, {
+      data: { deletedIds: ['b'], deletedCount: 1, unlinkedReceiptCount: 0 },
+    })
+    await expect(executeBulkDelete({
+      ids: ['a'], confirmCascade: { splitCount: 0, receiptCount: 0 }, fetchFn,
+    })).resolves.toEqual({ kind: 'unknown' })
+  })
+
   it('409 blocked is not retried and returns blockers', async () => {
     const fetchFn = vi.fn(async () =>
       jsonResponse(409, {
