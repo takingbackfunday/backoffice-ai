@@ -33,6 +33,7 @@
     "test:inbound-postgres": "vitest run --config vitest.inbound-postgres.config.ts",
     "test:final-approval-postgres": "vitest run --config vitest.final-approval-postgres.config.ts",
     "test:phase-c-postgres": "vitest run --config vitest.phase-c-postgres.config.ts",
+    "test:bulk-delete-postgres": "vitest run --config vitest.bulk-delete-postgres.config.ts",
     "ledger:retention": "tsx scripts/ledger-change-set-retention.ts",
     "test:watch": "vitest",
     "test:e2e": "playwright test",

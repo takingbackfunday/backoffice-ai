@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), projectFindFirst: vi.fn(), splitCount: vi.fn(), prefFindUnique: vi.fn(), commit: vi.fn(), preview: vi.fn() }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), projectFindFirst: vi.fn(), splitCount: vi.fn(), prefFindUnique: vi.fn(), commit: vi.fn(), preview: vi.fn(), deleteOwnedTransactions: vi.fn() }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
+vi.mock('@/lib/transactions/delete-transactions', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/transactions/delete-transactions')>()
+  return { ...actual, deleteOwnedTransactions: mocks.deleteOwnedTransactions }
+})
 vi.mock('@/lib/prisma', () => ({ prisma: {
   transaction: { findFirst: mocks.findFirst, update: mocks.update },
   transactionSplit: { count: mocks.splitCount },
@@ -11,7 +15,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: mocks.match }))
 vi.mock('@/lib/domain/assignment', () => ({ commitAssignment: mocks.commit, previewAssignment: mocks.preview }))
 
-import { PATCH } from './route'
+import { DELETE, PATCH } from './route'
 
 const originalDate = new Date('2026-10-09T00:00:00.000Z')
 let storedDate: Date
@@ -28,6 +32,7 @@ beforeEach(() => {
   mocks.splitCount.mockResolvedValue(0)
   mocks.prefFindUnique.mockResolvedValue({ businessType: 'freelance' })
   mocks.commit.mockResolvedValue({ actionType: 'ASSIGNMENT_SET', before: { projectId: null }, after: { projectId: 'proj-1' } })
+  mocks.deleteOwnedTransactions.mockResolvedValue({ ok: true, deletedIds: ['synthetic-row'], deletedCount: 1, unlinkedReceiptCount: 0 })
   mocks.update.mockImplementation(async ({ data }) => {
     storedDate = data.date ?? storedDate
     return { id: 'synthetic-row', date: storedDate }
@@ -134,5 +139,100 @@ describe('PATCH transaction calendar date with mocked storage', () => {
     expect(json.data).toMatchObject({ projectId: null, workspaceId: null, project: null, workspace: null })
     expect(JSON.stringify(json)).not.toContain('Victim Secret')
     expect(JSON.stringify(json)).not.toContain('proj-foreign')
+  })
+})
+
+describe('DELETE transaction via the shared delete service', () => {
+  const del = () => DELETE(new Request('http://localhost/api/transactions/synthetic-row', { method: 'DELETE' }), {
+    params: Promise.resolve({ id: 'synthetic-row' }),
+  })
+
+  it('returns the legacy 200 { deleted: true } and skips cascade confirmation', async () => {
+    const response = await del()
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ data: { deleted: true }, error: null })
+    expect(mocks.deleteOwnedTransactions).toHaveBeenCalledWith(
+      expect.anything(), 'synthetic-owner', ['synthetic-row'], false,
+    )
+  })
+
+  it("preserves the legacy 400 'Transaction not found' for a missing/foreign row", async () => {
+    mocks.deleteOwnedTransactions.mockResolvedValue({
+      ok: false,
+      code: 'BULK_DELETE_BLOCKED',
+      blockers: [{ id: 'synthetic-row', code: 'NOT_FOUND', message: 'Transaction not found or no longer exists.' }],
+    })
+
+    const response = await del()
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ data: null, error: 'Transaction not found' })
+  })
+
+  it.each([
+    ['LINKED_BILL', 'Linked to a bill. Unlink or correct the bill first.'],
+    ['LINKED_INVOICE_PAYMENT', 'Linked to an active invoice payment. Void the payment first.'],
+    ['LINKED_DEPOSIT', 'Linked to a security deposit event.'],
+    ['LINKED_MOVEMENT_MATCH', 'Part of a saved transfer or card-settlement match in Tax Close.'],
+    ['LINKED_ALLOCATION', 'Has an active Tax Close allocation.'],
+    ['LINKED_STATEMENT_LINE', 'Linked to a Tax Close statement line.'],
+    ['LINKED_TIMING_ITEM', 'Referenced by a Tax Close timing item.'],
+    ['LINKED_FIXED_ASSET', 'Linked to a fixed asset record.'],
+    ['LINKED_ESCROW', 'Has split lines tied to an escrow reserve entry.'],
+    ['LINKED_MAINTENANCE', 'Linked to a maintenance request.'],
+    ['LINKED_PENDING_CHANGE', 'Has a pending property reassignment.'],
+  ])('returns 409 with the blocker message and code for %s', async (code, message) => {
+    const blockers = [{ id: 'synthetic-row', code, message }]
+    mocks.deleteOwnedTransactions.mockResolvedValue({ ok: false, code: 'BULK_DELETE_BLOCKED', blockers })
+
+    const response = await del()
+    const json = await response.json()
+
+    expect(response.status).toBe(409)
+    expect(json).toEqual({ data: { blockers }, error: message, meta: { code } })
+  })
+
+  it('returns 409 PERIOD_LOCKED with the dated blocker', async () => {
+    const message = 'The bookkeeping period for 2026-01-31 is locked. Review the lock in the Tax Hub (/tax#period-lock) before changing this row.'
+    const blockers = [{ id: 'synthetic-row', code: 'PERIOD_LOCKED', date: '2026-01-31', message }]
+    mocks.deleteOwnedTransactions.mockResolvedValue({ ok: false, code: 'BULK_DELETE_BLOCKED', blockers })
+
+    const response = await del()
+    const json = await response.json()
+
+    expect(response.status).toBe(409)
+    expect(json).toEqual({ data: { blockers }, error: message, meta: { code: 'PERIOD_LOCKED' } })
+  })
+
+  it('maps a DB period-lock trigger error into the same 409 blocker envelope', async () => {
+    mocks.deleteOwnedTransactions.mockRejectedValue(new Error('PERIOD_LOCKED:2026-01-31'))
+
+    const response = await del()
+    const json = await response.json()
+
+    expect(response.status).toBe(409)
+    expect(json.meta).toEqual({ code: 'PERIOD_LOCKED' })
+    expect(json.data.blockers).toEqual([expect.objectContaining({ id: 'synthetic-row', code: 'PERIOD_LOCKED', date: '2026-01-31' })])
+  })
+
+  it('maps an exhausted P2034 into a 409 instead of a 500', async () => {
+    mocks.deleteOwnedTransactions.mockRejectedValue(
+      Object.assign(new Error('serialization failure'), { code: 'P2034' }),
+    )
+
+    const response = await del()
+    const json = await response.json()
+
+    expect(response.status).toBe(409)
+    expect(json.data).toEqual({ blockers: [] })
+    expect(json.meta).toEqual({ code: 'BULK_DELETE_BLOCKED' })
+  })
+
+  it('rejects unauthenticated deletes without calling the service', async () => {
+    mocks.auth.mockResolvedValue({ userId: null })
+
+    expect((await del()).status).toBe(401)
+    expect(mocks.deleteOwnedTransactions).not.toHaveBeenCalled()
   })
 })

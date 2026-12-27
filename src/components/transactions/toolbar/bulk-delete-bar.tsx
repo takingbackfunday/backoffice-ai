@@ -6,24 +6,27 @@ export function BulkDeleteBar({
   bulkDeleting,
   bulkDeletedCount,
   deletingIds,
-  onConfirmBulkDelete,
+  onRequestBulkDelete,
   onExitSelectMode,
   onSetSelectMode,
   onSetAddingRow,
   addingRow,
   onCreateInvoice,
+  deleteUnknown = false,
 }: {
   selectMode: boolean
   selectedIds: Set<string>
   bulkDeleting: boolean
   bulkDeletedCount: number
   deletingIds: Set<string>
-  onConfirmBulkDelete: () => void
+  onRequestBulkDelete: () => void
   onExitSelectMode: () => void
   onSetSelectMode: (v: boolean) => void
   onSetAddingRow: (v: boolean) => void
   addingRow: boolean
   onCreateInvoice?: () => void
+  /** True after a lost delete response: the owner must refresh before deleting again. */
+  deleteUnknown?: boolean
 }) {
   return (
     <div className="flex items-center gap-px rounded-lg border border-black/10 bg-black/[0.03] p-0.5">
@@ -60,14 +63,16 @@ export function BulkDeleteBar({
               </button>
             )}
             <button
-              onClick={onConfirmBulkDelete}
-              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white"
+              onClick={onRequestBulkDelete}
+              disabled={selectedIds.size === 0 || deleteUnknown}
+              title={deleteUnknown ? 'Refresh the list before deleting again' : undefined}
+              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
               style={{
                 backgroundColor: '#dc2626',
-                animation: selectedIds.size > 0 ? 'bulkDeletePulse 2s ease-in-out infinite' : 'none',
+                animation: selectedIds.size > 0 && !deleteUnknown ? 'bulkDeletePulse 2s ease-in-out infinite' : 'none',
               }}
-              data-testid="bulk-delete-confirm-btn"
-              aria-label="Confirm delete selected"
+              data-testid="bulk-delete-open-btn"
+              aria-label="Delete selected transactions"
             >
               {selectedIds.size > 0 ? `Delete ${selectedIds.size}` : 'Select transactions'}
             </button>
@@ -90,7 +95,7 @@ export function BulkDeleteBar({
       {bulkDeleting && (
         <div className="flex items-center gap-1.5 px-2.5 text-xs" role="status" aria-live="polite">
           <span className="inline-block w-3 h-3 rounded-full border-2 border-red-500 border-t-transparent animate-spin" />
-          <span className="text-muted-foreground">Deleting {bulkDeletedCount} of {bulkDeletedCount + deletingIds.size}…</span>
+          <span className="text-muted-foreground">Deleting {deletingIds.size > 0 ? deletingIds.size : bulkDeletedCount} transaction{deletingIds.size === 1 ? '' : 's'}…</span>
         </div>
       )}
     </div>

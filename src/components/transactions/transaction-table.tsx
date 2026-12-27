@@ -15,6 +15,9 @@ import { TransactionRow } from './rows/transaction-row'
 import { SplitDrawer } from './split-drawer'
 import { NewRow } from './rows/new-row'
 import { BulkDeleteBar } from './toolbar/bulk-delete-bar'
+import { BulkDeleteDialog } from './toolbar/bulk-delete-dialog'
+import { BulkDeleteStatus } from './toolbar/bulk-delete-status'
+import type { BulkDeleteRowLike } from './hooks/use-bulk-select'
 import { NlSearchBar } from './toolbar/nl-search-bar'
 import { DateFilterHeader } from './headers/date-filter-header'
 import { FilterableSortHeader } from './headers/filterable-sort-header'
@@ -55,8 +58,9 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
   // Bulk select
   const bulk = useBulkSelect({
     localRows: data.localRows,
-    setLocalRows: data.setLocalRows as React.Dispatch<React.SetStateAction<{ id: string }[]>>,
+    setLocalRows: data.setLocalRows as React.Dispatch<React.SetStateAction<BulkDeleteRowLike[]>>,
     setTotal: data.setTotal,
+    onRefresh: data.refetch,
   })
 
   const bulkCreate = useBulkCreateInvoice({
@@ -94,8 +98,7 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
     setError: data.setError,
     clearAllFilters: () => {
       data.clearAllFilters()
-      bulk.setSelectMode(false)
-      bulk.setSelectedIds(new Set())
+      bulk.exitSelectMode()
     },
   })
 
@@ -231,12 +234,13 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
         <div className="flex-1" />
 
         <BulkDeleteBar
+          deleteUnknown={bulk.deleteUnknown}
           selectMode={bulk.selectMode}
           selectedIds={bulk.selectedIds}
           bulkDeleting={bulk.bulkDeleting}
           bulkDeletedCount={bulk.bulkDeletedCount}
-          deletingIds={edit.deletingIds}
-          onConfirmBulkDelete={bulk.confirmBulkDelete}
+          deletingIds={bulk.deletingIds}
+          onRequestBulkDelete={bulk.openBulkDeleteConfirm}
           onExitSelectMode={bulk.exitSelectMode}
           onSetSelectMode={bulk.setSelectMode}
           onSetAddingRow={startEntry}
@@ -269,7 +273,7 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
               {data.activeFilterCount} filter{data.activeFilterCount !== 1 ? 's' : ''} active
             </span>
             <button
-              onClick={() => { data.clearAllFilters(); bulk.setSelectMode(false); bulk.setSelectedIds(new Set()) }}
+              onClick={() => { data.clearAllFilters(); bulk.exitSelectMode() }}
               className="text-xs text-muted-foreground hover:text-foreground border border-black/10 rounded-lg px-2.5 py-1.5 transition-colors"
             >
               Clear filters
@@ -294,6 +298,19 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
           </button>
         </div>
       )}
+
+      <BulkDeleteStatus
+        status={bulk.deleteStatus}
+        blockedEntries={bulk.blockedEntries}
+        blockedCount={bulk.blockedCount}
+        unknown={bulk.deleteUnknown}
+        error={bulk.deleteError}
+        onDeselectBlocked={bulk.deselectBlocked}
+        onDismissBlocked={bulk.clearDeleteBlockers}
+        onRefresh={bulk.refreshAfterUnknown}
+        onDismissStatus={bulk.dismissDeleteStatus}
+        onDismissError={bulk.dismissDeleteError}
+      />
 
       {ai.aiExplanation && (
         <div className="flex items-center gap-2 rounded-md border border-purple-200 bg-purple-50/50 px-3 py-2 text-xs text-purple-800">
@@ -417,6 +434,13 @@ export function TransactionTable({ initialRows, initialTotal, initialProjects, i
       )}
 
       {bulkCreate.picker}
+
+      <BulkDeleteDialog
+        pending={bulk.deleteConfirm}
+        deleting={bulk.bulkDeleting}
+        onConfirm={bulk.confirmBulkDelete}
+        onClose={bulk.closeBulkDeleteConfirm}
+      />
 
       {/* Modals */}
       <TransactionModals showNewRuleModal={showNewRuleModal} setShowNewRuleModal={setShowNewRuleModal}

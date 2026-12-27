@@ -179,6 +179,16 @@ jobs:
           pnpm prisma db push
           pnpm test:phase-c-postgres
 
+      # Same disposable-PG pattern as the inbound suite (own database).
+      - name: Verify bulk transaction deletion on disposable PostgreSQL
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_bulkdelete_test
+          DIRECT_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_bulkdelete_test
+          BULK_DELETE_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_bulkdelete_test
+        run: |
+          pnpm prisma db push
+          pnpm test:bulk-delete-postgres
+
       - name: Build
         env:
           # Match the Fly builder's heap for the Next.js type-check worker.

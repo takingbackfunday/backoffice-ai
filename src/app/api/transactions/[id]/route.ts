@@ -7,8 +7,8 @@ import { transactionHasSplits } from '@/lib/ledger/splits-service'
 import { commitAssignment, previewAssignment } from '@/lib/domain/assignment'
 import { AssignmentCommitBodySchema } from '@/lib/domain/review-schemas'
 import { requireReviewPilot } from '@/lib/domain/review-pilot'
-import { DomainError } from '@/lib/domain/errors'
 import { withProjectAlias, withOwnedProjectRelation } from '@/lib/project-fields'
+import { deleteConflictFromError, deleteOwnedTransactions } from '@/lib/transactions/delete-transactions'
 
 const ParamsSchema = z.object({ id: z.string() })
 
@@ -92,18 +92,30 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
 export const DELETE = authedRoute<{ id: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params }) => {
-    const existing = await prisma.transaction.findFirst({
-      where: { id: params.id, account: { userId } },
-    })
-    if (!existing) return badRequest('Transaction not found')
+    // Shared atomic core (SDD Slice B): cascade confirmation is skipped for
+    // single-row backwards compatibility (`false`), while period-lock,
+    // linked-record blockers, voided-payment unlink and ownership are
+    // identical to bulk delete.
+    let result
+    try {
+      result = await deleteOwnedTransactions(prisma, userId, [params.id], false)
+    } catch (error) {
+      const mapped = deleteConflictFromError(error, [params.id])
+      if (!mapped) throw error
+      const first = mapped.blockers[0]
+      return first
+        ? conflict(first.message, { data: { blockers: mapped.blockers }, meta: { code: first.code } })
+        : conflict(mapped.message, { data: { blockers: mapped.blockers }, meta: { code: mapped.code } })
+    }
 
-    await prisma.$transaction([
-      prisma.invoicePaymentSuggestion.deleteMany({ where: { transactionId: params.id } }),
-      prisma.transaction.delete({ where: { id: params.id, account: { userId }, invoicePayment: null, securityDepositEvent: null, bill: null } }),
-    ]).catch(error => {
-      if (error?.code === 'P2025') throw new DomainError('Correct the linked record before deleting this transaction.')
-      throw error
+    if (result.ok) return ok({ deleted: true })
+
+    const first = result.blockers[0]
+    if (first?.code === 'NOT_FOUND') return badRequest('Transaction not found')
+    if (first) return conflict(first.message, { data: { blockers: result.blockers }, meta: { code: first.code } })
+    return conflict('Transactions changed while deleting. Refresh and try again.', {
+      data: { blockers: result.blockers },
+      meta: { code: result.code },
     })
-    return ok({ deleted: true })
   },
 })
