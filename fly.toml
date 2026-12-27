@@ -21,6 +21,9 @@ primary_region = 'fra'
   MCP_RESOURCE_URL = 'https://backoffice.cv/mcp'
   MCP_TAX_INTAKE_ENABLED = '1'
 
+[deploy]
+  strategy = 'bluegreen'
+
 [http_service]
   internal_port = 8080
   force_https = true
@@ -33,14 +36,15 @@ primary_region = 'fra'
     hard_limit = 250
     soft_limit = 200
 
-[checks]
-  [checks.health]
-    port = 8080
-    type = 'http'
-    interval = '30s'
+  # Gate traffic on readiness before replacing the single web machine.
+  [[http_service.checks]]
+    method = 'GET'
+    interval = '10s'
     timeout = '5s'
     grace_period = '15s'
     path = '/api/health'
+    [http_service.checks.headers]
+      X-Forwarded-Proto = 'https'
 
 [[vm]]
   memory = '1gb'
