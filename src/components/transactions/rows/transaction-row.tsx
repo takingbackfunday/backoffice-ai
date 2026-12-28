@@ -182,6 +182,12 @@ export function renderEditableCell(
     if (receiptsReturnTo) params.set('returnTo', receiptsReturnTo)
     return `/receipts?${params.toString()}`
   })()
+  // Split parents under a line filter also show the matching portion
+  // (R1a) — alongside, never instead of, the full bank amount.
+  const matchedNum = field === 'amount' && row.splits?.length && row.matchedAmount !== undefined
+    ? toDisplay(row.matchedAmount)
+    : undefined
+  const matchedDisplay = matchedNum !== undefined ? (matchedNum >= 0 ? '+' : '') + matchedNum.toFixed(2) : undefined
   return (
     <td
       key={field}
@@ -211,6 +217,13 @@ export function renderEditableCell(
             </a>
           )}
           <span className="truncate block" title={displayValue}>{displayValue}</span>
+        </span>
+      ) : field === 'amount' && matchedDisplay !== undefined ? (
+        <span>
+          <span className="block">{displayValue}</span>
+          <span className="block text-[10px] font-normal" style={{ color: 'var(--muted-foreground)' }}>
+            {matchedDisplay} matching of {displayValue} bank entry
+          </span>
         </span>
       ) : (
         <span>{displayValue}</span>

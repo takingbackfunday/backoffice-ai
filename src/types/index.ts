@@ -115,6 +115,12 @@ export type TransactionWithRelations = Transaction & {
   receipts: { id: string }[]
   /** Ledger split lines when the row is split; expanded reads always include them. */
   splits?: (TransactionSplit & { project: Project | null })[]
+  /**
+   * Sum (fixed-2 string) of this entry's split lines matching the active
+   * line-level filter, when the server computed one (R1a). Display-only:
+   * the parent `amount` remains the bank entry amount.
+   */
+  matchedAmount?: string
 }
 
 // === Projects expansion types ===

@@ -36,12 +36,15 @@ function normalizeInitialFilters(filters?: ColumnFilters): ColumnFilters {
 
 type DatePreset = 'this-month' | 'last-month' | 'last-3-months' | 'last-6-months' | 'ytd'
 
-/** One currency bucket of the full-filtered-set parent-basis totals (SDD §5 D2). */
+/** One currency bucket of the full-filtered-set totals (SDD §5 D2, R1a line-basis). */
 export interface TotalsByCurrencyEntry {
   currency: string
   /** Signed net activity, fixed-2 decimal string (e.g. `"150.00"`, `"-12.50"`). */
   netActivity: string
+  /** Distinct bank entries behind the total. */
   entryCount: number
+  /** Matching ledger lines; present only on line-basis totals (R1a). */
+  lineCount?: number
 }
 
 /** Drop malformed totals entries instead of rendering a guessed figure; `undefined` = unavailable. */
@@ -50,11 +53,22 @@ function normalizeTotalsByCurrency(value: unknown): TotalsByCurrencyEntry[] | un
   const entries: TotalsByCurrencyEntry[] = []
   for (const entry of value) {
     if (!entry || typeof entry !== 'object') continue
-    const { currency, netActivity, entryCount } = entry as Record<string, unknown>
+    const { currency, netActivity, entryCount, lineCount } = entry as Record<string, unknown>
     if (typeof currency !== 'string' || !/^[A-Za-z]{3}$/.test(currency)) continue
     if (typeof netActivity !== 'string' || !/^-?\d+(?:\.\d{1,2})?$/.test(netActivity.trim())) continue
     if (typeof entryCount !== 'number' || !Number.isInteger(entryCount) || entryCount < 0) continue
-    entries.push({ currency: currency.toUpperCase(), netActivity: netActivity.trim(), entryCount })
+    // Line-basis totals carry a matching-line count; a malformed one is
+    // dropped (the entry falls back to entry-basis labelling) rather than
+    // discarding an otherwise valid total.
+    const validLineCount = typeof lineCount === 'number' && Number.isInteger(lineCount) && lineCount >= 0
+      ? lineCount
+      : undefined
+    entries.push({
+      currency: currency.toUpperCase(),
+      netActivity: netActivity.trim(),
+      entryCount,
+      ...(validLineCount !== undefined ? { lineCount: validLineCount } : {}),
+    })
   }
   return entries
 }
@@ -80,7 +94,7 @@ export function useTransactionData(initialProps: {
   initialFilters?: ColumnFilters
   initialDateFrom?: string
   initialDateTo?: string
-  /** Full-filtered-set parent-basis totals seeded by the server page (absent under a line-level filter). */
+  /** Full-filtered-set totals seeded by the server page (line-basis under a line-level filter). */
   initialTotalsByCurrency?: TotalsByCurrencyEntry[]
   /** Validated return destination from the server page; preserved across URL syncs. */
   returnTo?: string | null
@@ -96,9 +110,9 @@ export function useTransactionData(initialProps: {
   const [error, setError] = useState<string | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
 
-  // Parent-basis totals are only displayed while they still describe the
-  // applied filter set (`totalsKey`); any external row mutation, refetch, or
-  // failed refresh invalidates the key so stale figures are never shown.
+  // Totals are only displayed while they still describe the applied filter
+  // set (`totalsKey`); any external row mutation, refetch, or failed refresh
+  // invalidates the key so stale figures are never shown.
   const normalizedInitialTotals = normalizeTotalsByCurrency(initialTotalsByCurrency)
   const [totalsByCurrencyState, setTotalsByCurrencyState] = useState<TotalsByCurrencyEntry[] | undefined>(normalizedInitialTotals)
   const [totalsKey, setTotalsKey] = useState<string | null>(() =>
@@ -151,8 +165,9 @@ export function useTransactionData(initialProps: {
   const hasRowsRef = useRef(localRows.length > 0)
   useEffect(() => { hasRowsRef.current = localRows.length > 0 }, [localRows])
 
-  // Sync the allowlisted filter params (accountId, categoryId, projectId,
-  // dateFrom, dateTo, page) plus the validated returnTo to the URL so the
+  // Sync the allowlisted filter params (accountId, categoryId,
+  // categoryGroupId, projectId, dateFrom, dateTo, page) plus the validated
+  // returnTo to the URL so the
   // view survives navigation/refresh. `history.replaceState` is used instead
   // of `router.replace`: Next patches it so `useSearchParams` stays current,
   // but no RSC fetch/remount occurs — client-only state (search text,
@@ -163,6 +178,7 @@ export function useTransactionData(initialProps: {
     const params = new URLSearchParams()
     if (debouncedFilters.accountId) params.set('accountId', debouncedFilters.accountId)
     if (debouncedFilters.categoryId) params.set('categoryId', debouncedFilters.categoryId)
+    if (debouncedFilters.categoryGroupId) params.set('categoryGroupId', debouncedFilters.categoryGroupId)
     if (debouncedFilters.projectId) params.set('projectId', debouncedFilters.projectId)
     if (dateFrom) params.set('dateFrom', dateFrom)
     if (dateTo) params.set('dateTo', dateTo)
@@ -264,8 +280,9 @@ export function useTransactionData(initialProps: {
         }
         setLocalRowsState(normalizeTransactionRows(json.data ?? []))
         setTotal(json.meta?.total ?? 0)
-        // The API omits `totalsByCurrency` under a line-level filter; treat a
-        // missing key as unavailable (hidden), never as the previous totals.
+        // The API always returns `totalsByCurrency` (line-basis under a
+        // line-level filter); a missing key is unavailable (hidden), never
+        // the previous totals.
         const totals = normalizeTotalsByCurrency(json.meta?.totalsByCurrency)
         setTotalsByCurrencyState(totals)
         setTotalsKey(totals ? fetchTotalsKey : null)
@@ -288,13 +305,12 @@ export function useTransactionData(initialProps: {
   const activeFilterCount = Object.values(debouncedFilters).filter(Boolean).length + (debouncedSearch ? 1 : 0) + (dateFrom || dateTo ? 1 : 0)
   const hasActiveFilters = activeFilterCount > 0
 
-  // Line-level filters (project/category/category group) match split-line
-  // portions, so parent-basis totals are hidden while one is active in the
-  // immediate filter state; totals loaded for a different applied filter set
-  // (or invalidated by a mutation/failed refresh) are likewise hidden.
+  // Line-level totals are line-basis (R1a), so they stay visible under a
+  // line filter; totals loaded for a different applied filter set (or
+  // invalidated by a mutation/failed refresh) are still hidden.
   const hasLineLevelFilter = Boolean(filters.projectId || filters.categoryId || filters.categoryGroupId)
   const currentTotalsKey = totalsKeyFor(debouncedFilters, debouncedSearch, dateFrom, dateTo)
-  const visibleTotalsByCurrency = hasLineLevelFilter || totalsKey === null || totalsKey !== currentTotalsKey
+  const visibleTotalsByCurrency = totalsKey === null || totalsKey !== currentTotalsKey
     ? undefined
     : totalsByCurrencyState
 

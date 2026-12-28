@@ -11,7 +11,8 @@ import { parsePreferences } from '@/types/preferences'
 import { resolveAiSettings } from '@/lib/ai-settings'
 import { projectFilter, redactProjectRelation } from '@/lib/project-fields'
 import {
-  buildTransactionWhere, hasLineLevelFilter, loadTotalsByCurrency,
+  buildTransactionWhereParts, computeMatchedSplitAmount, hasLineLevelFilter,
+  loadLineTotalsByCurrency, loadTotalsByCurrency,
   type TransactionFilters,
 } from '@/lib/transactions/query'
 import { safeReturnTo } from '@/lib/safe-return-to'
@@ -42,6 +43,7 @@ export default async function TransactionsPage({
     accountId?: string | string[]
     page?: string | string[]
     categoryId?: string | string[]
+    categoryGroupId?: string | string[]
     projectId?: string | string[]
     workspaceId?: string | string[]
     dateFrom?: string | string[]
@@ -90,6 +92,13 @@ export default async function TransactionsPage({
     return <FilterAlert message="That category link is not valid. Choose a category filter or open all transactions." linkLabel="Open transactions without the category filter" />
   }
   const categoryId = typeof categoryParam === 'string' ? categoryParam : undefined
+  // categoryGroupId gets the same fail-closed single-param validation (R1a
+  // makes it a first-class SSR filter instead of silently dropping it).
+  const categoryGroupParam = params.categoryGroupId
+  if (Array.isArray(categoryGroupParam) || (categoryGroupParam !== undefined && !categoryGroupParam.trim())) {
+    return <FilterAlert message="That category group link is not valid. Choose a category group filter or open all transactions." linkLabel="Open transactions without the category group filter" />
+  }
+  const categoryGroupId = typeof categoryGroupParam === 'string' ? categoryGroupParam : undefined
   if (Array.isArray(params.dateFrom) || Array.isArray(params.dateTo)) {
     return <FilterAlert message="Choose a single date range: give one dateFrom and one dateTo." linkLabel="Open transactions without the date filter" />
   }
@@ -99,23 +108,25 @@ export default async function TransactionsPage({
   const filters: TransactionFilters = {
     ...(accountLinkAccountId ? { accountId: accountLinkAccountId } : {}),
     ...(categoryId ? { categoryId } : {}),
+    ...(categoryGroupId ? { categoryGroupId } : {}),
     ...(project.projectId ? { projectId: project.projectId } : {}),
     ...(dateFrom !== undefined ? { dateFrom } : {}),
     ...(dateTo !== undefined ? { dateTo } : {}),
   }
-  const built = buildTransactionWhere(userId, filters)
+  const built = buildTransactionWhereParts(userId, filters)
   if (!built.ok) {
     return <FilterAlert message={built.error} linkLabel="Open transactions without the date filter" />
   }
-  const where = built.where
+  const parts = built.parts
 
   const initialFilters = {
     ...(accountLinkAccountId ? { accountId: accountLinkAccountId } : {}),
     ...(categoryId ? { categoryId } : {}),
+    ...(categoryGroupId ? { categoryGroupId } : {}),
     ...(project.projectId ? { projectId: project.projectId } : {}),
   }
 
-  const [projects, categoryGroups, payees, accounts, total, transactions, prefRow] = await Promise.all([
+  const [projects, categoryGroups, payees, accounts, prefRow] = await Promise.all([
     prisma.project.findMany({
       where: { userId },
       orderBy: { createdAt: 'desc' },
@@ -139,15 +150,33 @@ export default async function TransactionsPage({
       // Name order keeps same-name siblings adjacent; ID breaks the tie.
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
     }),
-    prisma.transaction.count({ where }),
-    prisma.transaction.findMany({
-      where,
+    prisma.userPreference.findUnique({ where: { userId } }),
+  ])
+  const aiSuggestionsEnabled = resolveAiSettings(parsePreferences(prefRow?.data)).ruleSuggestions
+  // Count, page and totals read from one repeatable-read snapshot so a
+  // concurrent split edit cannot make the rows and their totals disagree.
+  // Totals are line-basis while a line-level filter is active (matching
+  // portions summed over the full filtered set, with `lineCount`); otherwise
+  // the parent-basis full-set sums (archived accounts included via the
+  // owner-scoped lookup).
+  const [total, transactions, initialTotalsByCurrency] = await prisma.$transaction(async (tx) => {
+    const total = await tx.transaction.count({ where: parts.fullWhere })
+    const transactions = await tx.transaction.findMany({
+      where: parts.fullWhere,
       include: {
         account: { include: { institution: true } },
         project: true,
         categoryRef: { include: { group: true } },
         payee: true,
-        splits: { include: { project: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+        splits: {
+          include: {
+            project: true,
+            // Loaded only to evaluate the same-line predicate accurately;
+            // stripped from the serialized split below.
+            category: { select: { id: true, userId: true, groupId: true } },
+          },
+          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+        },
         receipts: { select: { id: true } },
       },
       // Secondary id ordering keeps same-day entries deterministic and
@@ -155,15 +184,12 @@ export default async function TransactionsPage({
       orderBy: [{ date: 'desc' }, { id: 'desc' }],
       take: PAGE_SIZE,
       skip: (initialPage - 1) * PAGE_SIZE,
-    }),
-    prisma.userPreference.findUnique({ where: { userId } }),
-  ])
-  const aiSuggestionsEnabled = resolveAiSettings(parsePreferences(prefRow?.data)).ruleSuggestions
-  // Full-filtered-set parent-basis totals (archived accounts included via the
-  // owner-scoped lookup). Omitted while a line-level filter is active.
-  const initialTotalsByCurrency = hasLineLevelFilter(filters)
-    ? undefined
-    : await loadTotalsByCurrency(prisma, userId, where)
+    })
+    const totals = hasLineLevelFilter(filters)
+      ? await loadLineTotalsByCurrency(tx, userId, parts)
+      : await loadTotalsByCurrency(tx, userId, parts.fullWhere)
+    return [total, transactions, totals] as const
+  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
   const returnTo = safeReturnTo(params.returnTo)
 
   return (
@@ -179,7 +205,16 @@ export default async function TransactionsPage({
               initialPage={initialPage}
               initialRows={transactions.map(tx => ({
                 ...redactProjectRelation(userId, tx),
-                splits: tx.splits.map(split => redactProjectRelation(userId, split)),
+                splits: tx.splits.map((split) => {
+                  const serializedSplit = redactProjectRelation(userId, split)
+                  Reflect.deleteProperty(serializedSplit, 'category')
+                  return serializedSplit
+                }),
+                // Split parents show the portion matching the active line
+                // filter alongside (never instead of) the bank amount.
+                ...(parts.linePredicates != null && tx.splits.length > 0
+                  ? { matchedAmount: computeMatchedSplitAmount(userId, tx.splits, parts.linePredicates) }
+                  : {}),
               }))}
               initialTotal={total}
               initialProjects={projects}

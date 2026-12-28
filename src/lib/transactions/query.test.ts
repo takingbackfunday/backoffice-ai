@@ -1,18 +1,33 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   buildTransactionWhere,
+  buildTransactionWhereParts,
+  computeMatchedSplitAmount,
   hasLineLevelFilter,
+  loadLineTotalsByCurrency,
   loadTotalsByCurrency,
   parseCalendarDateRange,
   sumTotalsByCurrency,
+  type MatchableSplit,
   type TransactionFilters,
 } from './query'
+import {
+  buildLineScopeWhere,
+  buildParentLinePredicate,
+  buildSplitLinePredicate,
+  transactionProjectScope,
+} from '../transaction-project-scope'
 
 const USER = 'user-1'
 const whereOf = (filters: TransactionFilters) => {
   const result = buildTransactionWhere(USER, filters)
   if (!result.ok) throw new Error(result.error)
   return result.where
+}
+const partsOf = (filters: TransactionFilters) => {
+  const result = buildTransactionWhereParts(USER, filters)
+  if (!result.ok) throw new Error(result.error)
+  return result.parts
 }
 
 describe('parseCalendarDateRange', () => {
@@ -93,7 +108,7 @@ describe('buildTransactionWhere', () => {
     expect(whereOf({ projectId: 'proj-foreign' })).toMatchObject({
       AND: [{ OR: [
         { projectId: 'proj-foreign', project: { is: { id: 'proj-foreign', userId: USER } }, splits: { none: {} } },
-        { splits: { some: { projectId: 'proj-foreign', project: { is: { id: 'proj-foreign', userId: USER } } } } },
+        { splits: { some: { userId: USER, projectId: 'proj-foreign', project: { is: { id: 'proj-foreign', userId: USER } } } } },
       ] }],
     })
     const unassigned = whereOf({ projectId: 'unassigned' })
@@ -101,24 +116,63 @@ describe('buildTransactionWhere', () => {
     expect(JSON.stringify(unassigned)).toContain('UNATTRIBUTED')
   })
 
-  it('owner-scopes category and category-group relations so foreign ids match nothing', () => {
+  it('owner-scopes category and category-group relations so foreign ids match nothing (same-line clause)', () => {
     expect(whereOf({ categoryId: 'cat-foreign' })).toMatchObject({
-      categoryId: 'cat-foreign',
-      categoryRef: { is: { userId: USER, id: 'cat-foreign' } },
+      AND: [{ OR: [
+        { splits: { none: {} }, categoryId: 'cat-foreign', categoryRef: { is: { userId: USER, id: 'cat-foreign' } } },
+        { splits: { some: { userId: USER, categoryId: 'cat-foreign', category: { is: { userId: USER, id: 'cat-foreign' } } } } },
+      ] }],
     })
     expect(whereOf({ categoryGroupId: 'grp-foreign' })).toMatchObject({
-      categoryRef: { is: { userId: USER, groupId: 'grp-foreign' } },
+      AND: [{ OR: [
+        { splits: { none: {} }, categoryRef: { is: { userId: USER, groupId: 'grp-foreign' } } },
+        { splits: { some: { userId: USER, category: { is: { userId: USER, groupId: 'grp-foreign' } } } } },
+      ] }],
     })
-    // Both together stay a single intersection clause.
+    // Both together stay a single intersection on the SAME category/line.
     expect(whereOf({ categoryId: 'cat-1', categoryGroupId: 'grp-1' })).toMatchObject({
-      categoryId: 'cat-1',
-      categoryRef: { is: { userId: USER, id: 'cat-1', groupId: 'grp-1' } },
+      AND: [{ OR: [
+        { splits: { none: {} }, categoryId: 'cat-1', categoryRef: { is: { userId: USER, id: 'cat-1', groupId: 'grp-1' } } },
+        { splits: { some: { userId: USER, categoryId: 'cat-1', category: { is: { userId: USER, id: 'cat-1', groupId: 'grp-1' } } } } },
+      ] }],
     })
   })
 
-  it('keeps parent-basis categoryId semantics (split lines deferred to R1a)', () => {
+  it('matches split lines for categoryId (R1a) instead of the cleared parent', () => {
     const where = whereOf({ categoryId: 'cat-1' })
-    expect(JSON.stringify(where)).not.toContain('splits')
+    expect(where).not.toHaveProperty('categoryId')
+    expect(where).not.toHaveProperty('categoryRef')
+    expect(JSON.stringify(where)).toContain('"some"')
+    expect(JSON.stringify(where)).toContain('"category"')
+  })
+
+  it('requires category, group and project on ONE line (cross-line trap)', () => {
+    const where = whereOf({ categoryId: 'cat-1', categoryGroupId: 'grp-1', projectId: 'proj-1' })
+    expect(where).toMatchObject({
+      AND: [{ OR: [
+        {
+          splits: { none: {} },
+          projectId: 'proj-1',
+          project: { is: { id: 'proj-1', userId: USER } },
+          categoryId: 'cat-1',
+          categoryRef: { is: { userId: USER, id: 'cat-1', groupId: 'grp-1' } },
+        },
+        {
+          splits: { some: {
+            userId: USER,
+            projectId: 'proj-1',
+            project: { is: { id: 'proj-1', userId: USER } },
+            categoryId: 'cat-1',
+            category: { is: { userId: USER, id: 'cat-1', groupId: 'grp-1' } },
+          } },
+        },
+      ] }],
+    })
+    // The stale parent fields of a split row are never consulted: the
+    // unsplit branch is gated on `splits.none` and the split branch only
+    // carries `userId` + split-line predicates.
+    const clause = (where.AND as Array<{ OR: Array<Record<string, unknown>> }>)[0]
+    expect(Object.keys(clause.OR[1])).toEqual(['splits'])
   })
 
   it('owner-scopes payee and global-search relation branches', () => {
@@ -203,6 +257,153 @@ describe('buildTransactionWhere', () => {
     // A numeric prefix alone is not an amount: no amount branches are added.
     expect(orOf('12abc').some(branch => 'amount' in branch)).toBe(false)
     expect(orOf('Coffee').some(branch => 'amount' in branch)).toBe(false)
+  })
+})
+
+describe('buildTransactionWhereParts', () => {
+  it('returns identical base/full where and null linePredicates without a line filter', () => {
+    const parts = partsOf({ dateFrom: '2026-01-01' })
+    expect(parts.linePredicates).toBeNull()
+    expect(parts.baseWhere).toEqual(parts.fullWhere)
+    expect(buildTransactionWhere(USER, { dateFrom: '2026-01-01' })).toEqual({ ok: true, where: parts.fullWhere })
+  })
+
+  it('keeps transaction-level filters (incl. parent amount bounds, B1) in baseWhere only', () => {
+    const parts = partsOf({
+      categoryId: 'cat-1', projectId: 'proj-1', amountMax: -90, dateFrom: '2026-01-01', description: 'Coffee',
+    })
+    expect(parts.linePredicates).toEqual({ projectId: 'proj-1', categoryId: 'cat-1' })
+    expect(parts.baseWhere).toMatchObject({
+      account: { userId: USER },
+      date: { gte: new Date('2026-01-01T00:00:00.000Z') },
+      description: { contains: 'Coffee', mode: 'insensitive' },
+      amount: { lte: -90 },
+    })
+    expect(parts.baseWhere).not.toHaveProperty('categoryId')
+    expect(parts.baseWhere).not.toHaveProperty('categoryRef')
+    expect(parts.baseWhere).not.toHaveProperty('projectId')
+    expect(parts.fullWhere).toMatchObject({
+      AND: [{ OR: expect.arrayContaining([
+        expect.objectContaining({ splits: { some: expect.objectContaining({ categoryId: 'cat-1' }) } }),
+      ]) }],
+    })
+  })
+
+  it('layers the same-line clause after the parent-level search clause', () => {
+    const parts = partsOf({ categoryId: 'cat-1', search: 'Coffee' })
+    const baseAnd = parts.baseWhere.AND as Array<Record<string, unknown>>
+    const fullAnd = parts.fullWhere.AND as Array<Record<string, unknown>>
+    expect(baseAnd).toHaveLength(1)
+    expect(fullAnd).toHaveLength(2)
+    expect(fullAnd[0]).toEqual(baseAnd[0])
+    expect(JSON.stringify(fullAnd[1])).toContain('"splits"')
+  })
+
+  it('fails closed exactly like buildTransactionWhere', () => {
+    expect(buildTransactionWhereParts(USER, { categoryId: '' })).toEqual({ ok: false, error: 'Invalid category filter.' })
+    expect(buildTransactionWhereParts('', {})).toEqual({ ok: false, error: 'Invalid transaction filter.' })
+  })
+})
+
+describe('transaction-project-scope line predicates', () => {
+  it('builds parent and split predicates with the same owner-scoped rules', () => {
+    const predicates = { projectId: 'proj-1', categoryId: 'cat-1', categoryGroupId: 'grp-1' }
+    expect(buildParentLinePredicate(USER, predicates)).toEqual({
+      projectId: 'proj-1',
+      project: { is: { id: 'proj-1', userId: USER } },
+      categoryId: 'cat-1',
+      categoryRef: { is: { userId: USER, id: 'cat-1', groupId: 'grp-1' } },
+    })
+    expect(buildSplitLinePredicate(USER, predicates)).toEqual({
+      userId: USER,
+      projectId: 'proj-1',
+      project: { is: { id: 'proj-1', userId: USER } },
+      categoryId: 'cat-1',
+      category: { is: { userId: USER, id: 'cat-1', groupId: 'grp-1' } },
+    })
+  })
+
+  it('keeps the unassigned sentinel owner-scoped on both line shapes', () => {
+    const unassigned = { OR: [{ projectId: null }, { project: { is: { userId: USER, accountingRole: 'UNATTRIBUTED' } } }] }
+    expect(buildParentLinePredicate(USER, { projectId: 'unassigned' })).toEqual(unassigned)
+    expect(buildSplitLinePredicate(USER, { projectId: 'unassigned' })).toEqual({ userId: USER, ...unassigned })
+  })
+
+  it('preserves transactionProjectScope as the project-only same-line clause', () => {
+    expect(transactionProjectScope(USER, 'proj-1')).toEqual(buildLineScopeWhere(USER, { projectId: 'proj-1' }))
+    expect(transactionProjectScope(USER, 'unassigned')).toEqual(buildLineScopeWhere(USER, { projectId: 'unassigned' }))
+  })
+})
+
+describe('computeMatchedSplitAmount', () => {
+  const split = (overrides: Partial<MatchableSplit> = {}): MatchableSplit => ({
+    amount: '-30.00',
+    userId: USER,
+    categoryId: 'cat-1',
+    projectId: 'proj-1',
+    project: { id: 'proj-1', userId: USER, accountingRole: 'STANDARD' },
+    category: { id: 'cat-1', userId: USER, groupId: 'grp-1' },
+    ...overrides,
+  })
+  const otherLine = split({
+    amount: '-70.00', categoryId: 'cat-2', projectId: 'proj-2',
+    project: { id: 'proj-2', userId: USER, accountingRole: 'STANDARD' },
+    category: { id: 'cat-2', userId: USER, groupId: 'grp-2' },
+  })
+
+  it('sums only the matching line portions (PRD €30 check)', () => {
+    expect(computeMatchedSplitAmount(USER, [split(), otherLine], { categoryId: 'cat-1', projectId: 'proj-1' })).toBe('-30.00')
+  })
+
+  it('returns undefined for an unsplit row and "0.00" when no line matches', () => {
+    expect(computeMatchedSplitAmount(USER, [], { categoryId: 'cat-1' })).toBeUndefined()
+    expect(computeMatchedSplitAmount(USER, [otherLine], { categoryId: 'cat-1' })).toBe('0.00')
+  })
+
+  it('does not combine category and project across different lines', () => {
+    const crossed = [
+      split({ amount: '-20.00', projectId: 'proj-2', project: { id: 'proj-2', userId: USER, accountingRole: 'STANDARD' } }),
+      split({
+        amount: '-30.00', categoryId: 'cat-2', category: { id: 'cat-2', userId: USER, groupId: 'grp-2' },
+      }),
+    ]
+    expect(computeMatchedSplitAmount(USER, crossed, { categoryId: 'cat-1', projectId: 'proj-1' })).toBe('0.00')
+  })
+
+  it('excludes foreign splits, projects and categories', () => {
+    const foreignSplit = split({ userId: 'other-user' })
+    const foreignProject = split({ project: { id: 'proj-1', userId: 'other-user', accountingRole: 'STANDARD' } })
+    const foreignCategory = split({ category: { id: 'cat-1', userId: 'other-user', groupId: 'grp-1' } })
+    expect(computeMatchedSplitAmount(USER, [foreignSplit, foreignProject, foreignCategory], { categoryId: 'cat-1', projectId: 'proj-1' })).toBe('0.00')
+  })
+
+  it('requires the group to belong to the same category', () => {
+    expect(computeMatchedSplitAmount(USER, [split()], { categoryId: 'cat-1', categoryGroupId: 'grp-2' })).toBe('0.00')
+    expect(computeMatchedSplitAmount(USER, [split()], { categoryGroupId: 'grp-1' })).toBe('-30.00')
+  })
+
+  it('applies the unassigned sentinel per line, owner-scoped', () => {
+    const nullProject = split({ amount: '-15.00', projectId: null, project: null })
+    const ownedUnattributed = split({
+      amount: '-15.00', projectId: 'proj-un',
+      project: { id: 'proj-un', userId: USER, accountingRole: 'UNATTRIBUTED' },
+    })
+    const foreignUnattributed = split({
+      amount: '-99.00', projectId: 'proj-un-foreign',
+      project: { id: 'proj-un-foreign', userId: 'other-user', accountingRole: 'UNATTRIBUTED' },
+    })
+    expect(computeMatchedSplitAmount(
+      USER,
+      [nullProject, ownedUnattributed, foreignUnattributed, split({ amount: '-5.00' })],
+      { projectId: 'unassigned', categoryId: 'cat-1' },
+    )).toBe('-30.00')
+  })
+
+  it('falls back to the scalar categoryId only when no category relation was loaded', () => {
+    const bare = split()
+    delete bare.category
+    expect(computeMatchedSplitAmount(USER, [bare], { categoryId: 'cat-1' })).toBe('-30.00')
+    expect(computeMatchedSplitAmount(USER, [bare], { categoryGroupId: 'grp-1' })).toBe('0.00')
   })
 })
 
@@ -291,5 +492,134 @@ describe('loadTotalsByCurrency', () => {
     const db = { transaction: { groupBy }, account: { findMany } }
     await expect(loadTotalsByCurrency(db as never, USER, {})).resolves.toEqual([])
     expect(findMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('loadLineTotalsByCurrency', () => {
+  const aggregateFor = (eurAmount: string, gbpAmount: string) => vi.fn(async ({ where }: {
+    where: { transaction: { AND: Array<{ accountId?: { in: string[] } }> } }
+  }) => {
+    const ids = where.transaction.AND[1].accountId?.in ?? []
+    const isGbp = ids.includes('acct-gbp')
+    return {
+      _sum: { amount: isGbp ? gbpAmount : eurAmount },
+      _count: { _all: 1 },
+    }
+  })
+
+  it('merges unsplit and split branches per normalized currency with entry and line counts', async () => {
+    const parts = partsOf({ categoryId: 'cat-1', amountMax: -90, dateFrom: '2026-01-01' })
+    const groupBy = vi.fn()
+      .mockResolvedValueOnce([
+        { accountId: 'acct-eur-1', _count: { _all: 2 } },
+        { accountId: 'acct-gbp', _count: { _all: 1 } },
+      ])
+      .mockResolvedValueOnce([
+        { accountId: 'acct-eur-1', _sum: { amount: '-100.00' }, _count: { _all: 1 } },
+      ])
+    const findMany = vi.fn(async () => [
+      { id: 'acct-eur-1', currency: 'EUR' },
+      { id: 'acct-gbp', currency: 'gbp' },
+    ])
+    const aggregate = aggregateFor('-30.00', '-40.00')
+    const db = { transaction: { groupBy }, transactionSplit: { aggregate }, account: { findMany } }
+
+    await expect(loadLineTotalsByCurrency(db as never, USER, parts)).resolves.toEqual([
+      { currency: 'EUR', netActivity: '-130.00', entryCount: 2, lineCount: 2 },
+      { currency: 'GBP', netActivity: '-40.00', entryCount: 1, lineCount: 1 },
+    ])
+
+    expect(groupBy).toHaveBeenCalledTimes(2)
+    expect(groupBy.mock.calls[0][0]).toEqual({
+      by: ['accountId'], where: parts.fullWhere, _count: { _all: true },
+    })
+    expect(groupBy.mock.calls[1][0]).toEqual({
+      by: ['accountId'],
+      where: { AND: [parts.baseWhere, { splits: { none: {} } }, buildParentLinePredicate(USER, { categoryId: 'cat-1' })] },
+      _sum: { amount: true },
+      _count: { _all: true },
+    })
+    expect(findMany).toHaveBeenCalledWith({
+      where: { userId: USER, id: { in: ['acct-eur-1', 'acct-gbp'] } },
+      select: { id: true, currency: true },
+    })
+    expect(aggregate).toHaveBeenCalledTimes(2)
+    expect(aggregate.mock.calls.map(([args]) => args.where)).toEqual([
+      expect.objectContaining({
+        userId: USER,
+        categoryId: 'cat-1',
+        category: { is: { userId: USER, id: 'cat-1' } },
+        transaction: { AND: [parts.baseWhere, { accountId: { in: ['acct-eur-1'] } }] },
+      }),
+      expect.objectContaining({
+        transaction: { AND: [parts.baseWhere, { accountId: { in: ['acct-gbp'] } }] },
+      }),
+    ])
+  })
+
+  it('returns [] without account or aggregate lookups when nothing matches', async () => {
+    const groupBy = vi.fn(async () => [])
+    const findMany = vi.fn(async () => [])
+    const aggregate = vi.fn(async () => ({ _sum: { amount: null }, _count: { _all: 0 } }))
+    const db = { transaction: { groupBy }, transactionSplit: { aggregate }, account: { findMany } }
+    await expect(loadLineTotalsByCurrency(db as never, USER, partsOf({ categoryId: 'cat-1' }))).resolves.toEqual([])
+    expect(findMany).not.toHaveBeenCalled()
+    expect(aggregate).not.toHaveBeenCalled()
+  })
+
+  it('returns undefined (never a partial sum) when an account is missing or blank', async () => {
+    const parts = partsOf({ categoryId: 'cat-1' })
+    const missingGroupBy = vi.fn(async () => [{ accountId: 'acct-missing', _count: { _all: 1 } }])
+    const missingAggregate = vi.fn(async () => ({ _sum: { amount: null }, _count: { _all: 0 } }))
+    const missingDb = {
+      transaction: { groupBy: missingGroupBy },
+      transactionSplit: { aggregate: missingAggregate },
+      account: { findMany: vi.fn(async () => []) },
+    }
+    await expect(loadLineTotalsByCurrency(missingDb as never, USER, parts)).resolves.toBeUndefined()
+    expect(missingAggregate).not.toHaveBeenCalled()
+
+    const blankDb = {
+      transaction: { groupBy: vi.fn(async () => [{ accountId: 'acct-1', _count: { _all: 1 } }]) },
+      transactionSplit: { aggregate: missingAggregate },
+      account: { findMany: vi.fn(async () => [{ id: 'acct-1', currency: '  ' }]) },
+    }
+    await expect(loadLineTotalsByCurrency(blankDb as never, USER, parts)).resolves.toBeUndefined()
+  })
+
+  it('returns undefined when an unsplit row resolves to an unowned account', async () => {
+    const groupBy = vi.fn()
+      .mockResolvedValueOnce([{ accountId: 'acct-1', _count: { _all: 1 } }])
+      .mockResolvedValueOnce([{ accountId: 'acct-other', _sum: { amount: '-5.00' }, _count: { _all: 1 } }])
+    const aggregate = vi.fn(async () => ({ _sum: { amount: null }, _count: { _all: 0 } }))
+    const db = {
+      transaction: { groupBy },
+      transactionSplit: { aggregate },
+      account: { findMany: vi.fn(async () => [{ id: 'acct-1', currency: 'EUR' }]) },
+    }
+    await expect(loadLineTotalsByCurrency(db as never, USER, partsOf({ categoryId: 'cat-1' }))).resolves.toBeUndefined()
+    expect(aggregate).not.toHaveBeenCalled()
+  })
+
+  it('chunks split aggregates at 500 account ids per currency', async () => {
+    const ids = Array.from({ length: 501 }, (_, i) => `acct-${i}`)
+    const groupBy = vi.fn()
+      .mockResolvedValueOnce(ids.map((accountId) => ({ accountId, _count: { _all: 1 } })))
+      .mockResolvedValueOnce([])
+    const aggregate = vi.fn(async () => ({ _sum: { amount: null }, _count: { _all: 0 } }))
+    const db = {
+      transaction: { groupBy },
+      transactionSplit: { aggregate },
+      account: { findMany: vi.fn(async () => ids.map((id) => ({ id, currency: 'EUR' }))) },
+    }
+    await expect(loadLineTotalsByCurrency(db as never, USER, partsOf({ categoryId: 'cat-1' }))).resolves.toEqual([
+      { currency: 'EUR', netActivity: '0.00', entryCount: 501, lineCount: 0 },
+    ])
+    expect(aggregate).toHaveBeenCalledTimes(2)
+    const calls = aggregate.mock.calls as unknown as Array<Array<{
+      where: { transaction: { AND: Array<{ accountId?: { in: string[] } }> } }
+    }>>
+    expect(calls[0]?.[0]?.where.transaction.AND[1]?.accountId?.in).toHaveLength(500)
+    expect(calls[1]?.[0]?.where.transaction.AND[1]?.accountId?.in).toHaveLength(1)
   })
 })

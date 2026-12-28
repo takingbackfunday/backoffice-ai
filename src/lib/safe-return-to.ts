@@ -1,4 +1,4 @@
-const transactionKeys = ['accountId', 'dateFrom', 'dateTo', 'categoryId', 'projectId', 'page']
+const transactionKeys = ['accountId', 'dateFrom', 'dateTo', 'categoryId', 'categoryGroupId', 'projectId', 'page']
 const origin = 'https://return.invalid'
 
 /** Only allow known, single-hop return destinations shared by server and client. */

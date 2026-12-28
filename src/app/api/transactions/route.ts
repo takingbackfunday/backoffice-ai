@@ -9,7 +9,8 @@ import { matchInvoicePayments } from '@/lib/invoice-matching'
 import { matchReceiptTransactions } from '@/lib/receipt-matching'
 import { projectFilter, withProjectAlias, withOwnedProjectRelation } from '@/lib/project-fields'
 import {
-  buildTransactionWhere, hasLineLevelFilter, loadTotalsByCurrency,
+  buildTransactionWhereParts, computeMatchedSplitAmount, hasLineLevelFilter,
+  loadLineTotalsByCurrency, loadTotalsByCurrency,
   type TransactionFilters,
 } from '@/lib/transactions/query'
 import { requireActiveAccount } from '@/lib/accounts'
@@ -118,9 +119,10 @@ export const GET = authedRoute({
       ...(amountMin.value !== undefined ? { amountMin: amountMin.value } : {}),
       ...(amountMax.value !== undefined ? { amountMax: amountMax.value } : {}),
     }
-    const built = buildTransactionWhere(userId, filters)
+    const built = buildTransactionWhereParts(userId, filters)
     if (!built.ok) return badRequest(built.error)
-    const where = built.where
+    const parts = built.parts
+    const where = parts.fullWhere
 
     const rawSortBy = searchParams.get('sortBy') ?? 'date'
     const sortBy: SortField = (SORT_FIELDS as readonly string[]).includes(rawSortBy)
@@ -128,16 +130,13 @@ export const GET = authedRoute({
       : 'date'
     const sortDir = searchParams.get('sortDir') === 'asc' ? 'asc' : 'desc'
 
-    // Parent-basis totals over the entire filtered set. Omitted (key absent)
-    // while a line-level filter is active, where the parent amount would
-    // misrepresent the filtered split portions.
-    const totals = hasLineLevelFilter(filters)
-      ? undefined
-      : loadTotalsByCurrency(prisma, userId, where)
-
-    const [total, transactions, totalsByCurrency] = await Promise.all([
-      prisma.transaction.count({ where }),
-      prisma.transaction.findMany({
+    // Count, page and totals share one read snapshot so a concurrent split
+    // edit cannot tear them apart. Totals are always reported: parent-basis
+    // with no line filter, matching-line portions with one (key omitted
+    // only when line totals are unavailable — never a partial sum).
+    const { total, transactions, totalsByCurrency } = await prisma.$transaction(async (tx) => {
+      const total = await tx.transaction.count({ where })
+      const transactions = await tx.transaction.findMany({
         where,
         include: {
           account: { include: { institution: true } },
@@ -145,7 +144,15 @@ export const GET = authedRoute({
           categoryRef: { include: { group: true } },
           payee: true,
           receipts: { select: { id: true } },
-          splits: { include: { project: true }, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] },
+          splits: {
+            include: {
+              project: true,
+              // Loaded only to evaluate the same-line predicate accurately;
+              // stripped from the serialized split below.
+              category: { select: { id: true, userId: true, groupId: true } },
+            },
+            orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+          },
         },
         // Secondary id ordering keeps identical primary keys (e.g. many
         // same-day entries) deterministic across pages — and identical to
@@ -153,14 +160,27 @@ export const GET = authedRoute({
         orderBy: [{ [sortBy]: sortDir }, { id: sortDir }],
         skip: (page - 1) * pageSize,
         take: pageSize,
-      }),
-      totals,
-    ])
+      })
+      const totalsByCurrency = hasLineLevelFilter(filters)
+        ? await loadLineTotalsByCurrency(tx, userId, parts)
+        : await loadTotalsByCurrency(tx, userId, parts.fullWhere)
+      return { total, transactions, totalsByCurrency }
+    }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
 
-    return ok(transactions.map((tx) => ({
-      ...withOwnedProjectRelation(userId, tx),
-      splits: tx.splits.map(split => withOwnedProjectRelation(userId, split)),
-    })), {
+    return ok(transactions.map((tx) => {
+      const matchedAmount = parts.linePredicates && tx.splits.length > 0
+        ? computeMatchedSplitAmount(userId, tx.splits, parts.linePredicates)
+        : undefined
+      return {
+        ...withOwnedProjectRelation(userId, tx),
+        ...(matchedAmount !== undefined ? { matchedAmount } : {}),
+        splits: tx.splits.map((split) => {
+          const serializedSplit = withOwnedProjectRelation(userId, split)
+          Reflect.deleteProperty(serializedSplit, 'category')
+          return serializedSplit
+        }),
+      }
+    }), {
       page,
       pageSize,
       total,

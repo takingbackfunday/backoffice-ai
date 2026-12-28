@@ -4,8 +4,17 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 // Real-browser tests for SDD bank-to-books §5 D2 client behaviour: the actual
-// TransactionTable (with useTransactionData URL sync + parent-basis totals)
-// mounted in Chrome against scripted /api/transactions responses.
+// TransactionTable (with useTransactionData URL sync + totals) mounted in
+// Chrome against scripted /api/transactions responses. R1a adds line-basis
+// totals (`lineCount`), `categoryGroupId` URL sync and split `matchedAmount`.
+
+interface FixtureSplit {
+  id: string
+  amount: string
+  categoryId: string | null
+  projectId: string | null
+  sortOrder: number
+}
 
 interface FixtureRow {
   id: string
@@ -15,6 +24,8 @@ interface FixtureRow {
   description: string
   categoryId: string | null
   projectId: string | null
+  splits?: FixtureSplit[]
+  matchedAmount?: string
 }
 
 const row = (over: Partial<FixtureRow> & { id: string }): FixtureRow => ({
@@ -33,6 +44,21 @@ const ssrRows = [
 ]
 
 const ACCOUNT_CURRENCY: Record<string, string> = { 'acc-1': 'EUR', 'acc-2': 'EUR' }
+
+// cat-1 and cat-2 both live in group-1 (see the harness category groups).
+const CATEGORY_GROUP: Record<string, string> = { 'cat-1': 'group-1', 'cat-2': 'group-1' }
+
+// −€100.00 split: −€30.00 on cat-1/project-1 and −€70.00 on cat-2/unassigned.
+const splitRowFixture: FixtureRow = row({
+  id: 'tx-5',
+  date: '2026-12-07T00:00:00.000Z',
+  amount: '-100.00',
+  description: 'Split purchase',
+  splits: [
+    { id: 'split-1', amount: '-30.00', categoryId: 'cat-1', projectId: 'project-1', sortOrder: 0 },
+    { id: 'split-2', amount: '-70.00', categoryId: 'cat-2', projectId: null, sortOrder: 1 },
+  ],
+})
 
 const ACCOUNT_MONTH_URL = 'accountId=acc-1&dateFrom=2026-12-01&dateTo=2026-12-31&returnTo=%2Freview%2Freview-1'
 
@@ -61,7 +87,10 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
           const accountFor = (id, name) => ({ id, name, currency: 'EUR', institution: null });
           const toRow = (r) => ({
             ...r, notes: null, category: null, categoryRef: null, payeeId: null, payee: null,
-            project: null, splits: [], receipts: [],
+            project: null,
+            splits: (r.splits ?? []).map((s) => ({ ...s, project: null })),
+            ...(r.matchedAmount !== undefined ? { matchedAmount: r.matchedAmount } : {}),
+            receipts: [],
             account: r.accountId === 'acc-1' ? accountFor('acc-1', 'Checking') : accountFor('acc-2', 'Savings'),
           });
           const ssr = ${JSON.stringify(ssrRows)};
@@ -135,11 +164,36 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
 
   afterAll(async () => { await browser?.close() })
 
+  const hasLineFilter = (params: URLSearchParams) =>
+    Boolean(params.get('projectId') || params.get('categoryId') || params.get('categoryGroupId'))
+
+  // One ledger line (an unsplit parent or a single split) satisfies every
+  // present line predicate — same-line semantics, like the real builder.
+  function lineMatches(
+    fields: { categoryId: string | null; projectId: string | null },
+    params: URLSearchParams,
+  ): boolean {
+    if (params.get('categoryId') && fields.categoryId !== params.get('categoryId')) return false
+    if (params.get('categoryGroupId') && (
+      !fields.categoryId || CATEGORY_GROUP[fields.categoryId] !== params.get('categoryGroupId')
+    )) return false
+    if (params.get('projectId') && fields.projectId !== params.get('projectId')) return false
+    return true
+  }
+
+  function matchingSplitAmounts(r: FixtureRow, params: URLSearchParams): number[] {
+    return (r.splits ?? []).filter((s) => lineMatches(s, params)).map((s) => Number(s.amount))
+  }
+
+  function rowMatchesLineFilters(r: FixtureRow, params: URLSearchParams): boolean {
+    if (r.splits?.length) return matchingSplitAmounts(r, params).length > 0
+    return lineMatches(r, params)
+  }
+
   function filteredRows(params: URLSearchParams): FixtureRow[] {
     return serverRows.filter((r) => {
       if (params.get('accountId') && r.accountId !== params.get('accountId')) return false
-      if (params.get('categoryId') && r.categoryId !== params.get('categoryId')) return false
-      if (params.get('projectId') && r.projectId !== params.get('projectId')) return false
+      if (hasLineFilter(params) && !rowMatchesLineFilters(r, params)) return false
       const day = r.date.slice(0, 10)
       if (params.get('dateFrom') && day < params.get('dateFrom')!) return false
       if (params.get('dateTo') && day > params.get('dateTo')!) return false
@@ -149,12 +203,26 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
     })
   }
 
-  function totalsFor(rows: FixtureRow[]): { currency: string; netActivity: string; entryCount: number }[] {
-    const buckets = new Map<string, { sum: number; count: number }>()
+  function totalsFor(
+    rows: FixtureRow[],
+    params: URLSearchParams,
+  ): { currency: string; netActivity: string; entryCount: number; lineCount?: number }[] {
+    const lineFiltered = hasLineFilter(params)
+    const buckets = new Map<string, { sum: number; count: number; lines: number }>()
     for (const r of rows) {
       const currency = ACCOUNT_CURRENCY[r.accountId] ?? 'EUR'
-      const bucket = buckets.get(currency) ?? { sum: 0, count: 0 }
-      bucket.sum += Number(r.amount)
+      const bucket = buckets.get(currency) ?? { sum: 0, count: 0, lines: 0 }
+      if (lineFiltered && r.splits?.length) {
+        // Line-basis: matching split portions only, each line counted.
+        const amounts = matchingSplitAmounts(r, params)
+        bucket.sum += amounts.reduce((acc, n) => acc + n, 0)
+        bucket.lines += amounts.length
+      } else if (lineFiltered) {
+        bucket.sum += Number(r.amount)
+        bucket.lines += 1
+      } else {
+        bucket.sum += Number(r.amount)
+      }
       bucket.count += 1
       buckets.set(currency, bucket)
     }
@@ -162,6 +230,7 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
       currency,
       netActivity: b.sum.toFixed(2),
       entryCount: b.count,
+      ...(lineFiltered ? { lineCount: b.lines } : {}),
     }))
   }
 
@@ -191,21 +260,25 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
         const pageNum = Math.max(1, Number(params.get('page') ?? '1'))
         const pageSize = Number(params.get('pageSize') ?? '200')
         const total = forcedTotal ?? filtered.length
-        const lineFiltered = Boolean(params.get('projectId') || params.get('categoryId') || params.get('categoryGroupId'))
-        const toApiRow = (r: FixtureRow) => ({
-          ...r,
-          notes: null,
-          category: null,
-          categoryRef: null,
-          payeeId: null,
-          payee: null,
-          project: null,
-          splits: [],
-          receipts: [],
-          account: r.accountId === 'acc-1'
-            ? { id: 'acc-1', name: 'Checking', currency: 'EUR', institution: null }
-            : { id: 'acc-2', name: 'Savings', currency: 'EUR', institution: null },
-        })
+        const lineFiltered = hasLineFilter(params)
+        const toApiRow = (r: FixtureRow) => {
+          const matched = lineFiltered && r.splits?.length ? matchingSplitAmounts(r, params) : undefined
+          return {
+            ...r,
+            notes: null,
+            category: null,
+            categoryRef: null,
+            payeeId: null,
+            payee: null,
+            project: null,
+            splits: (r.splits ?? []).map((s) => ({ ...s, project: null })),
+            ...(matched ? { matchedAmount: matched.reduce((acc, n) => acc + n, 0).toFixed(2) } : {}),
+            receipts: [],
+            account: r.accountId === 'acc-1'
+              ? { id: 'acc-1', name: 'Checking', currency: 'EUR', institution: null }
+              : { id: 'acc-2', name: 'Savings', currency: 'EUR', institution: null },
+          }
+        }
         await route.fulfill({
           contentType: 'application/json',
           body: JSON.stringify({
@@ -216,7 +289,7 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
               pageSize,
               total,
               totalPages: Math.ceil(total / pageSize),
-              ...(lineFiltered ? {} : { totalsByCurrency: totalsFor(filtered) }),
+              totalsByCurrency: totalsFor(filtered, params),
             },
           }),
         })
@@ -270,24 +343,87 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
     expect(urlParams().get('returnTo')).toBe('/review/review-1')
   })
 
-  it('hides parent-basis totals with the exact explanation while a category line filter is active, then restores them', { timeout: 30_000 }, async () => {
+  it('shows line-basis totals while a category line filter is active, then restores parent-basis totals', { timeout: 30_000 }, async () => {
     await mount()
     await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
 
     await selectFilter('Category', 'cat-1')
-    await page.getByTestId('totals-hidden-line-filter').waitFor()
-    expect(await page.getByTestId('totals-hidden-line-filter').innerText()).toBe(
-      'Filtered by project/category — full-account net activity hidden to avoid counting unallocated split portions',
-    )
-    expect(await page.getByTestId('observed-net-activity').count()).toBe(0)
+    // R1a: the category filter now reports the matching line (+€200.00 over
+    // the single cat-1 line) instead of hiding totals entirely.
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (1 matching line): +€200.00').waitFor()
+    expect(await page.getByTestId('totals-hidden-line-filter').count()).toBe(0)
     await expect.poll(() => events.some((e) => e.includes('categoryId=cat-1'))).toBe(true)
     expect(urlParams().get('categoryId')).toBe('cat-1')
 
     await selectFilter('Category', '')
     await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
-    expect(await page.getByTestId('totals-hidden-line-filter').count()).toBe(0)
+    expect(await page.getByTestId('observed-net-activity').getByText('matching line').count()).toBe(0)
     expect(urlParams().has('categoryId')).toBe(false)
     expect(urlParams().get('accountId')).toBe('acc-1')
+  })
+
+  it('syncs categoryGroupId to the URL and shows group line-basis totals', { timeout: 30_000 }, async () => {
+    await mount()
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
+
+    await selectFilter('Group', 'group-1')
+    // Both December rows sit in group-1 (cat-1 Food, cat-2 Travel): +€200.00
+    // and −€50.00 over 2 matching lines.
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 matching lines): +€150.00').waitFor()
+    await expect.poll(() => events.some((e) => e.includes('categoryGroupId=group-1'))).toBe(true)
+    expect(urlParams().get('categoryGroupId')).toBe('group-1')
+    expect(urlParams().get('accountId')).toBe('acc-1')
+    expect(await page.getByTestId('totals-hidden-line-filter').count()).toBe(0)
+
+    await selectFilter('Group', '')
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
+    expect(urlParams().has('categoryGroupId')).toBe(false)
+    expect(urlParams().get('accountId')).toBe('acc-1')
+  })
+
+  it('shows the matching split portion alongside the full bank amount', { timeout: 30_000 }, async () => {
+    await mount()
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
+
+    // The split lands in the scripted set only now, so the SSR-seeded
+    // parent-basis totals above stay untouched.
+    serverRows.push({ ...splitRowFixture })
+
+    await selectFilter('Category', 'cat-1')
+    // tx-1 (+€200.00, 1 line) plus the split's −€30.00 cat-1 line.
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 matching lines): +€170.00').waitFor()
+
+    const splitRow = page.locator('[data-row-id="tx-5"]')
+    await splitRow.waitFor()
+    await splitRow.getByText('-30.00 matching of -100.00 bank entry').waitFor()
+    // The parent bank amount stays primary and labelled as the bank entry;
+    // the partial amount is never presented as the bank amount.
+    const amountCell = await splitRow.getByTestId('cell-amount').innerText()
+    expect(amountCell).toContain('-100.00')
+    expect(amountCell).toContain('bank entry')
+  })
+
+  it('hides stale line-basis totals when a refresh under a line filter fails, then Retry restores them', { timeout: 45_000 }, async () => {
+    await mount()
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
+
+    await selectFilter('Category', 'cat-1')
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (1 matching line): +€200.00').waitFor()
+    // Let the line-filter fetch settle so the scripted failure hits the next change.
+    await page.waitForTimeout(1300)
+
+    failNextGet = true
+    await selectFilter('Category', '')
+
+    const alert = page.getByRole('alert').filter({ hasText: 'Could not refresh' })
+    await alert.waitFor()
+    expect(await alert.innerText()).toContain('Could not refresh — figures may be out of date')
+    // The stale line-basis figure is never presented as current.
+    expect(await page.getByTestId('observed-net-activity').count()).toBe(0)
+
+    await page.getByRole('button', { name: 'Retry' }).click()
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
+    expect(await page.getByRole('alert').count()).toBe(0)
   })
 
   it('syncs account and page to the URL without losing dates, returnTo or search text, and without fetch loops', { timeout: 45_000 }, async () => {

@@ -45,8 +45,8 @@ interface Props {
 
 const CURRENCY_SYMBOLS: Record<string, string> = { EUR: '€', USD: '$', GBP: '£' }
 
-/** `"Observed net activity (2 entries): +€150.00"` — never a balance label. */
-function formatObservedNetActivity({ currency, netActivity, entryCount }: TotalsByCurrencyEntry): string {
+/** `"Observed net activity (2 entries): +€150.00"` — never a balance label. Line-basis totals (R1a) read `"(N matching lines)"` instead. */
+function formatObservedNetActivity({ currency, netActivity, entryCount, lineCount }: TotalsByCurrencyEntry): string {
   const trimmed = netActivity.trim()
   const negative = trimmed.startsWith('-')
   const bare = negative ? trimmed.slice(1) : trimmed
@@ -57,6 +57,9 @@ function formatObservedNetActivity({ currency, netActivity, entryCount }: Totals
   const code = currency.toUpperCase()
   const symbol = CURRENCY_SYMBOLS[code]
   const signed = symbol ? `${sign}${symbol}${amount}` : `${sign}${amount} ${code}`
+  if (lineCount !== undefined) {
+    return `Observed net activity (${lineCount} matching ${lineCount === 1 ? 'line' : 'lines'}): ${signed}`
+  }
   return `Observed net activity (${entryCount} ${entryCount === 1 ? 'entry' : 'entries'}): ${signed}`
 }
 
@@ -322,11 +325,7 @@ export function TransactionTable({ initialRows, initialTotal, initialPage, initi
         </p>
       )}
 
-      {data.hasLineLevelFilter ? (
-        <p data-testid="totals-hidden-line-filter" className="text-xs text-muted-foreground">
-          Filtered by project/category — full-account net activity hidden to avoid counting unallocated split portions
-        </p>
-      ) : data.totalsByCurrency && data.totalsByCurrency.length > 0 ? (
+      {data.totalsByCurrency && data.totalsByCurrency.length > 0 ? (
         <div data-testid="observed-net-activity" className="flex flex-wrap gap-x-4 gap-y-1">
           {data.totalsByCurrency.map((t) => (
             <p key={t.currency} className="text-xs text-muted-foreground">{formatObservedNetActivity(t)}</p>

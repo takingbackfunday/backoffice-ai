@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   txCount: vi.fn(),
   txFindMany: vi.fn(),
   txGroupBy: vi.fn(),
+  txSplitAggregate: vi.fn(),
   txCreate: vi.fn(),
   accountFindUnique: vi.fn(),
   accountFindMany: vi.fn(),
@@ -21,6 +22,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   transaction: { count: mocks.txCount, findMany: mocks.txFindMany, groupBy: mocks.txGroupBy, create: mocks.txCreate },
+  transactionSplit: { aggregate: mocks.txSplitAggregate },
   account: { findUnique: mocks.accountFindUnique, findMany: mocks.accountFindMany },
   category: { findFirst: mocks.categoryFindFirst },
   payee: { findFirst: mocks.payeeFindFirst },
@@ -63,6 +65,7 @@ beforeEach(() => {
     { accountId: 'acct-1', _sum: { amount: '100.00' }, _count: { _all: 2 } },
   ])
   mocks.accountFindMany.mockResolvedValue([{ id: 'acct-1', currency: 'EUR' }])
+  mocks.txSplitAggregate.mockResolvedValue({ _sum: { amount: '-30.00' }, _count: { _all: 1 } })
   mocks.categoryFindFirst.mockResolvedValue({ id: 'cat-1' })
   mocks.payeeFindFirst.mockResolvedValue({ id: 'payee-1' })
   mocks.projectFindFirst.mockResolvedValue({
@@ -85,7 +88,14 @@ beforeEach(() => {
     payee: { findFirst: mocks.payeeFindFirst },
     project: { findFirst: mocks.projectFindFirst },
     userPreference: { findUnique: mocks.prefFindUnique },
-    transaction: { create: mocks.txCreate },
+    transaction: {
+      count: mocks.txCount,
+      findMany: mocks.txFindMany,
+      groupBy: mocks.txGroupBy,
+      create: mocks.txCreate,
+    },
+    transactionSplit: { aggregate: mocks.txSplitAggregate },
+    account: { findUnique: mocks.accountFindUnique, findMany: mocks.accountFindMany },
   }
   mocks.runTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(txClient))
 })
@@ -107,6 +117,7 @@ describe('GET /api/transactions project filter', () => {
             splits: { none: {} },
           },
           { splits: { some: {
+            userId: 'user-1',
             projectId: 'proj-1',
             project: { is: { id: 'proj-1', userId: 'user-1' } },
           } } },
@@ -140,7 +151,7 @@ describe('GET /api/transactions project filter', () => {
           { projectId: null },
           { project: { is: { userId: 'user-1', accountingRole: 'UNATTRIBUTED' } } },
         ], splits: { none: {} } },
-        { splits: { some: { OR: [
+        { splits: { some: { userId: 'user-1', OR: [
           { projectId: null },
           { project: { is: { userId: 'user-1', accountingRole: 'UNATTRIBUTED' } } },
         ] } } },
@@ -159,6 +170,7 @@ describe('GET /api/transactions project filter', () => {
           splits: { none: {} },
         },
         { splits: { some: {
+          userId: 'user-1',
           projectId: 'proj-foreign',
           project: { is: { id: 'proj-foreign', userId: 'user-1' } },
         } } },
@@ -346,6 +358,11 @@ describe('GET /api/transactions totalsByCurrency', () => {
       where: { userId: 'user-1', id: { in: ['acct-1'] } },
       select: { id: true, currency: true },
     })
+    // Count, page and totals share one RepeatableRead snapshot.
+    expect(mocks.runTransaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      { isolationLevel: 'RepeatableRead', timeout: 15_000 },
+    )
   })
 
   it('keeps totals identical across pages', async () => {
@@ -359,12 +376,49 @@ describe('GET /api/transactions totalsByCurrency', () => {
     '?projectId=unassigned',
     '?categoryId=cat-1',
     '?categoryGroupId=grp-1',
-  ])('omits totals (and skips the group-by) under line-level filter %s', async (qs) => {
+  ])('returns matching-line totals under line-level filter %s', async (qs) => {
+    // Entry grouping (distinct parents), then the unsplit branch; the split
+    // branch is the aggregate (-30 over 1 line from the default mock).
+    mocks.txGroupBy
+      .mockResolvedValueOnce([{ accountId: 'acct-1', _count: { _all: 2 } }])
+      .mockResolvedValueOnce([{ accountId: 'acct-1', _sum: { amount: '-100.00' }, _count: { _all: 1 } }])
     const response = await get(qs)
     expect(response.status).toBe(200)
     const json = await response.json()
+    expect(json.meta.totalsByCurrency).toEqual([
+      { currency: 'EUR', netActivity: '-130.00', entryCount: 2, lineCount: 2 },
+    ])
+    expect(mocks.txGroupBy).toHaveBeenCalledTimes(2)
+    expect(mocks.txSplitAggregate).toHaveBeenCalledTimes(1)
+    expect(mocks.txSplitAggregate.mock.calls[0][0]).toMatchObject({
+      where: {
+        userId: 'user-1',
+        transaction: { AND: [expect.anything(), { accountId: { in: ['acct-1'] } }] },
+      },
+      _sum: { amount: true },
+      _count: { _all: true },
+    })
+    expect(mocks.runTransaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      { isolationLevel: 'RepeatableRead', timeout: 15_000 },
+    )
+  })
+
+  it('returns an empty (present) totals list when a line filter matches nothing', async () => {
+    mocks.txGroupBy.mockResolvedValue([])
+    const response = await get('?categoryId=cat-1')
+    expect(response.status).toBe(200)
+    const json = await response.json()
+    expect(json.meta.totalsByCurrency).toEqual([])
+  })
+
+  it('omits totals only when line totals are unavailable (unowned account)', async () => {
+    mocks.txGroupBy.mockResolvedValue([{ accountId: 'acct-foreign', _count: { _all: 1 } }])
+    mocks.accountFindMany.mockResolvedValue([])
+    const response = await get('?categoryId=cat-1')
+    expect(response.status).toBe(200)
+    const json = await response.json()
     expect(json.meta).not.toHaveProperty('totalsByCurrency')
-    expect(mocks.txGroupBy).not.toHaveBeenCalled()
   })
 
   it('still returns totals under transaction-level filters', async () => {
@@ -382,13 +436,62 @@ describe('GET /api/transactions totalsByCurrency', () => {
   })
 })
 
+describe('GET /api/transactions matchedAmount', () => {
+  const splitTx = () => ({
+    id: 'tx-1', projectId: null, project: null,
+    splits: [
+      {
+        id: 'split-1', amount: '-30.00', userId: 'user-1', categoryId: 'cat-1', projectId: 'proj-1',
+        project: { id: 'proj-1', userId: 'user-1', accountingRole: 'STANDARD' },
+        category: { id: 'cat-1', userId: 'user-1', groupId: 'grp-1' },
+      },
+      {
+        id: 'split-2', amount: '-70.00', userId: 'user-1', categoryId: 'cat-2', projectId: 'proj-2',
+        project: { id: 'proj-2', userId: 'user-1', accountingRole: 'STANDARD' },
+        category: { id: 'cat-2', userId: 'other-user', groupId: 'grp-secret-foreign' },
+      },
+    ],
+  })
+
+  it('attaches the matching split portion to the transaction row under a line filter', async () => {
+    mocks.txFindMany.mockResolvedValue([splitTx()])
+    const response = await get('?categoryId=cat-1&projectId=proj-1')
+    expect(response.status).toBe(200)
+    const json = await response.json()
+    expect(json.data[0].matchedAmount).toBe('-30.00')
+    expect(json.data[0].splits[0]).not.toHaveProperty('matchedAmount')
+    // The split category relation is loaded for the predicate, then stripped
+    // from the payload — foreign category details never leak.
+    expect(mocks.txFindMany.mock.calls[0][0].include.splits.include.category).toEqual({
+      select: { id: true, userId: true, groupId: true },
+    })
+    expect(json.data[0].splits[0]).not.toHaveProperty('category')
+    expect(JSON.stringify(json)).not.toContain('grp-secret-foreign')
+  })
+
+  it('does not attach matchedAmount without a line filter or for unsplit rows', async () => {
+    mocks.txFindMany.mockResolvedValue([splitTx()])
+    let json = await (await get()).json()
+    expect(json.data[0]).not.toHaveProperty('matchedAmount')
+
+    vi.clearAllMocks()
+    mocks.txCount.mockResolvedValue(1)
+    mocks.txFindMany.mockResolvedValue([{ id: 'tx-1', projectId: null, project: null, splits: [] }])
+    mocks.txGroupBy.mockResolvedValue([])
+    json = await (await get('?categoryId=cat-1')).json()
+    expect(json.data[0]).not.toHaveProperty('matchedAmount')
+  })
+})
+
 describe('GET /api/transactions fail-closed filters', () => {
   it('owner-scopes category and group filters so foreign ids match nothing', async () => {
     let response = await get('?categoryId=cat-foreign')
     expect(response.status).toBe(200)
     expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
-      categoryId: 'cat-foreign',
-      categoryRef: { is: { id: 'cat-foreign', userId: 'user-1' } },
+      AND: [{ OR: [
+        { splits: { none: {} }, categoryId: 'cat-foreign', categoryRef: { is: { id: 'cat-foreign', userId: 'user-1' } } },
+        { splits: { some: { userId: 'user-1', categoryId: 'cat-foreign', category: { is: { id: 'cat-foreign', userId: 'user-1' } } } } },
+      ] }],
     })
 
     vi.clearAllMocks()
@@ -398,7 +501,10 @@ describe('GET /api/transactions fail-closed filters', () => {
     response = await get('?categoryGroupId=grp-foreign')
     expect(response.status).toBe(200)
     expect(mocks.txFindMany.mock.calls[0][0].where).toMatchObject({
-      categoryRef: { is: { groupId: 'grp-foreign', userId: 'user-1' } },
+      AND: [{ OR: [
+        { splits: { none: {} }, categoryRef: { is: { groupId: 'grp-foreign', userId: 'user-1' } } },
+        { splits: { some: { userId: 'user-1', category: { is: { groupId: 'grp-foreign', userId: 'user-1' } } } } },
+      ] }],
     })
   })
 
