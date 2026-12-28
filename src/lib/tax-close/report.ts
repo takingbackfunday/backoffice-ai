@@ -248,6 +248,9 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
 
   // Both sides of a movement are balance-sheet activity. The underlying card
   // purchase is a separate ledger row and retains its own tax treatment.
+  // Split legs are skipped here too (parity with the Financial Statements
+  // loader, which drops a split+matched leg): a legacy split+match row is
+  // not treated as matched by either reader.
   const matchedById = new Map<string, number>()
   const legCounts = new Map<string, number>()
   for (const { fromTransactionId, toTransactionId } of movements) {
@@ -256,7 +259,7 @@ async function loadReport(userId: string, closeId: string, db: Prisma.Transactio
   for (const movement of movements) {
     const from = ledger.get(movement.fromTransactionId)
     const to = ledger.get(movement.toTransactionId)
-    if (!from || !to || from.accountId === to.accountId || from.account.currency !== to.account.currency ||
+    if (!from || !to || from.splits?.length || to.splits?.length || from.accountId === to.accountId || from.account.currency !== to.account.currency ||
         from.cents * to.cents >= 0 || legCounts.get(from.id) !== 1 || legCounts.get(to.id) !== 1) continue
     const matchedCents = centsFromDecimal(movement.matchedAmount)
     if (matchedCents <= 0 || matchedCents > Math.min(Math.abs(from.cents), Math.abs(to.cents))) continue

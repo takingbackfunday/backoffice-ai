@@ -66,6 +66,26 @@ describe('rental report safety', () => {
     expect(report.allocationVersions).toEqual({ purchase: 1 })
   })
 
+  it('skips a split+matched leg like Financial Statements (R2a-3)', async () => {
+    mocks.ledger.mockResolvedValue([
+      { id: 'pay', accountId: 'bank', account: { currency: 'USD' }, amount: money('-110.00'),
+        splits: [{ id: 'split-pay', amount: money('-110.00'), categoryId: null, projectId: null, sortOrder: 0,
+          project: { accountingRole: 'STANDARD' } }] },
+      { id: 'credit', accountId: 'card', account: { currency: 'USD' }, amount: money('100.00'), splits: [] },
+      { id: 'purchase', accountId: 'card', account: { currency: 'USD' }, amount: money('-100.00'), splits: [] },
+    ])
+    const report = await buildTaxCloseReport('owner', 'close-1')
+    expect(report.bridge.ties).toBe(true)
+    // The matched cents are no longer excluded: neither leg is treated as
+    // matched, so both fall through as unresolved (FS parity).
+    expect(report.bridge.buckets.excluded).toMatchObject({ inflowCents: 0, outflowCents: 0 })
+    expect(report.candidateTaxLines).toEqual({ rentIncomeCents: 0, expenseCents: 10_000 })
+    expect(report.unresolvedItems).toEqual(expect.arrayContaining([
+      { transactionId: 'pay', amountCents: -11_000, reason: 'no allocation set' },
+      { transactionId: 'credit', amountCents: 10_000, reason: 'no allocation set' },
+    ]))
+  })
+
   it('does not use a candidate allocation that conflicts with the movement', async () => {
     mocks.allocations.mockResolvedValue([{ transactionId: 'pay', version: 1, lines: [{ treatment: 'EXPENSE', amount: money('-110.00') }] }])
     const report = await buildTaxCloseReport('owner', 'close-1')

@@ -483,10 +483,27 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   }
 
   // ── Movement matches (rule 2), filtered to provably valid matches ────────
-  const matches = await findInChunks(ids, chunk => db.movementMatch.findMany({
+  const fetchedMatches = await findInChunks(ids, chunk => db.movementMatch.findMany({
     where: { userId, OR: [{ fromTransactionId: { in: chunk } }, { toTransactionId: { in: chunk } }] },
     orderBy: { id: 'asc' },
   }))
+  // The chunked OR query can return the same persisted row twice when its
+  // legs fall in different chunks. Dedupe by persisted match id only — the
+  // same row fetched twice is one match; distinct ids (even identical
+  // economics from separate closes) stay separate decisions and still fail
+  // closed below, never silently picking a winner. Sort by id so leg
+  // counting, iteration and skip notes are deterministic.
+  const seenMatchIds = new Set<string>()
+  const matches = fetchedMatches.filter(match => {
+    if (!match.id) return true
+    if (seenMatchIds.has(match.id)) return false
+    seenMatchIds.add(match.id)
+    return true
+  }).sort((a, b) => {
+    const left = String(a.id ?? '')
+    const right = String(b.id ?? '')
+    return left < right ? -1 : left > right ? 1 : 0
+  })
   const legCounts = new Map<string, number>()
   for (const match of matches) {
     legCounts.set(match.fromTransactionId, (legCounts.get(match.fromTransactionId) ?? 0) + 1)
@@ -497,21 +514,47 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
   // (e.g. −€110 against +€100) leaves a visible −€10 remainder downstream.
   // One-leg-in-scope boundary: when only one leg's account is in
   // `set.accountIds`, `txById` omits the absent leg and the match is skipped
-  // here — its currency, splits and duplicate-match validity cannot be
+  // here silently — its currency, splits and duplicate-match validity cannot be
   // verified inside scope. The in-scope leg then classifies on its own
   // category/allocation (the loader asymmetry pinned in classify/preview tests).
+  // When both legs are in scope, a skipped match fails closed (it never
+  // classifies as a movement) and pushes one deterministic line onto
+  // `notes` naming the match and both legs.
   const movementMatchesByLineId = new Map<string, MovementMatchInput>()
   for (const match of matches) {
     const from = txById.get(match.fromTransactionId)
     const to = txById.get(match.toTransactionId)
-    if (!from || !to || from.splits.length > 0 || to.splits.length > 0) continue
-    if (from.accountId === to.accountId || from.account.currency !== to.account.currency) continue
+    if (!from || !to) continue
+    const skip = (reason: string) =>
+      notes.push(`Movement match ${match.id} was ignored: ${reason} (legs ${from.id}, ${to.id}).`)
+    if (from.splits.length > 0 || to.splits.length > 0) {
+      const splitLegIds = [...(from.splits.length ? [from.id] : []), ...(to.splits.length ? [to.id] : [])]
+      skip(splitLegIds.length === 1 ? `leg ${splitLegIds[0]} has splits` : `legs ${splitLegIds.join(', ')} have splits`)
+      continue
+    }
+    if (from.accountId === to.accountId) {
+      skip(`both legs are on the same account ${from.accountId}`)
+      continue
+    }
+    if (from.account.currency !== to.account.currency) {
+      skip(`leg currencies differ (${from.account.currency} vs ${to.account.currency})`)
+      continue
+    }
     const fromCents = centsFromDecimal(from.amount)
     const toCents = centsFromDecimal(to.amount)
     const matchedCents = centsFromDecimal(match.matchedAmount)
-    if (fromCents * toCents >= 0 || matchedCents <= 0 || matchedCents > Math.min(Math.abs(fromCents), Math.abs(toCents))) continue
-    if (legCounts.get(from.id) !== 1 || legCounts.get(to.id) !== 1) continue
-    if (movementMatchesByLineId.has(from.id) || movementMatchesByLineId.has(to.id)) continue
+    if (fromCents * toCents >= 0 || matchedCents <= 0 || matchedCents > Math.min(Math.abs(fromCents), Math.abs(toCents))) {
+      skip('leg signs or the matched amount are invalid')
+      continue
+    }
+    if (legCounts.get(from.id) !== 1 || legCounts.get(to.id) !== 1) {
+      skip('a leg is covered by multiple conflicting movement matches')
+      continue
+    }
+    if (movementMatchesByLineId.has(from.id) || movementMatchesByLineId.has(to.id)) {
+      skip('a leg is already covered by another movement match')
+      continue
+    }
     const fromSigned = fromCents < 0 ? -matchedCents : matchedCents
     const toSigned = toCents < 0 ? -matchedCents : matchedCents
     movementMatchesByLineId.set(from.id, {
