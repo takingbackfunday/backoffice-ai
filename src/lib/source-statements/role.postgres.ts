@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import type { Account } from '@/generated/prisma/client'
+import { accountImpact } from '@/lib/accounts'
 import { adminDb, adminPg, appDb, operatorDb, APP_ROLE } from './fixture-postgres'
-import { purgeSourceStatementsForOwner } from './purge'
+import { countSourceStatementsForOwner, purgeSourceStatementsForOwner } from './purge'
 import { assertSourceCaptureRole } from './role'
 
 let userId!: string
@@ -140,11 +141,39 @@ it('actually denies the app role purge EXECUTE, but the operator purge succeeds'
   await expect(appDb.$queryRaw`SELECT * FROM public.backoffice_purge_source_statements_for_owner(${userId})`)
     .rejects.toThrow(/permission denied/)
 
-  const [row] = await operatorDb.$queryRaw<{ batches_deleted: number | string | bigint; lines_deleted: number | string | bigint }[]>`
-    SELECT "batches_deleted", "lines_deleted" FROM public.backoffice_purge_source_statements_for_owner(${userId})`
-  expect({ batches: Number(row.batches_deleted), lines: Number(row.lines_deleted) }).toEqual({ batches: 1, lines: 1 })
+  expect(await countSourceStatementsForOwner(operatorDb, userId)).toEqual({ batches: 1, lines: 1 })
+  expect(await purgeSourceStatementsForOwner(operatorDb, userId)).toEqual({ batchesDeleted: 1, linesDeleted: 1 })
+  expect(await countSourceStatementsForOwner(operatorDb, userId)).toEqual({ batches: 0, lines: 0 })
   expect(await adminDb.sourceStatementBatch.count({ where: { accountId: account.id } })).toBe(0)
   expect(await adminDb.sourceStatementLine.count({ where: { id: foreign.line.id } })).toBe(1)
+})
+
+it('keeps account deletion probes working without exposing legacy credentials', async () => {
+  await adminDb.encryptedCredential.create({ data: { accountId: account.id, ciphertext: 'x', iv: 'y', authTag: 'z' } })
+  try {
+    expect((await accountImpact(appDb, userId, account.id)).blockers).toEqual([{ label: 'bank credential', count: 1 }])
+    await expect(appDb.$queryRaw`SELECT ciphertext FROM "EncryptedCredential"`).rejects.toThrow(/permission denied/)
+    await expect(appDb.$queryRaw`SELECT steps FROM "BankPlaybook"`).rejects.toThrow(/permission denied/)
+    await expect(appDb.$executeRaw`DELETE FROM "EncryptedCredential" WHERE "accountId" = ${account.id}`)
+      .rejects.toThrow(/permission denied/)
+  } finally {
+    await adminDb.encryptedCredential.deleteMany({ where: { accountId: account.id } })
+  }
+})
+
+it('inserts a worker event with its generated sequence ID', async () => {
+  const session = await appDb.bankImportSession.create({
+    data: { userId, accountId: account.id, bankKey: 'synthetic', dateFrom: '2026-12-01',
+      dateTo: '2026-12-31', expiresAt: new Date('2027-01-01T00:00:00Z') },
+  })
+  try {
+    const event = await appDb.bankImportEvent.create({
+      data: { sessionId: session.id, type: 'status', message: 'synthetic' },
+    })
+    expect(event.id).toBeGreaterThan(0)
+  } finally {
+    await adminDb.bankImportSession.delete({ where: { id: session.id } })
+  }
 })
 
 it('refuses the database owner login', async () => {

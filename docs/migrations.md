@@ -17,8 +17,14 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
   - `source-statement-guard.sql` — evidence validation, immutability and owner purge.
   `scripts/apply-sql-guards.mjs` reapplies the guards and verifies the view,
   guard functions and key triggers exist.
-- **Manual grants**: `docs/sql/source-statement-roles.sql` is separate from both
-  migrations and guards. See [the operator runbook](source-statement-roles.md).
+- **Role grants**: use the direct migration owner's `DIRECT_URL`. `pnpm db:guards`
+  runs `source-statement-roles.sql` **then** `app-baseline-grants.sql` when both
+  logins and both evidence tables exist. It commits the view rebuild, guards,
+  checks and grants together, separately from migrations. Neither login, or
+  both logins before either table, logs a skip; one login or one table fails.
+  Require the **synced grants** result for cutover. Classify new public relations
+  in the baseline policy; unclassified objects stop the role rehearsal in CI.
+  See [the operator runbook](source-statement-roles.md) for verification and rollback.
 - **Disposable CI databases** may keep `prisma db push` + `pnpm db:guards` for speed;
   CI also rehearses `pnpm db:migrate:deploy` on a fresh database.
 

@@ -10,9 +10,9 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import pg from 'pg'
 
-const url = process.env.DIRECT_URL || process.env.DATABASE_URL
-if (!url || /@localhost\/x$/.test(url)) {
-  console.error('db:guards: set DIRECT_URL (or DATABASE_URL) to a real Postgres database.')
+const url = process.env.DIRECT_URL
+if (!url || /@localhost\/x$/.test(url) || /-pooler\./i.test(url)) {
+  console.error('db:guards: set DIRECT_URL to the direct migration connection.')
   process.exit(1)
 }
 
@@ -26,16 +26,24 @@ const SQL_FILES = [
 
 const client = new pg.Client({
   connectionString: url,
-  ssl: /neon\.tech/.test(url) ? { rejectUnauthorized: false } : undefined,
 })
+
+// Keep the standalone SQL scripts transactional, but commit the runner's view
+// replacement, guard checks and grants together. A failed sync must not drop
+// the live LedgerLine grants or leave a newly authorized purge operator.
+async function apply(file) {
+  const sql = readFileSync(join(root, file), 'utf8')
+  const body = /^(?:--[^\n]*\n|\s)*BEGIN;\s*([\s\S]+?)\s*COMMIT;\s*$/i.exec(sql)?.[1]
+  if (!body || /^\s*(?:BEGIN|COMMIT|ROLLBACK)\s*;/im.test(body)) {
+    throw new Error(`Expected a single BEGIN; … COMMIT; wrapper in ${file}`)
+  }
+  await client.query(body)
+}
 
 try {
   await client.connect()
-  for (const file of SQL_FILES) {
-    const sql = readFileSync(join(root, file), 'utf8')
-    await client.query(sql)
-    console.log(`apply-sql-guards: applied ${file}`)
-  }
+  await client.query("BEGIN; SET LOCAL search_path = public, pg_temp; SET LOCAL lock_timeout = '5s'")
+  for (const file of SQL_FILES) await apply(file)
 
   const view = await client.query(`SELECT to_regclass('public."LedgerLine"') AS reg`)
   if (!view.rows[0]?.reg) throw new Error('LedgerLine view missing after applying guards')
@@ -99,14 +107,37 @@ try {
   if (missing.length > 0) {
     throw new Error(`Missing expected triggers: ${missing.join(', ')}`)
   }
-  const disabled = expected.filter(key => triggerEnabled.get(key) === 'D')
+  const disabled = expected.filter(key => triggerEnabled.get(key) !== 'O')
   if (disabled.length > 0) {
-    throw new Error(`Disabled expected triggers (tgenabled = 'D'): ${disabled.join(', ')}`)
+    throw new Error(`Expected origin-enabled triggers: ${disabled.join(', ')}`)
   }
 
   console.log(`apply-sql-guards: verified view, ${foundFns.size} functions and ${expected.length} key triggers`)
   console.log(`apply-sql-guards: ${triggers.rows.length} public triggers installed`)
+
+  const roleCheck = await client.query(`
+    SELECT rolname FROM pg_roles
+    WHERE rolname IN ('backoffice_app', 'backoffice_operator')
+    ORDER BY rolname
+  `)
+  const foundRoles = roleCheck.rows.map(r => r.rolname)
+  if (foundRoles.length === 1) {
+    throw new Error(`Partial role setup: found only ${foundRoles[0]}; provision both backoffice_app and backoffice_operator`)
+  }
+  let result = 'backoffice_app/backoffice_operator not provisioned; skipped role grants'
+  if (foundRoles.length === 2) {
+    if (batchReg) {
+      await apply('docs/sql/source-statement-roles.sql')
+      await apply('docs/sql/app-baseline-grants.sql')
+      result = 'synced grants for backoffice_app and backoffice_operator'
+    } else {
+      result = 'skipped role grants (source-statement tables not migrated yet)'
+    }
+  }
+  await client.query('COMMIT')
+  console.log(`apply-sql-guards: ${result}`)
 } catch (err) {
+  await client.query('ROLLBACK').catch(() => {})
   console.error('apply-sql-guards: failed —', err instanceof Error ? err.message : err)
   process.exitCode = 1
 } finally {

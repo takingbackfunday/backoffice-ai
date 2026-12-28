@@ -12,6 +12,8 @@ node_modules
 CLAUDE.md
 **/CLAUDE.md
 HANDOVER.md
+HANDOVER-*.md
+scripts/run-rules-agent.ts
 INFRASTRUCTURE.md
 docs/bank-import/SESSION_HANDOFF.md
 docs/bank-import/SDD-dynamic-bank-connections.md

@@ -12,39 +12,45 @@ Neon roles created through management interfaces may inherit `neon_superuser`;
 verify actual memberships. Passwords belong only in the secret manager:
 
 - `backoffice_app` — `CONNECT`, `USAGE` on `public`, `SELECT`+`INSERT` on
-  `public."SourceStatementBatch"`/`"SourceStatementLine"` only.
+  `public."SourceStatementBatch"`/`"SourceStatementLine"` only (plus ledger
+  baseline grants synced by `docs/sql/app-baseline-grants.sql`).
 - `backoffice_operator` — same `CONNECT`/`USAGE`, `SELECT` on both source
-  tables, and `EXECUTE` on
-  `public.backoffice_purge_source_statements_for_owner(text)` only.
+  tables, `SELECT (id, "userId")` only on `public."Account"` for owner counts, and
+  `EXECUTE` on `public.backoffice_purge_source_statements_for_owner(text)` only.
 
 Neither may be a superuser/`CREATEDB`/`CREATEROLE`/`REPLICATION`/
-`BYPASSRLS`, own the database/`public`/source tables/guard or purge
-functions, hold schema `CREATE`, column `UPDATE`, `TRIGGER` privilege, or be
+`BYPASSRLS`, own the database, `public` or its relations/functions, hold
+database or public schema `CREATE`, modify existing evidence, or be
 a **member of any role** (`pg_auth_members.member` = the role). Reverse rows
-(`roleid` = the role, e.g. a PostgreSQL 16+ creator membership) are not
-checked. `docs/sql/source-statement-roles.sql` only revokes/grants the
-objects above and aborts (transaction rollback) if a role is missing,
-unsafe, a member, or owns a protected object — or if the tables are absent.
+(`roleid` = the role, e.g. a PostgreSQL 16+ creator membership) describe
+who holds the role. Review who can administer, inherit or assume
+either role; accept only trusted administration. Review role settings and
+default privileges before cutover. No blanket future grants.
 
-## Provision enabled capture
+## Rehearse first, then repeat only on an approved target
 
-1. Pre-create both login roles as above, with no memberships.
-2. Apply tracked migrations, then `pnpm db:guards`.
-3. As the table owner (e.g. Neon `neondb_owner`; no superuser assumed) over
-   a direct, non-pooled connection, apply `source-statement-roles.sql` as
-   one script. It is a manual step — not part of migrations/`db:guards`.
-4. Rehearse on an isolated Neon database with synthetic data, including the
-   application baseline below. Use the production transport (pooled
-   `DATABASE_URL`, PrismaNeon WebSocket adapter). Run `assertSourceCaptureRole`
-   inside a transaction, test normal app flows including import, verify denied
-   destructive access, and prove operator purge over a direct connection.
-   Local PrismaPg tests cannot prove Neon pooling or application-wide grants.
-5. At a separately approved cutover, switch runtime `DATABASE_URL` only. Keep
-   migration credentials out of the runtime and operator credentials out of
-   both. Recheck the pooled login before any enablement. Leave capture off
-   until rollout approval. If verification fails, stop capture first; retain
-   the tables and guards, fix grants, then recheck. Never use owner credentials
-   as a fallback for capture.
+1. Use a fresh empty synthetic Neon project, never a production copy or a
+   target with exposed credentials. Disable jobs and external integrations.
+   Check project, branch and database independently for direct and pooled
+   endpoints. Provision via SQL as `neondb_owner`: check `createrole_self_grant`
+   is empty, create both as `NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+   NOREPLICATION NOBYPASSRLS`, securely provision distinct passwords, then
+   enable `LOGIN`. Never put credentials in SQL history, arguments, output or
+   files. Review memberships in both directions.
+2. Apply tracked migrations (`pnpm db:migrate:deploy`), then `pnpm db:guards`
+   with the **direct** migration connection. Drain writers first: the runner
+   rebuilds `LedgerLine` and triggers, with a five-second lock timeout. Both
+   roles and both evidence tables must exist for `source-statement-roles.sql`
+   (role checks and evidence) **then** `app-baseline-grants.sql` (below).
+   Require **synced grants**. Zero roles or both roles without either table
+   logs a skip; one role or one table fails. A failure rolls back the entire
+   guard run, **not** earlier migrations or pre-existing excessive access.
+   Stop, isolate unsafe logins, resolve the cause and rerun before switching.
+3. Use pooled `PrismaNeon` WebSocket transactions as the app, direct as
+   operator. Verify below. On synthetic data only, test CSV preview/commit
+   with checks off and on, denied writes, ledger locks, pivot, worker event
+   insertion and owner A purge with B intact. Reapply guards and repeat.
+   Rehearse switching both runtimes back and verifying access again.
 
 Check each Neon branch separately. Roles are cluster-global on local PostgreSQL;
 use a fresh disposable cluster for local tests.
@@ -57,8 +63,8 @@ As `backoffice_app`: `session_user` and `current_user` both
 tables; purge `EXECUTE` false; schema `CREATE` false; no column `UPDATE`
 (`has_column_privilege` per column); membership count with
 `WHERE member = (SELECT oid FROM pg_roles WHERE rolname = 'backoffice_app')`
-is 0; tables/schema/functions owned by the migration owner, never a
-`backoffice_*` role. Check that all seven triggers have the expected event,
+is 0; tables/functions owned by the migration owner and schema owned by
+`pg_database_owner` or the trusted owner. Check that all seven triggers have the expected event,
 function, owner and enabled state. The purge must be `SECURITY DEFINER` and
 the helper and guard functions invoker-rights, all with `search_path = public,
 pg_temp`. Only the operator and trusted function owner have purge grants.
@@ -66,15 +72,57 @@ Review who can assume those roles. A privileged administrator remains trusted.
 This protects retained evidence from destructive application writes; an
 authorized inserter cannot attest that an uploaded file is authentic.
 
-## Application baseline grants (separate, per-object)
+## Application baseline (automated via `pnpm db:guards`)
 
-The app still needs its pre-existing per-table grants on the ledger tables
-it uses plus `USAGE`/`SELECT` on their sequences. Grant those object by
-object in the same operator step — never `GRANT ALL ON ALL TABLES` — and
-keep the source tables at exactly `SELECT, INSERT` with no purge `EXECUTE`
-for the app. Any baseline, `PUBLIC`, default-privilege or membership grant
-that widens this fails the runtime gate closed. Ownership transfers are a
-separate approved change; the SQL file never moves ownership.
+The runner resets both logins' direct relation grants and checks for residual
+effective access (including individual columns) before regranting. Investigate
+shared grants separately. The sync rejects default table/sequence grants to
+either login or `PUBLIC` and any other executable `SECURITY DEFINER` routine
+in `public` available to those logins. The runtime capture gate checks the
+evidence boundary, not the entire baseline.
+
+| Public object | App | Operator |
+|---|---|---|
+| Both source tables | SELECT, INSERT | SELECT |
+| `Account` | SELECT, INSERT, UPDATE, DELETE | SELECT only `id`, `userId` |
+| Other approved writable tables, including `BankImportPlaybook` | SELECT, INSERT, UPDATE, DELETE | None |
+| Legacy `BankPlaybook`, `EncryptedCredential`, `SyncJob` | SELECT only `accountId` for deletion checks | None |
+| `TenantFile`, `LedgerLine` | SELECT | None |
+| `BankImportEvent.id` sequence | USAGE | None |
+| `_prisma_migrations` | None | None |
+
+Check `has_column_privilege` as well as `has_table_privilege` and
+`has_sequence_privilege` against this policy. Table grants describe direct
+access, not foreign-key cascades. A new public relation must be classified in
+`app-baseline-grants.sql`; the migration rehearsal names unclassified objects.
+Do not run the baseline independently.
+
+## Production cutover and rollback — separate approvals
+
+- Keep `SOURCE_STATEMENT_CHECK_ENABLED` off. Before provisioning, verify the
+  rehearsal, independently available migration access, prior image IDs and
+  recoverable prior pooled secrets in the secret manager (Fly digests cannot
+  restore them). Confirm neither image contains credential-bearing scripts;
+  build exclusions do not remove files from existing images. Resolve any
+  exposure separately before treating the role boundary as effective.
+- After approved Neon provisioning and verification, drain imports, sessions
+  and background work. Get separate approval per app for secret changes and
+  restarts/deploys. Switch `backoffice-ai-worker` and `backoffice-ai` one at a
+  time to pooled `backoffice_app`; remove the web `DIRECT_URL` secret. Neither
+  app gets migration or operator credentials. A worker boot can claim jobs;
+  do not wake it as a passive test.
+- Before resuming, check each actual runtime's pooled identity and target,
+  `assertSourceCaptureRole` inside a read-only transaction, and a harmless
+  table/view read. Report booleans only. HTTP health checks do not query
+  Postgres. Check all machines, including replacements.
+- On failure, halt rollout and keep writers drained. If capture was enabled,
+  obtain approval to disable it first. Prefer correcting grants under approval.
+  Otherwise restore each affected app's previously verified pooled secret
+  under explicit approval, restart and recheck the prior login and reads.
+  Image rollback alone does not restore a secret. Never restore an exposed
+  credential or use owner credentials for enabled capture. Retain evidence,
+  guards and erasure access; do not undo migrations. Keep capture off pending
+  a separate rollout decision (the current switch is global).
 
 ## Local verification
 
@@ -84,3 +132,5 @@ an explicit port, database ending `_test` and no URL options. Run
 `pnpm test:source-statements-postgres`. The serial role and import suites
 refuse existing logins, create temporary ones and remove them after testing.
 The routes use the actual restricted login; fixture setup uses the local admin.
+The suite invokes the real runner for fresh and over-granted roles, repeated
+application, skips and failures. These local PrismaPg tests do not prove pooling.

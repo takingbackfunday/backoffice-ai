@@ -1,5 +1,5 @@
+import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { PrismaPg } from '@prisma/adapter-pg'
 import pg from 'pg'
 import { afterAll, beforeAll } from 'vitest'
@@ -32,6 +32,19 @@ export let adminDb: PrismaClient
 export let appDb: PrismaClient
 export let operatorDb: PrismaClient
 const createdRoles: string[] = []
+
+// Use the production entry point, including ordering, transaction and skip
+// logic. Never inherit an ambient DIRECT_URL or other connection settings.
+export function runGuards() {
+  const url = parseTestDatabaseUrl(process.env.SOURCE_STATEMENTS_TEST_DATABASE_URL ?? '')
+  const result = spawnSync(process.execPath, ['scripts/apply-sql-guards.mjs'], {
+    env: { NODE_ENV: 'test', DIRECT_URL: url.href }, encoding: 'utf8', timeout: 15_000,
+  })
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(result.stderr || 'Guard runner failed')
+  return result.stdout
+}
+
 beforeAll(async () => {
   const raw = process.env.SOURCE_STATEMENTS_TEST_DATABASE_URL
   if (!raw) throw new Error('SOURCE_STATEMENTS_TEST_DATABASE_URL is required for role.postgres.ts')
@@ -74,22 +87,7 @@ beforeAll(async () => {
     passwords[role] = password
   }
 
-  const rolesSql = await readFile(
-    new URL('../../../docs/sql/source-statement-roles.sql', import.meta.url), 'utf8',
-  )
-  await adminPg.query(rolesSql)
-
-  // Minimal local baseline for this disposable test only (runbook: baseline
-  // grants are a separate operator step, not part of roles.sql): capture
-  // matching reads ledger rows. Source-table privileges come from roles.sql.
-  await adminPg.query(`
-    GRANT SELECT ON "PeriodLock", "Category", "Payee", "Project", "UserPreference", "CategorizationRule" TO backoffice_app;
-    GRANT SELECT ON "FinancialReview", "ReviewImportLink", "InstitutionSchema" TO backoffice_app;
-    GRANT SELECT, UPDATE ON "Account", "PeriodLockEpoch" TO backoffice_app;
-    GRANT SELECT, INSERT ON "Transaction" TO backoffice_app;
-    GRANT SELECT, INSERT, UPDATE ON "ImportProfile", "ImportStatementHeader", "ImportBatch" TO backoffice_app;
-    GRANT DELETE ON "ImportBatch" TO backoffice_app;
-  `)
+  if (!runGuards().includes('synced grants')) throw new Error('Expected a full role grant sync')
 
   adminDb = new PrismaClient({ adapter: new PrismaPg({ connectionString: raw }) })
   appDb = new PrismaClient({
