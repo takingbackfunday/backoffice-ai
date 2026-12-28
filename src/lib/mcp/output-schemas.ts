@@ -205,6 +205,7 @@ const ruleExample = z.object({
 })
 const exportScope = z.object({
   dateFrom: day, dateTo: day, accountIds: z.array(text), projectId: text.nullable().optional(),
+  businessOnly: z.boolean().optional(),
 })
 const exportCurrencies = z.array(z.object({
   currency: text,
@@ -955,6 +956,9 @@ export const toolOutputs: Record<string, z.ZodType> = {
     scope: exportScope, generatedAt: timestamp, rowCount: z.number().int(),
     currencies: exportCurrencies,
     coverage: z.array(coverage), warnings: z.array(text), downloadPath: text, appUrl: text.optional(),
+    unresolvedByCurrency: z.array(z.object({
+      currency: text, lineCount: z.number().int(), inflow: money, outflow: money,
+    })).optional(),
   }),
   get_finance_export: z.object({
     scope: exportScope, generatedAt: timestamp, rowCount: z.number().int(),

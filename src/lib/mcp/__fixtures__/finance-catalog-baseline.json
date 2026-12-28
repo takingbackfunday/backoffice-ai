@@ -22,7 +22,7 @@
  "meta": {
   "baselineCommit": "a5106a29d9ce08151e91b7c2d191253dee4d8197",
   "baselineCompactBytes": 349954,
-  "baselineStrippedSha256": "b28f9c750231cb26d3a3980467178df4a25efbcee1b327dd1936e55a249a7446",
+  "baselineStrippedSha256": "4c7652541cb8a0a9ae455e6a0c38ac95a0c79803f620e03c80e64b980c086a31",
   "baselineToolCount": 128,
   "currentRoffCompactBytes": 359045,
   "currentRonCompactBytes": 378792,
@@ -30,9 +30,9 @@
   "currentRonPonCompactBytes": 393211,
   "notes": "inD/outD are SHA-256 of the test JS stableStringify (sorted keys, compact, UTF-8) of inputSchema/outputSchema. Compare digests exactly; failure messages include the actual top-level property summary. listReviewsScoped pins list_reviews only under MCP_REVIEW_HANDOFF_ENABLED=1 + MCP_REVIEW_READS_ENABLED=1; reviewReads entries pin the three M2 tools required in that configuration; reviewPrepare entry pins preview_review_decision under H+R+P. rOnStrippedSha256 pins the R-on/P-off catalog; rOnPOnStrippedSha256 pins R-on/P-on; rOnPOnAOnStrippedSha256 pins R-on/P-on/A-on (134 tools) and reviewApply entries pin request_review_confirmation + apply_review_decision under H+R+P+A.",
   "originalBaseline": "git archive HEAD catalog (128 tools) preserved in temp archive mcp-baseline.LwiMXN/catalog-all.json; this fixture stores only per-tool digests/summaries of that baseline (descriptions omitted: M1 rewrites them).",
-  "rOnPOnAOnStrippedSha256": "2b17669bf7944cba654e8c65355b15aec867f93ed9cc6894bc3210625f0141f7",
-  "rOnPOnStrippedSha256": "1bbcf6eecafaa3c22b324b62135ec04f86048e16e734141701146df256d28c35",
-  "rOnStrippedSha256": "874e714208602efc7414e1a6380b06e0f7eff94ed597b185eefb4176c84134a0",
+  "rOnPOnAOnStrippedSha256": "2031150d17e4ca8ce89e3944f8bea0b54453c004f2594717e67859260e2ab640",
+  "rOnPOnStrippedSha256": "fa2be6176129464df480dee036e2660bdd53003e979ad25b73c7f54299f0ee78",
+  "rOnStrippedSha256": "f55d6e4389bb732e52b4ed4f68b240da958170adfb00a5e9af20db0eec1edcc4",
   "textOnly": [
    "update_project",
    "create_category_group",
@@ -704,21 +704,21 @@
    "title": "Preview categorization rule"
   },
   {
-   "inB": 1289,
-   "inD": "3d96e067ca5ac68f67cd9d7e527f672f62d717753a6ce93749745db8042028d5",
+   "inB": 1457,
+   "inD": "675a271738185a5be7adab9ddc99b4c4f36495a33f052658f7b89f8ce9a2522c",
    "name": "preview_finance_export",
-   "outB": 2505,
-   "outD": "c353c2e44b7ab58fca34af5a7bb1032e06e704216bf67672146015512692b36e",
+   "outB": 2874,
+   "outD": "ebf0b94e12dc6f09a07f9abe824cc7406350216678a1305bc61cf3d5274eecf9",
    "output": true,
    "ro": true,
    "title": "Preview accountant export"
   },
   {
-   "inB": 1289,
-   "inD": "3d96e067ca5ac68f67cd9d7e527f672f62d717753a6ce93749745db8042028d5",
+   "inB": 1457,
+   "inD": "675a271738185a5be7adab9ddc99b4c4f36495a33f052658f7b89f8ce9a2522c",
    "name": "get_finance_export",
-   "outB": 3949,
-   "outD": "16ac38fccbbfa330353fc280e84b73e593b4993fda81ac065e13dd5de83501b9",
+   "outB": 3983,
+   "outD": "c1106ec4aa79a670421ac8fc62b6d6dc0810bd94d48ce643e040171ffcde1839",
    "output": true,
    "ro": true,
    "title": "Get accountant export"

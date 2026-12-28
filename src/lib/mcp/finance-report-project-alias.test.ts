@@ -5,12 +5,20 @@ const mocks = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   listTransactions: vi.fn(),
   findProject: vi.fn(),
+  $transaction: vi.fn(),
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findMany: mocks.listAccounts },
   transaction: { findMany: mocks.listTransactions },
   project: { findFirst: mocks.findProject },
+  $transaction: mocks.$transaction,
 } }))
+
+const tx = {
+  account: { findMany: mocks.listAccounts },
+  transaction: { findMany: mocks.listTransactions },
+  project: { findFirst: mocks.findProject },
+}
 
 import { buildFinanceExport, parseFinanceExportScope } from './finance-report'
 
@@ -20,6 +28,7 @@ const base = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['acct-
 describe('finance export scope: deprecated workspaceId alias', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    mocks.$transaction.mockImplementation(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx))
     mocks.listAccounts.mockResolvedValue([
       { id: 'acct-1', name: 'Main', currency: 'USD', lastImportAt: null },
     ])
@@ -72,7 +81,7 @@ describe('finance export scope: deprecated workspaceId alias', () => {
     expect(aliasWhere).toEqual(canonicalWhere)
     expect(aliasWhere.AND).toEqual(ledgerLineScopeWhere({ projectId: 'proj-1' }))
     expect(mocks.findProject).toHaveBeenCalledWith({
-      where: { id: 'proj-1', userId }, select: { id: true },
+      where: { id: 'proj-1', userId }, select: { id: true, accountingRole: true },
     })
   })
 
@@ -82,6 +91,54 @@ describe('finance export scope: deprecated workspaceId alias', () => {
     expect(dataset.downloadPath).toContain('unassigned=true')
     const where = mocks.listTransactions.mock.calls.at(-1)![0].where
     expect(where.AND).toEqual(ledgerLineScopeWhere({ projectId: null }))
+    expect(mocks.findProject).not.toHaveBeenCalled()
+  })
+
+  const legacyProjectKey = ['work', 'space', 'Id'].join('')
+
+  it('intersects businessOnly with a valid business project spelled via legacy alias', async () => {
+    mocks.findProject.mockResolvedValue({ id: 'proj-1', accountingRole: 'STANDARD' })
+
+    const viaAlias = await buildFinanceExport(userId, { ...base, [legacyProjectKey]: 'proj-1', businessOnly: true })
+    const aliasWhere = mocks.listTransactions.mock.calls.at(-1)![0].where
+    const viaCanonical = await buildFinanceExport(userId, { ...base, projectId: 'proj-1', businessOnly: true })
+
+    expect(viaAlias.scope).toEqual(viaCanonical.scope)
+    expect(viaAlias.scope).toMatchObject({ projectId: 'proj-1', businessOnly: true })
+    expect(viaAlias.scope).not.toHaveProperty(legacyProjectKey)
+    expect(viaAlias.downloadPath).toBe(viaCanonical.downloadPath)
+    expect(viaAlias.downloadPath).toContain('projectId=proj-1')
+    expect(viaAlias.downloadPath).toContain('businessOnly=true')
+    expect(viaAlias).not.toHaveProperty('unresolvedByCurrency')
+    expect(aliasWhere.AND).toEqual(ledgerLineScopeWhere({ projectId: 'proj-1' }))
+    expect(mocks.findProject).toHaveBeenCalledWith({
+      where: { id: 'proj-1', userId }, select: { id: true, accountingRole: true },
+    })
+  })
+
+  it('rejects businessOnly with a null legacy alias with 400 before any query', async () => {
+    expect(() => parseFinanceExportScope({ ...base, [legacyProjectKey]: null, businessOnly: true }))
+      .toThrow(/businessOnly cannot be combined with unassigned or null projectId\./)
+    await expect(buildFinanceExport(userId, { ...base, [legacyProjectKey]: null, businessOnly: true }))
+      .rejects.toMatchObject({
+        message: 'businessOnly cannot be combined with unassigned or null projectId.', status: 400,
+      })
+    await expect(buildFinanceExport(userId, { ...base, projectId: null, businessOnly: true }))
+      .rejects.toMatchObject({ status: 400 })
+    expect(mocks.listAccounts).not.toHaveBeenCalled()
+    expect(mocks.listTransactions).not.toHaveBeenCalled()
+    expect(mocks.findProject).not.toHaveBeenCalled()
+  })
+
+  it('rejects conflicting projectId and legacy alias under businessOnly before any query', async () => {
+    expect(() => parseFinanceExportScope({
+      ...base, projectId: 'proj-1', [legacyProjectKey]: 'proj-2', businessOnly: true,
+    })).toThrow(/Conflicting assignment fields\./)
+    await expect(buildFinanceExport(userId, {
+      ...base, projectId: 'proj-1', [legacyProjectKey]: null, businessOnly: true,
+    })).rejects.toMatchObject({ message: 'Conflicting assignment fields.', status: 400 })
+    expect(mocks.listAccounts).not.toHaveBeenCalled()
+    expect(mocks.listTransactions).not.toHaveBeenCalled()
     expect(mocks.findProject).not.toHaveBeenCalled()
   })
 })

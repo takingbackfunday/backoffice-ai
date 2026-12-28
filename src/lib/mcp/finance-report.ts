@@ -6,14 +6,17 @@ import { toCanonicalProjectFields } from '@/lib/project-fields-v4'
 import { prisma } from '@/lib/prisma'
 import { withAppUrl } from './app-url'
 import {
-  FinanceInputError, financeTransactionWhere, id, ledgerLineScopeWhere, requireOwnedProject,
+  FinanceInputError, financeTransactionWhere, id, ledgerLineScopeWhere,
   resolveLedgerCategory, transactionListSelect,
 } from './finance-data'
 
 export const ACCOUNTANT_EXPORT_PATH = '/api/finance/accountant-export'
 export const ACCOUNTANT_EXPORT_LIMIT = 10_000
+export const ACCOUNTANT_EXPORT_MAX_ROWS = 50_000
 export const ACCOUNTANT_EXPORT_MAX_DAYS = 366
 export const ACCOUNTANT_EXPORT_MAX_ACCOUNTS = 50
+export const BUSINESS_ACCOUNTING_ROLES = new Set(['STANDARD', 'SHARED_OVERHEAD'])
+export const UNATTRIBUTED_ACCOUNTING_ROLE = 'UNATTRIBUTED'
 
 const scopeSchema = z.strictObject({
   dateFrom: z.iso.date(),
@@ -21,6 +24,7 @@ const scopeSchema = z.strictObject({
   accountIds: z.array(id).min(1).max(ACCOUNTANT_EXPORT_MAX_ACCOUNTS),
   projectId: id.nullable().optional(),
   workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
+  businessOnly: z.boolean().optional(),
 }).transform(toCanonicalProjectFields)
 
 export type FinanceExportScope = z.infer<typeof scopeSchema>
@@ -55,16 +59,16 @@ export type ExportRow = {
   accountName: string
   currency: string
   amount: string
-  description: string
+  description: string | null
   projectId: string | null
   projectName: string | null
   category: ExportCategory
   isTransferCategorized: boolean
   isTransferOrSettlement: boolean
-  invoicePayment: boolean
-  pendingInvoicePaymentSuggestion: boolean
-  bill: boolean
-  receiptCount: number
+  invoicePayment: boolean | null
+  pendingInvoicePaymentSuggestion: boolean | null
+  bill: boolean | null
+  receiptCount: number | null
   exceptions: ExportExceptionCode[]
 }
 
@@ -122,6 +126,13 @@ export type PivotTable = {
 
 type Totals = { inflow: ReturnType<typeof money>; outflow: ReturnType<typeof money>; count: number }
 
+export type FinanceExportUnresolvedCurrency = {
+  currency: string
+  lineCount: number
+  inflow: string
+  outflow: string
+}
+
 export type FinanceExportDataset = {
   scope: FinanceExportScope
   generatedAt: string
@@ -134,6 +145,7 @@ export type FinanceExportDataset = {
   warnings: string[]
   exceptions: { transactionId: string; code: ExportExceptionCode }[]
   downloadPath: string
+  unresolvedByCurrency?: FinanceExportUnresolvedCurrency[]
   appUrl?: string
 }
 
@@ -159,7 +171,12 @@ function fail(message: string, status = 400): never {
 export function parseFinanceExportScope(input: unknown): FinanceExportScope {
   const parsed = scopeSchema.safeParse(input)
   if (!parsed.success) fail(parsed.error.issues[0]?.message ?? 'Invalid export scope.')
+  // Aliases are canonicalized by scopeSchema's transform before this check.
   const scope = parsed.data
+  if (scope.businessOnly === true && scope.projectId === null) {
+    fail('businessOnly cannot be combined with unassigned or null projectId.', 400)
+  }
+  if (scope.businessOnly !== true) delete scope.businessOnly
   const from = Date.parse(`${scope.dateFrom}T00:00:00Z`)
   const to = Date.parse(`${scope.dateTo}T00:00:00Z`)
   if (from > to) fail('dateFrom must be on or before dateTo.')
@@ -190,6 +207,8 @@ export function financeExportWhere(userId: string, scope: FinanceExportScope): P
 function exportSelect(userId: string) {
   return {
     ...transactionListSelect(userId),
+    projectId: true,
+    project: { select: { id: true, name: true, userId: true, accountingRole: true } },
     account: { select: { id: true, name: true, currency: true, userId: true } },
     categoryRef: {
       select: {
@@ -200,10 +219,10 @@ function exportSelect(userId: string) {
     // Split lines carry their own category and project (SDD §3.9).
     splits: {
       select: {
-        id: true, amount: true, categoryId: true, projectId: true, sortOrder: true,
+        id: true, amount: true, categoryId: true, projectId: true, sortOrder: true, userId: true,
         category: { select: { id: true, name: true, groupId: true, userId: true,
           group: { select: { name: true, taxType: true, scheduleRef: true, userId: true } } } },
-        project: { select: { id: true, name: true, userId: true } },
+        project: { select: { id: true, name: true, userId: true, accountingRole: true } },
       },
       orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
     },
@@ -281,40 +300,64 @@ export function downloadPathForScope(scope: FinanceExportScope): string {
   for (const accountId of scope.accountIds) params.append('accountId', accountId)
   if (typeof scope.projectId === 'string') params.set('projectId', scope.projectId)
   else if (scope.projectId === null) params.set('unassigned', 'true')
+  if (scope.businessOnly === true) params.set('businessOnly', 'true')
   return `${ACCOUNTANT_EXPORT_PATH}?${params.toString()}`
 }
 
 export async function buildFinanceExport(userId: string, input: unknown): Promise<FinanceExportDataset> {
   const scope = parseFinanceExportScope(input)
 
-  const accounts = await prisma.account.findMany({
-    where: { userId, id: { in: scope.accountIds } },
-    select: { id: true, name: true, currency: true, lastImportAt: true },
-  })
-  if (accounts.length !== scope.accountIds.length) fail('Record not found.', 404)
+  const { accounts, rows } = await prisma.$transaction(async db => {
+    const accounts = await db.account.findMany({
+      where: { userId, id: { in: scope.accountIds } },
+      select: { id: true, name: true, currency: true, lastImportAt: true },
+    })
+    if (accounts.length !== scope.accountIds.length) fail('Record not found.', 404)
+
+    if (typeof scope.projectId === 'string') {
+      const project = await db.project.findFirst({
+        where: { id: scope.projectId, userId }, select: { id: true, accountingRole: true },
+      })
+      if (!project) fail('Record not found.', 404)
+      if (scope.businessOnly && !BUSINESS_ACCOUNTING_ROLES.has(project.accountingRole)) {
+        fail('businessOnly cannot be combined with a personal or unattributed project.', 400)
+      }
+    }
+
+    const rows = await db.transaction.findMany({
+      where: financeExportWhere(userId, scope),
+      select: exportSelect(userId),
+      orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      take: ACCOUNTANT_EXPORT_LIMIT + 1,
+    })
+    return { accounts, rows }
+  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
+
   const accountsById = new Map(accounts.map(account => [account.id, account]))
   const orderedAccounts = scope.accountIds.map(accountId => accountsById.get(accountId)!)
 
-  if (typeof scope.projectId === 'string') {
-    try {
-      await requireOwnedProject(userId, scope.projectId)
-    } catch (err) {
-      if (err instanceof FinanceInputError) fail('Record not found.', 404)
-      throw err
-    }
-  }
-
-  const rows = await prisma.transaction.findMany({
-    where: financeExportWhere(userId, scope),
-    select: exportSelect(userId),
-    orderBy: [{ date: 'asc' }, { id: 'asc' }],
-    take: ACCOUNTANT_EXPORT_LIMIT + 1,
-  })
   if (rows.length > ACCOUNTANT_EXPORT_LIMIT) {
     fail('Export exceeds 10,000 transactions. Choose fewer accounts or a shorter period.', 413)
   }
 
+  const unresolvedByCurrency = new Map<string, { lineCount: number; inflow: Money; outflow: Money }>()
+
   const exportRows: ExportRow[] = rows.flatMap(row => {
+    if (row.account.userId !== userId) fail('Record not found.', 404)
+    for (const split of row.splits) {
+      if (
+        split.userId !== userId
+        || (split.projectId !== null && split.project?.userId !== userId)
+        || (split.categoryId !== null && split.category?.userId !== userId)
+      ) fail('Record not found.', 404)
+    }
+    if (
+      scope.businessOnly
+      && row.splits.length === 0
+      && row.projectId !== null
+      && row.projectId !== undefined
+      && row.project?.userId !== userId
+    ) fail('Record not found.', 404)
     const project = row.project?.userId === userId ? row.project : null
     const base = {
       id: row.id,
@@ -322,12 +365,8 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
       accountId: row.account.id,
       accountName: row.account.name,
       currency: row.account.currency,
-      description: row.description,
-      invoicePayment: Boolean(row.invoicePayment),
-      pendingInvoicePaymentSuggestion: row.invoicePaymentSuggestions.length > 0,
-      bill: Boolean(row.bill),
-      receiptCount: row._count.receipts,
     }
+    const pendingInvoicePaymentSuggestion = row.invoicePaymentSuggestions.length > 0
     // One export row per ledger line: a split row exports its split lines
     // with the split's own category, project and amount (SDD §3.9).
     const lineSources = row.splits.length
@@ -337,19 +376,51 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
           project: split.project?.userId === userId ? split.project : null,
         }))
       : [{ lineId: row.id, splitId: null, amount: row.amount.toFixed(2), categorySource: row as CategorySource, project }]
-    const filteredLines = scope.projectId === undefined
-      ? lineSources
-      : lineSources.filter(line => (line.project?.id ?? null) === scope.projectId)
-    return filteredLines.map(line => {
+    if (scope.businessOnly && scope.projectId === undefined) {
+      for (const line of lineSources) {
+        if (line.project === null || line.project.accountingRole === UNATTRIBUTED_ACCOUNTING_ROLE) {
+          const amount = money(line.amount)
+          const currency = row.account.currency
+          const entry = unresolvedByCurrency.get(currency) ?? { lineCount: 0, inflow: money(0), outflow: money(0) }
+          entry.lineCount += 1
+          if (amount.gte(0)) entry.inflow = entry.inflow.plus(amount)
+          else entry.outflow = entry.outflow.plus(amount.abs())
+          unresolvedByCurrency.set(currency, entry)
+        }
+      }
+    }
+    const filteredLines = scope.businessOnly
+      ? lineSources.filter(line => line.project !== null
+        && BUSINESS_ACCOUNTING_ROLES.has(line.project.accountingRole)
+        && (scope.projectId === undefined || (line.project?.id ?? null) === scope.projectId))
+      : scope.projectId === undefined
+        ? lineSources
+        : lineSources.filter(line => (line.project?.id ?? null) === scope.projectId)
+    const isSplit = row.splits.length > 0
+    const isPartialParent = isSplit && filteredLines.length < row.splits.length
+    return filteredLines.map((line, index) => {
       const category = categoryFor(line.categorySource, userId)
       const transfer = isCategorizedTransfer(category)
       const settlement = isTransferOrSettlement(category)
       const exceptions: ExportExceptionCode[] = []
       if (category.key === 'uncategorized') exceptions.push('UNCATEGORIZED')
       if (transfer) exceptions.push('CATEGORIZED_TRANSFER')
-      if (base.pendingInvoicePaymentSuggestion) exceptions.push('PENDING_INVOICE_MATCH')
+      if (!isPartialParent && pendingInvoicePaymentSuggestion) exceptions.push('PENDING_INVOICE_MATCH')
+      const parentFields: Pick<ExportRow, 'description' | 'invoicePayment' | 'pendingInvoicePaymentSuggestion' | 'bill' | 'receiptCount'> = isPartialParent
+        ? {
+            description: null, invoicePayment: null, pendingInvoicePaymentSuggestion: null,
+            bill: null, receiptCount: null,
+          }
+        : {
+            description: row.description,
+            invoicePayment: Boolean(row.invoicePayment),
+            pendingInvoicePaymentSuggestion,
+            bill: Boolean(row.bill),
+            receiptCount: isSplit && index !== 0 ? null : row._count.receipts,
+          }
       return {
         ...base,
+        ...parentFields,
         lineId: line.lineId,
         splitId: line.splitId,
         amount: line.amount,
@@ -362,6 +433,12 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
       }
     })
   })
+
+  if (exportRows.length > ACCOUNTANT_EXPORT_MAX_ROWS) {
+    fail('Export exceeds 50,000 rows. Choose fewer accounts or a shorter period.', 413)
+  }
+
+  const isRestricted = scope.projectId !== undefined || scope.businessOnly === true
 
   const currencies = [...new Set(orderedAccounts.map(account => account.currency))]
     .sort((a, b) => a.localeCompare(b))
@@ -386,7 +463,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
       accountId: account.id,
       accountName: account.name,
       currency: account.currency,
-      lastImportAt: account.lastImportAt?.toISOString() ?? null,
+      lastImportAt: isRestricted ? null : account.lastImportAt?.toISOString() ?? null,
       rowCount: accountRows.length,
       firstObservedDate: accountRows[0]?.date ?? null,
       lastObservedDate: accountRows.at(-1)?.date ?? null,
@@ -403,10 +480,33 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
     categoryTotals,
     pivots: computePivots(exportRows),
     coverage,
-    warnings: [...EXPORT_WARNINGS],
+    warnings: [
+      ...EXPORT_WARNINGS,
+      ...(exportRows.some(r => r.splitId !== null)
+        ? ['Receipt count belongs to the bank entry, not the project or category.']
+        : []),
+      ...(scope.businessOnly
+        ? ['Business scope includes owned standard (including archived) and shared overhead projects only; personal and unresolved lines are excluded.']
+        : []),
+      ...(isRestricted
+        ? ['Selected lines only; account completeness not assessed.']
+        : []),
+    ],
     exceptions: [...new Map(exportRows
       .flatMap(row => row.exceptions.map(code => ({ transactionId: row.id, code })))
       .map(exception => [`${exception.transactionId}:${exception.code}`, exception])).values()],
+    ...(scope.businessOnly === true && scope.projectId === undefined
+      ? {
+          unresolvedByCurrency: [...unresolvedByCurrency.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([currency, entry]) => ({
+              currency,
+              lineCount: entry.lineCount,
+              inflow: entry.inflow.toFixed(2),
+              outflow: entry.outflow.toFixed(2),
+            })),
+        }
+      : {}),
     downloadPath: downloadPathForScope(scope),
     appUrl: withAppUrl(downloadPathForScope(scope)),
   }
@@ -422,6 +522,9 @@ export function previewFinanceExport(dataset: FinanceExportDataset): FinanceExpo
     warnings: dataset.warnings,
     downloadPath: dataset.downloadPath,
     appUrl: dataset.appUrl,
+    ...(dataset.unresolvedByCurrency !== undefined
+      ? { unresolvedByCurrency: dataset.unresolvedByCurrency }
+      : {}),
   }
 }
 
@@ -436,8 +539,10 @@ export function financeExportResult(dataset: FinanceExportDataset): FinanceExpor
   pivots: PivotTable[]
   exceptions: FinanceExportDataset['exceptions']
 } {
+  const { unresolvedByCurrency: omittedUnresolvedByCurrency, ...preview } = previewFinanceExport(dataset)
+  void omittedUnresolvedByCurrency
   return {
-    ...previewFinanceExport(dataset),
+    ...preview,
     categoryTotals: dataset.categoryTotals,
     pivots: dataset.pivots,
     exceptions: dataset.exceptions,
@@ -464,7 +569,10 @@ function transactionSheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
     text(row.id), text(row.date), text(row.accountId), text(row.accountName), text(row.currency), text(row.amount),
     text(row.description), text(row.projectId), text(row.projectName), text(row.category.id), text(row.category.label),
     text(row.category.group), text(row.category.taxType), text(row.category.scheduleRef), boolean(row.isTransferCategorized),
-    boolean(row.invoicePayment), boolean(row.pendingInvoicePaymentSuggestion), boolean(row.bill), number(row.receiptCount),
+    row.invoicePayment === null ? text('') : boolean(row.invoicePayment),
+    row.pendingInvoicePaymentSuggestion === null ? text('') : boolean(row.pendingInvoicePaymentSuggestion),
+    row.bill === null ? text('') : boolean(row.bill),
+    row.receiptCount === null ? text('') : number(row.receiptCount),
     ...(withLines ? [text(row.lineId), text(row.splitId)] : []),
   ])
   return XLSX.utils.aoa_to_sheet([header, ...rows])
@@ -496,9 +604,13 @@ function summarySheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
 }
 
 function coverageSheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
-  const project = dataset.scope.projectId === undefined
-    ? 'All projects and unassigned'
-    : dataset.scope.projectId === null ? 'Unassigned only' : `Project ${dataset.scope.projectId}`
+  const project = dataset.scope.businessOnly === true
+    ? typeof dataset.scope.projectId === 'string'
+      ? `Business scope · Project ${dataset.scope.projectId}`
+      : 'Business scope (standard and shared overhead projects)'
+    : dataset.scope.projectId === undefined
+      ? 'All projects and unassigned'
+      : dataset.scope.projectId === null ? 'Unassigned only' : `Project ${dataset.scope.projectId}`
   const rows: Cell[][] = [
     [text('Requested date from'), text(dataset.scope.dateFrom)],
     [text('Requested date to'), text(dataset.scope.dateTo)],

@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
   intakeFindUnique: vi.fn(), intakeFindFirst: vi.fn(), intakeCreate: vi.fn(), intakeUpdate: vi.fn(), intakeDelete: vi.fn(),
   reviewCreateMany: vi.fn(), reviewUpdateMany: vi.fn(),
   statementPeriodFindFirst: vi.fn(), statementPeriodFindMany: vi.fn(),
-  allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(), closeSnapshotCount: vi.fn(),
+  allocationSetFindMany: vi.fn(), closeSnapshotFindMany: vi.fn(), closeSnapshotFindFirst: vi.fn(), closeSnapshotCount: vi.fn(),
   movementMatchFindMany: vi.fn(),
   readTransaction: vi.fn(), proposeAttribution: vi.fn(), proposeAllocationBatch: vi.fn(), reviewAllocationBatch: vi.fn(), resolveAllocationBatch: vi.fn(), previewRoleBatch: vi.fn(), applyRoleBatch: vi.fn(),
   splitFindMany: vi.fn(), splitCount: vi.fn(), splitCreateMany: vi.fn(), splitDeleteMany: vi.fn(),
@@ -107,7 +107,7 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
   allocationSet: { findMany: mocks.allocationSetFindMany },
   securityDepositEvent: { findMany: async () => [] },
   movementMatch: { findMany: mocks.movementMatchFindMany, findFirst: mocks.findMatchedMovement },
-  closeSnapshot: { findMany: mocks.closeSnapshotFindMany, count: mocks.closeSnapshotCount },
+  closeSnapshot: { findMany: mocks.closeSnapshotFindMany, findFirst: mocks.closeSnapshotFindFirst, count: mocks.closeSnapshotCount },
   financialReview: { findMany: mocks.financialReviewFindMany, findFirst: mocks.financialReviewFindFirst },
   reviewReceipt: { findMany: mocks.reviewReceiptFindMany },
 } }))
@@ -1600,13 +1600,13 @@ describe('finance MCP', () => {
     expect(JSON.parse(staged.result.content[0].text)).toMatchObject({ revision: 2, nextStage: 'rent' })
     expect(mocks.reviewUpdateMany).toHaveBeenCalledTimes(1)
 
-    mocks.taxCloseFindFirst.mockResolvedValue({
-      id: 'close-1', userId, taxYear: 2025, projectId: null, filingOwner: null, accountIds: ['acc'], status: 'DRAFT',
-      createdAt: new Date(), updatedAt: new Date(), _count: { snapshots: 0 },
-    })
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+    mocks.closeSnapshotFindFirst.mockResolvedValue(null)
     mocks.taxCloseDeleteMany.mockResolvedValue({ count: 1 })
     const deleted = await rpcBodyForTool('delete_tax_close', { closeId: 'close-1' })
     expect(JSON.parse(deleted.result.content[0].text)).toEqual({ id: 'close-1', deleted: true })
+    expect(mocks.taxCloseDeleteMany).toHaveBeenCalledWith({ where: { id: 'close-1', userId } })
   })
 
   it('refuses to mark a stage reviewed while a live blocker still stands', async () => {
@@ -1709,8 +1709,8 @@ describe('finance MCP', () => {
     })
 
     mocks.listTransactions.mockResolvedValue([
-      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' } },
-      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'CHECKING', currency: 'USD' } },
+      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' }, _count: { splits: 0 } },
+      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'CHECKING', currency: 'USD' }, _count: { splits: 0 } },
     ])
     mocks.movementMatchFindMany.mockResolvedValue([])
     const moves = await rpcBodyForTool('propose_close_movements', { closeId: 'close-1', windowDays: 5 })
@@ -2445,6 +2445,8 @@ describe('finance MCP', () => {
   })
 
   it('previews an export without returning ledger rows or descriptions', async () => {
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
     mocks.listAccounts.mockResolvedValue([{ id: 'usd', name: 'USD Main', currency: 'USD', lastImportAt: null }])
     mocks.listTransactions.mockResolvedValue([{
       ...listed({ id: 'deposit', description: 'Private description', date: new Date('2025-01-02T00:00:00Z') }),
@@ -2470,6 +2472,8 @@ describe('finance MCP', () => {
 
   it('reads the accountant workbook tables when the export read tool is enabled', async () => {
     vi.stubEnv('MCP_FINANCE_EXPORT_READS_ENABLED', '1')
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
     mocks.listAccounts.mockResolvedValue([{ id: 'usd', name: 'USD Main', currency: 'USD', lastImportAt: null }])
     mocks.listTransactions.mockResolvedValue([{
       ...listed({ id: 'deposit', description: 'Private description', date: new Date('2025-01-02T00:00:00Z') }),
@@ -2495,6 +2499,145 @@ describe('finance MCP', () => {
     }))
     expect(body).not.toHaveProperty('rows')
     expect(result.result.content[0].text).not.toContain('Private description')
+  })
+
+  it('suppresses account completeness and pending matches for a partial split parent under a project filter', async () => {
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+    mocks.listAccounts.mockResolvedValue([{
+      id: 'usd', name: 'USD Main', currency: 'USD', lastImportAt: new Date('2025-02-01T12:00:00Z'),
+    }])
+    mocks.findProject.mockResolvedValue({ id: 'project-1' })
+    const splitCategory = {
+      id: 'cat-sales', name: 'Sales', groupId: 'grp-income', userId,
+      group: { name: 'Income', taxType: 'income', scheduleRef: 'C', userId },
+    }
+    mocks.listTransactions.mockResolvedValue([{
+      ...listed({ id: 'split-tx', description: 'Shared split description', date: new Date('2025-01-02T00:00:00Z') }),
+      accountId: 'usd', account: { id: 'usd', name: 'USD Main', currency: 'USD', userId },
+      categoryId: null, category: null, categoryRef: null,
+      invoicePayment: { id: 'payment-1' }, invoicePaymentSuggestions: [{ id: 'suggestion-1' }], bill: { id: 'bill-1' },
+      _count: { receipts: 3 },
+      splits: [
+        {
+          id: 'split-1', userId, amount: money('-1.00'), categoryId: 'cat-sales', projectId: 'project-1', sortOrder: 0,
+          category: splitCategory, project: { id: 'project-1', name: 'Main Street', userId },
+        },
+        {
+          id: 'split-2', userId, amount: money('-1.10'), categoryId: 'cat-sales', projectId: 'project-2', sortOrder: 1,
+          category: splitCategory, project: { id: 'project-2', name: 'Other Project', userId },
+        },
+      ],
+    }])
+    const args = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'], projectId: 'project-1' }
+
+    const preview = await rpcBody(await rpc('tools/call', { name: 'preview_finance_export', arguments: args }))
+    expect(preview.result.isError).not.toBe(true)
+    const previewBody = JSON.parse(preview.result.content[0].text)
+    expect(previewBody.rowCount).toBe(1)
+    expect(previewBody.coverage).toContainEqual(expect.objectContaining({ accountId: 'usd', lastImportAt: null }))
+    expect(previewBody.coverage[0].lastImportAt).toBeNull()
+    expect(previewBody.warnings).toContain('Selected lines only; account completeness not assessed.')
+    expect(preview.result.content[0].text).not.toContain('Shared split description')
+
+    vi.stubEnv('MCP_FINANCE_EXPORT_READS_ENABLED', '1')
+    const result = await rpcBody(await rpc('tools/call', { name: 'get_finance_export', arguments: args }))
+    expect(result.result.isError).not.toBe(true)
+    const body = JSON.parse(result.result.content[0].text)
+    expect(body.rowCount).toBe(1)
+    expect(body.coverage).toContainEqual(expect.objectContaining({ accountId: 'usd', lastImportAt: null }))
+    expect(body.coverage[0].lastImportAt).toBeNull()
+    expect(body.warnings).toContain('Selected lines only; account completeness not assessed.')
+    expect(body.exceptions).not.toContainEqual(
+      expect.objectContaining({ transactionId: 'split-tx', code: 'PENDING_INVOICE_MATCH' }),
+    )
+    expect(result.result.content[0].text).not.toContain('Shared split description')
+  })
+
+  it('previews a business-only export with the owner-only unresolved summary by currency', async () => {
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+    mocks.listAccounts.mockResolvedValue([{ id: 'usd', name: 'USD Main', currency: 'USD', lastImportAt: null }])
+    const businessRow = (
+      id: string, amount: string,
+      project: { id: string; name: string; userId: string; accountingRole: string } | null,
+    ) => ({
+      ...listed({ id, description: `Entry ${id}`, date: new Date('2025-01-02T00:00:00Z'), amount: money(amount) }),
+      accountId: 'usd', account: { id: 'usd', name: 'USD Main', currency: 'USD', userId },
+      categoryId: null, category: null, categoryRef: null, _count: { receipts: 0 },
+      project, projectId: project?.id ?? null,
+    })
+    mocks.listTransactions.mockResolvedValue([
+      businessRow('biz-standard', '-20.00', { id: 'biz-1', name: 'Business Standard', userId, accountingRole: 'STANDARD' }),
+      businessRow('biz-overhead', '100.00', { id: 'biz-2', name: 'Shared Overhead', userId, accountingRole: 'SHARED_OVERHEAD' }),
+      businessRow('personal-line', '-33.33', { id: 'personal-1', name: 'Personal Project', userId, accountingRole: 'PERSONAL' }),
+      businessRow('null-line', '-5.55', null),
+      businessRow('unattributed-line', '7.77', { id: 'unattributed-1', name: 'Unattributed Project', userId, accountingRole: 'UNATTRIBUTED' }),
+    ])
+
+    const result = await rpcBodyForTool('preview_finance_export', {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'], businessOnly: true,
+    })
+    expect(result.result.isError).not.toBe(true)
+    const body = result.result.structuredContent
+    expect(body.scope).toMatchObject({
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'], businessOnly: true,
+    })
+    expect(body.scope).not.toHaveProperty('projectId')
+    expect(body.downloadPath).toContain('businessOnly=true')
+    expect(body.rowCount).toBe(2)
+    expect(body.unresolvedByCurrency).toEqual([
+      { currency: 'USD', lineCount: 2, inflow: '7.77', outflow: '5.55' },
+    ])
+    expect(JSON.parse(result.result.content[0].text).unresolvedByCurrency).toEqual(body.unresolvedByCurrency)
+    expect(JSON.stringify({ ...body, generatedAt: '' })).not.toContain('33.33')
+    expect(result.result.content[0].text).not.toContain('Personal Project')
+    expect(result.result.content[0].text).not.toContain('Private description')
+  })
+
+  it('reads a business-only export without the owner-only unresolved summary', async () => {
+    vi.stubEnv('MCP_FINANCE_EXPORT_READS_ENABLED', '1')
+    const { prisma } = await import('@/lib/prisma')
+    mocks.readTransaction.mockImplementation(async fn => fn(prisma))
+    mocks.listAccounts.mockResolvedValue([{ id: 'usd', name: 'USD Main', currency: 'USD', lastImportAt: null }])
+    const businessRow = (
+      id: string, amount: string,
+      project: { id: string; name: string; userId: string; accountingRole: string } | null,
+    ) => ({
+      ...listed({ id, description: `Entry ${id}`, date: new Date('2025-01-02T00:00:00Z'), amount: money(amount) }),
+      accountId: 'usd', account: { id: 'usd', name: 'USD Main', currency: 'USD', userId },
+      categoryId: null, category: null, categoryRef: null, _count: { receipts: 0 },
+      project, projectId: project?.id ?? null,
+    })
+    mocks.listTransactions.mockResolvedValue([
+      businessRow('biz-standard', '-20.00', { id: 'biz-1', name: 'Business Standard', userId, accountingRole: 'STANDARD' }),
+      businessRow('biz-overhead', '100.00', { id: 'biz-2', name: 'Shared Overhead', userId, accountingRole: 'SHARED_OVERHEAD' }),
+      businessRow('personal-line', '-33.33', { id: 'personal-1', name: 'Personal Project', userId, accountingRole: 'PERSONAL' }),
+      businessRow('null-line', '-5.55', null),
+      businessRow('unattributed-line', '7.77', { id: 'unattributed-1', name: 'Unattributed Project', userId, accountingRole: 'UNATTRIBUTED' }),
+    ])
+
+    const result = await rpcBodyForTool('get_finance_export', {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'], businessOnly: true,
+    })
+    expect(result.result.isError).not.toBe(true)
+    const body = result.result.structuredContent
+    expect(body.scope).toMatchObject({
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'], businessOnly: true,
+    })
+    expect(body.scope).not.toHaveProperty('projectId')
+    expect(body.downloadPath).toContain('businessOnly=true')
+    expect(body.rowCount).toBe(2)
+    expect(body).not.toHaveProperty('unresolvedByCurrency')
+    expect(JSON.parse(result.result.content[0].text)).not.toHaveProperty('unresolvedByCurrency')
+    expect(result.result.content[0].text).not.toContain('unresolvedByCurrency')
+    const bodyJson = JSON.stringify({ ...body, generatedAt: '' })
+    for (const leaked of ['33.33', '5.55', '7.77', 'Personal Project', 'Unattributed Project']) {
+      expect(bodyJson).not.toContain(leaked)
+    }
+    expect(body.pivots).toContainEqual(expect.objectContaining({
+      sheetName: 'Category by Month', currency: 'USD', total: '80.00',
+    }))
   })
 
   describe('1099 readiness', () => {

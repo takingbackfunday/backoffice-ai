@@ -9,7 +9,7 @@ import {
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-const scalarParameters = ['dateFrom', 'dateTo', 'projectId', 'workspaceId', 'unassigned']
+const scalarParameters = ['dateFrom', 'dateTo', 'projectId', 'workspaceId', 'unassigned', 'businessOnly']
 const allowedParameters = new Set([...scalarParameters, 'accountId'])
 
 function failure(message: string, status: number) {
@@ -38,6 +38,13 @@ function parseQuery(request: Request) {
   if (!filter.ok) throw new FinanceExportInputError(filter.error, 400)
   const { projectId } = filter
   const unassigned = params.get('unassigned')
+  const businessOnly = params.get('businessOnly')
+  if (businessOnly !== null && businessOnly !== 'true') {
+    throw new FinanceExportInputError('businessOnly must be true when supplied.', 400)
+  }
+  if (businessOnly === 'true' && unassigned !== null) {
+    throw new FinanceExportInputError('businessOnly and unassigned cannot be combined.', 400)
+  }
   if (projectId !== undefined && unassigned !== null) {
     throw new FinanceExportInputError('projectId and unassigned cannot be combined.', 400)
   }
@@ -48,6 +55,7 @@ function parseQuery(request: Request) {
   return {
     dateFrom, dateTo, accountIds,
     ...(projectId !== undefined ? { projectId } : unassigned === 'true' ? { projectId: null } : {}),
+    ...(businessOnly === 'true' ? { businessOnly: true } : {}),
   }
 }
 

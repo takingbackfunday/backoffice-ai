@@ -688,6 +688,7 @@ export function registerFinanceTools(server: McpServer) {
     accountIds: z.array(id).min(1).max(50).describe('1-50 distinct owned account IDs. There is no implicit all-accounts export.'),
     projectId: id.nullable().optional().describe('Filter to one owned project by ID. Pass null for unassigned ledger lines (split lines match their own assignment) or omit to include both.'),
     workspaceId: id.nullable().optional().describe('Deprecated alias for projectId.'),
+    businessOnly: z.boolean().optional().describe('Restrict to owned STANDARD (including archived) and SHARED_OVERHEAD projects; excludes PERSONAL and unresolved lines.'),
   }).transform(toCanonicalProjectFields)
 
   tool('preview_finance_export', "Preview an accountant export (workbook) for explicit owned accounts and an inclusive UTC date range. Returns scope, per-currency gross and categorized-transfer-excluded totals, account coverage and a relative authenticated download path; it returns no ledger rows or descriptions. The XLSX workbook holds the raw Transactions tab plus computed pivot tabs (Category by Month, Project by Category, Project by Month, one currency block each) and a Summary, Coverage and Exceptions tab. Use the configured Backoffice app origin for the path, do not fetch the file yourself or forward it to third parties. The workbook is recomputed on download and may differ if the books change.",

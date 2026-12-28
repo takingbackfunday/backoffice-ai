@@ -3,14 +3,14 @@ import * as XLSX from 'xlsx'
 import { money } from '@/lib/money'
 import { ledgerLineScopeWhere } from './finance-data'
 import {
-  ACCOUNTANT_EXPORT_LIMIT, buildAccountantWorkbook, buildFinanceExport, excelFilename,
+  ACCOUNTANT_EXPORT_LIMIT, ACCOUNTANT_EXPORT_MAX_ROWS, buildAccountantWorkbook, buildFinanceExport, excelFilename,
   EXPORT_WARNINGS, FinanceExportInputError, financeExportResult, financeExportWhere,
   isTransferOrSettlement, previewFinanceExport,
 } from './finance-report'
 
 const mocks = vi.hoisted(() => ({
   listAccounts: vi.fn(), listTransactions: vi.fn(), findProject: vi.fn(),
-  createTransaction: vi.fn(), updateTransaction: vi.fn(),
+  createTransaction: vi.fn(), updateTransaction: vi.fn(), $transaction: vi.fn(),
 }))
 vi.mock('@/lib/prisma', () => ({ prisma: {
   account: { findMany: mocks.listAccounts },
@@ -18,7 +18,16 @@ vi.mock('@/lib/prisma', () => ({ prisma: {
     findMany: mocks.listTransactions, create: mocks.createTransaction, update: mocks.updateTransaction,
   },
   project: { findFirst: mocks.findProject },
+  $transaction: mocks.$transaction,
 } }))
+
+const tx = {
+  account: { findMany: mocks.listAccounts },
+  transaction: {
+    findMany: mocks.listTransactions, create: mocks.createTransaction, update: mocks.updateTransaction,
+  },
+  project: { findFirst: mocks.findProject },
+}
 
 const userId = 'user_finance_owner'
 const usdMain = { id: 'usd-main', name: 'USD Main', currency: 'USD', lastImportAt: new Date('2025-02-01T12:30:00Z'), userId }
@@ -54,16 +63,23 @@ function row(overrides: Record<string, unknown> = {}) {
 
 const projA = { id: 'projA', name: 'Project A', userId }
 const projB = { id: 'projB', name: 'Project B', userId }
+const businessStandard = { id: 'biz-standard', name: 'Business Standard', userId, accountingRole: 'STANDARD' }
+const archivedStandard = { id: 'biz-archived', name: 'Archived Business', userId, accountingRole: 'STANDARD', isActive: false }
+const businessOverhead = { id: 'biz-overhead', name: 'Shared Overhead', userId, accountingRole: 'SHARED_OVERHEAD' }
+const personalProject = { id: 'personal-proj', name: 'Personal Project', userId, accountingRole: 'PERSONAL' }
+const unattributedProject = { id: 'unattributed-proj', name: 'Unattributed Project', userId, accountingRole: 'UNATTRIBUTED' }
+const BUSINESS_SCOPE_WARNING =
+  'Business scope includes owned standard (including archived) and shared overhead projects only; personal and unresolved lines are excluded.'
 
 function splitLine(
   splitId: string,
   amount: string,
-  project: { id: string; name: string; userId: string } | null,
+  project: { id: string; name: string; userId: string; accountingRole?: string; isActive?: boolean } | null,
   sortOrder = 0,
 ) {
   return {
     id: splitId, amount: money(amount), categoryId: sales.id, projectId: project?.id ?? null,
-    sortOrder, category: sales, project,
+    sortOrder, category: sales, project, userId,
   }
 }
 
@@ -103,6 +119,7 @@ const goldenRows = [
 ]
 
 function mockDatabase() {
+  mocks.$transaction.mockImplementation(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx))
   mocks.listAccounts.mockImplementation(async ({ where }) => accounts.filter(account =>
     account.userId === where.userId && (where.id as { in: string[] }).in.includes(account.id)))
   mocks.listTransactions.mockImplementation(async ({ where }) => {
@@ -123,6 +140,34 @@ async function golden() {
   return buildFinanceExport(userId, {
     dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: selected,
   })
+}
+
+type ExportDataset = Parameters<typeof buildAccountantWorkbook>[0]
+
+function transactionSheetRows(dataset: ExportDataset) {
+  const workbook = XLSX.read(buildAccountantWorkbook(dataset), { type: 'buffer' })
+  return XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Transactions, { defval: '' })
+}
+
+function workbookCellValues(dataset: ExportDataset) {
+  const workbook = XLSX.read(buildAccountantWorkbook(dataset), { type: 'buffer' })
+  const values: unknown[] = []
+  for (const name of workbook.SheetNames) {
+    for (const [address, cell] of Object.entries(workbook.Sheets[name])) {
+      if (address.startsWith('!')) continue
+      values.push(cell.v)
+    }
+  }
+  return { workbook, values }
+}
+
+function sanitizedWorkbookCells(dataset: ExportDataset) {
+  const workbook = XLSX.read(buildAccountantWorkbook(dataset), { type: 'buffer' })
+  return workbook.SheetNames.map(name => ({
+    name,
+    rows: XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[name], { header: 1, defval: '' })
+      .map(cells => (cells[0] === 'Generated at' ? ['Generated at', ''] : cells)),
+  }))
 }
 
 describe('finance report builder', () => {
@@ -594,5 +639,570 @@ describe('finance report builder', () => {
       ['card-payment', false, true],
       ['move', true, true],
     ])
+  })
+
+  it('counts receipts once on the first line of a full split parent in both split orders, and keeps a real zero', async () => {
+    const base = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'] }
+
+    for (let reversed = 0; reversed < 2; reversed += 1) {
+      const first = reversed === 0
+        ? splitLine('split-a', '-70.00', projA, 0)
+        : splitLine('split-b', '-30.00', projB, 0)
+      const second = reversed === 0
+        ? splitLine('split-b', '-30.00', projB, 1)
+        : splitLine('split-a', '-70.00', projA, 1)
+      mocks.listTransactions.mockResolvedValue([row({
+        id: 'full-split', amount: money('-100.00'), description: 'Shared purchase',
+        invoicePayment: { id: 'payment-1' }, bill: { id: 'bill-1' },
+        invoicePaymentSuggestions: [{ id: 'suggestion-1' }],
+        splits: [first, second], _count: { receipts: 2 },
+      })])
+      const dataset = await buildFinanceExport(userId, base)
+      expect(dataset.rows.map(entry => entry.receiptCount)).toEqual([2, null])
+      expect(dataset.rows.reduce((sum, entry) => sum + (entry.receiptCount ?? 0), 0)).toBe(2)
+      expect(dataset.rows.map(entry => entry.amount)).toEqual(reversed === 0 ? ['-70.00', '-30.00'] : ['-30.00', '-70.00'])
+      expect(dataset.warnings).toEqual([
+        ...EXPORT_WARNINGS,
+        'Receipt count belongs to the bank entry, not the project or category.',
+      ])
+      expect(mocks.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'RepeatableRead', timeout: 15_000 })
+
+      const sheetRows = transactionSheetRows(dataset)
+      expect(sheetRows.map(entry => entry['Receipt count'])).toEqual([2, ''])
+      expect(sheetRows.map(entry => entry.Description)).toEqual(['Shared purchase', 'Shared purchase'])
+    }
+
+    mocks.listTransactions.mockResolvedValue([row({
+      id: 'full-split-zero', amount: money('-100.00'), description: 'No receipts',
+      splits: [splitLine('split-a', '-70.00', projA, 0), splitLine('split-b', '-30.00', projB, 1)],
+      _count: { receipts: 0 },
+    })])
+    const zeroDataset = await buildFinanceExport(userId, base)
+    expect(zeroDataset.rows.map(entry => entry.receiptCount)).toEqual([0, null])
+    expect(transactionSheetRows(zeroDataset).map(entry => entry['Receipt count'])).toEqual([0, ''])
+  })
+
+  it('withholds parent evidence for a partial split parent in both split orders without leaking excluded details', async () => {
+    const personalCategory = {
+      id: 'cat-personal', name: 'PersonalStuff', groupId: 'grp-personal', userId,
+      group: { name: 'PersonalGroup', taxType: 'none', scheduleRef: null, userId },
+    }
+    const base = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], projectId: 'projA' }
+
+    for (let reversed = 0; reversed < 2; reversed += 1) {
+      const included = {
+        ...splitLine('split-a', '-70.00', projA, reversed === 0 ? 0 : 1),
+      }
+      const excluded = {
+        ...splitLine('split-b', '-30.00', projB, reversed === 0 ? 1 : 0),
+        categoryId: personalCategory.id, category: personalCategory,
+      }
+      mocks.listTransactions.mockResolvedValue([row({
+        id: 'partial-split', amount: money('-100.00'), description: 'SHARED_MEMO_XYZ',
+        invoicePayment: { id: 'payment-1' }, bill: { id: 'bill-1' },
+        invoicePaymentSuggestions: [{ id: 'suggestion-1' }],
+        splits: reversed === 0 ? [included, excluded] : [excluded, included],
+        _count: { receipts: 7 },
+      })])
+      mocks.findProject.mockResolvedValue({ id: 'projA' })
+
+      const dataset = await buildFinanceExport(userId, base)
+      expect(dataset.rows).toHaveLength(1)
+      expect(dataset.rows[0]).toMatchObject({
+        id: 'partial-split', splitId: 'split-a', amount: '-70.00',
+        projectId: 'projA', projectName: 'Project A',
+      })
+      expect(dataset.rows[0].category.label).toBe('Sales')
+      expect(dataset.rows[0].description).toBeNull()
+      expect(dataset.rows[0].receiptCount).toBeNull()
+      expect(dataset.rows[0].invoicePayment).toBeNull()
+      expect(dataset.rows[0].pendingInvoicePaymentSuggestion).toBeNull()
+      expect(dataset.rows[0].bill).toBeNull()
+      expect(dataset.rows[0].exceptions).not.toContain('PENDING_INVOICE_MATCH')
+      expect(dataset.exceptions).not.toContainEqual({ transactionId: 'partial-split', code: 'PENDING_INVOICE_MATCH' })
+      expect(dataset.currencies).toEqual([expect.objectContaining({
+        currency: 'USD', all: { inflow: '0.00', outflow: '70.00', net: '-70.00', count: 1 },
+      })])
+      expect(dataset.coverage.every(entry => entry.lastImportAt === null)).toBe(true)
+
+      const sheetRows = transactionSheetRows(dataset)
+      expect(sheetRows).toHaveLength(1)
+      expect(sheetRows[0]).toMatchObject({
+        'Signed amount': '-70.00', Description: '', 'Receipt count': '',
+        'Invoice payment': '', 'Pending invoice match': '', Bill: '',
+      })
+
+      const { workbook, values } = workbookCellValues(dataset)
+      const serialized = JSON.stringify(values)
+      expect(serialized).not.toContain('SHARED_MEMO_XYZ')
+      expect(serialized).not.toContain('PersonalStuff')
+      expect(serialized).not.toContain('PersonalGroup')
+      expect(serialized).not.toContain('Project B')
+      expect(values).not.toContain('-30.00')
+      expect(values).not.toContain('-100.00')
+      expect(values).not.toContain(-30)
+      expect(values).not.toContain(-100)
+      expect(values).not.toContain(7)
+      for (const name of workbook.SheetNames) {
+        const sheet = workbook.Sheets[name]
+        expect(sheet).not.toHaveProperty('!hyperlinks')
+        for (const [address, cell] of Object.entries(sheet)) {
+          if (address.startsWith('!')) continue
+          expect(cell).not.toHaveProperty('f')
+          expect(cell).not.toHaveProperty('l')
+        }
+      }
+    }
+  })
+
+  it('keeps line-owned exceptions on a partial parent while suppressing the parent-only pending exception', async () => {
+    const uncategorizedSplit = {
+      ...splitLine('split-a', '-70.00', projA, 0), categoryId: null, category: null,
+    }
+    mocks.listTransactions.mockResolvedValue([row({
+      id: 'partial-uncategorized', amount: money('-100.00'), description: 'SHARED_MEMO_XYZ',
+      invoicePaymentSuggestions: [{ id: 'suggestion-1' }],
+      splits: [uncategorizedSplit, splitLine('split-b', '-30.00', projB, 1)],
+      _count: { receipts: 3 },
+    })])
+    mocks.findProject.mockResolvedValue({ id: 'projA' })
+    const dataset = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], projectId: 'projA',
+    })
+    expect(dataset.rows).toHaveLength(1)
+    expect(dataset.rows[0].exceptions).toEqual(['UNCATEGORIZED'])
+    expect(dataset.exceptions).toEqual([{ transactionId: 'partial-uncategorized', code: 'UNCATEGORIZED' }])
+  })
+
+  it('is invariant to mutating only the excluded sibling amount, parent total and parent memo', async () => {
+    const buildVariant = (parentTotal: string, memo: string, excludedAmount: string) => {
+      mocks.listTransactions.mockResolvedValue([row({
+        id: 'invariant-split', amount: money(parentTotal), description: memo,
+        invoicePayment: { id: 'payment-1' }, bill: { id: 'bill-1' },
+        invoicePaymentSuggestions: [{ id: 'suggestion-1' }],
+        splits: [
+          splitLine('split-a', '-70.00', projA, 0),
+          splitLine('split-b', excludedAmount, projB, 1),
+        ],
+        _count: { receipts: 5 },
+      })])
+      mocks.findProject.mockResolvedValue({ id: 'projA' })
+      return buildFinanceExport(userId, {
+        dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], projectId: 'projA',
+      })
+    }
+
+    const first = await buildVariant('-100.00', 'MEMO_ONE', '-30.00')
+    const second = await buildVariant('-999.99', 'MEMO_TWO_MUTATED', '-777.77')
+
+    expect(second.rows).toEqual(first.rows)
+    expect(sanitizedWorkbookCells(second)).toEqual(sanitizedWorkbookCells(first))
+    expect({ ...financeExportResult(second), generatedAt: '' })
+      .toEqual({ ...financeExportResult(first), generatedAt: '' })
+    expect(JSON.stringify(sanitizedWorkbookCells(second))).not.toContain('MEMO_TWO_MUTATED')
+    expect(JSON.stringify(sanitizedWorkbookCells(second))).not.toContain('777.77')
+    expect(JSON.stringify(sanitizedWorkbookCells(second))).not.toContain('999.99')
+  })
+
+  it('reports an empty restricted selection with suppressed lastImportAt and the Coverage warning', async () => {
+    mocks.listTransactions.mockResolvedValue([row({
+      id: 'excluded-only', amount: money('-40.00'), description: 'Excluded memo',
+      splits: [
+        splitLine('split-b', '-25.00', projB, 0),
+        splitLine('split-null', '-15.00', null, 1),
+      ],
+      _count: { receipts: 4 },
+    })])
+    mocks.findProject.mockResolvedValue({ id: 'projA' })
+    const dataset = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main', 'eur'], projectId: 'projA',
+    })
+    expect(dataset.rows).toEqual([])
+    expect(dataset.rowCount).toBe(0)
+    expect(dataset.coverage).toHaveLength(2)
+    expect(dataset.coverage.every(entry => entry.lastImportAt === null)).toBe(true)
+    expect(dataset.warnings).toEqual([
+      ...EXPORT_WARNINGS,
+      'Selected lines only; account completeness not assessed.',
+    ])
+    expect(dataset.exceptions).toEqual([])
+    expect(transactionSheetRows(dataset)).toEqual([])
+  })
+
+  it('keeps mixed currencies separate and retains split refund signs', async () => {
+    mocks.listTransactions.mockResolvedValue([
+      row({
+        id: 'usd-refund', amount: money('100.00'), description: 'USD refund', account: usdMain,
+        splits: [splitLine('usd-a', '70.00', projA, 0), splitLine('usd-b', '30.00', projB, 1)],
+        _count: { receipts: 1 },
+      }),
+      row({
+        id: 'eur-debit', amount: money('-50.00'), description: 'EUR debit', account: eur,
+        splits: [splitLine('eur-a', '-40.00', projA, 0), splitLine('eur-b', '-10.00', projB, 1)],
+        _count: { receipts: 0 },
+      }),
+    ])
+    const dataset = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main', 'eur'],
+    })
+    expect(dataset.rows.map(entry => [entry.currency, entry.amount, entry.receiptCount])).toEqual([
+      ['USD', '70.00', 1],
+      ['USD', '30.00', null],
+      ['EUR', '-40.00', 0],
+      ['EUR', '-10.00', null],
+    ])
+    expect(dataset.currencies).toEqual([
+      {
+        currency: 'EUR',
+        all: { inflow: '0.00', outflow: '50.00', net: '-50.00', count: 2 },
+        excludingCategorizedTransfers: { inflow: '0.00', outflow: '50.00', net: '-50.00', count: 2 },
+        excludingTransfersAndSettlements: { inflow: '0.00', outflow: '50.00', net: '-50.00', count: 2 },
+      },
+      {
+        currency: 'USD',
+        all: { inflow: '100.00', outflow: '0.00', net: '100.00', count: 2 },
+        excludingCategorizedTransfers: { inflow: '100.00', outflow: '0.00', net: '100.00', count: 2 },
+        excludingTransfersAndSettlements: { inflow: '100.00', outflow: '0.00', net: '100.00', count: 2 },
+      },
+    ])
+    const eurPivot = dataset.pivots.find(pivot => pivot.sheetName === 'Category by Month' && pivot.currency === 'EUR')!
+    const usdPivot = dataset.pivots.find(pivot => pivot.sheetName === 'Category by Month' && pivot.currency === 'USD')!
+    expect(eurPivot.total).toBe('-50.00')
+    expect(usdPivot.total).toBe('100.00')
+  })
+
+  it('fails closed with 404 for a foreign split user, project or category, and a foreign account', async () => {
+    const base = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'] }
+    const foreignProject = { id: 'foreign-project', name: 'Foreign project', userId: 'other-user' }
+    const foreignCategory = {
+      ...sales, userId: 'other-user', group: { ...sales.group, userId: 'other-user' },
+    }
+    const badRows = [
+      row({
+        id: 'foreign-split-user', amount: money('-10.00'), description: 'Bad',
+        splits: [{ ...splitLine('split-a', '-10.00', projA, 0), userId: 'other-user' }],
+      }),
+      row({
+        id: 'foreign-split-project', amount: money('-10.00'), description: 'Bad',
+        splits: [splitLine('split-a', '-10.00', foreignProject, 0)],
+      }),
+      row({
+        id: 'foreign-split-category', amount: money('-10.00'), description: 'Bad',
+        splits: [{
+          ...splitLine('split-a', '-10.00', projA, 0),
+          categoryId: foreignCategory.id, category: foreignCategory,
+        }],
+      }),
+      row({
+        id: 'foreign-account-row', amount: money('-10.00'), description: 'Bad',
+        account: { id: 'foreign-account', name: 'Foreign', currency: 'USD', lastImportAt: null, userId: 'other-user' },
+      }),
+    ]
+    for (const badRow of badRows) {
+      mocks.listTransactions.mockResolvedValue([badRow])
+      await expect(buildFinanceExport(userId, base)).rejects.toMatchObject({
+        message: 'Record not found.', status: 404,
+      })
+    }
+  })
+
+  it('treats businessOnly false and omitted identically to the unrestricted H2a-1 scope', async () => {
+    const omitted = await golden()
+    const explicitFalse = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: selected, businessOnly: false,
+    })
+
+    expect(explicitFalse.scope).toEqual(omitted.scope)
+    expect(explicitFalse.scope).not.toHaveProperty('businessOnly')
+    expect(omitted.scope).not.toHaveProperty('businessOnly')
+    expect(explicitFalse.downloadPath).toBe(omitted.downloadPath)
+    expect(explicitFalse.downloadPath).not.toContain('businessOnly')
+    expect(explicitFalse.rows).toEqual(omitted.rows)
+    expect(explicitFalse.rows.map(entry => entry.id)).toEqual([
+      'deposit', 'vendor', 'transfer-out', 'transfer-in', 'pending', 'eur-row',
+    ])
+    expect(explicitFalse.currencies).toEqual(omitted.currencies)
+    expect(explicitFalse.warnings).toEqual(omitted.warnings)
+    expect(explicitFalse.warnings).not.toContain(BUSINESS_SCOPE_WARNING)
+    expect(explicitFalse).not.toHaveProperty('unresolvedByCurrency')
+    expect(omitted).not.toHaveProperty('unresolvedByCurrency')
+    expect(previewFinanceExport(explicitFalse)).not.toHaveProperty('unresolvedByCurrency')
+    expect(previewFinanceExport(omitted)).not.toHaveProperty('unresolvedByCurrency')
+    expect(financeExportResult(explicitFalse)).not.toHaveProperty('unresolvedByCurrency')
+  })
+
+  it('businessOnly includes STANDARD (archived) and SHARED_OVERHEAD, excludes PERSONAL, and classifies null/UNATTRIBUTED as unresolved only in the preview', async () => {
+    const businessRow = (
+      id: string, amount: string, project: typeof businessStandard | typeof archivedStandard | typeof businessOverhead | typeof personalProject | typeof unattributedProject | null,
+      account = usdMain,
+    ) => row({
+      id, amount: money(amount), description: `Entry ${id}`, account,
+      categoryId: sales.id, categoryRef: sales, project,
+    })
+    mocks.listTransactions.mockResolvedValue([
+      businessRow('usd-standard', '100.00', businessStandard),
+      businessRow('usd-archived', '-20.00', archivedStandard),
+      businessRow('usd-overhead', '-10.00', businessOverhead),
+      businessRow('usd-personal', '-33.33', personalProject),
+      businessRow('usd-null', '-5.55', null),
+      businessRow('usd-unattributed', '7.77', unattributedProject),
+      businessRow('eur-standard', '40.00', businessStandard, eur),
+      businessRow('eur-null', '-3.33', null, eur),
+      businessRow('eur-unattributed', '-2.77', unattributedProject, eur),
+    ])
+
+    const dataset = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main', 'eur'], businessOnly: true,
+    })
+
+    expect(dataset.scope).toMatchObject({ businessOnly: true })
+    expect(dataset.scope).not.toHaveProperty('projectId')
+    expect(dataset.downloadPath).toContain('businessOnly=true')
+    expect(dataset.downloadPath).not.toContain('projectId')
+    expect(dataset.downloadPath).not.toContain('unassigned')
+    expect(dataset.rows.map(entry => [entry.id, entry.amount, entry.projectId])).toEqual([
+      ['usd-standard', '100.00', 'biz-standard'],
+      ['usd-archived', '-20.00', 'biz-archived'],
+      ['usd-overhead', '-10.00', 'biz-overhead'],
+      ['eur-standard', '40.00', 'biz-standard'],
+    ])
+    expect(dataset.currencies).toEqual([
+      expect.objectContaining({
+        currency: 'EUR', all: { inflow: '40.00', outflow: '0.00', net: '40.00', count: 1 },
+      }),
+      expect.objectContaining({
+        currency: 'USD', all: { inflow: '100.00', outflow: '30.00', net: '70.00', count: 3 },
+      }),
+    ])
+    expect(dataset.exceptions).toEqual([])
+    expect(dataset.coverage.every(entry => entry.lastImportAt === null)).toBe(true)
+    expect(dataset.warnings).toContain(BUSINESS_SCOPE_WARNING)
+    expect(dataset.warnings).toContain('Selected lines only; account completeness not assessed.')
+
+    const preview = previewFinanceExport(dataset)
+    expect(preview.scope.businessOnly).toBe(true)
+    expect(preview.unresolvedByCurrency).toEqual([
+      { currency: 'EUR', lineCount: 2, inflow: '0.00', outflow: '6.10' },
+      { currency: 'USD', lineCount: 2, inflow: '7.77', outflow: '5.55' },
+    ])
+    expect(JSON.stringify({ ...preview, generatedAt: '' })).not.toContain('33.33')
+    expect(JSON.stringify({ ...preview, generatedAt: '' })).not.toContain('Personal Project')
+
+    const result = financeExportResult(dataset)
+    expect(result).not.toHaveProperty('unresolvedByCurrency')
+    expect(result.scope.businessOnly).toBe(true)
+    expect(result.downloadPath).toContain('businessOnly=true')
+    const resultJson = JSON.stringify({ ...result, generatedAt: '' })
+    for (const leaked of ['33.33', '5.55', '7.77', '3.33', '2.77', '6.10', 'Personal Project', 'Unattributed Project']) {
+      expect(resultJson).not.toContain(leaked)
+    }
+
+    const { workbook, values } = workbookCellValues(dataset)
+    expect(workbook.SheetNames).toEqual([
+      'Transactions', 'Summary', 'Category by Month', 'Project by Category', 'Project by Month', 'Coverage', 'Exceptions',
+    ])
+    const workbookJson = JSON.stringify(values)
+    for (const leaked of [
+      'Personal Project', 'Unattributed Project', 'unresolvedByCurrency',
+      '2025-02-01T12:30:00.000Z', '2025-01-15T08:00:00.000Z',
+    ]) {
+      expect(workbookJson).not.toContain(leaked)
+    }
+    for (const leakedAmount of ['-33.33', '-5.55', '7.77', '-3.33', '-2.77', '6.10']) {
+      expect(values).not.toContain(leakedAmount)
+    }
+    expect(values).not.toContain(-33.33)
+    expect(values).not.toContain(-5.55)
+    expect(values).not.toContain(7.77)
+    expect(values).not.toContain(-3.33)
+    expect(values).not.toContain(-2.77)
+    expect(transactionSheetRows(dataset).map(entry => entry['Transaction ID'])).toEqual([
+      'usd-standard', 'usd-archived', 'usd-overhead', 'eur-standard',
+    ])
+  })
+
+  it('businessOnly with an owned business project intersects and carries no unresolved summary', async () => {
+    const businessRow = (
+      id: string, amount: string,
+      project: typeof businessStandard | typeof businessOverhead | typeof personalProject | typeof unattributedProject | null,
+    ) => row({
+      id, amount: money(amount), description: `Entry ${id}`,
+      categoryId: sales.id, categoryRef: sales, project,
+    })
+    mocks.listTransactions.mockResolvedValue([
+      businessRow('standard-line', '-70.00', businessStandard),
+      businessRow('overhead-line', '-10.00', businessOverhead),
+      businessRow('personal-line', '-33.33', personalProject),
+      businessRow('null-line', '-5.55', null),
+      businessRow('unattributed-line', '7.77', unattributedProject),
+    ])
+    mocks.findProject.mockResolvedValue({ id: 'biz-standard', accountingRole: 'STANDARD' })
+
+    const dataset = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'],
+      projectId: 'biz-standard', businessOnly: true,
+    })
+
+    expect(dataset.rows.map(entry => [entry.id, entry.amount, entry.projectId])).toEqual([
+      ['standard-line', '-70.00', 'biz-standard'],
+    ])
+    expect(dataset.scope).toMatchObject({ projectId: 'biz-standard', businessOnly: true })
+    expect(dataset.downloadPath).toContain('projectId=biz-standard')
+    expect(dataset.downloadPath).toContain('businessOnly=true')
+    expect(dataset).not.toHaveProperty('unresolvedByCurrency')
+    expect(previewFinanceExport(dataset)).not.toHaveProperty('unresolvedByCurrency')
+    expect(financeExportResult(dataset)).not.toHaveProperty('unresolvedByCurrency')
+    expect(mocks.findProject).toHaveBeenCalledWith({
+      where: { id: 'biz-standard', userId }, select: { id: true, accountingRole: true },
+    })
+    const resultJson = JSON.stringify({ ...financeExportResult(dataset), generatedAt: '' })
+    for (const leaked of ['33.33', '5.55', '7.77', 'Unattributed Project', 'Personal Project']) {
+      expect(resultJson).not.toContain(leaked)
+    }
+  })
+
+  it('businessOnly with a PERSONAL, UNATTRIBUTED or null-role project rejects 400, with null projectId 400, and unknown/foreign 404', async () => {
+    const base = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'] }
+
+    for (const accountingRole of ['PERSONAL', 'UNATTRIBUTED', null] as const) {
+      mocks.listTransactions.mockClear()
+      mocks.findProject.mockResolvedValue({ id: 'named-project', accountingRole })
+      await expect(buildFinanceExport(userId, {
+        ...base, projectId: 'named-project', businessOnly: true,
+      })).rejects.toMatchObject({
+        message: 'businessOnly cannot be combined with a personal or unattributed project.', status: 400,
+      })
+      expect(mocks.listTransactions).not.toHaveBeenCalled()
+    }
+
+    mocks.listAccounts.mockClear()
+    mocks.listTransactions.mockClear()
+    mocks.findProject.mockClear()
+    await expect(buildFinanceExport(userId, {
+      ...base, projectId: null, businessOnly: true,
+    })).rejects.toMatchObject({
+      message: 'businessOnly cannot be combined with unassigned or null projectId.', status: 400,
+    })
+    expect(mocks.listAccounts).not.toHaveBeenCalled()
+    expect(mocks.listTransactions).not.toHaveBeenCalled()
+    expect(mocks.findProject).not.toHaveBeenCalled()
+
+    mocks.listTransactions.mockClear()
+    mocks.findProject.mockResolvedValue(null)
+    await expect(buildFinanceExport(userId, {
+      ...base, projectId: 'missing-project', businessOnly: true,
+    })).rejects.toMatchObject({ message: 'Record not found.', status: 404 })
+    expect(mocks.listTransactions).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 404 for a foreign unsplit project under businessOnly', async () => {
+    const foreignBusiness = {
+      id: 'foreign-biz', name: 'Foreign Business', userId: 'other-user', accountingRole: 'STANDARD',
+    }
+    mocks.listTransactions.mockResolvedValue([row({
+      id: 'foreign-unsplit', amount: money('-10.00'), description: 'Bad business',
+      categoryId: sales.id, categoryRef: sales, project: foreignBusiness,
+    })])
+    await expect(buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], businessOnly: true,
+    })).rejects.toMatchObject({ message: 'Record not found.', status: 404 })
+  })
+
+  it('withholds shared evidence on a mixed business/personal split under businessOnly and suppresses lastImportAt', async () => {
+    const personalCategory = {
+      id: 'cat-personal', name: 'PersonalStuff', groupId: 'grp-personal', userId,
+      group: { name: 'PersonalGroup', taxType: 'none', scheduleRef: null, userId },
+    }
+    const base = { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], businessOnly: true }
+
+    for (let reversed = 0; reversed < 2; reversed += 1) {
+      const included = splitLine('split-biz', '-70.00', businessStandard, reversed === 0 ? 0 : 1)
+      const excluded = {
+        ...splitLine('split-personal', '-30.00', personalProject, reversed === 0 ? 1 : 0),
+        categoryId: personalCategory.id, category: personalCategory,
+      }
+      mocks.listTransactions.mockResolvedValue([row({
+        id: 'mixed-biz-personal', amount: money('-100.00'), description: 'SHARED_MEMO_XYZ',
+        invoicePayment: { id: 'payment-1' }, bill: { id: 'bill-1' },
+        invoicePaymentSuggestions: [{ id: 'suggestion-1' }],
+        splits: reversed === 0 ? [included, excluded] : [excluded, included],
+        _count: { receipts: 7 },
+      })])
+
+      const dataset = await buildFinanceExport(userId, base)
+      expect(dataset.rows).toHaveLength(1)
+      expect(dataset.rows[0]).toMatchObject({
+        id: 'mixed-biz-personal', splitId: 'split-biz', amount: '-70.00',
+        projectId: 'biz-standard', projectName: 'Business Standard',
+      })
+      const only = dataset.rows[0]
+      expect(only.description).toBeNull()
+      expect(only.receiptCount).toBeNull()
+      expect(only.invoicePayment).toBeNull()
+      expect(only.pendingInvoicePaymentSuggestion).toBeNull()
+      expect(only.bill).toBeNull()
+      expect(only.exceptions).not.toContain('PENDING_INVOICE_MATCH')
+      expect(dataset.exceptions).not.toContainEqual(
+        { transactionId: 'mixed-biz-personal', code: 'PENDING_INVOICE_MATCH' },
+      )
+      expect(dataset.currencies[0].all).toEqual({
+        inflow: '0.00', outflow: '70.00', net: '-70.00', count: 1,
+      })
+      expect(dataset.unresolvedByCurrency).toEqual([])
+      expect(financeExportResult(dataset)).not.toHaveProperty('unresolvedByCurrency')
+      expect(dataset.coverage.every(entry => entry.lastImportAt === null)).toBe(true)
+      expect(dataset.warnings).toContain(BUSINESS_SCOPE_WARNING)
+      expect(dataset.warnings).toContain('Selected lines only; account completeness not assessed.')
+
+      const sheetRows = transactionSheetRows(dataset)
+      expect(sheetRows).toHaveLength(1)
+      expect(sheetRows[0]).toMatchObject({
+        'Signed amount': '-70.00', Description: '', 'Receipt count': '',
+        'Invoice payment': '', 'Pending invoice match': '', Bill: '',
+      })
+
+      const { workbook, values } = workbookCellValues(dataset)
+      const serialized = JSON.stringify(values)
+      expect(serialized).not.toContain('SHARED_MEMO_XYZ')
+      expect(serialized).not.toContain('PersonalStuff')
+      expect(serialized).not.toContain('PersonalGroup')
+      expect(serialized).not.toContain('Personal Project')
+      expect(values).not.toContain('-30.00')
+      expect(values).not.toContain('-100.00')
+      expect(values).not.toContain(-30)
+      expect(values).not.toContain(-100)
+      expect(values).not.toContain(7)
+      expect(serialized).not.toContain('2025-02-01T12:30:00.000Z')
+      for (const name of workbook.SheetNames) {
+        const sheet = workbook.Sheets[name]
+        expect(sheet).not.toHaveProperty('!hyperlinks')
+        for (const [address, cell] of Object.entries(sheet)) {
+          if (address.startsWith('!')) continue
+          expect(cell).not.toHaveProperty('f')
+          expect(cell).not.toHaveProperty('l')
+        }
+      }
+    }
+  })
+
+  it('refuses expanded worksheet rows over 50,000 with 413', async () => {
+    expect(ACCOUNTANT_EXPORT_MAX_ROWS).toBe(50_000)
+    const sharedSplit = {
+      id: 'split-shared', amount: money('-1.00'), categoryId: sales.id,
+      projectId: businessStandard.id, sortOrder: 0, category: sales, project: businessStandard, userId,
+    }
+    // One parent (well under the 10,000-parent limit) expanding past the
+    // worksheet-row guard; the shared split object keeps construction cheap
+    // while the builder still expands every line before refusing.
+    const splits = Array.from({ length: ACCOUNTANT_EXPORT_MAX_ROWS + 1 }, () => sharedSplit)
+    mocks.listTransactions.mockResolvedValue([row({
+      id: 'expanded-overflow', amount: money('-50001.00'), description: 'Expanded overflow',
+      categoryId: sales.id, categoryRef: sales, splits,
+    })])
+    await expect(buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], businessOnly: true,
+    })).rejects.toMatchObject({
+      message: 'Export exceeds 50,000 rows. Choose fewer accounts or a shorter period.', status: 413,
+    })
   })
 })
