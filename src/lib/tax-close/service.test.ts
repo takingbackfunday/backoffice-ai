@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { money } from '@/lib/money'
 import { allocationDelta, applyAllocation, attestationTieHolds, evaluateBalanceAttestation, getStatementPeriodDetail, periodRange, previewAllocation, TaxCloseServiceError, toIsoDate } from './service'
 
@@ -14,6 +14,11 @@ const mocks = vi.hoisted(() => ({
   setUpdate: vi.fn(),
   runTransaction: vi.fn(),
   projectFindMany: vi.fn(),
+  readScopedStatementChecks: vi.fn(),
+}))
+
+vi.mock('@/lib/source-statements/read-checks', () => ({
+  readScopedStatementChecks: mocks.readScopedStatementChecks,
 }))
 
 vi.mock('@/lib/prisma', () => ({
@@ -442,4 +447,46 @@ describe('getStatementPeriodDetail preview (D3)', () => {
     expect(mocks.transactionFindMany).not.toHaveBeenCalled()
     expect(mocks.periodUpdate).not.toHaveBeenCalled()
   })
+
+  // F4: optional read-only `sourceChecks` beside the formal preview.
+  // The formal preview/status must be identical with the flag on or off.
+  it('omits sourceChecks completely and reads nothing while the flag is off', async () => {
+    const detail = await load(periodRow(), [ledgerRow('l1', '2025-01-05', '500.00')])
+    expect(detail).not.toHaveProperty('sourceChecks')
+    expect(mocks.readScopedStatementChecks).not.toHaveBeenCalled()
+    expect(detail.status).toBe('reconciled')
+    expect(detail.preview.status).toBe('mismatched')
+  })
+
+  it('attaches scoped checks for the period month when the flag is on, without touching formal status', async () => {
+    vi.stubEnv('SOURCE_STATEMENT_CHECK_ENABLED', '1')
+    const sourceChecks = {
+      asOf: '2026-12-28T10:15:00.000Z',
+      checks: [{ status: 'pass', batchId: 'b1', accountId: 'acct-1', asOf: '2026-12-28T10:15:00.000Z', deliveryCount: 3 }],
+    }
+    mocks.readScopedStatementChecks.mockResolvedValue(sourceChecks)
+    const detail = await load(periodRow(), [ledgerRow('l1', '2025-01-05', '500.00'), ledgerRow('l2', '2025-01-10', '-200.00')])
+    expect(detail.sourceChecks).toEqual(sourceChecks)
+    expect(mocks.readScopedStatementChecks).toHaveBeenCalledTimes(1)
+    expect(mocks.readScopedStatementChecks.mock.calls[0].slice(1)).toEqual([
+      'user-1', 'acct-1', { dateFrom: '2025-01-01', dateTo: '2025-01-31' },
+    ])
+    // Formal preview/status computed exactly as without the attachment.
+    expect(detail.status).toBe('reconciled')
+    expect(detail.preview).toMatchObject({ basis: 'bank_comparison', status: 'reconciled', statementActivityCents: 30_000 })
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+  })
+
+  it('degrades to one failed entry (never throws) when the scoped loader fails', async () => {
+    vi.stubEnv('SOURCE_STATEMENT_CHECK_ENABLED', '1')
+    mocks.readScopedStatementChecks.mockRejectedValue(new Error('boom'))
+    const detail = await load(periodRow(), [])
+    expect(detail.sourceChecks?.checks).toEqual([
+      expect.objectContaining({ status: 'failed', batchId: 'unavailable', deliveryCount: 1 }),
+    ])
+    expect(detail.status).toBe('reconciled')
+    expect(mocks.periodUpdate).not.toHaveBeenCalled()
+  })
 })
+
+afterEach(() => vi.unstubAllEnvs())

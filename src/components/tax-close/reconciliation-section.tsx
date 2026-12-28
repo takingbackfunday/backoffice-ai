@@ -1,10 +1,94 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { ApiError, CloseStatus, CloseStatusPeriod, PeriodDetail, formatCents, taxApi } from './fmt'
 import { PeriodDetailRequestTracker } from './period-detail-request'
 import { PeriodEditor } from './period-editor'
 import { PeriodReconciliationSummary } from './period-reconciliation-summary'
+import { OBSERVED_SCOPE_LIMIT, type ScopedCheck, type ScopedStatementChecks } from '@/lib/source-statements/check'
+
+/** Plain display text only: control/format characters never reach the owner UI raw. */
+function sanitizeText(value: string): string {
+  return value.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function checkHeading(status: ScopedCheck['status']): string {
+  switch (status) {
+    case 'pass': return 'Bank check passed'
+    case 'difference':
+    case 'internal_mismatch': return 'Bank check found differences'
+    case 'unavailable': return 'Bank check unavailable'
+    case 'failed': return 'Bank check failed'
+  }
+}
+
+function basisText(check: Exclude<ScopedCheck, { status: 'failed' }>): string {
+  switch (check.basis) {
+    case 'DECLARED_PERIOD':
+      return check.from && check.to
+        ? `Declared statement period: ${check.from} to ${check.to}.`
+        : 'Declared statement period.'
+    case 'OBSERVED_SPAN':
+      return `${check.limit || OBSERVED_SCOPE_LIMIT}${check.from && check.to ? ` Observed rows: ${check.from} to ${check.to}.` : ''}`
+    case 'UNKNOWN':
+      return 'Basis unavailable: no usable statement period is available for this check.'
+  }
+}
+
+function countsText(check: Exclude<ScopedCheck, { status: 'failed' }>): string {
+  const parts: string[] = []
+  if (check.status !== 'unavailable') parts.push(`Matched ${check.matched}`)
+  if (check.missing.length) parts.push(`Statement-only ${check.missing.length}`)
+  if (check.changed.length) parts.push(`Changed ${check.changed.length}`)
+  if (check.extra.length) parts.push(`Ledger-only ${check.extra.length}`)
+  if (check.groups.length) parts.push(`Excess groups ${check.groups.length}`)
+  if (check.discrepancies.length) parts.push(`Internal discrepancies ${check.discrepancies.length}`)
+  return parts.join(' · ')
+}
+
+/**
+ * F4 separate sibling read-only bank-check section, rendered after the
+ * formal Tax Close reconciliation summary. It never alters formal status,
+ * is silent with zero deliveries, and only ever reaches the owner UI
+ * (MCP strips `sourceChecks` upstream).
+ */
+function AutomaticBankCheckSection({ sourceChecks }: { sourceChecks: ScopedStatementChecks }) {
+  const enc = encodeURIComponent
+  return (
+    <section aria-label="Automatic bank check (read-only — separate from formal Tax Close reconciliation)" className="space-y-2 border rounded p-4 text-xs">
+      <h4 className="text-xs font-semibold">Automatic bank check (read-only — separate from formal Tax Close reconciliation)</h4>
+      {sourceChecks.checks.map((check, index) => (
+        <div key={`${check.batchId}-${index}`} className="space-y-0.5">
+          <p className="font-medium">
+            {checkHeading(check.status)}
+            {check.deliveryCount > 1 ? ` ×${check.deliveryCount} deliveries` : ''}
+          </p>
+          <p className="text-muted-foreground">
+            <time dateTime={check.asOf}>As of {check.asOf.slice(0, 16).replace('T', ' ')} UTC</time>
+          </p>
+          {check.status !== 'failed' && (
+            <>
+              <p>{sanitizeText(basisText(check))}</p>
+              {check.limit && check.basis !== 'OBSERVED_SPAN' && <p>{sanitizeText(check.limit)}</p>}
+              {countsText(check) && <p>{countsText(check)}</p>}
+              {check.from && check.to && (
+                <p>
+                  <Link
+                    className="underline"
+                    href={`/transactions?accountId=${enc(check.accountId)}&dateFrom=${enc(check.from)}&dateTo=${enc(check.to)}`}
+                  >
+                    Open full statement period ({check.from} to {check.to})
+                  </Link>
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      ))}
+    </section>
+  )
+}
 
 const STATUS_LABEL: Record<string, string> = {
   unverified: 'Unverified',
@@ -40,6 +124,9 @@ export function PeriodDetailPanel({
         Statement activity: {formatCents(detail.statementActivityCents)} · Currency: {detail.currency}
       </p>
       <PeriodReconciliationSummary detail={detail} />
+      {detail.sourceChecks && detail.sourceChecks.checks.length > 0 && (
+        <AutomaticBankCheckSection sourceChecks={detail.sourceChecks} />
+      )}
       {editing ? (
         <>
           <p>

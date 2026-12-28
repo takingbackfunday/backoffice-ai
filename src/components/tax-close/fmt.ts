@@ -2,6 +2,7 @@
  * Client-side helpers for the tax-close screens. All money stays integer
  * cents end to end — parse/format use string math, never floats.
  */
+import type { ScopedStatementChecks } from '@/lib/source-statements/check'
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) {
@@ -120,6 +121,12 @@ export type PeriodDetail = {
   ledgerEntries: { id: string; date: string; amountCents: number; description: string }[]
   /** Read-only live preview; absent only on legacy cached payloads. */
   preview?: PeriodPreview
+  /**
+   * F4 read-only automatic bank check (owner UI only), separate from the
+   * formal Tax Close preview/status above. Absent when the source-check
+   * flag is off or on legacy cached payloads.
+   */
+  sourceChecks?: ScopedStatementChecks
 }
 export type TaxCloseReportDto = {
   closeId: string; taxYear: number; projectId?: string | null; workspaceId?: string | null; generatedAt: string

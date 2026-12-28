@@ -208,8 +208,15 @@ export const listCloseSnapshotsTool = async (userId: string, input: z.infer<type
   return { items, nextPage: null }
 }
 
-export const getStatementPeriodDetailTool = (userId: string, input: z.infer<typeof getStatementPeriodDetailSchema>) =>
-  getStatementPeriodDetail(userId, input.periodId)
+export async function getStatementPeriodDetailTool(userId: string, input: z.infer<typeof getStatementPeriodDetailSchema>) {
+  const detail = await getStatementPeriodDetail(userId, input.periodId)
+  // F4: `sourceChecks` is owner-UI only — explicitly strip it (and with it
+  // any source-only memo text) so no bank-check data leaks into MCP. The
+  // formal preview/status fields are returned untouched.
+  const { sourceChecks: _sourceChecks, ...rest } = detail
+  void _sourceChecks
+  return rest
+}
 
 export const attestStatementPeriodTool = (userId: string, input: z.infer<typeof attestStatementPeriodSchema>) =>
   attestStatementPeriod(userId, { ...input, attestedVia: 'MCP' })

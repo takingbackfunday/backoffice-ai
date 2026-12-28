@@ -14,6 +14,9 @@ import { decisionLabel, reviewDecisionCounts, type ReviewDisposition } from './r
 import { pendingRuleOffers } from './review-rules'
 import { IsoDateSchema, type ItemInput, type ReviewPatch, type ScopeInput } from './review-schemas'
 import { day, fingerprint, ownedAccounts, range, reviewScope, withoutAccountNames, type Tx } from './scope'
+import type { ScopedStatementChecks } from '@/lib/source-statements/check'
+import { sourceStatementCheckEnabled } from '@/lib/source-statements/flags'
+import { readScopedStatementChecks } from '@/lib/source-statements/read-checks'
 
 const reviewSelect = { id: true, periodStart: true, periodEnd: true, periodLabel: true, status: true,
   accountIds: true, completedAt: true, updatedAt: true } as const
@@ -307,6 +310,28 @@ export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
     undecided: result.queue.undecided.map(item => ({ ...item, rows: item.rows.map(relabelRow) })),
     personal: result.queue.personal.map(relabelRow), alreadyCategorized: result.queue.alreadyCategorized.map(relabelRow) }
   const coverage = result.coverage.map(c => ({ ...c, accountName: labels.get(c.accountId) ?? c.accountName }))
+  // F4 return visit (read-only, owner UI only): after `snapshot()` has fully
+  // computed the formal coverage above, attach automatic bank checks for a
+  // single-account review scope. This never feeds coverageFingerprint,
+  // canComplete, gapCount or statementMismatchCount. Flag off: the key is
+  // completely absent and no source read runs. A loader failure degrades to
+  // one failed check entry so Monthly Review itself never crashes.
+  let sourceChecks: ScopedStatementChecks | undefined
+  if (sourceStatementCheckEnabled() && scope.accountIds.length === 1) {
+    const accountId = scope.accountIds[0]
+    try {
+      // `db` is typed as the transaction-client view, but app/postgres callers
+      // pass the real PrismaClient; the scoped loader opens its own
+      // RepeatableRead read-only transaction (see delete-transactions.ts
+      // for the same cast precedent).
+      sourceChecks = await readScopedStatementChecks(db as PrismaClient, userId, accountId, {
+        dateFrom: scope.periodStart, dateTo: scope.periodEnd,
+      })
+    } catch {
+      const asOf = new Date().toISOString()
+      sourceChecks = { asOf, checks: [{ status: 'failed', batchId: 'unavailable', asOf, deliveryCount: 1 }] }
+    }
+  }
   const rulesEnabled = reviewRulesEnabled()
   const ruleOffers = rulesEnabled ? await pendingRuleOffers(db, userId, receipts) : []
   // Atomic category+project choices exist only for business types; personal
@@ -318,7 +343,7 @@ export async function reviewDetail(db: Tx, userId: string, reviewId: string) {
       .sort((a, b) => a.name.localeCompare(b.name) || a.projectId.localeCompare(b.projectId))
     : undefined
   return { ...result, queue, coverage, ...scope, periodLabel: review.periodLabel, preparedVersion, categories, receipts,
-    ruleOffers, ...(projectChoices ? { projectChoices } : {}),
+    ruleOffers, ...(projectChoices ? { projectChoices } : {}), ...(sourceChecks ? { sourceChecks } : {}),
     importBatchIds: review.importLinks.map(l => l.importBatchId), features: { broadBatch: broadBatchEnabled(), freelancer: freelancerEnabled(), spendingFx: spendingFxEnabled(), rules: rulesEnabled },
     totals: summarize(rows, result.businessType, result.queue.truncated) }
 }

@@ -406,6 +406,7 @@ export function useTransactionData(initialProps: {
     applyPreset, applyCustomDates, clearDateFilter, clearAllFilters, applyTransactionView,
     handleSort,
     refetch,
+    refreshKey,
     todayISO,
   }
 }

@@ -30,6 +30,10 @@ export type SourceCompleteness = 'COMPLETE' | 'INCOMPLETE' | 'UNKNOWN'
 /** Mirrors the Prisma `SourceStatementBasis` enum values. */
 export type SourceBasis = 'DECLARED_PERIOD' | 'OBSERVED_SPAN' | 'UNKNOWN'
 
+/** Closed list of replacement reasons (mirrors the Prisma `SourceStatementReasonCode` enum). */
+export const SOURCE_STATEMENT_REASON_CODES = ['WRONG_MAPPING', 'CORRECTED_FILE'] as const
+export type SourceStatementReasonCode = (typeof SOURCE_STATEMENT_REASON_CODES)[number]
+
 /** Mirrors the Prisma `SourceStatementLineOutcome` enum values. */
 export type SourceLineOutcome =
   | 'INSERTED'

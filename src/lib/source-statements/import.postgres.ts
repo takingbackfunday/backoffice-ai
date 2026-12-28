@@ -480,6 +480,29 @@ it('rejects an in-flight source action after the flag is disabled, then imports 
   expect(await tc(a) + await sc(a)).toBe(2)
 })
 
+it('rejects replacement while the flag is off with 409 and zero ledger or source writes', async () => {
+  const a = fx.account.id
+  const text = csv([['2026-12-10', 'Coffee Shop', '-12.50'], ['2026-12-11', 'Books', '-20.00']])
+  const first = await ok(await commit(a, [file(await preview(a, [{ filename: 'statement.csv', text }]))]))
+  const predecessorId = first.data!.perFile[0].sourceBatchId!
+  const ledgerBefore = await tc(a)
+  const sourceBefore = await sc(a)
+  const importBatchesBefore = await db.importBatch.count({ where: { accountId: a } })
+  const linesBefore = await db.sourceStatementLine.count({ where: { accountId: a } })
+  jobs.enqueueJob.mockClear()
+  const p2 = await preview(a, [{ filename: 'statement.csv', text }])
+  vi.stubEnv('SOURCE_STATEMENT_CHECK_ENABLED', '0')
+  const result = await commit(a, [file(p2)], {
+    replacement: { supersedesBatchId: predecessorId, reasonCode: 'WRONG_MAPPING' },
+  })
+  expect(result.status).toBe(409)
+  expect(await tc(a)).toBe(ledgerBefore)
+  expect(await sc(a)).toBe(sourceBefore)
+  expect(await db.importBatch.count({ where: { accountId: a } })).toBe(importBatchesBefore)
+  expect(await db.sourceStatementLine.count({ where: { accountId: a } })).toBe(linesBefore)
+  expect(jobCalls()).toBe(0)
+})
+
 it('treats a missing manifest as an ordinary legacy import while enabled', async () => {
   const a = fx.account.id
   const p = await preview(a, [{ filename: 'statement.csv', text: csv([['2026-12-10', 'Coffee Shop', '-12.50'], ['2026-12-11', 'Books', '-20.00']]) }])

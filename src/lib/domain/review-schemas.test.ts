@@ -32,6 +32,45 @@ function detailWith(coverage: Record<string, unknown>[]) {
   })
 }
 
+const sourceChecks = {
+  asOf: '2026-12-28T10:15:00.000Z',
+  checks: [
+    {
+      status: 'difference', batchId: 'batch-1', accountId: 'a1', asOf: '2026-12-28T10:15:00.000Z',
+      currency: 'USD', currencyBasis: 'ACCOUNT', basis: 'DECLARED_PERIOD',
+      from: '2026-12-01', to: '2026-12-31', limit: null, matched: 3, netDifference: '-5.00',
+      missing: [{ date: '2026-12-05', amount: '-5.00', ordinal: 0, description: 'Coffee' }],
+      changed: [], extra: [], groups: [], discrepancies: [], deliveryCount: 2,
+    },
+    { status: 'failed', batchId: 'batch-2', asOf: '2026-12-28T10:15:00.000Z', deliveryCount: 1 },
+  ],
+}
+
+describe('ReviewDetailSchema sourceChecks (F4)', () => {
+  it('retains the optional read-only bank check when present', () => {
+    const parsed = detailWith([{ ...coverageRow, sourceChecks }])
+    // `sourceChecks` belongs on the detail, not the coverage row: the row
+    // strips it, the detail-level field below is the real assertion path.
+    expect(parsed.coverage[0]).not.toHaveProperty('sourceChecks')
+    const withChecks = ReviewDetailSchema.parse({
+      id: 'r1', status: 'IN_PROGRESS', periodStart: '2026-12-01', periodEnd: '2026-12-31',
+      periodLabel: 'December 2026', accountIds: ['a1'], businessType: 'personal',
+      preparedVersion: 'pv', canComplete: false, gapCount: 0, openItems: 0, deferred: 0,
+      categories: [], receipts: [], importBatchIds: [], features: { broadBatch: false },
+      queue: { groups: [], exceptions: [], personal: [], undecided: [], alreadyCategorized: [], total: 0, truncated: false, warning: null },
+      coverage: [coverageRow],
+      totals: [],
+      sourceChecks,
+    })
+    expect(withChecks.sourceChecks).toEqual(sourceChecks)
+  })
+
+  it('parses unchanged when sourceChecks is absent (flag off)', () => {
+    const parsed = detailWith([{ ...coverageRow }])
+    expect(parsed).not.toHaveProperty('sourceChecks')
+  })
+})
+
 describe('ReviewDetailSchema coverage (Slice D1)', () => {
   it('preserves the new optional evidence fields through the .strip() coverage object', () => {
     const close = { closeId: 'close-a', periodId: 'sp-a', period: '2026-12', status: 'MISMATCHED' }

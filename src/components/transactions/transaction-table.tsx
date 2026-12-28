@@ -6,6 +6,8 @@ import type { TransactionWithRelations } from '@/types'
 import type { CategoryGroup, Payee } from '@/components/rules/rule-editor'
 import { TransactionModals } from './toolbar/transaction-modals'
 import { useTransactionData, type TotalsByCurrencyEntry } from './hooks/use-transaction-data'
+import { useSourceChecks } from './hooks/use-source-checks'
+import { SourceCheckSummary } from './source-check-summary'
 import { useInlineEdit } from './hooks/use-inline-edit'
 import { useBulkSelect } from './hooks/use-bulk-select'
 import { useBulkCreateInvoice } from './hooks/use-bulk-create-invoice'
@@ -38,6 +40,8 @@ interface Props {
   initialPayees?: Payee[]
   initialAccounts?: TransactionAccountOption[]
   aiSuggestionsEnabled?: boolean
+  /** Increment 2 F4: read-only bank-check return visit, server-resolved from SOURCE_STATEMENT_CHECK_ENABLED. */
+  sourceChecksEnabled?: boolean
   splitsEnabled?: boolean
   initialFilters?: import('./hooks/use-transaction-data').ColumnFilters
   initialDateFrom?: string
@@ -68,8 +72,15 @@ function formatObservedNetActivity({ currency, netActivity, entryCount, lineCoun
   return `Observed net activity (${entryCount} ${entryCount === 1 ? 'entry' : 'entries'}): ${signed}`
 }
 
-export function TransactionTable({ initialRows, initialTotal, initialPage, initialProjects, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, initialTransactionViews, returnTo }: Props) {
+export function TransactionTable({ initialRows, initialTotal, initialPage, initialProjects, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, sourceChecksEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, initialTransactionViews, returnTo }: Props) {
   const data = useTransactionData({ initialRows, initialTotal, initialPage, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, returnTo })
+  const sourceChecks = useSourceChecks({
+    enabled: sourceChecksEnabled,
+    accountId: data.debouncedFilters.accountId,
+    dateFrom: data.dateFrom || undefined,
+    dateTo: data.dateTo || undefined,
+    refreshKey: data.refreshKey,
+  })
 
   const [accounts, setAccounts] = useState<TransactionAccountOption[]>(initialAccounts ?? [])
   const [loadedProjects, setProjects] = useState<Project[]>([])
@@ -415,6 +426,17 @@ export function TransactionTable({ initialRows, initialTotal, initialPage, initi
           <button onClick={ai.clearAiSearch} className="ml-auto text-purple-500 hover:text-purple-700">✕</button>
         </div>
       )}
+
+      <SourceCheckSummary
+        enabled={sourceChecksEnabled}
+        accountId={data.debouncedFilters.accountId}
+        dateFrom={data.dateFrom || undefined}
+        dateTo={data.dateTo || undefined}
+        checks={sourceChecks.checks}
+        loading={sourceChecks.loading}
+        error={sourceChecks.error}
+        onOpenFullPeriod={(_accountId, from, to) => { data.setDateFrom(from); data.setDateTo(to) }}
+      />
 
       {/* Table */}
       <div className="overflow-auto rounded-lg border">

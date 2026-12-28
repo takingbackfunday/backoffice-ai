@@ -22,6 +22,7 @@ import { ReconciliationNotices } from './reconciliation-notices'
 import { AiMappingBanner } from './ai-mapping-banner'
 import { AiColumnHelpToggle } from './ai-column-help-toggle'
 import { FileListPanel } from './file-list-panel'
+import { ReplaceUploadPanel } from './replace-upload-panel'
 import { useAiColumnHelp } from './hooks/use-ai-column-help'
 import { useImportPreview } from './hooks/use-import-preview'
 import { useImportSubmit } from './hooks/use-import-submit'
@@ -133,6 +134,9 @@ export function ColumnMapper({
     previewLoading,
     previewError,
     outside,
+    replaceMode, setReplaceMode,
+    selectedBatchId, setSelectedBatchId,
+    reasonCode, setReasonCode,
   } = useImportPreview({ mapping, isValid, accountId, files, reviewId, onAccountArchived: handleAccountArchived })
   const { projects, businessType } = assignments ?? { projects: previewProjects, businessType: previewType }
 
@@ -242,13 +246,26 @@ export function ColumnMapper({
   const hasMismatch = reconciliations.some((item) => !item.matched)
 
   const requestImport = () => {
-    if (discarding || startOverOpen) return
+    // Replacement is a separate evidence-only action in the preview panel;
+    // the normal import button is replaced while it is on (see below).
+    if (discarding || startOverOpen || replaceMode) return
     setCancelledNotice(null)
     keepAiChanges()
     if (canCheckExisting) void handleImport('check_existing')
     else if (skippedCount > 0 || hasMismatch) setPartialImportOpen(true)
     else void handleImport()
   }
+
+  const handleReplaceSubmit = () => {
+    if (discarding || startOverOpen || !selectedBatchId || !reasonCode) return
+    setCancelledNotice(null)
+    keepAiChanges()
+    void handleImport('replace', { supersedesBatchId: selectedBatchId, reasonCode })
+  }
+
+  const singlePreviewFile = perFile.length === 1 ? perFile[0] : undefined
+  const replacementCandidates = singlePreviewFile?.replacementCandidates ?? []
+  const replacementScope = singlePreviewFile?.sourceScope
 
   const discard = async () => {
     if (discarding || importing) return
@@ -354,6 +371,11 @@ export function ColumnMapper({
 
         {/* Import button */}
         <div className="sticky bottom-0 -mx-1 mt-auto bg-background px-1 pt-3 pb-1 border-t space-y-2">
+          {replaceMode ? (
+            <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950" role="status">
+              Replacement mode: normal import is unavailable. Use &quot;Replace earlier upload (0 ledger changes)&quot; in the preview panel.
+            </p>
+          ) : (
           <button onClick={requestImport}
             disabled={importing || discarding || startOverOpen || (!canCheckExisting && newCount === 0) || previewLoading || !accountId}
              className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
@@ -362,6 +384,7 @@ export function ColumnMapper({
             {canCheckExisting ? (importing ? 'Checking…' : 'Check existing entries')
               : importing ? 'Importing…' : `Import ${newCount} transaction${newCount !== 1 ? 's' : ''}`}
           </button>
+          )}
           <button onClick={() => setStartOverOpen(true)}
             disabled={importing || discarding}
             className="w-full rounded-md px-4 py-2 text-xs text-muted-foreground hover:underline disabled:opacity-50"
@@ -393,6 +416,21 @@ export function ColumnMapper({
           perFile={perFile}
           parseErrors={parseErrors}
         />
+
+        {replacementScope && replacementCandidates.length > 0 && (
+          <ReplaceUploadPanel
+            sourceScope={replacementScope}
+            candidates={replacementCandidates}
+            replaceMode={replaceMode}
+            selectedBatchId={selectedBatchId}
+            reasonCode={reasonCode}
+            disabled={importing || discarding}
+            onToggle={setReplaceMode}
+            onSelectedBatchChange={setSelectedBatchId}
+            onReasonCodeChange={setReasonCode}
+            onSubmit={handleReplaceSubmit}
+          />
+        )}
 
         <PreviewTotals rows={previewRows} loading={previewLoading} />
 

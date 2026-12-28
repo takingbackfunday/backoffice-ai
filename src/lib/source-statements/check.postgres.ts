@@ -8,9 +8,9 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Account } from '@/generated/prisma/client'
 import { buildDuplicateHash } from '@/lib/dedup'
-import { adminDb, appDb, operatorDb } from './fixture-postgres'
+import { adminDb, adminPg, appDb, operatorDb } from './fixture-postgres'
 import { purgeSourceStatementsForOwner } from './purge'
-import { readStatementChecks } from './read-checks'
+import { readScopedStatementChecks, readStatementChecks } from './read-checks'
 
 let userId!: string
 let foreignUserId!: string
@@ -51,6 +51,7 @@ type LineSeed = {
   occurrence?: number
   transactionId?: string | null
   outcome?: 'INSERTED' | 'MATCHED_EXISTING' | 'SOURCE_ONLY'
+  currency?: string
 }
 
 // Guard-satisfying COMPLETE December batch: every count known, disqualifying
@@ -62,7 +63,14 @@ async function seedBatch(accountId: string, seed: {
   sourceOnlyCount?: number
   supersedesBatchId?: string | null
   reasonCode?: 'WRONG_MAPPING' | 'CORRECTED_FILE' | null
+  evidenceDigest?: string
+  basis?: 'DECLARED_PERIOD' | 'OBSERVED_SPAN'
+  declaredPeriodStart?: string | null
+  declaredPeriodEnd?: string | null
+  createdAt?: Date
 }) {
+  const periodDate = (value: string | null | undefined, fallback: string) =>
+    value === undefined ? new Date(fallback) : value === null ? null : new Date(`${value}T00:00:00.000Z`)
   return adminDb.sourceStatementBatch.create({
     data: {
       accountId,
@@ -70,13 +78,14 @@ async function seedBatch(accountId: string, seed: {
       fileIndex: 0,
       fileCount: 1,
       requestDigest: 'request-digest',
-      evidenceDigest: 'evidence-digest',
+      evidenceDigest: seed.evidenceDigest ?? 'evidence-digest',
       parserVersion: 'csv-v1',
       inputCount: seed.inputCount,
-      basis: 'DECLARED_PERIOD',
+      basis: seed.basis ?? 'DECLARED_PERIOD',
       completeness: 'COMPLETE',
-      declaredPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
-      declaredPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
+      declaredPeriodStart: periodDate(seed.declaredPeriodStart, '2026-12-01T00:00:00.000Z'),
+      declaredPeriodEnd: periodDate(seed.declaredPeriodEnd, '2026-12-31T00:00:00.000Z'),
+      ...(seed.createdAt ? { createdAt: seed.createdAt } : {}),
       currency: 'USD',
       currencyBasis: 'ACCOUNT',
       insertedCount: seed.insertedCount ?? 0,
@@ -101,7 +110,7 @@ async function seedLines(batchId: string, accountId: string, rows: LineSeed[]): 
       sourceOrdinal: i,
       date: new Date(`${row.date}T00:00:00.000Z`),
       amount: row.amount,
-      currency: 'USD',
+      currency: row.currency ?? 'USD',
       descriptionOriginal: row.description,
       bankHash: buildDuplicateHash({
         accountId, date: row.date, amount: row.amount, description: row.description, occurrence: row.occurrence ?? 0,
@@ -264,4 +273,169 @@ it('rejects a superseded batch as not found while its successor remains readable
     .rejects.toMatchObject({ status: 404 })
   const [result] = await readStatementChecks(appDb, userId, account.id, [successor.id])
   expect(result).toMatchObject({ batchId: successor.id, accountId: account.id })
+})
+
+// ── readScopedStatementChecks (F4 return visits) ─────────────────────────────
+
+async function seedScopedPass(
+  accountId: string,
+  period: { start: string; end: string },
+  line: { date: string; amount: string; description: string },
+) {
+  const tx = await seedLedger(accountId, line.date, line.amount, line.description)
+  const batch = await seedBatch(accountId, {
+    inputCount: 1,
+    insertedCount: 1,
+    declaredPeriodStart: period.start,
+    declaredPeriodEnd: period.end,
+  })
+  await seedLines(batch.id, accountId, [{ ...line, transactionId: tx.id }])
+  return { batch, tx }
+}
+
+it('scoped read returns only declared batches intersecting the requested range', async () => {
+  const dec = await seedScopedPass(account.id, { start: '2025-12-01', end: '2025-12-31' },
+    { date: '2025-12-05', amount: '-1.00', description: 'December Tx' })
+  const jan = await seedScopedPass(account.id, { start: '2026-01-01', end: '2026-01-31' },
+    { date: '2026-01-05', amount: '-2.00', description: 'January Tx' })
+  const feb = await seedScopedPass(account.id, { start: '2026-02-01', end: '2026-02-28' },
+    { date: '2026-02-05', amount: '-3.00', description: 'February Tx' })
+
+  const january = await readScopedStatementChecks(appDb, userId, account.id,
+    { dateFrom: '2026-01-01', dateTo: '2026-01-31' })
+  expect(january?.checks).toHaveLength(1)
+  expect(january?.checks[0]).toMatchObject({ status: 'pass', batchId: jan.batch.id, deliveryCount: 1 })
+
+  const all = await readScopedStatementChecks(appDb, userId, account.id)
+  expect(all?.checks.map(c => c.batchId)).toEqual([feb.batch.id, jan.batch.id, dec.batch.id])
+  expect(all?.checks.every(c => c.status === 'pass' && c.deliveryCount === 1)).toBe(true)
+})
+
+it('scoped read includes an observed batch whose span intersects but has no line inside the filter', async () => {
+  const first = await seedLedger(account.id, '2026-01-01', '-10.00', 'Observed One')
+  const last = await seedLedger(account.id, '2026-01-31', '-20.00', 'Observed Two')
+  const batch = await seedBatch(account.id, {
+    inputCount: 2,
+    insertedCount: 2,
+    basis: 'OBSERVED_SPAN',
+    declaredPeriodStart: null,
+    declaredPeriodEnd: null,
+  })
+  await seedLines(batch.id, account.id, [
+    { date: '2026-01-01', amount: '-10.00', description: 'Observed One', transactionId: first.id },
+    { date: '2026-01-31', amount: '-20.00', description: 'Observed Two', transactionId: last.id },
+  ])
+
+  const inside = await readScopedStatementChecks(appDb, userId, account.id,
+    { dateFrom: '2026-01-10', dateTo: '2026-01-20' })
+  expect(inside?.checks).toHaveLength(1)
+  expect(inside?.checks[0]).toMatchObject({
+    status: 'pass', batchId: batch.id, from: '2026-01-01', to: '2026-01-31', deliveryCount: 1,
+  })
+
+  const outside = await readScopedStatementChecks(appDb, userId, account.id,
+    { dateFrom: '2026-02-01', dateTo: '2026-02-28' })
+  expect(outside?.checks).toEqual([])
+})
+
+it('scoped read still reads history for an archived account', async () => {
+  const { batch } = await seedSimple(account)
+  await adminDb.account.update({
+    where: { id: account.id },
+    data: { archivedAt: new Date('2026-12-28T00:00:00.000Z') },
+  })
+
+  const result = await readScopedStatementChecks(appDb, userId, account.id)
+  expect(result?.checks).toHaveLength(1)
+  expect(result?.checks[0]).toMatchObject({ status: 'pass', batchId: batch.id, deliveryCount: 1 })
+})
+
+it('scoped read treats a foreign user, foreign account and unknown account as not found', async () => {
+  const own = await seedSimple(account)
+  await seedSimple(foreignAccount)
+
+  await expect(readScopedStatementChecks(appDb, foreignUserId, account.id))
+    .rejects.toMatchObject({ status: 404 })
+  await expect(readScopedStatementChecks(appDb, userId, foreignAccount.id))
+    .rejects.toMatchObject({ status: 404 })
+  await expect(readScopedStatementChecks(appDb, userId, randomUUID()))
+    .rejects.toMatchObject({ status: 404 })
+  expect(own.batch.id).toBeTruthy()
+})
+
+it('scoped read returns undefined while the flag is off, without touching the account', async () => {
+  vi.stubEnv('SOURCE_STATEMENT_CHECK_ENABLED', '0')
+  await expect(readScopedStatementChecks(appDb, userId, randomUUID())).resolves.toBeUndefined()
+})
+
+it('scoped read collapses equivalent deliveries, keeping the most recent batchId', async () => {
+  const tx = await seedLedger(account.id)
+  const line = { date: '2026-12-05', amount: '-12.50', description: 'Coffee Shop', transactionId: tx.id }
+  const older = await seedBatch(account.id, {
+    inputCount: 1, insertedCount: 1, evidenceDigest: 'digest-eq', createdAt: new Date('2026-12-20T10:00:00.000Z'),
+  })
+  await seedLines(older.id, account.id, [line])
+  const newer = await seedBatch(account.id, {
+    inputCount: 1, insertedCount: 1, evidenceDigest: 'digest-eq', createdAt: new Date('2026-12-20T11:00:00.000Z'),
+  })
+  await seedLines(newer.id, account.id, [line])
+  const distinct = await seedBatch(account.id, {
+    inputCount: 1, insertedCount: 1, evidenceDigest: 'digest-other', createdAt: new Date('2026-12-20T12:00:00.000Z'),
+  })
+  await seedLines(distinct.id, account.id, [line])
+
+  const result = await readScopedStatementChecks(appDb, userId, account.id)
+  expect(result?.checks).toHaveLength(2)
+  const collapsed = result?.checks.find(c => c.batchId === newer.id)
+  expect(collapsed).toMatchObject({ status: 'pass', deliveryCount: 2 })
+  const separate = result?.checks.find(c => c.batchId === distinct.id)
+  expect(separate).toMatchObject({ status: 'pass', deliveryCount: 1 })
+})
+
+it('scoped read isolates a corrupt batch failure from a passing sibling', async () => {
+  const good = await seedSimple(account)
+  const corrupt = await seedBatch(account.id, { inputCount: 1, insertedCount: 1, evidenceDigest: 'digest-corrupt' })
+  // The line guard rejects a currency-inconsistent line at insert; disable it
+  // for this one seed (as table owner, on this disposable database only) so
+  // the loader's own per-batch guard is what reports the failure.
+  let guardDisabled = false
+  try {
+    await adminPg.query('ALTER TABLE "SourceStatementLine" DISABLE TRIGGER backoffice_source_statement_line_insert_guard')
+    guardDisabled = true
+    await seedLines(corrupt.id, account.id, [
+      { date: '2026-12-05', amount: '-12.50', description: 'Coffee Shop', transactionId: good.tx.id, currency: 'EUR' },
+    ])
+  } finally {
+    if (guardDisabled) {
+      await adminPg.query('ALTER TABLE "SourceStatementLine" ENABLE TRIGGER backoffice_source_statement_line_insert_guard')
+    }
+  }
+
+  const result = await readScopedStatementChecks(appDb, userId, account.id)
+  expect(result?.checks).toHaveLength(2)
+  expect(result?.checks[0]).toEqual({
+    status: 'failed', batchId: corrupt.id, asOf: result?.asOf, deliveryCount: 1,
+  })
+  expect(result?.checks[1]).toMatchObject({ status: 'pass', batchId: good.batch.id, deliveryCount: 1 })
+})
+
+it('scoped read excludes superseded batches and keeps only the successor', async () => {
+  const predecessor = await seedSimple(account)
+  const successor = await seedBatch(account.id, {
+    inputCount: 1,
+    sourceOnlyCount: 1,
+    supersedesBatchId: predecessor.batch.id,
+    reasonCode: 'CORRECTED_FILE',
+  })
+  await seedLines(successor.id, account.id, [
+    {
+      date: '2026-12-05', amount: '-12.50', description: 'Coffee Shop', transactionId: null, outcome: 'SOURCE_ONLY',
+    },
+  ])
+
+  const unfiltered = await readScopedStatementChecks(appDb, userId, account.id)
+  expect(unfiltered?.checks.map(c => c.batchId)).toEqual([successor.id])
+  const december = await readScopedStatementChecks(appDb, userId, account.id,
+    { dateFrom: '2026-12-01', dateTo: '2026-12-31' })
+  expect(december?.checks.map(c => c.batchId)).toEqual([successor.id])
 })

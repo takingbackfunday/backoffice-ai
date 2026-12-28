@@ -64,6 +64,28 @@ export interface UploadFile {
     | { kind: 'bank'; sessionId: string; artifactId: string; filename: string; mimeType: string }
 }
 
+export interface SourceScopeMeta {
+  basis: 'DECLARED_PERIOD' | 'OBSERVED_SPAN'
+  from: string
+  to: string
+  rowCount: number
+  currency: string
+}
+
+export interface ReplacementCandidate {
+  batchId: string
+  createdAt: string
+  basis: 'DECLARED_PERIOD' | 'OBSERVED_SPAN'
+  from: string
+  to: string
+  inputCount: number
+  insertedCount: number | null
+  matchedExistingCount: number | null
+  sourceOnlyCount: number | null
+  completeness: 'COMPLETE' | 'INCOMPLETE' | 'UNKNOWN'
+  currency: string
+}
+
 // Per-file preview metadata returned by the preview API
 export interface FilePreviewMeta {
   filename: string
@@ -73,6 +95,10 @@ export interface FilePreviewMeta {
   /** Opaque, memory-only token. Echo at its original file index. */
   sourceManifest?: string
   canCheckExisting?: boolean
+  /** Replacement scope for the new file; present only with candidates. */
+  sourceScope?: SourceScopeMeta
+  /** Active earlier uploads this single CSV may replace; absent when none. */
+  replacementCandidates?: ReplacementCandidate[]
 }
 
 // Upload wizard state shape

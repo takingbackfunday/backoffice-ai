@@ -323,6 +323,48 @@ const item = PatchReviewItemBodySchema.extend({
     }).array(),
   }).array() }).optional(),
 }).strip()
+/**
+ * Increment 2 F4: optional read-only automatic bank check attached to a
+ * single-account Monthly Review detail (owner UI only). Mirrors
+ * `ScopedStatementChecks` in `@/lib/source-statements/check`; absent entirely
+ * when `SOURCE_STATEMENT_CHECK_ENABLED` is off, so flag-off payloads parse
+ * unchanged. MCP strips this field (see `review-tools.ts`) — source-only
+ * memo text never leaves the authenticated owner UI.
+ */
+const statementFactSchema = z.object({
+  date: IsoDateSchema, amount: text, ordinal: z.number().int().nonnegative(), description: text,
+})
+export const ScopedStatementChecksSchema = z.object({
+  asOf: text,
+  checks: z.array(z.union([
+    z.object({
+      status: z.enum(['pass', 'difference', 'internal_mismatch', 'unavailable']),
+      batchId: id, accountId: id, asOf: text, currency: text,
+      currencyBasis: z.enum(['ACCOUNT', 'DECLARED']),
+      basis: z.enum(['DECLARED_PERIOD', 'OBSERVED_SPAN', 'UNKNOWN']),
+      from: IsoDateSchema.nullable(), to: IsoDateSchema.nullable(), limit: text.nullable(),
+      matched: z.number().int().nonnegative(), netDifference: text.nullable(),
+      missing: statementFactSchema.extend({ possibleRepairId: id.optional() }).array(),
+      changed: z.object({
+        statement: statementFactSchema,
+        ledger: z.object({ id, date: IsoDateSchema, amount: text }),
+      }).array(),
+      extra: z.object({ id, date: IsoDateSchema, amount: text }).array(),
+      groups: z.object({
+        date: IsoDateSchema, amount: text,
+        side: z.enum(['statement', 'ledger']), count: z.number().int().nonnegative(),
+      }).array(),
+      discrepancies: z.object({
+        field: z.enum(['closing', 'credits', 'debits']), declared: text, calculated: text,
+      }).array(),
+      deliveryCount: z.number().int().positive(),
+    }),
+    z.object({
+      status: z.literal('failed'), batchId: id, asOf: text,
+      deliveryCount: z.literal(1),
+    }),
+  ])),
+})
 export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   id, status, businessType: z.enum(['personal', 'freelance', 'property']), preparedVersion: id, canComplete: z.boolean(),
   gapCount: z.number(), statementMismatchCount: z.number().int().optional(), openItems: z.number(), deferred: z.number(),
@@ -351,6 +393,9 @@ export const ReviewDetailSchema = CreateReviewBodySchema.extend({
   totals: z.object({ currency: text, transactionCount: z.number(), truncated: z.boolean(), inflow: amount, outflow: amount,
     net: amount, assignedInflow: amount, assignedOutflow: amount, personalNet: amount, overheadNet: amount, undecidedLines: z.number(),
     undecidedInflow: amount, undecidedOutflow: amount }).array(),
+  // F4 read-only automatic bank check (flag-gated): absent when the feature
+  // is off; a formal coverage tier never depends on this field.
+  sourceChecks: ScopedStatementChecksSchema.optional(),
 }).strip()
 export type ReviewDetail = z.infer<typeof ReviewDetailSchema>
 export type ReviewItem = z.infer<typeof item>

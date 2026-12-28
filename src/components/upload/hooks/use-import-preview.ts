@@ -7,6 +7,7 @@ import type { BusinessType } from '@/lib/business-type'
 import { useUploadStore } from '@/stores/upload-store'
 import { isBankWorkerFile } from '@/lib/import-preview'
 import { ACCOUNT_ARCHIVED_MESSAGE, isAccountArchivedError } from '../account-destinations'
+import type { SourceStatementReasonCode } from '@/lib/source-statements/policy'
 
 export function useImportPreview({
   reviewId,
@@ -38,9 +39,24 @@ export function useImportPreview({
   const [reconciliations, setReconciliations] = useState<ReconciliationMeta[]>([])
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
+  // "Replace earlier upload" is explicit opt-in only: never enabled by
+  // default, and reset below whenever the account, mapping or files change
+  // (or the preview refreshes), so a stale choice can never ride along.
+  const [replaceMode, setReplaceMode] = useState(false)
+  const [selectedBatchId, setSelectedBatchId] = useState('')
+  const [reasonCode, setReasonCode] = useState<SourceStatementReasonCode | ''>('')
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  const resetReplacement = () => {
+    setReplaceMode(false)
+    setSelectedBatchId('')
+    setReasonCode('')
+  }
+
   useEffect(() => {
+    setReplaceMode(false)
+    setSelectedBatchId('')
+    setReasonCode('')
     setDefaults({})
     setPerFile([])
     setTotalRows(0)
@@ -130,6 +146,10 @@ export function useImportPreview({
     outside,
     duplicateCount: previewRows.filter(r => r.isDuplicate).length,
     defaults, setDefaults, refreshPreview: () => refresh(n => n + 1),
+    replaceMode, setReplaceMode,
+    selectedBatchId, setSelectedBatchId,
+    reasonCode, setReasonCode,
+    resetReplacement,
     perFile,
     parseErrors,
     reconciliations,

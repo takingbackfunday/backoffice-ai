@@ -1,7 +1,10 @@
 import type { Prisma } from '@/generated/prisma/client'
 import { buildDuplicateHash, importBaseKey } from '@/lib/dedup'
 import { fmtMoney, money } from '@/lib/money'
-import { deriveCompleteness, type SourceOutcomeCounts } from './policy'
+import {
+  deriveCompleteness, SOURCE_STATEMENT_REASON_CODES,
+  type SourceOutcomeCounts, type SourceStatementReasonCode,
+} from './policy'
 
 // F2 capture (SDD §§4–5): one batch + lines in the caller's tx. Caller owns
 // lock/manifest/decisions/allocation and replacement eligibility (predecessor
@@ -24,7 +27,7 @@ export interface CaptureExtraction {
 }
 
 export interface CaptureReplacement {
-  supersedesBatchId: string; reasonCode: 'WRONG_MAPPING' | 'CORRECTED_FILE'
+  supersedesBatchId: string; reasonCode: SourceStatementReasonCode
 }
 
 export interface CaptureInput {
@@ -94,7 +97,7 @@ export async function captureSourceFile(tx: Prisma.TransactionClient, input: Cap
   const replacement = input.replacement ?? null
   if (replacement) {
     nonEmpty(replacement.supersedesBatchId, 'SUPERSEDES_BATCH_ID')
-    if (replacement.reasonCode !== 'WRONG_MAPPING' && replacement.reasonCode !== 'CORRECTED_FILE') fail('REASON_CODE')
+    if (!(SOURCE_STATEMENT_REASON_CODES as readonly string[]).includes(replacement.reasonCode)) fail('REASON_CODE')
     if (importBatchId !== null) fail('REPLACEMENT_IMPORT_BATCH_FORBIDDEN')
   }
 

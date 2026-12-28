@@ -5,6 +5,9 @@ import { createRequire } from 'node:module'
 import { POST } from '@/app/mcp/route'
 import { FINANCE_READ, FINANCE_WRITE } from './finance-access'
 import { toolOutputs, toolTitles } from './output-schemas'
+import { money } from '@/lib/money'
+import { getReviewTool } from './review-tools'
+import { getStatementPeriodDetailTool } from './tax-close-data'
 
 const mocks = vi.hoisted(() => ({
   authenticateRequest: vi.fn(), verifyOpaque: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(),
@@ -33,6 +36,12 @@ const mocks = vi.hoisted(() => ({
   financialReviewFindMany: vi.fn(), financialReviewFindFirst: vi.fn(), reviewReceiptFindMany: vi.fn(),
   mockListReviews: vi.fn(), mockPreviewScope: vi.fn(), mockReviewDetail: vi.fn(), mockGetObservedCoverage: vi.fn(),
   changeAccount: vi.fn(), requireActiveAccount: vi.fn(), invalidateSnapshotCache: vi.fn(),
+  readScopedStatementChecks: vi.fn(), readStatementChecks: vi.fn(), checkCommittedUpload: vi.fn(),
+}))
+vi.mock('@/lib/source-statements/read-checks', () => ({
+  readScopedStatementChecks: mocks.readScopedStatementChecks,
+  readStatementChecks: mocks.readStatementChecks,
+  checkCommittedUpload: mocks.checkCommittedUpload,
 }))
 vi.mock('@/lib/accounts', () => ({ changeAccount: mocks.changeAccount, requireActiveAccount: mocks.requireActiveAccount }))
 vi.mock('@/lib/agent/snapshot-cache', () => ({ invalidateSnapshotCache: mocks.invalidateSnapshotCache }))
@@ -510,6 +519,9 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
     const tools = await expectCatalog(ALL_FLAGS)
     const output = (name: string) => tools.find(tool => tool.name === name)?.outputSchema
     expect(output('get_statement_period_detail')).toHaveProperty('properties.preview.properties.unexplainedLedgerEntryIds')
+    // F4: automatic bank-check data is owner-UI only — never in MCP schemas.
+    expect(output('get_statement_period_detail')).not.toHaveProperty('properties.sourceChecks')
+    expect(output('get_review')).not.toHaveProperty('properties.sourceChecks')
     for (const name of ['get_review', 'get_review_status', 'get_observed_coverage']) {
       const row = 'properties.coverage.items.properties'
       expect(output(name)).toHaveProperty(`${row}.statementEvidence.properties.ownerAttested`)
@@ -715,6 +727,51 @@ describe('finance MCP catalog contract (M1 baseline)', () => {
     expect(readOnly.some(tool => tool.name === 'preview_review_decision')).toBe(true)
     expect(readOnly.some(tool => tool.name === 'request_review_confirmation')).toBe(true)
     expect(readOnly.some(tool => tool.name === 'apply_review_decision')).toBe(true)
+  })
+
+  it('strips sourceChecks from get_review and get_statement_period_detail even when services return it (F4)', async () => {
+    const secret = 'SOURCE-ONLY-MEMO-SECRET-DO-NOT-LEAK'
+    const sourceChecks = {
+      asOf: '2026-12-28T10:15:00.000Z',
+      checks: [{
+        status: 'difference', batchId: 'b1', accountId: 'acct-1', asOf: '2026-12-28T10:15:00.000Z',
+        currency: 'USD', currencyBasis: 'ACCOUNT', basis: 'DECLARED_PERIOD',
+        from: '2025-01-01', to: '2025-01-31', limit: null, matched: 0, netDifference: null,
+        missing: [{ date: '2025-01-05', amount: '-1.00', ordinal: 0, description: secret }],
+        changed: [], extra: [], groups: [], discrepancies: [], deliveryCount: 1,
+      }],
+    }
+
+    // get_review: underlying reviewDetail returns sourceChecks.
+    mocks.mockReviewDetail.mockResolvedValue({
+      id: 'review-1', status: 'IN_PROGRESS', gapCount: 1, sourceChecks,
+    })
+    const review = await getReviewTool(userId, { reviewId: 'review-1' })
+    expect(review).not.toHaveProperty('sourceChecks')
+    expect(JSON.stringify(review)).not.toContain(secret)
+    expect(JSON.stringify(review)).not.toContain('sourceChecks')
+    expect(review).toMatchObject({ id: 'review-1', gapCount: 1, reviewPath: '/review/review-1' })
+
+    // get_statement_period_detail: underlying service attaches sourceChecks
+    // (flag on, scoped loader mocked to return a check carrying the memo).
+    vi.stubEnv('SOURCE_STATEMENT_CHECK_ENABLED', '1')
+    mocks.readScopedStatementChecks.mockResolvedValue(sourceChecks)
+    mocks.statementPeriodFindFirst.mockResolvedValue({
+      id: 'period-1', userId, closeId: 'close-1', accountId: 'acct-1', period: '2025-01', currency: 'USD',
+      status: 'UNVERIFIED', openingBalance: money('0.00'), closingBalance: money('0.00'),
+      statementActivity: money('0.00'), sourceEvidence: null, lines: [], timingItems: [],
+      attestationKind: null, attestationNote: null, attestedAt: null, attestedVia: null,
+    })
+    mocks.listTransactions.mockResolvedValue([])
+    const detail = await getStatementPeriodDetailTool(userId, { periodId: 'period-1' })
+    expect(mocks.readScopedStatementChecks).toHaveBeenCalledWith(
+      expect.anything(), userId, 'acct-1', { dateFrom: '2025-01-01', dateTo: '2025-01-31' },
+    )
+    expect(detail).not.toHaveProperty('sourceChecks')
+    expect(JSON.stringify(detail)).not.toContain(secret)
+    expect(JSON.stringify(detail)).not.toContain('sourceChecks')
+    // Formal preview/status pass through untouched.
+    expect(detail).toMatchObject({ periodId: 'period-1', status: 'unverified' })
   })
 
   // Parity page/tool inventory (134, all gates + R + P + A) is owned by the

@@ -15,6 +15,8 @@ import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
 import { assignableProjectIds, canAssignProject } from '@/lib/assignments'
 import { assertActiveAccount } from '@/lib/accounts'
 import { eligibleCsvUpload, signDelivery } from '@/lib/source-statements/manifest'
+import { sourceStatementCheckEnabled } from '@/lib/source-statements/flags'
+import { money, sum } from '@/lib/money'
 import type { CsvExtraction } from '@/lib/source-statements/extraction'
 import type { FilePreviewMeta } from '@/types'
 import { invalid } from '@/lib/domain/errors'
@@ -171,6 +173,104 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
         file.sourceManifest = manifests[i]
         file.canCheckExisting = extractions[i].extractionVerified && file.rowCount > 0 && file.unreadable === 0
       })
+    }
+
+    // F4 "Replace earlier upload" candidates: preview only, no writes. The
+    // eligibility mirrors delivery.ts replaceEvidence exactly — flag on,
+    // single non-bank CSV (capture already excludes bank-import artifacts,
+    // which send no source claim), verified extraction with no unreadable
+    // or locked rows, internally consistent declared facts, and a basis the
+    // replacement branch would accept. Flag-off and ineligible responses
+    // stay byte-identical: nothing here runs, and nothing is attached
+    // unless at least one active predecessor matches.
+    if (capture && sourceStatementCheckEnabled() && files.length === 1 && files[0].source === 'csv') {
+      const extraction = extractions[0]
+      const rows = parsedFiles[0] ?? []
+      const dates = rows.map((row) => row.date.toISOString().slice(0, 10)).sort()
+      const { declaredPeriodStart: start, declaredPeriodEnd: end } = extraction
+      const hasLockedRow = !!through && dates.some((date) => date <= through)
+      const credits = sum(rows.filter((row) => row.amount > 0).map((row) => row.amount))
+      const debits = sum(rows.filter((row) => row.amount < 0).map((row) => row.amount))
+      const internalMismatch =
+        (extraction.declaredCredits != null && !credits.eq(extraction.declaredCredits)) ||
+        (extraction.declaredDebits != null && !debits.abs().eq(money(extraction.declaredDebits).abs())) ||
+        (extraction.declaredOpeningBalance != null && extraction.declaredClosingBalance != null &&
+          !money(extraction.declaredOpeningBalance).plus(credits).plus(debits).eq(extraction.declaredClosingBalance))
+      let basis: 'DECLARED_PERIOD' | 'OBSERVED_SPAN' | null = null
+      let from: string | null = null
+      let to: string | null = null
+      if (start && end) {
+        if (dates[0] >= start && dates[dates.length - 1] <= end) {
+          basis = 'DECLARED_PERIOD'; from = start; to = end
+        }
+      } else if (!start && !end && dates.length > 0) {
+        basis = 'OBSERVED_SPAN'; from = dates[0]; to = dates[dates.length - 1]
+      }
+      if (extraction.extractionVerified && extraction.unreadableCount === 0 && rows.length > 0 &&
+          extraction.inputCount === rows.length && !hasLockedRow && !internalMismatch && basis && from && to) {
+        try {
+          const predecessors = await prisma.sourceStatementBatch.findMany({
+            where: {
+              accountId,
+              currency: account.currency,
+              supersededBy: null,
+              basis,
+              ...(basis === 'DECLARED_PERIOD'
+                ? { declaredPeriodStart: new Date(`${from}T00:00:00.000Z`), declaredPeriodEnd: new Date(`${to}T00:00:00.000Z`) }
+                : { declaredPeriodStart: null, declaredPeriodEnd: null }),
+            },
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true, createdAt: true, declaredPeriodStart: true, declaredPeriodEnd: true,
+              inputCount: true, insertedCount: true, matchedExistingCount: true, sourceOnlyCount: true,
+              completeness: true, currency: true,
+            },
+          })
+          // Observed-span predecessors must match the new file's exact row span.
+          const spans = basis === 'OBSERVED_SPAN' && predecessors.length
+            ? await prisma.sourceStatementLine.groupBy({
+                by: ['batchId'],
+                where: { accountId, batchId: { in: predecessors.map((batch) => batch.id) } },
+                _min: { date: true }, _max: { date: true },
+              })
+            : []
+          const spanByBatch = new Map(spans.map((span) => [span.batchId, span]))
+          const candidates = predecessors.flatMap((batch) => {
+            let candidateFrom: string
+            let candidateTo: string
+            if (basis === 'DECLARED_PERIOD') {
+              if (!batch.declaredPeriodStart || !batch.declaredPeriodEnd) return []
+              candidateFrom = batch.declaredPeriodStart.toISOString().slice(0, 10)
+              candidateTo = batch.declaredPeriodEnd.toISOString().slice(0, 10)
+            } else {
+              const span = spanByBatch.get(batch.id)
+              const spanFrom = span?._min.date?.toISOString().slice(0, 10)
+              const spanTo = span?._max.date?.toISOString().slice(0, 10)
+              if (spanFrom !== from || spanTo !== to) return []
+              candidateFrom = spanFrom; candidateTo = spanTo
+            }
+            return [{
+              batchId: batch.id,
+              createdAt: batch.createdAt.toISOString(),
+              basis,
+              from: candidateFrom,
+              to: candidateTo,
+              inputCount: batch.inputCount,
+              insertedCount: batch.insertedCount,
+              matchedExistingCount: batch.matchedExistingCount,
+              sourceOnlyCount: batch.sourceOnlyCount,
+              completeness: batch.completeness,
+              currency: batch.currency,
+            }]
+          })
+          if (candidates.length > 0) {
+            perFile[0].sourceScope = { basis, from, to, rowCount: rows.length, currency: account.currency }
+            perFile[0].replacementCandidates = candidates
+          }
+        } catch {
+          // Preview stays available without replacement offers if candidate lookup fails.
+        }
+      }
     }
     return ok(preview, {
       businessType,

@@ -41,6 +41,96 @@ const panel = (editing: boolean) => renderToStaticMarkup(
   />,
 )
 
+const AS_OF = '2026-12-28T10:15:00.000Z'
+
+function passCheck() {
+  return {
+    status: 'pass' as const,
+    batchId: 'batch-1',
+    accountId: 'acct-1',
+    asOf: AS_OF,
+    currency: 'EUR',
+    currencyBasis: 'ACCOUNT' as const,
+    basis: 'DECLARED_PERIOD' as const,
+    from: '2025-01-01',
+    to: '2025-01-31',
+    limit: null,
+    matched: 4,
+    netDifference: '0.00',
+    missing: [],
+    changed: [],
+    extra: [],
+    groups: [],
+    discrepancies: [],
+    deliveryCount: 2,
+  }
+}
+
+const panelWith = (sourceChecks: PeriodDetail['sourceChecks']) => renderToStaticMarkup(
+  <PeriodDetailPanel
+    closeId="close-1"
+    detail={{ ...detail(), sourceChecks }}
+    accountName="Checking"
+    editing={false}
+    onToggleEditing={vi.fn()}
+    onSaved={vi.fn()}
+  />,
+)
+
+describe('PeriodDetailPanel automatic bank check section (F4)', () => {
+  it('is silent when sourceChecks is absent or has zero deliveries (byte-identical flag-off markup)', () => {
+    const absent = panelWith(undefined)
+    const empty = panelWith({ asOf: AS_OF, checks: [] })
+    expect(absent).not.toContain('Automatic bank check (read-only')
+    expect(empty).toBe(absent)
+  })
+
+  it('renders the separate read-only section after the formal summary, with its own formal status intact', () => {
+    const html = panelWith({ asOf: AS_OF, checks: [passCheck()] })
+    expect(html).toContain('Automatic bank check (read-only — separate from formal Tax Close reconciliation)')
+    expect(html).toContain('Bank check passed')
+    expect(html).toContain('×2 deliveries')
+    expect(html).toContain('Declared statement period: 2025-01-01 to 2025-01-31.')
+    expect(html).toContain(`dateTime="${AS_OF}"`)
+    expect(html).toContain('As of 2026-12-28 10:15 UTC')
+    expect(html).toContain('Matched 4')
+    expect(html).toContain('href="/transactions?accountId=acct-1&amp;dateFrom=2025-01-01&amp;dateTo=2025-01-31"')
+    expect(html).toContain('Open full statement period (2025-01-01 to 2025-01-31)')
+    // Formal summary stays primary and precedes the sibling section.
+    expect(html).toContain('Reconciliation preview (read-only)')
+    expect(html.indexOf('Reconciliation preview (read-only)')).toBeLessThan(html.indexOf('Automatic bank check (read-only'))
+    const section = html.slice(html.indexOf('Automatic bank check (read-only'))
+    expect(section).not.toContain('Bank-reconciled')
+    expect(section.toLowerCase()).not.toContain('verified')
+  })
+
+  it('renders difference, unavailable, and failed headings with sanitized limit text and counts', () => {
+    const html = panelWith({
+      asOf: AS_OF,
+      checks: [
+        {
+          ...passCheck(), status: 'difference' as const, batchId: 'b-diff', deliveryCount: 1,
+          limit: 'Limit\u0000with\u202Econtrols',
+          missing: [{ date: '2025-01-05', amount: '-1.00', ordinal: 0, description: 'Coffee' }],
+          extra: [{ date: '2025-01-06', amount: '2.00', id: 'tx-9' }],
+        },
+        { ...passCheck(), status: 'unavailable' as const, batchId: 'b-unavail', basis: 'UNKNOWN' as const, from: null, to: null, matched: 0, netDifference: null },
+        { status: 'failed' as const, batchId: 'b-fail', asOf: AS_OF, deliveryCount: 1 },
+      ],
+    })
+    expect(html).toContain('Bank check found differences')
+    expect(html).toContain('Limit with controls')
+    expect(html).not.toContain('\u0000')
+    expect(html).not.toContain('\u202E')
+    expect(html).toContain('Statement-only 1')
+    expect(html).toContain('Ledger-only 1')
+    expect(html).toContain('Bank check unavailable')
+    expect(html).toContain('Basis unavailable: no usable statement period is available for this check.')
+    expect(html).toContain('Bank check failed')
+    expect(html).not.toContain('×1 deliveries')
+  })
+})
+
 describe('PeriodDetailPanel editor gating', () => {
   it('shows only the read-only summary until Edit statement is chosen', () => {
     const html = panel(false)

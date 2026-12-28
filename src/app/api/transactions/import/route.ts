@@ -19,6 +19,7 @@ import { StatementHeaderInputSchema, headerSourceFromProfile, persistStatementHe
 import { withProjectAlias } from '@/lib/project-fields'
 import { assertActiveAccount, requireActiveAccount } from '@/lib/accounts'
 import { sourceStatementCheckEnabled } from '@/lib/source-statements/flags'
+import { SOURCE_STATEMENT_REASON_CODES } from '@/lib/source-statements/policy'
 import { refreshPreview, verifyDelivery } from '@/lib/source-statements/manifest'
 import { previousDelivery, replaceEvidence, saveEvidence, sourceDecisions, type FileStats } from '@/lib/source-statements/delivery'
 import { assertSourceCaptureRole } from '@/lib/source-statements/role'
@@ -79,7 +80,7 @@ const ImportBodySchema = withProjectAlias(z.object({
   sourceAction: z.enum(['capture', 'check_existing']).optional(),
   replacement: z.object({
     supersedesBatchId: z.string().min(1),
-    reasonCode: z.enum(['WRONG_MAPPING', 'CORRECTED_FILE']),
+    reasonCode: z.enum(SOURCE_STATEMENT_REASON_CODES),
   }).strict().optional(),
 }).refine(
   (d) => d.files || (d.filename && d.rows),

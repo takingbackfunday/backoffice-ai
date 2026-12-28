@@ -55,6 +55,15 @@ export type StatementCheck = {
   discrepancies: { field: 'closing' | 'credits' | 'debits'; declared: string; calculated: string }[]
 }
 
+export type ScopedCheck =
+  | (StatementCheck & { deliveryCount: number })
+  | { status: 'failed'; batchId: string; asOf: string; deliveryCount: 1 }
+
+export type ScopedStatementChecks = {
+  asOf: string
+  checks: ScopedCheck[]
+}
+
 export type FileCheck = StatementCheck | { status: 'failed'; batchId: string; asOf: string }
 export type UploadChecks =
   | { kind: 'checked'; results: FileCheck[] }

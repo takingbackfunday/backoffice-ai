@@ -435,7 +435,8 @@ export function ReviewWorkspace({ id, itemKey, confirmationId }: { id: string; i
             onSelectNext={openItem} onEditScope={openScopeEditor} onFinish={openFinishing}
             receiptsOpen={receiptsOpen} onReceiptsOpenChange={setReceiptsOpen} />
           <ReviewCoverageCard coverage={review.coverage} reviewId={review.id}
-            periodStart={review.periodStart} periodEnd={review.periodEnd} />
+            periodStart={review.periodStart} periodEnd={review.periodEnd}
+            sourceChecks={review.sourceChecks} />
           <ReviewTotals totals={review.totals} />
           {review.features.spendingFx && (
             <details className="space-y-3">

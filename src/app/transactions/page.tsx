@@ -17,6 +17,7 @@ import {
 } from '@/lib/transactions/query'
 import { safeReturnTo } from '@/lib/safe-return-to'
 import { parseStoredTransactionViews } from '@/lib/transactions/saved-views'
+import { sourceStatementCheckEnabled } from '@/lib/source-statements/flags'
 
 const PAGE_SIZE = 200
 
@@ -154,6 +155,7 @@ export default async function TransactionsPage({
     prisma.userPreference.findUnique({ where: { userId } }),
   ])
   const aiSuggestionsEnabled = resolveAiSettings(parsePreferences(prefRow?.data)).ruleSuggestions
+  const sourceChecksEnabled = sourceStatementCheckEnabled()
   // R1b saved views: malformed stored entries are dropped here so they are
   // never offered for applying; scope itself is re-checked fail-closed on
   // apply (a deleted account/project/category/group blocks the view).
@@ -234,6 +236,7 @@ export default async function TransactionsPage({
                 archivedAt: a.archivedAt?.toISOString() ?? null,
               }))}
               aiSuggestionsEnabled={aiSuggestionsEnabled}
+              sourceChecksEnabled={sourceChecksEnabled}
               splitsEnabled={process.env.LEDGER_SPLITS_ENABLED === '1'}
               initialFilters={Object.keys(initialFilters).length > 0 ? initialFilters : undefined}
               initialDateFrom={dateFrom}

@@ -25,6 +25,9 @@ import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatc
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { triageCloseScope, type TaxCloseScopeTriage } from './scope-triage'
 import { acquirePeriodLockGate, assertDatesUnlocked } from '@/lib/period-locks/guard'
+import type { ScopedStatementChecks } from '@/lib/source-statements/check'
+import { sourceStatementCheckEnabled } from '@/lib/source-statements/flags'
+import { readScopedStatementChecks } from '@/lib/source-statements/read-checks'
 import { centsFromDecimal, centsToString, Cents } from './types'
 
 export class TaxCloseServiceError extends Error {
@@ -1201,6 +1204,13 @@ export type StatementPeriodDetail = {
   ledgerEntries: { id: string; date: string; amountCents: Cents; description: string }[]
   /** Pure computed reconciliation preview (zero DB writes on read). */
   preview: StatementPeriodPreview
+  /**
+   * F4 read-only automatic bank check for the period month (owner UI only).
+   * Separate from the formal preview above: it never changes `status`,
+   * `preview`, or any stored period state, and is completely absent when
+   * `SOURCE_STATEMENT_CHECK_ENABLED` is off. MCP strips this field.
+   */
+  sourceChecks?: ScopedStatementChecks
 }
 
 export async function getStatementPeriodDetail(userId: string, periodId: string): Promise<StatementPeriodDetail> {
@@ -1290,6 +1300,25 @@ export async function getStatementPeriodDetail(userId: string, periodId: string)
     reasons: live.reasons,
   }
 
+  // F4 return visit (read-only, owner UI only): automatic bank checks for
+  // this period's month, attached only after the formal preview above is
+  // fully computed. It never feeds `reconcilePeriod`, the stored
+  // `StatementPeriod.status`, or any formal preview figure. Flag off: no
+  // source read and the key is completely absent. A loader failure
+  // degrades to one failed check entry so Tax Close detail never breaks.
+  let sourceChecks: ScopedStatementChecks | undefined
+  if (sourceStatementCheckEnabled()) {
+    try {
+      sourceChecks = await readScopedStatementChecks(prisma, userId, period.accountId, {
+        dateFrom: toIsoDate(from),
+        dateTo: toIsoDate(new Date(to.getTime() - 86_400_000)),
+      })
+    } catch {
+      const asOf = new Date().toISOString()
+      sourceChecks = { asOf, checks: [{ status: 'failed', batchId: 'unavailable', asOf, deliveryCount: 1 }] }
+    }
+  }
+
   return {
     periodId: period.id,
     closeId: period.closeId,
@@ -1315,6 +1344,7 @@ export async function getStatementPeriodDetail(userId: string, periodId: string)
     })),
     ledgerEntries,
     preview,
+    ...(sourceChecks ? { sourceChecks } : {}),
   }
 }
 

@@ -121,8 +121,12 @@ export async function getReviewTool(userId: string, input: z.output<typeof getRe
     // and raw bank rows, so the MCP boundary carries only JSON-safe,
     // owner-visible state. `replaceDatesWithIsoStrings` in finance-tools
     // remains the backstop for any stray Date.
+    // F4: `sourceChecks` is owner-UI only — explicitly strip it (and with
+    // it any source-only memo text) so no bank-check data leaks into MCP.
+    const { sourceChecks: _sourceChecks, ...rest } = detail
+    void _sourceChecks
     return {
-      ...detail,
+      ...rest,
       reviewPath: `/review/${reviewId}`,
     }
   } catch (cause) {

@@ -6,6 +6,12 @@ import type { UploadChecks } from '@/lib/source-statements/check'
 import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 import { ACCOUNT_ARCHIVED_MESSAGE, isAccountArchivedError } from '../account-destinations'
 import type { ReconciliationMeta } from '../reconciliation-notices'
+import { SOURCE_STATEMENT_REASON_CODES, type SourceStatementReasonCode } from '@/lib/source-statements/policy'
+
+export interface ReplaceSubmission {
+  supersedesBatchId: string
+  reasonCode: SourceStatementReasonCode
+}
 
 export function useImportSubmit({
   reviewId,
@@ -42,10 +48,17 @@ export function useImportSubmit({
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
   const [importErrorCode, setImportErrorCode] = useState<string | null>(null)
-  const submit = async (action?: 'check_existing') => {
+  const submit = async (action?: 'check_existing' | 'replace', replacement?: ReplaceSubmission) => {
     const checkExisting = action === 'check_existing'
+    const replace = action === 'replace'
     if (importing || !accountId) return
-    if (checkExisting) {
+    if (replace) {
+      // Evidence-only branch: no ledger rows are selected or inserted, so
+      // the selectedForImport / checkExisting guards do not apply. A
+      // candidate and a closed-list reason are both required.
+      if (!replacement?.supersedesBatchId ||
+          !(SOURCE_STATEMENT_REASON_CODES as readonly string[]).includes(replacement.reasonCode)) return
+    } else if (checkExisting) {
       if (!canCheckExistingEntries({ rows: previewRows, files, perFile, unreadableCount })) return
     } else if (!previewRows.some(selectedForImport)) {
       return
@@ -96,7 +109,10 @@ export function useImportSubmit({
           accountId, reviewId,
           files: importFiles,
           profile: { headers: csvHeaders, mapping, source },
-          sourceAction: checkExisting ? 'check_existing' : importFiles.some(f => f.sourceManifest) ? 'capture' : undefined,
+          // Replacement never carries sourceAction: the import route
+          // rejects the two together (mutual exclusion).
+          ...(replace && replacement ? { replacement } : {}),
+          sourceAction: replace ? undefined : checkExisting ? 'check_existing' : importFiles.some(f => f.sourceManifest) ? 'capture' : undefined,
         }),
       })
       const json = await res.json()
