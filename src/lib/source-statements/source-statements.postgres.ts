@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { afterAll, afterEach, beforeEach, expect, it } from 'vitest'
 import { PrismaClient, type Account } from '@/generated/prisma/client'
-import { deleteAccount } from '@/lib/accounts'
+import { accountImpact, deleteAccount } from '@/lib/accounts'
 import { countSourceStatementsForOwner, purgeSourceStatementsForOwner } from './purge'
 
 // Only included by the dedicated source-statements-postgres config, which
@@ -250,6 +250,11 @@ it('blocks hard account deletion while source records exist, then purges fully',
 
   const freshUpdatedAt = async () =>
     (await db.account.findUniqueOrThrow({ where: { id: account.id } })).updatedAt.toISOString()
+  expect((await accountImpact(db, userId, account.id)).blockers).toContainEqual({
+    label: 'source statement evidence batches',
+    count: 2,
+    hint: 'Deleting a transaction keeps the uploaded evidence for comparison. Approved owner erasure removes all automatic-check evidence for that owner, including earlier versions. Contact the operator to purge it before deleting this account.',
+  })
   await expect(deleteAccount(db, userId, account.id, await freshUpdatedAt()))
     .rejects.toMatchObject({ status: 409, code: 'ACCOUNT_BLOCKED' })
   expect(await db.account.findUnique({ where: { id: account.id } })).not.toBeNull()
@@ -262,6 +267,8 @@ it('blocks hard account deletion while source records exist, then purges fully',
   expect(await countSourceStatementsForOwner(db, foreignUserId)).toEqual({ batches: 1, lines: 1 })
   await expect(purgeSourceStatementsForOwner(db, userId))
     .resolves.toEqual({ batchesDeleted: 0, linesDeleted: 0 })
+  expect((await accountImpact(db, userId, account.id)).blockers
+    .some(b => /source statement evidence/i.test(b.label))).toBe(false)
 
   await deleteAccount(db, userId, account.id, await freshUpdatedAt())
   expect(await db.account.findUnique({ where: { id: account.id } })).toBeNull()

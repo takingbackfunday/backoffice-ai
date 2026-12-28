@@ -261,6 +261,7 @@ describe('bank accounts management UI', () => {
                   blockers: [
                     { label: 'tax closes', count: 1 },
                     { label: 'imports', count: 2 },
+                    { label: 'source statement evidence batches', count: 3, hint: 'Deleting a transaction keeps the uploaded evidence for comparison. Approved owner erasure removes all automatic-check evidence for that owner, including earlier versions. Contact the operator to purge it before deleting this account.' },
                   ],
                   pendingImport: false,
                 },
@@ -295,7 +296,8 @@ describe('bank accounts management UI', () => {
       // Blocked delete explains why, without unrelated detail, and offers Archive instead (A2).
       await page.getByRole('button', { name: 'Actions for Checking (#acc-1) at Chase' }).click()
       await page.getByRole('menuitem', { name: 'Delete account…' }).click()
-      await page.getByText(/Checking \(#acc-1\) is in use: 1 tax closes, 2 imports\. Deleting it would break those records\./).waitFor()
+      await page.getByText(/Checking \(#acc-1\) is in use: 1 tax closes, 2 imports, 3 source statement evidence batches\. Deleting it would break those records\./).waitFor()
+      await page.getByText('Deleting a transaction keeps the uploaded evidence for comparison. Approved owner erasure removes all automatic-check evidence for that owner, including earlier versions. Contact the operator to purge it before deleting this account.').waitFor()
       await page.getByText(/Archiving instead hides it from new entries and imports/).waitFor()
       expect(log.deletes).toHaveLength(1)
       await page.getByRole('button', { name: 'Archive instead' }).click()
@@ -397,16 +399,30 @@ describe('bank accounts management UI', () => {
     }
   })
 
-  it('never enables Delete for a malformed review (missing blockers, wrong id); Retry re-checks', { timeout: 30_000 }, async () => {
+  it('never enables Delete for a malformed review (missing blockers, wrong id, invalid blocker hints) and renders a 300-char hint; Retry re-checks', { timeout: 30_000 }, async () => {
+    const invalidHints: unknown[] = [7, null, '', '   ', 'x'.repeat(301)]
+    const boundaryHint = 'x'.repeat(300)
+    expect(boundaryHint).toHaveLength(300)
     const { browser, page, errors, log } = await openPage({
-      onGetImpact: (id) =>
+      onGetImpact: (id, count) =>
         id === 'acc-1'
           ? { body: { data: { id, name: 'Checking', updatedAt: T1, archivedAt: null, pendingImport: false } } }
-          : { body: { data: { id: 'acc-999', name: 'Mistake', updatedAt: T3, archivedAt: null, blockers: [], pendingImport: false } } },
+          : id === 'acc-2'
+            ? {
+                body: {
+                  data: {
+                    id, name: 'Checking', updatedAt: T2, archivedAt: T_ARCHIVED,
+                    blockers: [{ label: 'imports', count: 1, hint: count <= invalidHints.length ? invalidHints[count - 1] : boundaryHint }],
+                    pendingImport: false,
+                  },
+                },
+              }
+            : { body: { data: { id: 'acc-999', name: 'Mistake', updatedAt: T3, archivedAt: null, blockers: [], pendingImport: false } } },
       onPatch: () => ({ body: { data: {} } }),
       onDelete: () => ({ status: 204 }),
     })
     try {
+      await page.getByLabel('Show archived (1)').click()
       for (const trigger of ['Actions for Checking (#acc-1) at Chase', 'Actions for Mistake (#acc-3) at Chase']) {
         await page.getByRole('button', { name: trigger }).click()
         await page.getByRole('menuitem', { name: 'Delete account…' }).click()
@@ -417,6 +433,27 @@ describe('bank accounts management UI', () => {
         await page.getByRole('button', { name: 'Cancel' }).click()
         await page.waitForFunction(() => !document.body.innerText.includes('Nothing was deleted'))
       }
+
+      // Each invalid hint (wrong type, null, empty, whitespace-only, 301 chars)
+      // is malformed on its own GET for acc-2: Retry shown, never Delete.
+      for (let i = 0; i < invalidHints.length; i++) {
+        await page.getByRole('button', { name: 'Actions for Checking (#acc-2) at Example Bank' }).click()
+        await page.getByRole('menuitem', { name: 'Delete account…' }).click()
+        await page.getByText(/review was unexpected\. Nothing was deleted/).waitFor()
+        expect(await page.getByRole('button', { name: 'Retry' }).count()).toBe(1)
+        expect(await page.getByRole('button', { name: 'Delete account', exact: true }).count()).toBe(0)
+        await page.getByRole('button', { name: 'Cancel' }).click()
+        await page.waitForFunction(() => !document.body.innerText.includes('Nothing was deleted'))
+      }
+
+      // The next GET for acc-2 returns a 300-char hint: accepted and rendered.
+      await page.getByRole('button', { name: 'Actions for Checking (#acc-2) at Example Bank' }).click()
+      await page.getByRole('menuitem', { name: 'Delete account…' }).click()
+      await page.getByText(/Checking \(#acc-2\) is in use: 1 imports\. Deleting it would break those records\./).waitFor()
+      await page.getByText(boundaryHint).waitFor()
+      expect(await page.getByRole('button', { name: 'Delete account', exact: true }).count()).toBe(0)
+      await page.getByRole('button', { name: 'Done' }).click()
+      await page.waitForFunction(() => !document.body.innerText.includes('is in use: 1 imports'))
       expect(log.deletes).toEqual([])
       expect(errors).toEqual([])
     } finally {

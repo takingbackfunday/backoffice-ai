@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { afterAll, beforeEach, expect, it } from 'vitest'
 import { PrismaClient, type Account, type Prisma } from '@/generated/prisma/client'
-import { accountImpact, changeAccount, deleteAccount, lockOwnedAccounts, requireActiveAccount } from './accounts'
+import { accountImpact, changeAccount, deleteAccount, lockOwnedAccounts, requireActiveAccount, SOURCE_STATEMENT_EVIDENCE_HINT } from './accounts'
 import { createFinancialStatementsService } from './financial-statements/service'
 
 // Only included by the dedicated accounts-postgres config, which validates the URL.
@@ -31,6 +31,32 @@ const transactionData = (accountId: string) => ({
   description: 'Coffee', rawData: {}, duplicateHash: randomUUID(),
 })
 const addTransaction = (accountId = account.id) => db.transaction.create({ data: transactionData(accountId) })
+const sourceStatementBatchData = (accountId = account.id) => ({
+  accountId,
+  deliveryId: `delivery-${randomUUID()}`,
+  fileIndex: 0,
+  fileCount: 1,
+  requestDigest: 'request-digest',
+  evidenceDigest: 'evidence-digest',
+  parserVersion: 'csv-v1',
+  inputCount: 1,
+  basis: 'DECLARED_PERIOD' as const,
+  completeness: 'INCOMPLETE' as const,
+  declaredPeriodStart: new Date('2026-12-01T00:00:00.000Z'),
+  declaredPeriodEnd: new Date('2026-12-31T00:00:00.000Z'),
+  currency: 'USD',
+  currencyBasis: 'ACCOUNT' as const,
+  insertedCount: 1,
+  matchedExistingCount: 0,
+  sourceOnlyCount: 0,
+  excludedCount: 0,
+  lockedCount: 0,
+  unreadableCount: 0,
+  rejectedCount: 0,
+  ambiguousCount: 0,
+})
+const addSourceStatementBatch = (accountId = account.id) =>
+  db.sourceStatementBatch.create({ data: sourceStatementBatchData(accountId) })
 const sessionData = (status: 'QUEUED' | 'CAPTURED' | 'COMPLETE') => ({
   userId, accountId: account.id, bankKey: 'test-bank', dateFrom: '2026-01-01', dateTo: '2026-01-31',
   expiresAt: new Date(Date.now() + 3_600_000), status,
@@ -133,6 +159,10 @@ const blockerCases: { name: string; label: RegExp; count: number; arrange: (ctx:
   {
     name: 'an import batch', label: /import batch/i, count: 1,
     arrange: async () => { await db.importBatch.create({ data: { accountId: account.id, filename: 'export.csv', rowCount: 3 } }) },
+  },
+  {
+    name: 'a captured source statement evidence batch', label: /source statement evidence batch/i, count: 1,
+    arrange: async () => { await db.sourceStatementBatch.create({ data: sourceStatementBatchData() }) },
   },
   {
     name: 'a recorded last import with no batch', label: /recorded import/i, count: 1,
@@ -277,6 +307,43 @@ it.each(blockerCases)('blocks deletion with $name, and the account survives', as
   await expectBlockedDelete()
 })
 
+it('blocks deletion on captured source statement evidence, including for archived accounts', async () => {
+  await addSourceStatementBatch()
+  const impact = await accountImpact(db, userId, account.id)
+  expect(impact.blockers).toEqual([{
+    label: 'source statement evidence batch', count: 1, hint: SOURCE_STATEMENT_EVIDENCE_HINT,
+  }])
+  expect(impact.blockers[0].hint).toBe(
+    'Deleting a transaction keeps the uploaded evidence for comparison. Approved owner erasure removes all automatic-check evidence for that owner, including earlier versions. Contact the operator to purge it before deleting this account.',
+  )
+  await expectBlockedDelete()
+
+  const archived = await changeAccount(db, userId, account.id, { archived: true }, await freshUpdatedAt())
+  expect(archived.archivedAt).not.toBeNull()
+  expect((await accountImpact(db, userId, account.id)).blockers).toEqual(impact.blockers)
+  await expectBlockedDelete()
+
+  await addSourceStatementBatch()
+  expect((await accountImpact(db, userId, account.id)).blockers).toEqual([{
+    label: 'source statement evidence batches', count: 2, hint: SOURCE_STATEMENT_EVIDENCE_HINT,
+  }])
+})
+
+it('reports transaction and source statement evidence blockers together, hinting only the evidence', async () => {
+  await addTransaction()
+  await addSourceStatementBatch()
+  const impact = await accountImpact(db, userId, account.id)
+  expect(impact.blockers).toHaveLength(2)
+  const transaction = impact.blockers.find(b => b.label === 'transaction')
+  const evidence = impact.blockers.find(b => b.label === 'source statement evidence batch')
+  expect(transaction).toEqual({ label: 'transaction', count: 1 })
+  expect(transaction).not.toHaveProperty('hint')
+  expect(evidence).toEqual({
+    label: 'source statement evidence batch', count: 1, hint: SOURCE_STATEMENT_EVIDENCE_HINT,
+  })
+  await expectBlockedDelete()
+})
+
 it('blocks deletion on a statement-import header tied to the account', async () => {
   const batch = await db.importBatch.create({ data: { accountId: account.id, filename: 'export.csv', rowCount: 1 } })
   await db.importStatementHeader.create({ data: { importBatchId: batch.id, accountId: account.id, currency: 'USD', source: 'csv' } })
@@ -393,3 +460,6 @@ it.each([true, false])('statement set vs deletion (writer first: %s)', first => 
     entityName: 'Test', fiscalYear: 2026, asOfDate: '2026-12-31', accountIds: [account.id],
   }),
   () => db.financialStatementSet.count({ where: { userId, accountIds: { has: account.id } } }), first))
+it.each([true, false])('source statement evidence vs deletion (writer first: %s)', first => race(
+  activeWrite(tx => tx.sourceStatementBatch.create({ data: sourceStatementBatchData() })),
+  () => db.sourceStatementBatch.count({ where: { accountId: account.id } }), first))

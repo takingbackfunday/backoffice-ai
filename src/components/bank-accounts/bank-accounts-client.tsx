@@ -40,7 +40,8 @@ function parseReview(data: unknown, expectedId: string): AccountImpact | null {
   const blockers: AccountImpact['blockers'] = []
   for (const b of r.blockers) {
     if (!b || typeof b.label !== 'string' || !Number.isSafeInteger(b.count) || b.count <= 0) return null
-    blockers.push({ label: b.label, count: b.count })
+    if (b.hint !== undefined && (typeof b.hint !== 'string' || !b.hint.trim() || b.hint.length > 300)) return null
+    blockers.push({ label: b.label, count: b.count, ...(b.hint !== undefined ? { hint: b.hint } : {}) })
   }
   return {
     id: r.id as string, name: r.name, updatedAt: r.updatedAt, archivedAt: r.archivedAt as string | null,

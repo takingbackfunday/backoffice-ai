@@ -138,11 +138,20 @@ it('actually denies the app role TRUNCATE on source evidence', async () => {
 it('actually denies the app role purge EXECUTE, but the operator purge succeeds', async () => {
   await seedAsAdmin()
   const foreign = await seedAsAdmin(foreignAccount)
+  // The real app role's SELECT grant on SourceStatementBatch makes the
+  // account-deletion probe see the evidence blocker before the purge.
+  expect((await accountImpact(appDb, userId, account.id)).blockers).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      label: 'source statement evidence batch', count: 1, hint: expect.stringMatching(/operator/i),
+    }),
+  ]))
   await expect(appDb.$queryRaw`SELECT * FROM public.backoffice_purge_source_statements_for_owner(${userId})`)
     .rejects.toThrow(/permission denied/)
 
   expect(await countSourceStatementsForOwner(operatorDb, userId)).toEqual({ batches: 1, lines: 1 })
   expect(await purgeSourceStatementsForOwner(operatorDb, userId)).toEqual({ batchesDeleted: 1, linesDeleted: 1 })
+  expect((await accountImpact(appDb, userId, account.id)).blockers
+    .some(b => /source statement evidence/i.test(b.label))).toBe(false)
   expect(await countSourceStatementsForOwner(operatorDb, userId)).toEqual({ batches: 0, lines: 0 })
   expect(await adminDb.sourceStatementBatch.count({ where: { accountId: account.id } })).toBe(0)
   expect(await adminDb.sourceStatementLine.count({ where: { id: foreign.line.id } })).toBe(1)

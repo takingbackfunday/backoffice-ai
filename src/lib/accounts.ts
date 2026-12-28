@@ -3,6 +3,7 @@ import { invalidateSnapshotCache } from '@/lib/agent/snapshot-cache'
 import { ACTIVE_STATUSES } from '@/lib/bank-import/status'
 import { DomainError, missing } from '@/lib/domain/errors'
 import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
+import { SOURCE_STATEMENT_ERASURE_WORDING } from '@/lib/source-statements/policy'
 
 type Tx = Prisma.TransactionClient
 type AccountRow = Pick<Account, 'id' | 'name' | 'currency' | 'type' | 'institutionSchemaId' |
@@ -76,9 +77,14 @@ export async function changeAccount(db: PrismaClient, userId: string, id: string
   return result
 }
 
+export const SOURCE_STATEMENT_EVIDENCE_HINT =
+  `${SOURCE_STATEMENT_ERASURE_WORDING} Contact the operator to purge it before deleting this account.`
+
+type AccountBlocker = { label: string; count: number; hint?: string }
+
 // One round trip and one snapshot for the entire review. Check by ID even on
 // owner-stamped rows: a mismatched owner is a blocker, never a disclosure.
-async function accountBlockers(db: Tx, userId: string, { id, lastImportAt }: Pick<AccountRow, 'id' | 'lastImportAt'>) {
+async function accountBlockers(db: Tx, userId: string, { id, lastImportAt }: Pick<AccountRow, 'id' | 'lastImportAt'>): Promise<AccountBlocker[]> {
   const rows = await db.$queryRaw<{ label: string; count: number; mismatch: boolean }[]>`
     WITH refs(label, owner) AS (
       SELECT 'transaction', ${userId}::text FROM "Transaction" WHERE "accountId" = ${id}
@@ -86,6 +92,8 @@ async function accountBlockers(db: Tx, userId: string, { id, lastImportAt }: Pic
       UNION ALL SELECT 'import profile', "userId" FROM "ImportProfile" WHERE "accountId" = ${id}
       UNION ALL SELECT 'statement header', a."userId" FROM "ImportStatementHeader" h
         JOIN "ImportBatch" b ON b.id = h."importBatchId" JOIN "Account" a ON a.id = b."accountId" WHERE h."accountId" = ${id}
+      UNION ALL SELECT 'source statement evidence batch', a."userId" FROM "SourceStatementBatch" b
+        JOIN "Account" a ON a.id = b."accountId" WHERE b."accountId" = ${id}
       UNION ALL SELECT 'bank import session', "userId" FROM "BankImportSession" WHERE "accountId" = ${id}
       UNION ALL SELECT 'bank playbook', ${userId} FROM "BankPlaybook" WHERE "accountId" = ${id}
       UNION ALL SELECT 'bank credential', ${userId} FROM "EncryptedCredential" WHERE "accountId" = ${id}
@@ -106,7 +114,15 @@ async function accountBlockers(db: Tx, userId: string, { id, lastImportAt }: Pic
     SELECT label, count(*)::int AS count, bool_or(owner IS DISTINCT FROM ${userId}) AS mismatch
     FROM refs GROUP BY label ORDER BY label`
   if (rows.some(row => row.mismatch)) return [{ label: 'linked record requiring review', count: 1 }]
-  const blockers = rows.map(({ label, count }) => ({ label: count === 1 ? label : label === 'import batch' ? 'import batches' : `${label}s`, count }))
+  const pluralLabels: Record<string, string> = {
+    'import batch': 'import batches',
+    'source statement evidence batch': 'source statement evidence batches',
+  }
+  const blockers: AccountBlocker[] = rows.map(({ label, count }) => ({
+    label: count === 1 ? label : pluralLabels[label] ?? `${label}s`,
+    count,
+    ...(label === 'source statement evidence batch' ? { hint: SOURCE_STATEMENT_EVIDENCE_HINT } : {}),
+  }))
   if (lastImportAt && !rows.some(row => row.label === 'import batch')) blockers.push({ label: 'recorded import', count: 1 })
   return blockers
 }

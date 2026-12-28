@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { accountDistinguishingRef } from './account-links'
 import type { AccountData } from './bank-accounts-client'
 
-export interface AccountBlocker { label: string; count: number }
+export interface AccountBlocker { label: string; count: number; hint?: string }
 export interface AccountImpact {
   id: string; name: string; updatedAt: string; archivedAt: string | null
   blockers: AccountBlocker[]; pendingImport: boolean; captureId?: string
@@ -115,9 +115,11 @@ export function AccountLifecycleDialog({ state, busy, error, notice, onCancel, o
       if (review.blockers.length > 0) {
         const reviewedArchived = review.archivedAt !== null
         title = `Delete ${review.name} (${reviewedRef})?`
+        const hintBlockers = review.blockers.filter((b, i, all) => b.hint && all.findIndex((x) => x.hint === b.hint) === i)
         body = (
           <div className="space-y-2">
             <p>{review.name} ({reviewedRef}) is in use: {review.blockers.map((b) => `${b.count} ${b.label}`).join(', ')}. Deleting it would break those records.</p>
+            {hintBlockers.map((b) => <p key={b.label} className="text-xs text-muted-foreground">{b.hint}</p>)}
             {!reviewedArchived && <p>Archiving instead hides it from new entries and imports; its transactions still appear in reports.</p>}
           </div>
         )

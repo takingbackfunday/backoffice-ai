@@ -124,6 +124,8 @@ Do not run the baseline independently.
   guards and erasure access; do not undo migrations. Keep capture off pending
   a separate rollout decision (the current switch is global).
 
+For approved owner erasure of captured source evidence, see [the evidence purge runbook](source-statement-evidence-purge.md).
+
 ## Local verification
 
 Use a fresh disposable PostgreSQL 16+ cluster, migrations and `pnpm db:guards`.
