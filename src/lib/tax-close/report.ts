@@ -19,7 +19,7 @@ import { groupBy } from '@/lib/group-by'
 import { allocationEffects, AllocationEffects, AllocationTreatment } from './allocate'
 import { buildBridge, BridgeLineInput, BridgeResult } from './bridge'
 import { canonicalJson, computeSnapshotHash, freezeSnapshot, FrozenSnapshot, SnapshotPayload } from './snapshot'
-import { attestationTieHolds, closeTransactionScope, getCloseStatus, CloseStatus, lockCloseAccounts, StatementAttestationKind, TaxCloseServiceError, toIsoDate } from './service'
+import { attestationTieHolds, closeTransactionScope, getCloseStatus, CloseStatus, lockCloseAccounts, lockOwnedClose, StatementAttestationKind, TaxCloseServiceError, toIsoDate } from './service'
 import { reconcilePeriod } from './reconcile'
 import { createHash } from 'node:crypto'
 import { centsFromDecimal, centsToString, Cents } from './types'
@@ -168,7 +168,8 @@ export async function assessTaxClose(userId: string, closeId: string) {
   const claimed = new Set(movements.flatMap(match => [match.fromTransactionId, match.toTransactionId]))
   const proposed = proposeMovementMatches(transactions.filter(tx => !claimed.has(tx.id)).map(tx => ({
     transactionId: tx.id, accountId: tx.accountId, date: toIsoDate(tx.date), currency: tx.account.currency,
-    amountCents: centsFromDecimal(tx.amount), kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
+    amountCents: centsFromDecimal(tx.amount), hasSplits: Boolean(tx.splits?.length),
+    kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
   })), { windowDays: 5 })
   const byId = new Map(transactions.map(tx => [tx.id, tx]))
   const refundLabelConflicts = proposed.matches.flatMap(match => {
@@ -929,6 +930,7 @@ async function loadFinalReview(db: Prisma.TransactionClient, userId: string, clo
 /** Snapshot writes lock the close's accounts before embedding their IDs in
  *  the frozen scope, so scope removal + account deletion cannot interleave. */
 async function lockCloseAccountsForSnapshot(db: Prisma.TransactionClient, userId: string, closeId: string) {
+  await lockOwnedClose(db, userId, closeId)
   const close = await db.taxClose.findFirst({ where: { id: closeId, userId }, select: { accountIds: true } })
   if (!close) throw new TaxCloseServiceError('Record not found.', 404)
   await lockCloseAccounts(db, userId, close.accountIds)
@@ -992,7 +994,12 @@ export async function freezeTaxClose(
     const payload = snapshotPayload(report)
     payload.sourceVersions = { ...(payload.sourceVersions as object), inputFingerprints: (reviewed.sourceVersions as { inputFingerprints: unknown }).inputFingerprints }
     return persistSnapshot(db, userId, closeId, payload, true, options.createdByUserId ?? null)
-  }, { isolationLevel: 'Serializable', timeout: 15_000 })
+  }, { isolationLevel: 'Serializable', timeout: 15_000 }).catch(error => {
+    if (isSerializationConflict(error)) {
+      throw new TaxCloseServiceError('The close changed. Reload before freezing a draft.', 409)
+    }
+    throw error
+  })
 }
 
 async function persistSnapshot(db: Prisma.TransactionClient, userId: string, closeId: string, payload: SnapshotPayload,

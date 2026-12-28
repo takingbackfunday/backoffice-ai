@@ -16,6 +16,7 @@ export type MovementLeg = {
   /** Calendar date, `YYYY-MM-DD`. */
   date: string
   amountCents: Cents
+  hasSplits: boolean
   kind?: MovementLegKind
 }
 
@@ -68,6 +69,9 @@ export function proposeMovementMatches(
     if (candidates.length !== 1) continue
     const [to] = candidates
     if (counterparts(to).length !== 1) continue
+    // Uniqueness is settled before this check on purpose: a split
+    // counterpart must keep the other leg ambiguous in both directions.
+    if (from.hasSplits || to.hasSplits) continue
     consumed.add(from.transactionId)
     consumed.add(to.transactionId)
     matches.push({

@@ -11,7 +11,7 @@ export default defineConfig({
   ...base,
   test: {
     ...base.test,
-    include: ['src/lib/tax-close/phase-c.postgres.ts'],
+    include: ['src/lib/tax-close/phase-c.postgres.ts', 'src/lib/tax-close/movement-write.postgres.ts'],
     fileParallelism: false,
     hookTimeout: 30_000,
     testTimeout: 30_000,

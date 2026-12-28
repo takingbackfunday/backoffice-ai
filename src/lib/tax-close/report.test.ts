@@ -7,8 +7,10 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(), allocations: vi.fn(), movements: vi.fn(), ledger: vi.fn(), periods: vi.fn(),
   lastSnapshot: vi.fn(), createSnapshot: vi.fn(), accounts: vi.fn(), properties: vi.fn(), transaction: vi.fn(), deposits: vi.fn(),
   categories: vi.fn(), policy: vi.fn(), depreciationEntries: vi.fn(), fixedAssets: vi.fn(), mileageTrips: vi.fn(), balanceItems: vi.fn(),
-  // Account locks (lockOwnedAccounts) and the period gate share $queryRaw.
-  queryRaw: vi.fn(async (...args: unknown[]) => ((args.at(-1) as string[] | undefined) ?? []).map(id => ({ id }))),
+  queryRaw: vi.fn(async (...args: unknown[]) => {
+    const ids = args.at(-1)
+    return Array.isArray(ids) ? ids.map(id => ({ id })) : [{ id: args[1] }]
+  }),
 }))
 beforeEach(() => { mocks.deposits.mockResolvedValue([]); mocks.categories.mockResolvedValue([]); mocks.policy.mockResolvedValue(null);
   mocks.depreciationEntries.mockResolvedValue([]); mocks.fixedAssets.mockResolvedValue([]); mocks.mileageTrips.mockResolvedValue([]); mocks.balanceItems.mockResolvedValue([]) })
@@ -32,7 +34,7 @@ vi.mock('@/lib/prisma', () => {
   return { prisma: { ...db, $transaction: mocks.transaction } }
 })
 
-import { approveFinalTaxClose, buildTaxCloseReport, buildTaxCloseWorkbook, freezeTaxClose, previewFinalTaxClose } from './report'
+import { approveFinalTaxClose, assessTaxClose, buildTaxCloseReport, buildTaxCloseWorkbook, freezeTaxClose, previewFinalTaxClose } from './report'
 import { buildScheduleE } from './schedule-e'
 
 describe('rental report safety', () => {
@@ -94,9 +96,40 @@ describe('rental report safety', () => {
   })
 
   it('writes no snapshot when a close account is lost to the snapshot lock', async () => {
-    mocks.queryRaw.mockResolvedValueOnce([])
+    mocks.queryRaw.mockResolvedValueOnce([{ id: 'close-1' }]).mockResolvedValueOnce([])
     await expect(freezeTaxClose('owner', 'close-1')).rejects.toMatchObject({ status: 404 })
     expect(mocks.createSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('excludes a split leg from the assessTaxClose movement hint (P6)', async () => {
+    // Guardrails/projected-summary paths stay off so the hint is isolated.
+    vi.stubEnv('CLOSE_VELOCITY_ENABLED', '')
+    try {
+      const out = { id: 'out', accountId: 'bank', account: { currency: 'USD', type: 'CHECKING' },
+        amount: money('-100.00'), date: new Date('2025-01-10T00:00:00Z'), splits: [] }
+      const credit = { id: 'in', accountId: 'card', account: { currency: 'USD', type: 'CREDIT_CARD' },
+        amount: money('100.00'), date: new Date('2025-01-12T00:00:00Z'), splits: [] }
+      const creditAllocation = { transactionId: 'in', version: 1,
+        lines: [{ treatment: 'RENT_INCOME', amount: money('100.00') }] }
+      mocks.movements.mockResolvedValue([])
+      mocks.ledger.mockResolvedValue([out, credit])
+      mocks.allocations.mockResolvedValue([
+        { transactionId: 'out', version: 1, lines: [{ treatment: 'EXPENSE', amount: money('-100.00') }] },
+        creditAllocation,
+      ])
+      // Control: the same exact-opposite pair is proposed when neither leg is split.
+      expect((await assessTaxClose('owner', 'close-1')).movementReview.proposedCount).toBe(1)
+
+      mocks.ledger.mockResolvedValue([{ ...out, splits: [{ id: 'split-1', amount: money('-100.00'),
+        categoryId: null, projectId: null, sortOrder: 0 }] }, credit])
+      mocks.allocations.mockResolvedValue([
+        { transactionId: 'out', version: 1, lines: [{ splitId: 'split-1', treatment: 'EXPENSE', amount: money('-100.00') }] },
+        creditAllocation,
+      ])
+      expect((await assessTaxClose('owner', 'close-1')).movementReview.proposedCount).toBe(0)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
 

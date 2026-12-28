@@ -95,15 +95,16 @@ beforeEach(() => {
     id: 'match-1', closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
     matchedAmount: money('500.00'), remainderAmount: money('0.00'),
   })
-  // lockOwnedAccounts: resolve every requested ID (ownership pre-checks own the 404s).
+  // Resolve the scoped close lock and the account/leg array locks.
   mocks.queryRaw.mockImplementation(async (...args: unknown[]) => {
     const ids = args.at(-1)
+    if (String(args[0]).includes('FROM "TaxClose"')) return [{ id: args[1] }]
     if (!Array.isArray(ids)) return []
     return ids.map(id => ({ id }))
   })
   mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
     $queryRaw: mocks.queryRaw,
-    taxClose: { create: mocks.taxCloseCreate, findFirst: mocks.taxCloseFindFirst, updateMany: mocks.taxCloseUpdateMany },
+    taxClose: { create: mocks.taxCloseCreate, findFirst: mocks.taxCloseFindFirst, updateMany: mocks.taxCloseUpdateMany, deleteMany: mocks.taxCloseDeleteMany },
     account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
     project: { findFirst: mocks.workspaceFindFirst },
     statementPeriod: {
@@ -112,6 +113,7 @@ beforeEach(() => {
       count: mocks.periodCount, deleteMany: mocks.periodDeleteMany,
     },
     transaction: { findMany: mocks.txFindMany, findFirst: mocks.txFindFirst },
+    transactionSplit: { findMany: mocks.splitFindMany },
     allocationSet: { findMany: mocks.setFindMany, count: mocks.setCount },
     movementMatch: { findMany: mocks.movementFindMany, create: mocks.movementCreate, count: mocks.movementCount },
     closeSnapshot: { findMany: mocks.snapshotFindMany, findFirst: mocks.snapshotFindFirst },
@@ -383,11 +385,12 @@ describe('listCloseTransactions', () => {
 })
 
 describe('proposeCloseMovements', () => {
+  const transfer = [
+    { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' }, _count: { splits: 0 } },
+    { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'SAVINGS', currency: 'USD' }, _count: { splits: 0 } },
+  ]
   it('proposes an exact opposite-leg transfer within the window', async () => {
-    mocks.txFindMany.mockResolvedValue([
-      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' } },
-      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'SAVINGS', currency: 'USD' } },
-    ])
+    mocks.txFindMany.mockResolvedValue(transfer)
     const result = await proposeCloseMovements('user-1', 'close-1')
     expect(result.matches).toHaveLength(1)
     expect(result.matches[0]).toMatchObject({ kind: 'TRANSFER', matchedCents: 50_000 })
@@ -396,18 +399,15 @@ describe('proposeCloseMovements', () => {
 
   it('tags credit-card legs as card settlements', async () => {
     mocks.txFindMany.mockResolvedValue([
-      { id: 'tx-pay', accountId: 'acct-check', date: new Date(Date.UTC(2025, 0, 3)), amount: money('-800.00'), account: { type: 'CHECKING', currency: 'USD' } },
-      { id: 'tx-settle', accountId: 'acct-card', date: new Date(Date.UTC(2025, 0, 5)), amount: money('800.00'), account: { type: 'CREDIT_CARD', currency: 'USD' } },
+      { id: 'tx-pay', accountId: 'acct-check', date: new Date(Date.UTC(2025, 0, 3)), amount: money('-800.00'), account: { type: 'CHECKING', currency: 'USD' }, _count: { splits: 0 } },
+      { id: 'tx-settle', accountId: 'acct-card', date: new Date(Date.UTC(2025, 0, 5)), amount: money('800.00'), account: { type: 'CREDIT_CARD', currency: 'USD' }, _count: { splits: 0 } },
     ])
     const result = await proposeCloseMovements('user-1', 'close-1')
     expect(result.matches[0]?.kind).toBe('CARD_SETTLEMENT')
   })
 
   it('excludes already-matched legs by default and re-includes them with includeMatched', async () => {
-    mocks.txFindMany.mockResolvedValue([
-      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' } },
-      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'SAVINGS', currency: 'USD' } },
-    ])
+    mocks.txFindMany.mockResolvedValue(transfer)
     mocks.movementFindMany.mockResolvedValue([{ fromTransactionId: 'tx-out', toTransactionId: 'tx-in' }])
 
     const byDefault = await proposeCloseMovements('user-1', 'close-1')
@@ -421,6 +421,10 @@ describe('proposeCloseMovements', () => {
     const included = await proposeCloseMovements('user-1', 'close-1', 5, { includeMatched: true })
     expect(included.matches).toHaveLength(1)
     expect(included.alreadyMatchedPairCount).toBe(1)
+
+    mocks.txFindMany.mockResolvedValue([transfer[0], { ...transfer[1], _count: { splits: 2 } }])
+    const legacy = await proposeCloseMovements('user-1', 'close-1', 5, { includeMatched: true })
+    expect(legacy).toMatchObject({ matches: [], unmatchedTransactionIds: ['tx-out', 'tx-in'], alreadyMatchedPairCount: 1 })
   })
 })
 
@@ -446,6 +450,30 @@ describe('applyMovementMatch', () => {
     }])
     const result = await applyMovementMatch('user-1', input)
     expect(result.matchId).toBe('match-1')
+    expect(mocks.movementCreate).not.toHaveBeenCalled()
+    expect(mocks.taxCloseUpdateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses an ambiguous legacy replay even if one record is exact', async () => {
+    const row = { ...input, matchedAmount: money('500'), remainderAmount: money('0') }
+    mocks.movementFindMany.mockResolvedValue([{ ...row, id: 'one' }, { ...row, id: 'two', toTransactionId: 'other' }])
+    await expect(applyMovementMatch('user-1', input)).rejects.toMatchObject({ status: 409 })
+    expect(mocks.movementCreate).not.toHaveBeenCalled()
+    expect(mocks.taxCloseUpdateMany).not.toHaveBeenCalled()
+  })
+
+  it('rejects locked dates in the application before attempting to insert', async () => {
+    mocks.periodLockFindUnique.mockResolvedValue({ lockedThroughDate: new Date('2025-01-10') })
+    await expect(applyMovementMatch('user-1', input)).rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED', date: '2025-01-10' })
+    expect(mocks.movementCreate).not.toHaveBeenCalled()
+  })
+
+  it('rejects an invalid key or incorrect partial remainder without a write', async () => {
+    for (const idempotencyKey of [' ', 'x'.repeat(201)]) {
+      await expect(applyMovementMatch('user-1', { ...input, idempotencyKey })).rejects.toMatchObject({ status: 400 })
+    }
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+    await expect(applyMovementMatch('user-1', { ...input, remainderCents: -1 })).rejects.toThrow('remainderCents must be 0')
     expect(mocks.movementCreate).not.toHaveBeenCalled()
   })
 
@@ -487,23 +515,22 @@ describe('applyMovementMatch', () => {
 
 describe('deleteTaxClose', () => {
   it('refuses a foreign close and a close with frozen snapshots unless forced', async () => {
-    mocks.taxCloseFindFirst.mockResolvedValueOnce(null)
+    mocks.queryRaw.mockResolvedValueOnce([]).mockResolvedValueOnce([])
     await expect(deleteTaxClose('user-1', 'close-1')).rejects.toMatchObject({ status: 404 })
 
-    mocks.taxCloseFindFirst.mockResolvedValueOnce({ ...CLOSE, _count: { snapshots: 1 } })
+    mocks.snapshotFindFirst.mockResolvedValueOnce({ id: 'frozen' })
     await expect(deleteTaxClose('user-1', 'close-1')).rejects.toMatchObject({ status: 409 })
     expect(mocks.taxCloseDeleteMany).not.toHaveBeenCalled()
   })
 
   it('deletes an owned close without snapshots', async () => {
-    mocks.taxCloseFindFirst.mockResolvedValueOnce({ ...CLOSE, _count: { snapshots: 0 } })
     mocks.taxCloseDeleteMany.mockResolvedValueOnce({ count: 1 })
     await expect(deleteTaxClose('user-1', 'close-1')).resolves.toEqual({ id: 'close-1', deleted: true })
     expect(mocks.taxCloseDeleteMany).toHaveBeenCalledWith({ where: { id: 'close-1', userId: 'user-1' } })
   })
 
   it('forces deletion when frozen snapshots exist', async () => {
-    mocks.taxCloseFindFirst.mockResolvedValueOnce({ ...CLOSE, _count: { snapshots: 2 } })
+    mocks.snapshotFindFirst.mockResolvedValue({ id: 'frozen' })
     mocks.taxCloseDeleteMany.mockResolvedValueOnce({ count: 1 })
     await expect(deleteTaxClose('user-1', 'close-1', { force: true })).resolves.toEqual({ id: 'close-1', deleted: true })
   })

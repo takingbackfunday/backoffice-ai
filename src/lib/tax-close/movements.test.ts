@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { MovementLeg, proposeMovementMatches } from './movements'
 
 const leg = (over: Partial<MovementLeg> & { transactionId: string; amountCents: number }): MovementLeg => ({
-  accountId: 'acct-1', currency: 'USD', date: '2025-01-10', ...over,
+  accountId: 'acct-1', currency: 'USD', date: '2025-01-10', hasSplits: false, ...over,
 })
 
 describe('proposeMovementMatches', () => {
@@ -69,5 +69,47 @@ describe('proposeMovementMatches', () => {
       leg({ transactionId: 'different-currency', amountCents: 200_000, accountId: 'acct-2', currency: 'EUR' }),
     ])
     expect(result.matches).toEqual([])
+  })
+
+  it('never proposes a split outflow leg (P1)', () => {
+    const result = proposeMovementMatches([
+      leg({ transactionId: 'split-out', amountCents: -200_000, date: '2025-01-10', hasSplits: true }),
+      leg({ transactionId: 'in', amountCents: 200_000, date: '2025-01-12', accountId: 'acct-2' }),
+    ])
+    expect(result.matches).toEqual([])
+    expect(result.unmatchedTransactionIds).toEqual(['split-out', 'in'])
+  })
+
+  it('never proposes a split inflow leg (P2)', () => {
+    const result = proposeMovementMatches([
+      leg({ transactionId: 'out', amountCents: -200_000, date: '2025-01-10' }),
+      leg({ transactionId: 'split-in', amountCents: 200_000, date: '2025-01-12', accountId: 'card', kind: 'card_settlement', hasSplits: true }),
+    ])
+    expect(result.matches).toEqual([])
+    expect(result.unmatchedTransactionIds).toEqual(['out', 'split-in'])
+  })
+
+  it('keeps a split credit plausible, so a non-split debit stays ambiguous (P3, credit side)', () => {
+    // Filtering the split credit first would manufacture the unique
+    // out -> plain-in pair below; counting it keeps the debit ambiguous.
+    const result = proposeMovementMatches([
+      leg({ transactionId: 'out', amountCents: -200_000, date: '2025-01-10' }),
+      leg({ transactionId: 'split-in', amountCents: 200_000, date: '2025-01-11', accountId: 'acct-2', hasSplits: true }),
+      leg({ transactionId: 'plain-in', amountCents: 200_000, date: '2025-01-12', accountId: 'acct-3' }),
+    ])
+    expect(result.matches).toEqual([])
+    expect(result.unmatchedTransactionIds).toEqual(['out', 'split-in', 'plain-in'])
+  })
+
+  it('keeps a split debit plausible, so a non-split credit stays ambiguous (P3, debit side)', () => {
+    // The reverse direction: the credit's counterparts include the split
+    // debit, so plain-out -> in is not unique either.
+    const result = proposeMovementMatches([
+      leg({ transactionId: 'split-out', amountCents: -200_000, date: '2025-01-10', hasSplits: true }),
+      leg({ transactionId: 'plain-out', amountCents: -200_000, date: '2025-01-11' }),
+      leg({ transactionId: 'in', amountCents: 200_000, date: '2025-01-12', accountId: 'acct-2' }),
+    ])
+    expect(result.matches).toEqual([])
+    expect(result.unmatchedTransactionIds).toEqual(['split-out', 'plain-out', 'in'])
   })
 })

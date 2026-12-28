@@ -39,7 +39,8 @@ vi.mock('@/lib/prisma', async () => {
 
 import { prisma as db } from '@/lib/prisma'
 import { approveFinalTaxClose, buildTaxCloseWorkbook, getTaxCloseSnapshot, previewFinalTaxClose } from './report'
-import { createTaxClose } from './service'
+import { applyMovementMatch, createTaxClose, deleteTaxClose, updateTaxClose } from './service'
+import { raceAtRow } from './race-at-row.postgres-helper'
 
 const SQL_FILES = ['period-lock-guard.sql', 'ledger-line-view.sql', 'split-sum-guard.sql']
 const day = (value: string) => new Date(`${value}T00:00:00.000Z`)
@@ -167,3 +168,74 @@ it('isolates owners: a foreign user gets 404 and writes nothing', async () => {
   await expect(approveFinalTaxClose(foreign, f.close.id, '0'.repeat(64))).rejects.toMatchObject({ status: 404 })
   expect(await snapshotCount()).toBe(0)
 })
+
+// The allocations already exclude both legs. Matching them changes the
+// reviewed evidence without changing the totals or introducing blockers.
+async function addTransfer() {
+  const { userId, account, close, token } = f
+  const partner = await db.account.create({ data: { userId, institutionSchemaId: account.institutionSchemaId,
+    name: 'Savings', type: 'SAVINGS', currency: 'USD' } })
+  await updateTaxClose(userId, { closeId: close.id, expectedUpdatedAt: close.updatedAt, accountIds: [account.id, partner.id] })
+  const legs: string[] = []
+  for (const [accountId, amount, balance] of [[account.id, '-40.00', '60.00'], [partner.id, '40.00', '40.00']]) {
+    const leg = await db.transaction.create({ data: { accountId, date: day('2025-01-15'), amount,
+      description: 'Transfer', duplicateHash: `${token}-${accountId}`, rawData: {} } })
+    legs.push(leg.id)
+    const where = { closeId: close.id, accountId }
+    const january = await db.statementPeriod.findFirstOrThrow({ where: { ...where, period: '2025-01' } })
+    await db.statementPeriod.update({ where: { id: january.id }, data: {
+      status: 'RECONCILED', sourceEvidence: 'January', closingBalance: balance, statementActivity: balance,
+    } })
+    await db.statementLine.create({ data: { userId, periodId: january.id, date: leg.date, amount,
+      transactionId: leg.id, evidenceRef: 'January' } })
+    await db.statementPeriod.updateMany({ where: { ...where, period: { gt: '2025-01' } }, data: {
+      status: 'RECONCILED', sourceEvidence: 'No activity', openingBalance: balance, closingBalance: balance,
+    } })
+    await db.allocationSet.create({ data: { userId, closeId: close.id, transactionId: leg.id, version: 1,
+      isActive: true, currency: 'USD', sourceAmount: amount,
+      lines: { create: [{ userId, amount, treatment: 'EXCLUDED', evidenceRef: 'Transfer', sortOrder: 0 }] },
+    } })
+  }
+  return () => applyMovementMatch(userId, { closeId: close.id, kind: 'TRANSFER',
+    fromTransactionId: legs[0], toTransactionId: legs[1], matchedCents: 4000, idempotencyKey: token })
+}
+
+async function validHash() {
+  const { finalReview } = await previewFinalTaxClose(f.userId, f.close.id)
+  expect(finalReview).toMatchObject({ blockers: [], unreadyPeriods: 0, previewHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
+  return finalReview.previewHash!
+}
+
+for (const lockThrough of [false, true]) {
+  for (const approvalFirst of [false, true]) {
+    it.each(['match', 'delete'] as const)(`approval vs %s (approvalFirst=${approvalFirst}, lockThrough=${lockThrough})`, async operation => {
+      vi.stubEnv('PERIOD_LOCKS_ENABLED', '1')
+      try {
+        const { userId, close } = f
+        const other = operation === 'match' ? await addTransfer() : () => deleteTaxClose(userId, close.id)
+        const hash = await validHash()
+        const approve = () => approveFinalTaxClose(userId, close.id, hash, { lockThrough })
+        const [winner, loser] = await raceAtRow(process.env.FINAL_APPROVAL_TEST_DATABASE_URL!, 'TaxClose', close.id,
+          approvalFirst ? approve : other, approvalFirst ? other : approve)
+        const deleted = !approvalFirst && operation === 'delete'
+        const matched = !approvalFirst && operation === 'match'
+        expect(winner).toMatchObject({ status: 'fulfilled', value: approvalFirst
+          ? { isDraft: false, contentHash: hash, createdByUserId: userId }
+          : deleted ? { id: close.id, deleted: true } : { closeId: close.id, matchedCents: 4000 } })
+        expect(loser).toMatchObject({ status: 'rejected', reason: { status: deleted ? expect.toBeOneOf([404, 409]) : 409 } })
+        if (approvalFirst && operation === 'delete') expect(loser).toMatchObject({ reason: { message: expect.stringContaining('frozen snapshots') } })
+        if (approvalFirst && operation === 'match') expect(loser).toMatchObject({ reason: { code: 'CLOSE_FINALIZED' } })
+        expect(await snapshotCount()).toBe(approvalFirst ? 1 : 0)
+        expect(await db.movementMatch.count({ where: { closeId: close.id } })).toBe(matched ? 1 : 0)
+        const lock = await db.periodLock.findUnique({ where: { userId } })
+        expect(lock?.lockedThroughDate ?? null).toEqual(approvalFirst && lockThrough ? day('2025-12-31') : null)
+        if (matched) expect(await validHash()).not.toBe(hash)
+        if (deleted) {
+          expect(await db.taxClose.findUnique({ where: { id: close.id } })).toBeNull()
+          expect(await db.statementPeriod.count({ where: { closeId: close.id } })).toBe(0)
+          expect(await db.allocationSet.count({ where: { closeId: close.id } })).toBe(0)
+        }
+      } finally { vi.unstubAllEnvs() }
+    })
+  }
+}

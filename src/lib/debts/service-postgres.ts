@@ -22,6 +22,8 @@ vi.mock('@/lib/prisma', async () => {
 
 import { prisma as db } from '@/lib/prisma'
 import { getTransactionSplits, setTransactionSplits } from '@/lib/ledger/splits-service'
+import { applyMovementMatch, createTaxClose } from '@/lib/tax-close/service'
+import { raceAtRow } from '@/lib/tax-close/race-at-row.postgres-helper'
 import { deletePaymentRule, getPaymentRule, previewForDebt, upsertPaymentRule } from './service'
 import { createEscrowService } from './escrow-service'
 import { debtSplitBatchStore } from './batch-server'
@@ -184,6 +186,40 @@ it('proposes, reviews and applies splits through the shared split core', async (
   ])
   // Parent cleared while split (shared split semantics).
   expect(state.splits.length).toBe(2)
+})
+
+it.each([
+  { matchFirst: true, priorLock: true }, { matchFirst: false, priorLock: true },
+  { matchFirst: true, priorLock: false }, { matchFirst: false, priorLock: false },
+])('serializes a debt batch against a match on its last payment %o', async ({ matchFirst, priorLock }) => {
+  const { userId, account, debt } = f
+  // Exercise both first-use contention on the guard's epoch row and the case
+  // where that row already exists and cannot itself force a retry.
+  if (priorLock) await db.periodLock.create({ data: { userId, lockedThroughDate: day('2025-12-31'), source: 'TEST', reason: 'Prior year' } })
+  await upsertPaymentRule(userId, debt.id, ruleInput())
+  const { id } = await debtSplitBatchStore.propose(userId, { requestId: randomUUID(), debtId: debt.id })
+  const { payload, reviewVersion } = await debtSplitBatchStore.review(userId, id)
+  expect(payload.rows).toHaveLength(3)
+  const payment = payload.rows[2].transactionId
+  const partner = await db.account.create({ data: { userId, institutionSchemaId: account.institutionSchemaId,
+    name: 'Savings', type: 'SAVINGS', currency: 'USD' } })
+  const credit = await db.transaction.create({ data: { accountId: partner.id, amount: '1000.00', date: day('2026-03-15'),
+    description: 'Transfer', duplicateHash: randomUUID(), rawData: {} } })
+  const close = await createTaxClose(userId, { taxYear: 2026, accountIds: [account.id, partner.id] })
+  const match = () => applyMovementMatch(userId, { closeId: close.id, kind: 'TRANSFER', fromTransactionId: payment,
+    toTransactionId: credit.id, matchedCents: 100_000, idempotencyKey: 'match' })
+  const split = () => debtSplitBatchStore.resolve(userId, id, reviewVersion, 'apply')
+  const [winner, loser] = await raceAtRow(process.env.DEBT_SPLITS_TEST_DATABASE_URL!, 'Transaction', payment,
+    matchFirst ? match : split, matchFirst ? split : match)
+  expect(winner).toMatchObject({ status: 'fulfilled' })
+  expect(loser).toMatchObject({ status: 'rejected', reason: { status: 409, code: matchFirst ? 'MATCHED_MOVEMENT' : 'HAS_SPLITS' } })
+  expect((await db.debtSplitBatch.findUniqueOrThrow({ where: { id } })).state).toBe(matchFirst ? 'PENDING' : 'APPLIED')
+  expect(await db.movementMatch.count({ where: { closeId: close.id } })).toBe(matchFirst ? 1 : 0)
+  for (const row of payload.rows) {
+    const state = await getTransactionSplits(userId, row.transactionId)
+    expect(state.splitRevision).toBe(matchFirst ? 0 : 1)
+    expect(state.splits).toHaveLength(matchFirst ? 0 : 2)
+  }
 })
 
 it('rejects a stale batch on resolve and writes nothing', async () => {
