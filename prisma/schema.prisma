@@ -23,24 +23,25 @@ model InstitutionSchema {
 }
 
 model Account {
-  id                  String               @id @default(cuid())
-  userId              String
-  institutionSchemaId String
-  institution         InstitutionSchema    @relation(fields: [institutionSchemaId], references: [id])
-  name                String
-  type                AccountType
-  currency            String               @default("USD")
-  lastImportAt        DateTime?
-  archivedAt          DateTime?
-  transactions        Transaction[]
-  importBatches       ImportBatch[]
-  bankPlaybook        BankPlaybook?
-  encryptedCredential EncryptedCredential?
-  syncJobs            SyncJob[]
-  bankAccountHint     String?
-  bankImportSessions  BankImportSession[]
-  createdAt           DateTime             @default(now())
-  updatedAt           DateTime             @updatedAt
+  id                     String                 @id @default(cuid())
+  userId                 String
+  institutionSchemaId    String
+  institution            InstitutionSchema      @relation(fields: [institutionSchemaId], references: [id])
+  name                   String
+  type                   AccountType
+  currency               String                 @default("USD")
+  lastImportAt           DateTime?
+  archivedAt             DateTime?
+  transactions           Transaction[]
+  importBatches          ImportBatch[]
+  sourceStatementBatches SourceStatementBatch[]
+  bankPlaybook           BankPlaybook?
+  encryptedCredential    EncryptedCredential?
+  syncJobs               SyncJob[]
+  bankAccountHint        String?
+  bankImportSessions     BankImportSession[]
+  createdAt              DateTime               @default(now())
+  updatedAt              DateTime               @updatedAt
 
   @@index([userId])
 }
@@ -200,19 +201,23 @@ model TransactionSplit {
 }
 
 model ImportBatch {
-  reviewLinks     ReviewImportLink[]
-  id              String                 @id @default(cuid())
-  accountId       String
-  account         Account                @relation(fields: [accountId], references: [id])
-  filename        String
-  rowCount        Int
-  skippedCount    Int                    @default(0)
-  transactions    Transaction[]
+  reviewLinks            ReviewImportLink[]
+  id                     String                 @id @default(cuid())
+  accountId              String
+  account                Account                @relation(fields: [accountId], references: [id])
+  filename               String
+  rowCount               Int
+  skippedCount           Int                    @default(0)
+  transactions           Transaction[]
   // Stage C C2 (HA-F8 full): statement-header evidence for this upload. Absent
   // (null) means unknown interval coverage — never inferred from transaction
   // dates. Additive; prod DDL pending owner approval (docs/migrations.md #6).
-  statementHeader ImportStatementHeader?
-  createdAt       DateTime               @default(now())
+  statementHeader        ImportStatementHeader?
+  // Increment 2 F1: source-statement deliveries provenanced to this batch.
+  sourceStatementBatches SourceStatementBatch[] @relation("SourceStatementImportBatch")
+  createdAt              DateTime               @default(now())
+
+  @@unique([accountId, id])
 }
 
 // Statement-header evidence parsed from an uploaded statement preamble during
@@ -237,6 +242,138 @@ model ImportStatementHeader {
   updatedAt              DateTime    @updatedAt
 
   @@index([accountId, periodStart])
+}
+
+// ── Increment 2 (bank-to-books automatic bank check): source statement ──────
+// evidence. F1 storage safeguards only — additive tables, no capture yet
+// (F2), behind SOURCE_STATEMENT_CHECK_ENABLED (default off). One batch per
+// uploaded statement delivery; lines are the original bank rows, kept
+// separate from editable ledger transactions. NO filename and NO raw file
+// are stored. Immutability, insert validation and the single restricted
+// operator owner-purge live in docs/sql/source-statement-guard.sql; the
+// account FKs are Restrict so a hard account delete is blocked while source
+// records exist. Records are retained while the bank account is active.
+// See docs/proposals/sdd-bank-to-books-increment-2.md §4/§7.
+enum SourceStatementBasis {
+  DECLARED_PERIOD
+  OBSERVED_SPAN
+  UNKNOWN
+}
+
+enum SourceStatementCompleteness {
+  COMPLETE
+  INCOMPLETE
+  UNKNOWN
+}
+
+enum SourceStatementCurrencyBasis {
+  ACCOUNT
+  DECLARED
+}
+
+enum SourceStatementReasonCode {
+  WRONG_MAPPING
+  CORRECTED_FILE
+}
+
+enum SourceStatementLineOutcome {
+  INSERTED
+  MATCHED_EXISTING
+  SOURCE_ONLY
+  EXCLUDED_OWNER
+  AMBIGUOUS_PENDING
+}
+
+model SourceStatementBatch {
+  id                        String                       @id @default(cuid())
+  accountId                 String
+  account                   Account                      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  // One delivery per confirmed upload request, per file within it. A retry
+  // reuses the delivery; an intentional repeat is a distinct delivery.
+  deliveryId                String
+  fileIndex                 Int
+  fileCount                 Int
+  requestDigest             String
+  evidenceDigest            String
+  parserVersion             String
+  inputCount                Int
+  basis                     SourceStatementBasis
+  completeness              SourceStatementCompleteness
+  // Only from explicit statement dates; never inferred.
+  declaredPeriodStart       DateTime?                    @db.Date
+  declaredPeriodEnd         DateTime?                    @db.Date
+  // Declared facts are side-aware: absent is not zero (value null + flag
+  // false). The guard enforces flag/value consistency.
+  declaredOpeningBalance    Decimal?                     @db.Decimal(14, 2)
+  hasDeclaredOpeningBalance Boolean                      @default(false)
+  declaredClosingBalance    Decimal?                     @db.Decimal(14, 2)
+  hasDeclaredClosingBalance Boolean                      @default(false)
+  declaredCredits           Decimal?                     @db.Decimal(14, 2)
+  hasDeclaredCredits        Boolean                      @default(false)
+  declaredDebits            Decimal?                     @db.Decimal(14, 2)
+  hasDeclaredDebits         Boolean                      @default(false)
+  currency                  String
+  currencyBasis             SourceStatementCurrencyBasis @default(ACCOUNT)
+  // Outcome counts: null = unknown, never zero. Disqualifying outcomes
+  // (excluded/locked/unreadable/rejected/ambiguous) block COMPLETE.
+  insertedCount             Int?
+  matchedExistingCount      Int?
+  sourceOnlyCount           Int?
+  excludedCount             Int?
+  lockedCount               Int?
+  unreadableCount           Int?
+  rejectedCount             Int?
+  ambiguousCount            Int?
+  // Nullable provenance, same-account checked (composite FK); no cascade.
+  importBatchId             String?
+  importBatch               ImportBatch?                 @relation("SourceStatementImportBatch", fields: [accountId, importBatchId], references: [accountId, id], onDelete: Restrict)
+  // Immutable supersession: at most one successor per predecessor (unique),
+  // same account enforced by the composite FK. Derive the successor by
+  // querying this relation backwards; never write both directions.
+  supersedesBatchId         String?
+  supersedes                SourceStatementBatch?        @relation("SourceStatementSupersession", fields: [accountId, supersedesBatchId], references: [accountId, id], onDelete: NoAction)
+  supersededBy              SourceStatementBatch?        @relation("SourceStatementSupersession")
+  reasonCode                SourceStatementReasonCode?
+  lines                     SourceStatementLine[]
+  createdAt                 DateTime                     @default(now())
+
+  @@unique([accountId, id])
+  @@unique([accountId, deliveryId, fileIndex])
+  @@unique([accountId, supersedesBatchId])
+  @@index([accountId, declaredPeriodStart, declaredPeriodEnd])
+  @@index([accountId, createdAt])
+}
+
+model SourceStatementLine {
+  id                  String                     @id @default(cuid())
+  batchId             String
+  // Denormalized account, inherited from the batch; the composite FK to the
+  // batch enforces same-account consistency. No direct Account relation.
+  accountId           String
+  batch               SourceStatementBatch       @relation(fields: [accountId, batchId], references: [accountId, id], onDelete: NoAction)
+  // Ordinal within the parsed input, not a physical file line number.
+  sourceOrdinal       Int
+  date                DateTime                   @db.Date
+  amount              Decimal                    @db.Decimal(14, 2)
+  currency            String
+  // Parsed bank description only — no raw row, notes or extra columns.
+  descriptionOriginal String
+  // Original account-scoped duplicate key (see src/lib/dedup.ts) and its
+  // input occurrence. Evidence identity, never the allocated storage slot.
+  bankHash            String
+  occurrence          Int
+  // Plain ID, deliberately NOT a foreign key: deleting the linked ledger
+  // transaction is allowed and the line then reports as statement-only.
+  // Existence/same-account is checked at insert by the SQL guard.
+  transactionId       String?
+  outcome             SourceStatementLineOutcome
+  reasonCode          SourceStatementReasonCode?
+  createdAt           DateTime                   @default(now())
+
+  @@unique([batchId, sourceOrdinal])
+  @@unique([batchId, transactionId])
+  @@index([accountId, bankHash, occurrence])
+  @@index([transactionId])
 }
 
 enum LedgerChangeSetState {
