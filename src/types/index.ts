@@ -70,6 +70,9 @@ export interface FilePreviewMeta {
   rowCount: number
   unreadable?: number
   statementHeader?: StatementHeaderDraft
+  /** Opaque, memory-only token. Echo at its original file index. */
+  sourceManifest?: string
+  canCheckExisting?: boolean
 }
 
 // Upload wizard state shape
@@ -85,7 +88,7 @@ export interface UploadState {
     reconciliations?: { filename: string; expectedCredits: number | null; expectedDebits: number | null;
       actualCredits: number; actualDebits: number; creditsMatch: boolean | null; debitsMatch: boolean | null;
       matched: boolean }[]
-    perFile?: { filename: string; imported: number; duplicates: number; excluded: number; locked: number; unreadable: number }[]
+    perFile?: { filename: string; imported: number; duplicates: number; excluded: number; locked: number; unreadable: number; sourceBatchId?: string }[]
     lockedRows?: { count: number; firstDate: string | null; lastDate: string | null } } | null
   profileStatus: 'idle' | 'loading' | 'done'
   previewRows: PreviewRow[]

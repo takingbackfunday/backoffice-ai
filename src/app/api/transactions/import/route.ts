@@ -18,6 +18,11 @@ import { acquirePeriodLockGate, lockedThrough, splitLockedRows } from '@/lib/per
 import { StatementHeaderInputSchema, headerSourceFromProfile, persistStatementHeader } from '@/lib/domain/statement-header'
 import { withProjectAlias } from '@/lib/project-fields'
 import { assertActiveAccount, requireActiveAccount } from '@/lib/accounts'
+import { sourceStatementCheckEnabled } from '@/lib/source-statements/flags'
+import { refreshPreview, verifyDelivery } from '@/lib/source-statements/manifest'
+import { previousDelivery, replaceEvidence, saveEvidence, sourceDecisions, type FileStats } from '@/lib/source-statements/delivery'
+import { assertSourceCaptureRole } from '@/lib/source-statements/role'
+import { checkCommittedUpload } from '@/lib/source-statements/read-checks'
 
 const nullableString = z.union([z.string(), z.null()]).transform((v) => v ?? '')
 const optionalNullableString = z.union([z.string(), z.null()]).transform((v) => (v && v.trim()) ? v.trim() : null).optional()
@@ -54,6 +59,7 @@ const ImportFileSchema = withProjectAlias(z.object({
   statementHeader: StatementHeaderInputSchema.nullable().optional(),
   // Matching columns can come from different formats in one upload.
   source: ImportSourceSchema.optional(),
+  sourceManifest: z.string().min(1).max(512_000).optional(),
 }), 'canonical')
 
 const ProfileSchema = z.object({
@@ -70,6 +76,11 @@ const ImportBodySchema = withProjectAlias(z.object({
   defaultProjectId: z.string().min(1).nullish(),
   rows: z.array(ImportRowSchema).optional(),
   profile: ProfileSchema.optional(),
+  sourceAction: z.enum(['capture', 'check_existing']).optional(),
+  replacement: z.object({
+    supersedesBatchId: z.string().min(1),
+    reasonCode: z.enum(['WRONG_MAPPING', 'CORRECTED_FILE']),
+  }).strict().optional(),
 }).refine(
   (d) => d.files || (d.filename && d.rows),
   { message: 'Either files or filename+rows is required' }
@@ -82,9 +93,14 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
   bodySchema: ImportBodySchema,
   handler: async ({ userId, body }) => {
   try {
-    const { accountId, profile, reviewId } = body
+    const { accountId, profile, reviewId, replacement } = body
     if (reviewId) requireReviewPilot()
     const files = body.files ?? [{ filename: body.filename!, rows: body.rows!, defaultProjectId: body.defaultProjectId }]
+    const checkExisting = body.sourceAction === 'check_existing'
+    const capture = !!(body.sourceAction || replacement || files.some(f => f.sourceManifest !== undefined))
+    if (capture && (!sourceStatementCheckEnabled() || !body.files || !profile || profile.source !== 'csv' ||
+        body.rows || body.filename || files.length > 50 || files.some(f => !f.sourceManifest || f.source !== 'csv') ||
+        (replacement && (files.length !== 1 || body.sourceAction)))) throw refreshPreview()
 
     const account = await prisma.account.findFirst({ where: { id: accountId, userId } })
     if (!account) return notFound('Account not found or does not belong to you')
@@ -116,18 +132,38 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
     })
     if (scrubbedTotal > 0) logger.warn('import', 'dropped foreign category/payee refs', { userId, scrubbedTotal })
 
-    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, skippedAssignmentRuleCount, perFile } = await prisma.$transaction(
+    const { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, skippedAssignmentRuleCount, perFile, replayed } = await prisma.$transaction(
       async (tx) => {
         await acquirePeriodLockGate(tx, userId, false)
         // Single account lock (period gate first): rechecks ownership and
         // rejects an account archived after the preview was opened.
         const current = await requireActiveAccount(tx, userId, accountId)
-        if (reviewId && !(await reviewScope(tx, userId, reviewId)).scope.accountIds.includes(accountId)) {
+        const scope = reviewId ? (await reviewScope(tx, userId, reviewId)).scope : null
+        if (scope && !scope.accountIds.includes(accountId)) {
           throw invalid('Choose an account in this review.')
+        }
+        const delivery = capture && profile
+          ? verifyDelivery({ userId, accountId, currency: current.currency, scope, mapping: profile.mapping,
+            profileHeaders: profile.headers }, files, body)
+          : null
+        if (delivery) {
+          try {
+            await assertSourceCaptureRole(tx)
+          } catch {
+            throw new DomainError('Statement capture is unavailable. No changes were made.', 503, 'CAPTURE_UNAVAILABLE')
+          }
+          const receipt = await previousDelivery(tx, delivery, files)
+          if (receipt) return receipt
+          if (checkExisting && delivery.files.some(f => !f.extraction.extractionVerified ||
+              !f.extraction.inputCount || f.extraction.unreadableCount !== 0)) throw refreshPreview()
         }
         const through = await lockedThrough(tx, userId)
         const allRows = cleanFiles.flatMap(file => file.rows)
         const history = await importHistory(tx, accountId, allRows)
+        if (replacement) {
+          if (!delivery) throw refreshPreview()
+          return replaceEvidence(tx, delivery, replacement, cleanFiles[0], through, history.reconcile(allRows))
+        }
         const rules = await loadUserRules(userId, tx)
         const businessType = await getUserBusinessType(userId, tx)
         const allowedProjectIds = assignableProjectIds(businessType, await tx.project.findMany({
@@ -140,12 +176,14 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
         let skippedAssignmentRuleCount = 0
         const batchIds: string[] = []
         const allImportedIds: string[] = []
-        const perFile = []
+        const perFile: FileStats[] = []
 
-        for (const file of cleanFiles) {
+        for (const [fileIndex, file] of cleanFiles.entries()) {
+          const previousOverlaps = overlapAmbiguous
+          const previousSkippedRules = skippedAssignmentRuleCount
           const { unlocked } = splitLockedRows(file.rows, through, row => new Date(row.date))
           const candidates = history.reconcile(unlocked)
-          const stats = { filename: file.filename, imported: 0, duplicates: candidates.filter(r => r.isDuplicate).length,
+          const stats: FileStats = { filename: file.filename, imported: 0, duplicates: candidates.filter(r => r.isDuplicate).length,
             excluded: 0, locked: file.rows.length - unlocked.length }
           perFile.push(stats)
           const fresh = candidates.filter((row, index) => {
@@ -175,10 +213,18 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
             return { ...row, projectId: row.projectId !== undefined ? row.projectId : suggestedProjectId ?? file.defaultProjectId ?? null }
           }))
           await assertAssignmentsAllowed(userId, [...new Set(newRows.flatMap(row => row.projectId ? [row.projectId] : []))], tx)
+          const captureFile = async (importBatchId: string | null) => {
+            if (!delivery) return
+            const decisions = sourceDecisions(file.rows, through, candidates, newRows, checkExisting)
+            stats.sourceBatchId = await saveEvidence(tx, delivery, fileIndex, decisions, importBatchId,
+              overlapAmbiguous - previousOverlaps, skippedAssignmentRuleCount - previousSkippedRules)
+          }
           if (newRows.length === 0) {
+            await captureFile(null)
             totalSkipped += unlocked.length
             continue
           }
+          if (checkExisting) throw refreshPreview()
 
           const importBatch = await tx.importBatch.create({
             data: { accountId, filename: file.filename, rowCount: 0, skippedCount: 0 },
@@ -204,6 +250,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
             skipDuplicates: true,
           })
           stats.imported = count
+          if (delivery && count !== newRows.length) throw refreshPreview()
           stats.duplicates += newRows.length - count
 
           if (count === 0) {
@@ -232,6 +279,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
             select: { id: true, duplicateHash: true, date: true, description: true, amount: true },
           })
           importedTxs.forEach(history.remember)
+          await captureFile(importBatch.id)
           allImportedIds.push(...importedTxs.map((t) => t.id))
           totalImported += count
           totalSkipped += unlocked.length - count
@@ -246,7 +294,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
           }
         }
 
-        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, skippedAssignmentRuleCount, perFile }
+        return { totalImported, totalSkipped, batchIds, allImportedIds, lockedRows, overlapAmbiguous, skippedAssignmentRuleCount, perFile, replayed: false }
       },
       { maxWait: 10_000, timeout: 60_000 }
     )
@@ -255,7 +303,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
     // transaction under the account lock so a profile cannot be retargeted
     // to an account archived after the commit; if that check fails the
     // saved default is simply left unchanged.
-    if (profile) {
+    if (profile && !replayed && !replacement && (!capture || totalImported > 0)) {
       try {
         const signature = headerSignature(profile.headers)
         await prisma.$transaction(async (tx) => {
@@ -287,9 +335,7 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
         if (err instanceof DomainError && err.code === 'ACCOUNT_ARCHIVED') {
           logger.warn('import', 'profile not saved for archived account (non-critical)', { userId })
         } else {
-          logger.error('import', 'profile upsert failed (non-critical)', {
-            message: err instanceof Error ? err.message : String(err),
-          })
+          logger.error('import', 'profile upsert failed (non-critical)', { userId })
         }
       }
     }
@@ -309,11 +355,13 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
       ])
       for (const result of results) {
         if (result.status === 'fulfilled') jobIds.push(result.value)
-        else logger.error('import', 'failed to enqueue job', { message: result.reason instanceof Error ? result.reason.message : String(result.reason) })
+        else logger.error('import', 'failed to enqueue job', { userId })
       }
     }
 
+    const bankChecks = await checkCommittedUpload(prisma, userId, accountId, perFile)
     return ok({
+      ...(bankChecks && { bankChecks }),
       imported: totalImported,
       skipped: totalSkipped,
       overlapAmbiguous,

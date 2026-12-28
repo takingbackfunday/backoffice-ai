@@ -14,6 +14,11 @@ import { planPreview } from '@/lib/import-preview'
 import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
 import { assignableProjectIds, canAssignProject } from '@/lib/assignments'
 import { assertActiveAccount } from '@/lib/accounts'
+import { eligibleCsvUpload, signDelivery } from '@/lib/source-statements/manifest'
+import type { CsvExtraction } from '@/lib/source-statements/extraction'
+import type { FilePreviewMeta } from '@/types'
+import { invalid } from '@/lib/domain/errors'
+import { StatementHeaderInputSchema } from '@/lib/domain/statement-header'
 
 const MappingSchema = z.object({
   dateCol: z.string(),
@@ -30,6 +35,7 @@ const MappingSchema = z.object({
 const UploadFileSchema = z.object({
   filename: z.string().min(1),
   csvText: z.string().min(1),
+  source: z.enum(['csv', 'excel', 'pdf']).optional(),
 })
 
 const UploadBodySchema = z.object({
@@ -59,7 +65,10 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
     assertActiveAccount(account)
 
     // Process each file and accumulate rows
-    const perFile: { filename: string; rowCount: number; unreadable: number; statementHeader?: ReturnType<typeof processCSV>['statementHeader'] }[] = []
+    const capture = eligibleCsvUpload(files)
+    const extractions: CsvExtraction[] = []
+    let profileHeaders: string[] | undefined
+    const perFile: FilePreviewMeta[] = []
     const parsedFiles = []
     const allErrors: string[] = []
     const reconciliations: ({ filename: string } & NonNullable<ReturnType<typeof processCSV>['reconciliation']>)[] = []
@@ -67,7 +76,12 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
     let totalSkipped = 0
 
     for (const file of files) {
-      const result = processCSV(file.csvText, mapping as CsvMapping, accountId)
+      const result = processCSV(file.csvText, mapping as CsvMapping, accountId, capture)
+      if (capture) {
+        if (!result.extraction || !result.profileHeaders) throw invalid('Check your CSV mapping and refresh the preview.')
+        profileHeaders ??= result.profileHeaders
+        extractions.push(result.extraction)
+      }
       perFile.push({ filename: file.filename, rowCount: result.totalParsed, unreadable: result.skippedCount,
         ...(statementIntervalCoverageEnabled() && { statementHeader: result.statementHeader }) })
       parsedFiles.push(result.rows)
@@ -143,6 +157,21 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
       }
     }))
 
+    if (capture) {
+      const manifests = signDelivery({ userId, accountId, currency: account.currency, scope, mapping, profileHeaders: profileHeaders! },
+        parsedFiles.map((rows, i) => {
+          const header = perFile[i].statementHeader
+          return {
+            filename: files[i].filename, source: 'csv', extraction: extractions[i],
+            statementHeader: header?.hasDeclaredValues ? StatementHeaderInputSchema.parse(header) : null,
+            rows: rows.map(row => ({ ...row, date: row.date.toISOString() })),
+          }
+        }))
+      perFile.forEach((file, i) => {
+        file.sourceManifest = manifests[i]
+        file.canCheckExisting = extractions[i].extractionVerified && file.rowCount > 0 && file.unreadable === 0
+      })
+    }
     return ok(preview, {
       businessType,
       projects: projects.filter(project => canAssignProject(businessType, project)),

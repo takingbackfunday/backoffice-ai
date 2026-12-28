@@ -35,6 +35,8 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'app/api/transactions/import/route.ts': { classification: 'exempt', reason: 'import dedup only' },
   'app/api/transactions/route.ts': { classification: 'display-only', reason: 'list includes splits' },
   'lib/dedup.ts': { classification: 'exempt', reason: 'bank row identities for import dedup only' },
+  'lib/source-statements/capture.ts': { classification: 'exempt', reason: 'import provenance links by account and bank hash; a split has one bank parent, no totals' },
+  'lib/source-statements/read-checks.ts': { classification: 'amount/time-only', reason: 'bank evidence compares signed activity and dates once per parent including split transactions' },
   'lib/domain/observed-coverage.ts': { classification: 'amount/time-only', reason: 'observed dates and bank record counts include each parent once' },
   'lib/domain/records.ts': { classification: 'migrated', reason: 'loads complete split sets for line summaries and excludes split parents from payment candidates' },
   'lib/domain/review-service.ts': { classification: 'amount/time-only', reason: 'previewScope counts parent bank records per account (split lines are not bank records and each parent counts once); no category/project totals are read' },

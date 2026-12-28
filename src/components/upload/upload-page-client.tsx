@@ -20,8 +20,8 @@ import { useBankImportHandoff } from '@/components/upload/hooks/use-bank-import-
 import { discardBankImportSession } from '@/lib/bank-import/discard'
 import { OriginalFileDialog } from './original-file-dialog'
 import { activeAccountDestinations, resolveActiveAccountId } from './account-destinations'
-import { classifyImportEvidence, committedOutcomeMessage, importOutcomeMessage } from './import-outcome'
-import { ReconciliationNotices } from './reconciliation-notices'
+import { ImportSummary } from './import-summary'
+import type { UploadChecks } from '@/lib/source-statements/check'
 import type { UploadFile } from '@/types'
 
 interface BackgroundJob {
@@ -93,6 +93,8 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   const [handoffError, setHandoffError] = useState('')
   const step = useUploadStore((s) => s.step)
   const lastImport = useUploadStore((s) => s.lastImport)
+  // Bank facts belong only to this completion dialog, never a cached verdict.
+  const [checks, setChecks] = useState<UploadChecks>()
   const reset = useUploadStore((s) => s.reset)
   const setAccountId = useUploadStore((s) => s.setAccountId)
   const [accounts, setAccounts] = useState<Account[]>(() => activeAccountDestinations(initialAccounts ?? []))
@@ -226,6 +228,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
 
   async function handleImportAnother() {
     await finishOnboardingIfNeeded()
+    setChecks(undefined)
     resetUploadDropzone()
     reset()
     setHandoffError('')
@@ -240,6 +243,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
       // Scoped uploads already linked every batch in the import transaction.
       const id = reviewId ?? (await reviewRequest('/api/reviews/from-import', ReviewRefSchema, { batchIds: lastImport?.batchIds })).id
       await finishOnboardingIfNeeded()
+      setChecks(undefined)
       resetUploadDropzone()
       reset()
       router.push(`/review/${id}`)
@@ -247,17 +251,19 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
     finally { setOpening(false) }
   }
 
-  async function handleGoToTransactions() {
+  async function leaveUpload(href: string) {
     await finishOnboardingIfNeeded()
+    setChecks(undefined)
     resetUploadDropzone()
     reset()
-    router.push('/transactions')
+    router.push(href)
   }
 
   async function handleStartOver() {
     const bankSessions = new Set(useUploadStore.getState().files.flatMap((file) =>
       file.original?.kind === 'bank' ? [file.original.sessionId] : []))
     for (const sessionId of bankSessions) await discardBankImportSession(sessionId)
+    setChecks(undefined)
     bankImportHandoff.reset()
     resetUploadDropzone()
     reset()
@@ -265,10 +271,6 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   }
 
   const displayStep = toDisplayStep(step)
-  const importEvidence = classifyImportEvidence(
-    lastImport?.reconciliations,
-    lastImport?.fileCount ?? lastImport?.perFile?.length ?? undefined,
-  )
 
   return (
     <div className="flex min-h-screen">
@@ -350,6 +352,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
               loadingAccounts={loadingAccounts}
               onAccountCreated={(a) => setAccounts((prev) => [...prev, a])}
               onAccountArchived={handleAccountArchived}
+              onBankChecks={setChecks}
               staleDeepLink={staleDeepLink}
               onStartOver={handleStartOver}
             />
@@ -372,26 +375,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
                 : 'Your transactions have been imported.'}
             </DialogDescription>
           </DialogHeader>
-          {lastImport?.perFile?.map((f, i) => <p key={i} className="break-all text-sm">
-            {i + 1}. {f.filename}: {f.imported} imported · {f.duplicates} duplicates · {f.excluded} excluded · {f.locked} locked · {f.unreadable} unreadable
-          </p>)}
-          {lastImport && (
-            <div className="space-y-2">
-              <p className={importEvidence.kind === 'statement_totals_mismatch' && lastImport.imported > 0 ? 'text-sm text-amber-800' : 'text-sm text-muted-foreground'} role="status">
-                {committedOutcomeMessage({ imported: lastImport.imported, duplicates: lastImport.duplicates, evidence: importEvidence })}
-              </p>
-              {importEvidence.kind === 'statement_totals_mismatch' && lastImport.imported <= 0 && (
-                <p className="text-sm text-amber-800" role="status">{importOutcomeMessage(importEvidence)}</p>
-              )}
-              {importEvidence.kind === 'statement_totals_mismatch' && (
-                <ReconciliationNotices items={importEvidence.mismatched} variant="banner" />
-              )}
-            </div>
-          )}
-          {lastImport?.lockedRows?.count ? <p className="rounded border border-amber-500 p-2 text-sm" role="status">
-            {lastImport.lockedRows.count} row(s) from {lastImport.lockedRows.firstDate} to {lastImport.lockedRows.lastDate} were not imported because the period is locked.
-            These rows may be missing from the closed books. <Link className="underline" href="/tax#period-lock">Review the period lock</Link>.
-          </p> : null}
+          {lastImport && <ImportSummary receipt={lastImport} checks={checks} navigate={leaveUpload} />}
 
           {jobIds.length > 0 && (
             <div className="mt-4 space-y-2">
@@ -420,8 +404,8 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
             {reviewEnabled && (reviewId || !!lastImport?.batchIds?.length) &&
               <Button disabled={opening} className="min-h-11" onClick={openReview}>{reviewId ? 'Back to review' : 'Review imported transactions'}</Button>}
             <Button disabled={opening} className="min-h-11" variant="outline" onClick={handleImportAnother}>Import another file</Button>
-            <Button disabled={opening} className="min-h-11" variant={reviewEnabled ? 'ghost' : 'default'} onClick={handleGoToTransactions}>Go to transactions</Button>
-            {returnTo && <Button disabled={opening} className="min-h-11" variant="ghost" onClick={() => router.push(returnTo)}>Back</Button>}
+            <Button disabled={opening} className="min-h-11" variant={reviewEnabled ? 'ghost' : 'default'} onClick={() => leaveUpload('/transactions')}>Go to transactions</Button>
+            {returnTo && <Button disabled={opening} className="min-h-11" variant="ghost" onClick={() => leaveUpload(returnTo)}>Back</Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>

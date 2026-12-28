@@ -7,5 +7,6 @@ if (!['postgresql:', 'postgres:'].includes(url.protocol) || !['127.0.0.1', '[::1
   throw new Error('Set SOURCE_STATEMENTS_TEST_DATABASE_URL to an explicit-port loopback PostgreSQL *_test database without URL options.')
 }
 
-export default defineConfig({ ...base, test: { ...base.test, include: ['src/lib/source-statements/source-statements.postgres.ts'],
+export default defineConfig({ ...base, test: { ...base.test, include: ['src/lib/source-statements/*.postgres.ts'],
+  fileParallelism: false,
   hookTimeout: 30_000, testTimeout: 30_000 } })

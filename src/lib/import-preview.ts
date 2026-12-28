@@ -1,9 +1,32 @@
-import type { PreviewRow } from '@/types'
+import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 import { isBusiness } from '@/lib/assignments'
 import type { BusinessType } from '@/lib/business-type'
 
 export function selectedForImport(row: PreviewRow) {
   return !row.locked && !row.isDuplicate && (!row.overlapWarning || !!row.includeOverlap)
+}
+
+/** Converted downloads are not owner-uploaded CSV evidence. */
+export function isBankWorkerFile(file: Pick<UploadFile, 'original'>): boolean {
+  return file.original?.kind === 'bank'
+}
+
+/** Replay-only action; the server rechecks every file under the account lock. */
+export function canCheckExistingEntries({
+  rows,
+  files,
+  perFile,
+  unreadableCount,
+}: {
+  rows: PreviewRow[]
+  files: UploadFile[]
+  perFile: FilePreviewMeta[]
+  unreadableCount: number
+}): boolean {
+  return rows.length > 0 && files.length > 0 && perFile.length === files.length &&
+    unreadableCount === 0 && files.every(f => f.source === 'csv' && !isBankWorkerFile(f)) &&
+    perFile.every(f => f.sourceManifest && f.canCheckExisting && !f.unreadable) &&
+    rows.every(row => row.isDuplicate && !row.locked)
 }
 
 /** Mirrors the import precedence: explicit row choice (including null) → rule → file default. */

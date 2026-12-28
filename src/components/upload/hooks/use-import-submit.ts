@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { selectedForImport } from '@/lib/import-preview'
+import { canCheckExistingEntries, isBankWorkerFile, selectedForImport } from '@/lib/import-preview'
 import { useUploadStore } from '@/stores/upload-store'
 import type { CsvMapping } from '@/lib/csv-processor'
+import type { UploadChecks } from '@/lib/source-statements/check'
 import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 import { ACCOUNT_ARCHIVED_MESSAGE, isAccountArchivedError } from '../account-destinations'
 import type { ReconciliationMeta } from '../reconciliation-notices'
@@ -17,6 +18,7 @@ export function useImportSubmit({
   unreadableCount,
   defaults, perFile,
   reconciliations,
+  onBankChecks,
   onAccountArchived,
 }: {
   accountId: string | null
@@ -31,6 +33,7 @@ export function useImportSubmit({
   perFile: FilePreviewMeta[]
   /** Declared-totals comparison shown in preview; carried into the done dialog so its outcome stays honest. */
   reconciliations?: ReconciliationMeta[]
+  onBankChecks?: (checks: UploadChecks | undefined) => void
   /** Called when the commit target turned out archived (409): drop it from destinations. */
   onAccountArchived?: (accountId: string) => void
 }) {
@@ -39,8 +42,14 @@ export function useImportSubmit({
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
   const [importErrorCode, setImportErrorCode] = useState<string | null>(null)
-  const submit = async () => {
-    if (importing || !accountId || !previewRows.some(selectedForImport)) return
+  const submit = async (action?: 'check_existing') => {
+    const checkExisting = action === 'check_existing'
+    if (importing || !accountId) return
+    if (checkExisting) {
+      if (!canCheckExistingEntries({ rows: previewRows, files, perFile, unreadableCount })) return
+    } else if (!previewRows.some(selectedForImport)) {
+      return
+    }
     setImporting(true)
     setImportError(null)
     setImportErrorCode(null)
@@ -53,9 +62,12 @@ export function useImportSubmit({
         .map((f, index) => ({
           filename: f.filename,
           defaultProjectId: defaults[index] || null,
+          source: f.source,
+          ...(perFile[index]?.sourceManifest && !isBankWorkerFile(f) && {
+            sourceManifest: perFile[index].sourceManifest,
+          }),
           ...(perFile[index]?.statementHeader?.hasDeclaredValues && {
             statementHeader: perFile[index].statementHeader,
-            source: f.source,
           }),
           rows: byFile[index].map((r) => ({
             date: r.date,
@@ -84,9 +96,12 @@ export function useImportSubmit({
           accountId, reviewId,
           files: importFiles,
           profile: { headers: csvHeaders, mapping, source },
+          sourceAction: checkExisting ? 'check_existing' : importFiles.some(f => f.sourceManifest) ? 'capture' : undefined,
         }),
       })
       const json = await res.json()
+      // Do not let a late response replace another account's upload.
+      if (useUploadStore.getState().accountId !== accountId) return
       if (!res.ok || json.error) {
         if (isAccountArchivedError(res.status, json)) {
           // A preview opened before archive cannot commit afterwards (A4).
@@ -100,13 +115,19 @@ export function useImportSubmit({
         setImportError(json.error ?? 'Import failed. Please try again.')
         return
       }
+      onBankChecks?.(json.data?.bankChecks)
       setLastImport({
         imported: json.data?.imported ?? 0,
         skipped: json.data?.skipped ?? 0,
         batchIds: json.data?.batchIds,
         duplicates: json.data?.duplicates,
         excluded: json.data?.excluded,
-        perFile: json.data?.perFile?.map((file: object, i: number) => ({ ...file, unreadable: perFile[i]?.unreadable ?? 0 })),
+        // Keep retry tokens out of completion state.
+        perFile: json.data?.perFile?.map((file: Record<string, unknown>, i: number) => {
+          const rest = { ...file }
+          delete rest.sourceManifest
+          return { ...rest, unreadable: perFile[i]?.unreadable ?? 0 }
+        }),
         unreadable: unreadableCount,
         fileCount: files.length,
         reconciliations,

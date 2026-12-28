@@ -14,8 +14,11 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
   - `period-lock-guard.sql` — owner resolution + period lock triggers, including
     `Invoice`/`InvoicePayment` with field-change exemptions.
   - `split-sum-guard.sql` — deferred Σ split sum constraint triggers.
-  `scripts/apply-sql-guards.mjs` reapplies all three and verifies the view,
+  - `source-statement-guard.sql` — evidence validation, immutability and owner purge.
+  `scripts/apply-sql-guards.mjs` reapplies the guards and verifies the view,
   guard functions and key triggers exist.
+- **Manual grants**: `docs/sql/source-statement-roles.sql` is separate from both
+  migrations and guards. See [the operator runbook](source-statement-roles.md).
 - **Disposable CI databases** may keep `prisma db push` + `pnpm db:guards` for speed;
   CI also rehearses `pnpm db:migrate:deploy` on a fresh database.
 
@@ -175,3 +178,15 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
   restrictive keys. Do not restore an archive-blind writer while archived
   rows exist. Restoring code cannot recover a deleted account; use the
   approved recovery procedure if needed.
+
+## Source statement storage — production application record (2026-12-28, owner-approved)
+
+14. `20261228000100_source_statement_storage` — additive F1 storage for
+    `SourceStatementBatch` and `SourceStatementLine`. Rehearsed on Neon
+    `br-late-river-alh548he`, then applied via `complete_database_migration`.
+    Verified 14 finished migrations and checksum
+    `03c20bbd2dfc0dd7558f709aba6b5a5589bc419cad43843f1a2fc5b5907ef031`.
+    Separately installed `source-statement-guard.sql` atomically: seven
+    functions with pinned search paths, seven enabled triggers, and `PUBLIC`
+    revokes for `DELETE`, `TRUNCATE` and purge execution. Capture stayed off.
+    The non-owner login cutover is a separate operation.

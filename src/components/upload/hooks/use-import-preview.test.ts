@@ -67,17 +67,24 @@ const FILE: UploadFile = {
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>
 let onAccountArchived: ReturnType<typeof vi.fn<(accountId: string) => void>>
 
-function render(accountId: string | null) {
+function render(accountId: string | null, files: UploadFile[] = [FILE]) {
   hooks.beginRender()
   const result = readPreview({
     mapping: MAPPING,
     isValid: true,
     accountId,
-    files: [FILE],
+    files,
     onAccountArchived,
   })
   hooks.flushEffects()
   return result
+}
+
+function previewResponse(perFile: unknown[]) {
+  return new Response(JSON.stringify({
+    data: [],
+    meta: { projects: [], businessType: null, totalRows: 0, skippedCount: 0, perFile },
+  }), { status: 200 })
 }
 
 beforeEach(() => {
@@ -138,5 +145,54 @@ describe('useImportPreview archived account (409 ACCOUNT_ARCHIVED)', () => {
     expect(onAccountArchived).not.toHaveBeenCalled()
     expect(result.previewRows).toEqual([])
     expect(result.previewError).toBe('Check your column mapping.')
+  })
+})
+
+describe('useImportPreview per-file source and manifest', () => {
+  const EXCEL_FILE: UploadFile = {
+    filename: 'statement.xlsx',
+    headers: ['Date', 'Description', 'Amount'],
+    csvText: 'Date,Description,Amount\n2026-01-01,Coffee,-4.50',
+    source: 'excel',
+  }
+  const BANK_FILE: UploadFile = {
+    filename: 'bank.csv',
+    headers: ['Date', 'Description', 'Amount'],
+    csvText: 'Date,Description,Amount\n2026-01-01,Coffee,-4.50',
+    source: 'csv',
+    original: { kind: 'bank', sessionId: 's1', artifactId: 'a1', filename: 'bank.csv', mimeType: 'text/csv' },
+  }
+
+  it('sends source per file independent of header and keeps distinct manifest tokens in memory', async () => {
+    fetchMock.mockResolvedValue(previewResponse([
+      { filename: 'statement.csv', rowCount: 1, unreadable: 0, sourceManifest: 'token-file-0' },
+      { filename: 'statement.xlsx', rowCount: 1, unreadable: 0, sourceManifest: 'token-file-1' },
+    ]))
+
+    render('acc-at-preview', [FILE, EXCEL_FILE])
+    await vi.advanceTimersByTimeAsync(400)
+
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
+    expect(body.files).toEqual([
+      { filename: 'statement.csv', csvText: FILE.csvText, source: 'csv' },
+      { filename: 'statement.xlsx', csvText: EXCEL_FILE.csvText, source: 'excel' },
+    ])
+    expect(body.mapping).toEqual(MAPPING)
+
+    const result = render('acc-at-preview', [FILE, EXCEL_FILE])
+    expect(result.perFile.map((file) => file.sourceManifest)).toEqual(['token-file-0', 'token-file-1'])
+  })
+
+  it('keeps bank-worker artifacts in the request at their index but sends no source claim for them', async () => {
+    fetchMock.mockResolvedValue(previewResponse([
+      { filename: 'bank.csv', rowCount: 1, unreadable: 0 },
+    ]))
+
+    render('acc-at-preview', [BANK_FILE])
+    await vi.advanceTimersByTimeAsync(400)
+
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string)
+    expect(body.files).toEqual([{ filename: 'bank.csv', csvText: BANK_FILE.csvText }])
+    expect(body.files[0]).not.toHaveProperty('source')
   })
 })

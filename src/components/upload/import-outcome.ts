@@ -4,9 +4,9 @@ import type { ReconciliationMeta } from './reconciliation-notices'
  * Everyday import outcomes (SDD bank-to-books §1 + Slice D hard stop-line),
  * written in short, plain sentences.
  *
- * File imports create transactions and an optional statement header — never
- * statement lines. The only check a file can offer is its own declared
- * totals. Files without declared totals were not checked, so partial
+ * Preview and legacy imports compare only the file's own declared totals.
+ * Captured statements have a separate post-commit result in ImportSummary.
+ * Files without declared totals were not checked here, so partial
  * coverage is always stated as a count (or the mismatching files are named).
  * No outcome here means bank-reconciled.
  */

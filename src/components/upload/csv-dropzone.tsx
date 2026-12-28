@@ -2,7 +2,7 @@
 
 import { useCallback, useRef, useState } from 'react'
 import { useUploadDropzoneStore, type PendingSheetPick } from '@/stores/upload-dropzone-store'
-import { analyzeCsv } from '@/lib/csv-structure'
+import { analyzeCsv, profileColumnNames } from '@/lib/csv-structure'
 import type { Workbook } from '@/lib/excel'
 import type { UploadFile } from '@/types'
 import { useIngestFiles } from './hooks/use-ingest-files'
@@ -27,13 +27,7 @@ export function CsvDropzone({ compact = false }: { compact?: boolean } = {}) {
   const headersFromCsv = useCallback((csvText: string): string[] => {
     // Structure-aware header extraction: skips statement preambles and
     // detects the real header row (see csv-structure.ts).
-    const { headers: detected } = analyzeCsv(csvText)
-    const seen = new Set<string>()
-    return detected.map((h) => h.trim()).filter((h) => {
-      if (!h || seen.has(h)) return false
-      seen.add(h)
-      return true
-    })
+    return profileColumnNames(analyzeCsv(csvText).headers)
   }, [])
 
   const parseCsv = useCallback((file: File): Promise<UploadFile> => {

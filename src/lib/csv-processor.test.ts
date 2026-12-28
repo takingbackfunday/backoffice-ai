@@ -478,3 +478,269 @@ describe('processCSV — statement-header drafts (Stage C C2)', () => {
     expect(result.statementHeader.hasDeclaredValues).toBe(true)
   })
 })
+
+describe('processCSV — capture extraction evidence (Increment 2 F2)', () => {
+  const mapping: CsvMapping = {
+    dateCol: 'Date',
+    amountCol: 'Amount',
+    descCol: 'Description',
+    dateFormat: 'YYYY-MM-DD',
+    amountSign: 'normal',
+  }
+  const cleanCsv = [
+    'Date,Description,Amount',
+    '2026-01-01,Grocery,-45.50',
+    '2026-01-02,Salary,3200.00',
+  ].join('\n')
+
+  it('returns no extraction unless capture is requested', () => {
+    expect(processCSV(cleanCsv, mapping, 'acct-1').extraction).toBeUndefined()
+    expect(processCSV(cleanCsv, mapping, 'acct-1', false).extraction).toBeUndefined()
+    const captured = processCSV(cleanCsv, mapping, 'acct-1', true)
+    // Capture never changes the import itself.
+    expect(captured.rows.map((r) => r.amount)).toEqual(
+      processCSV(cleanCsv, mapping, 'acct-1').rows.map((r) => r.amount),
+    )
+    expect(captured.skippedCount).toBe(0)
+  })
+
+  it('verifies a clean file end to end', () => {
+    const result = processCSV(cleanCsv, mapping, 'acct-1', true)
+    expect(result.extraction).toEqual({
+      inputCount: 2,
+      unreadableCount: 0,
+      extractionVerified: true,
+      ordinals: [0, 1],
+      declaredPeriodStart: null,
+      declaredPeriodEnd: null,
+      declaredOpeningBalance: null,
+      declaredClosingBalance: null,
+      declaredCredits: null,
+      declaredDebits: null,
+      declaredCurrency: null,
+      delimiter: ',',
+      dateFormat: 'YYYY-MM-DD',
+      headerIndex: 0,
+    })
+  })
+
+  it('accounts a known unreadable row exactly, with an ordinal gap', () => {
+    const csv = [
+      'Date,Description,Amount',
+      '2026-01-01,A,-1.00',
+      'junk,B,-2.00',
+      '2026-01-03,C,-3.00',
+    ].join('\n')
+    const result = processCSV(csv, mapping, 'acct-1', true)
+    expect(result.rows).toHaveLength(2)
+    // The accounting itself is trustworthy (input = parsed + unreadable);
+    // downstream completeness still refuses a pass with unreadable rows.
+    expect(result.extraction?.inputCount).toBe(3)
+    expect(result.extraction?.unreadableCount).toBe(1)
+    expect(result.extraction?.ordinals).toEqual([0, 2])
+    expect(result.extraction?.extractionVerified).toBe(true)
+  })
+
+  it('reads Chase declared facts side-aware while failing closed on repaired rows', () => {
+    const chaseMapping: CsvMapping = {
+      dateCol: 'Date',
+      amountCol: 'Amount',
+      descCol: 'Description',
+      amountSign: 'normal',
+    }
+    const result = processCSV(fixture('chase-statement-preamble.csv'), chaseMapping, 'acct-1', true)
+    expect(result.extraction?.inputCount).toBe(5)
+    expect(result.extraction?.unreadableCount).toBe(1)
+    expect(result.extraction?.ordinals).toEqual([1, 2, 3, 4])
+    expect(result.extraction?.declaredPeriodStart).toBe('2026-01-01')
+    expect(result.extraction?.declaredPeriodEnd).toBe('2026-01-31')
+    expect(result.extraction?.declaredOpeningBalance).toBe(1000)
+    expect(result.extraction?.declaredClosingBalance).toBe(2445)
+    expect(result.extraction?.declaredCredits).toBe(2000)
+    expect(result.extraction?.declaredDebits).toBe(-555)
+    expect(result.extraction?.headerIndex).toBe(5)
+    // Two rows needed structural repair (unquoted commas in memos):
+    // importable, but not verified evidence of the original records.
+    expect(result.extraction?.extractionVerified).toBe(false)
+    expect(result.rows.map((r) => r.amount)).toEqual([2000, -300, -155, -100])
+  })
+
+  it('verifies the German semicolon statement and reads its declared currency', () => {
+    const result = processCSV(fixture('n26-semicolon-preamble.csv'), {
+      dateCol: 'Buchungstag',
+      amountCol: 'Betrag (EUR)',
+      descCol: 'Verwendungszweck',
+      amountSign: 'normal',
+    }, 'acct-1', true)
+    expect(result.extraction).toMatchObject({
+      inputCount: 2,
+      unreadableCount: 0,
+      extractionVerified: true,
+      ordinals: [0, 1],
+      declaredCurrency: 'EUR',
+      delimiter: ';',
+      dateFormat: 'DD.MM.YYYY',
+      headerIndex: 3,
+    })
+    expect(result.extraction?.declaredPeriodStart).toBeNull()
+    expect(result.rows).toHaveLength(2)
+  })
+
+  it('fails closed on a tokenizer error that merges records', () => {
+    const csv = 'Date,Description,Amount\n2026-01-01,"A,1.00\n2026-01-02,B,2.00'
+    const result = processCSV(csv, mapping, 'acct-1', true)
+    expect(result.rows).toHaveLength(0)
+    expect(result.extraction?.inputCount).toBe(1)
+    expect(result.extraction?.unreadableCount).toBe(1)
+    expect(result.extraction?.ordinals).toEqual([])
+    expect(result.extraction?.extractionVerified).toBe(false)
+    expect(result.errors.join(' ')).toMatch(/quotation marks/)
+    expect(processCSV(csv, mapping, 'acct-1').errors.join(' ')).not.toMatch(/quotation marks/)
+  })
+
+  it('fails closed on amounts beyond cent precision without changing the import', () => {
+    const csv = 'Date,Description,Amount\n2026-01-01,A,-45.505'
+    const result = processCSV(csv, mapping, 'acct-1', true)
+    expect(result.rows).toHaveLength(1)
+    expect(result.rows[0].amount).toBe(-45.505)
+    expect(result.extraction?.ordinals).toEqual([0])
+    expect(result.extraction?.extractionVerified).toBe(false)
+  })
+
+  it('fails closed when auto date detection is ambiguous, and trusts an explicit format', () => {
+    const auto: CsvMapping = { dateCol: 'Date', amountCol: 'Amount', descCol: 'Description', amountSign: 'normal' }
+    const csv = 'Date,Description,Amount\n05/06/2024,A,-1.00'
+    const autoResult = processCSV(csv, auto, 'acct-1', true)
+    expect(autoResult.extraction?.dateFormat).toBe('MM/DD/YYYY')
+    expect(autoResult.extraction?.extractionVerified).toBe(false)
+
+    const explicit = processCSV(csv, { ...auto, dateFormat: 'MM/DD/YYYY' }, 'acct-1', true)
+    expect(explicit.extraction?.extractionVerified).toBe(true)
+  })
+
+  it('rescues a stray unambiguous ISO date among DD.MM.YYYY rows and stays verified', () => {
+    const auto: CsvMapping = { dateCol: 'Date', amountCol: 'Amount', descCol: 'Description', amountSign: 'normal' }
+    const csv = [
+      'Date,Description,Amount',
+      '23.07.2026,A,-1.00',
+      '01.08.2026,B,-2.00',
+      '15.08.2026,C,-3.00',
+      '31.08.2026,D,-4.00',
+      '2026-09-01T00:00:00,Stray ISO,-5.00',
+    ].join('\n')
+    const result = processCSV(csv, auto, 'acct-1', true)
+    expect(result.rows).toHaveLength(5)
+    expect(result.extraction?.dateFormat).toBe('DD.MM.YYYY')
+    expect(result.extraction?.extractionVerified).toBe(true)
+  })
+
+  it('fails closed when the skipped preamble contains a transaction-shaped row', () => {
+    const csv = [
+      '2026-01-01,Skipped purchase,-9.99',
+      'Date,Description,Amount',
+      '2026-01-02,A,-1.00',
+      '2026-01-03,B,-2.00',
+      '2026-01-04,C,-3.00',
+    ].join('\n')
+    const result = processCSV(csv, mapping, 'acct-1', true)
+    expect(result.rows).toHaveLength(3)
+    expect(result.extraction?.extractionVerified).toBe(false)
+  })
+
+  it('reports conflicting explicit currencies via the invalid sentinel', () => {
+    const csv = [
+      'Currency: USD',
+      'Date,Description,Amount (EUR)',
+      '2026-01-01,A,-1.00',
+      '2026-01-02,B,-2.00',
+    ].join('\n')
+    const result = processCSV(csv, {
+      dateCol: 'Date',
+      amountCol: 'Amount (EUR)',
+      descCol: 'Description',
+      dateFormat: 'YYYY-MM-DD',
+      amountSign: 'normal',
+    }, 'acct-1', true)
+    expect(result.extraction?.declaredCurrency).toBe('INVALID:EUR,USD')
+    expect(result.extraction?.extractionVerified).toBe(false)
+  })
+
+  it('handles headerless files at headerIndex -1', () => {
+    const headerless = fixture('headerless-transactions.csv')
+    const cols = { dateCol: 'Column 1', amountCol: 'Column 3', descCol: 'Column 2', amountSign: 'normal' as const }
+    const explicit = processCSV(headerless, { ...cols, dateFormat: 'MM/DD/YYYY' }, 'acct-1', true)
+    expect(explicit.extraction?.headerIndex).toBe(-1)
+    expect(explicit.extraction?.inputCount).toBe(3)
+    expect(explicit.extraction?.ordinals).toEqual([0, 1, 2])
+    expect(explicit.extraction?.extractionVerified).toBe(true)
+
+    // Auto mode: every date reads both ways, so the format prior is used
+    // for import but cannot verify the evidence.
+    const auto = processCSV(headerless, cols, 'acct-1', true)
+    expect(auto.extraction?.extractionVerified).toBe(false)
+    expect(auto.rows).toHaveLength(3)
+  })
+
+  it('verifies clean split debit/credit imports', () => {
+    const csv = [
+      'Date,Description,Paid out,Paid in',
+      '2026-03-01,Tesco,45.20,',
+      '2026-03-02,Salary,,2000.00',
+    ].join('\n')
+    const result = processCSV(csv, {
+      dateCol: 'Date',
+      descCol: 'Description',
+      amountMode: 'split',
+      debitCol: 'Paid out',
+      creditCol: 'Paid in',
+      dateFormat: 'YYYY-MM-DD',
+      amountSign: 'normal',
+    }, 'acct-1', true)
+    expect(result.extraction?.extractionVerified).toBe(true)
+    expect(result.extraction?.ordinals).toEqual([0, 1])
+  })
+
+  it('marks missing mapped columns unverified with every row unreadable', () => {
+    const result = processCSV(cleanCsv, { ...mapping, amountCol: 'Nope' }, 'acct-1', true)
+    expect(result.rows).toHaveLength(0)
+    expect(result.extraction?.inputCount).toBe(2)
+    expect(result.extraction?.unreadableCount).toBe(2)
+    expect(result.extraction?.ordinals).toEqual([])
+    expect(result.extraction?.extractionVerified).toBe(false)
+    expect(result.extraction?.dateFormat).toBe('YYYY-MM-DD')
+  })
+
+  it('imports short rows but cannot prove their column alignment', () => {
+    const csv = [
+      'Date,Description,Amount,Balance',
+      '2026-01-01,A,-1.00',
+      '2026-01-02,B,-2.00',
+    ].join('\n')
+    const result = processCSV(csv, mapping, 'acct-1', true)
+    expect(result.rows).toHaveLength(2)
+    expect(result.extraction?.extractionVerified).toBe(false)
+  })
+
+  it('never certifies shifted or malformed amounts, skipped preamble facts or mixed symbols', () => {
+    for (const csv of [
+      'Date,Description,Amount,Balance,Reference,Notes\n2026-01-01,Salary,1,234.50,5000.00',
+      'Date,Description,Amount\n2026-01-01,A,12.34.56',
+      'Date;Description;Amount\n2026-01-01;A;12,345\n2026-01-02;B;12,50',
+      '2026-01-02,-4.50 EUR\n' + cleanCsv,
+      'Date,Description,Amount\n2026-01-01,A,$5.00\n2026-01-02,B,€5.00',
+    ]) expect(processCSV(csv, mapping, 'acct-1', true).extraction?.extractionVerified).toBe(false)
+  })
+
+  it('fails closed on an ambiguous best-effort date winner with an ISO outlier', () => {
+    const csv = ['Date,Description,Amount', ...Array(4).fill('03/04/2026,A,5.00'), '2026-01-01,B,1.00'].join('\n')
+    expect(processCSV(csv, { ...mapping, dateFormat: '' }, 'acct-1', true).extraction?.extractionVerified).toBe(false)
+  })
+
+  it('fails closed on surplus fields even when the shifted row still parses', () => {
+    const csv = 'Date,Description,Amount\n2026-01-01,A,123,-1.00'
+    const result = processCSV(csv, mapping, 'acct-1', true)
+    expect(result.rows).toHaveLength(1)
+    expect(result.extraction?.ordinals).toEqual([0])
+    expect(result.extraction?.extractionVerified).toBe(false)
+  })
+})

@@ -1,7 +1,14 @@
 import { buildDuplicateHash } from './dedup'
 import { detectDateFormat, parseDateWithFormat, parseDateFallback, parseDateStructured, isKnownDateFormat } from './date-format'
-import { analyzeCsv, repairRow, findStatementTotals, findStatementPeriod, type RepairContext } from './csv-structure'
+import { analyzeCsv, repairRow, findStatementTotals, findStatementPeriod, MAX_HEADER_SCAN, profileColumnNames, type RepairContext } from './csv-structure'
 import { parseAmount, resolveSplitAmount } from './amount'
+import {
+  amountHasUnsupportedPrecision,
+  extractDeclaredFacts,
+  hasClearAmountFormat,
+  isDateValueUnambiguous,
+  type CsvExtraction,
+} from './source-statements/extraction'
 
 export { parseAmount } from './amount'
 
@@ -85,26 +92,15 @@ export interface ProcessResult {
   totalParsed: number
   reconciliation?: Reconciliation
   statementHeader: StatementHeaderDraft
+  /** Present only when capture was requested (see `processCSV`). */
+  extraction?: CsvExtraction
+  profileHeaders?: string[]
 }
+
+export type { CsvExtraction } from './source-statements/extraction'
 
 /** Cap on per-row error messages returned to the client (an overflow note is appended). */
 const MAX_ERRORS = 20
-
-/**
- * Resolve the format to parse with: the explicit mapping format when given,
- * otherwise auto-detected from the column's values. Returns null when neither
- * is available (every row will then fail with an "unrecognised date" error).
- */
-function resolveDateFormat(colValues: (string | undefined)[], mapping: CsvMapping): string | null {
-  if (mapping.dateFormat) return mapping.dateFormat
-  const samples: string[] = []
-  for (const v of colValues) {
-    const t = v?.trim()
-    if (t) samples.push(t)
-    if (samples.length >= 200) break
-  }
-  return detectDateFormat(samples).format
-}
 
 /** Build the statement-header draft from a CSV preamble (never from rows). */
 function headerDraftFromPreamble(preamble: string[][]): StatementHeaderDraft {
@@ -139,22 +135,69 @@ function headerDraftFromPreamble(preamble: string[][]): StatementHeaderDraft {
  *  - Legacy unrecognised format id (e.g. an old profile's 'MM/dd/yyyy'): full
  *    leniency, including the native Date parser, as before.
  */
-function parseRowDate(rawDate: string, format: string | null, autoMode: boolean): Date | null {
-  let date: Date | null = null
-  if (format) date = parseDateWithFormat(rawDate, format)
-  if (date) return date
-  if (autoMode) return parseDateStructured(rawDate)
-  if (!format || !isKnownDateFormat(format)) return parseDateFallback(rawDate)
-  return null // explicit known format: strict
+type DateParseVia = 'format' | 'structured' | 'native'
+
+function parseRowDateDetailed(
+  rawDate: string,
+  format: string | null,
+  autoMode: boolean,
+): { date: Date | null; via: DateParseVia | null } {
+  if (format) {
+    const date = parseDateWithFormat(rawDate, format)
+    if (date) return { date, via: 'format' }
+  }
+  if (autoMode) {
+    const date = parseDateStructured(rawDate)
+    return date ? { date, via: 'structured' } : { date: null, via: null }
+  }
+  if (!format || !isKnownDateFormat(format)) {
+    // Legacy leniency (see parseRowDate): structured formats first, then
+    // the native parser. Reported distinctly because a native-Date rescue
+    // can invent dates from prose and is never evidence-grade.
+    const structured = parseDateStructured(rawDate)
+    if (structured) return { date: structured, via: 'structured' }
+    const date = parseDateFallback(rawDate)
+    return date ? { date, via: 'native' } : { date: null, via: null }
+  }
+  return { date: null, via: null } // explicit known format: strict
 }
 
+function parseRowDate(rawDate: string, format: string | null, autoMode: boolean): Date | null {
+  return parseRowDateDetailed(rawDate, format, autoMode).date
+}
+
+/**
+ * Parse a bank CSV with a column mapping.
+ *
+ * `capture` (Increment 2 F2) additionally returns `extraction` evidence
+ * metadata (see `CsvExtraction` in source-statements/extraction.ts). It
+ * never changes rows, skipped counts or reconciliation — with
+ * capture off (the default) the result is exactly as before.
+ */
 export function processCSV(
   csvText: string,
   mapping: CsvMapping,
-  accountId: string
+  accountId: string,
+  capture = false
 ): ProcessResult {
   const structure = analyzeCsv(csvText)
   const availableColumns = structure.headers
+  const profileHeaders = capture ? profileColumnNames(availableColumns) : undefined
+  const structureErrors = capture && structure.tokenizerErrors.length
+    ? ['Some CSV records may have merged. Check the quotation marks in the file.'] : []
+  const makeExtraction = (verified: boolean, unreadable: number, ords: number[], fmt: string): CsvExtraction => {
+    const { ambiguous, ...declared } = extractDeclaredFacts(structure.preamble, structure.headers, structure.rows, amountColumns)
+    return {
+      inputCount: structure.rows.length,
+      unreadableCount: unreadable,
+      extractionVerified: verified && !ambiguous,
+      ordinals: ords,
+      ...declared,
+      delimiter: structure.delimiter,
+      dateFormat: fmt,
+      headerIndex: structure.headerIndex,
+    }
+  }
 
   // Validate that mapped columns actually exist in the CSV
   // Duplicate header names resolve to the first occurrence.
@@ -164,6 +207,7 @@ export function processCSV(
   const amountIdx = split ? -1 : colIndex(mapping.amountCol)
   const debitIdx = split ? colIndex(mapping.debitCol) : -1
   const creditIdx = split ? colIndex(mapping.creditCol) : -1
+  const amountColumns = (split ? [debitIdx, creditIdx] : [amountIdx]).filter(i => i >= 0)
   const descIdx = colIndex(mapping.descCol)
   const notesIdx = mapping.notesCol ? colIndex(mapping.notesCol) : -1
 
@@ -179,16 +223,53 @@ export function processCSV(
   if (missingCols.length > 0) {
     return {
       rows: [],
-      errors: [`Column(s) not found in CSV: ${missingCols.map((c) => `"${c}"`).join(', ')}. Available columns: ${availableColumns.join(', ')}`],
+      errors: [...structureErrors, `Column(s) not found in CSV: ${missingCols.map((c) => `"${c}"`).join(', ')}. Available columns: ${availableColumns.join(', ')}`],
       skippedCount: structure.rows.length,
       totalParsed: structure.rows.length,
       statementHeader: headerDraftFromPreamble(structure.preamble),
+      // No mapped columns in this grid: nothing can be accounted for.
+      ...(capture ? { profileHeaders, extraction: makeExtraction(false, structure.rows.length, [], mapping.dateFormat ?? '') } : {}),
     }
   }
 
   const headerCount = availableColumns.length
   const autoMode = !mapping.dateFormat
-  const dateFormat = resolveDateFormat(structure.rows.map((r) => r[dateIdx]), mapping)
+  const detection = autoMode ? detectDateFormat(structure.rows.map((r) => r[dateIdx] ?? '')) : null
+  const dateFormat = mapping.dateFormat || detection?.format || null
+
+  // Evidence flags (capture only; never affect parsing). A plain unreadable
+  // row is NOT a failure here — it is counted exactly, and downstream
+  // completeness refuses a pass for it.
+  const mappedIndices = [dateIdx, descIdx, ...amountColumns]
+  let evidenceOk =
+    structure.rows.length > 0 &&
+    new Set(mappedIndices).size === mappedIndices.length &&
+    structure.tokenizerErrors.length === 0 &&
+    !structure.headerAmbiguous &&
+    structure.headerIndex < MAX_HEADER_SCAN &&
+    !(autoMode && detection?.ambiguous) &&
+    !(autoMode && !dateFormat)
+  if (capture) {
+    // A headerless transaction whose memo contains header vocabulary can
+    // otherwise win the header scan and silently disappear from the count.
+    if (!structure.headerless && availableColumns.some(h => parseDateStructured(h)) &&
+        availableColumns.some(h => parseAmount(h, false) !== null)) evidenceOk = false
+    // A best-effort detection may hide a tie between regional formats.
+    // Re-evaluate the winning format on its own samples, without outliers.
+    if (detection && detection.matchedRatio < 1 && dateFormat) {
+      const primary = structure.rows.map(r => r[dateIdx]).filter(raw => parseDateWithFormat(raw, dateFormat))
+      if (detectDateFormat(primary).ambiguous) evidenceOk = false
+    }
+    const seen = new Set<string>()
+    const emptyIdx: number[] = []
+    availableColumns.forEach((h, i) => {
+      if (!h) emptyIdx.push(i)
+      else if (seen.has(h)) evidenceOk = false
+      else seen.add(h)
+    })
+    if (emptyIdx.length > 0 && structure.rows.some((r) => emptyIdx.some((idx) => r[idx]?.trim()))) evidenceOk = false
+  }
+  const ordinals: number[] = []
 
   const repairCtx: RepairContext = {
     headerCount,
@@ -210,7 +291,7 @@ export function processCSV(
   const tryRow = (
     fields: string[],
     rowNum: number
-  ): { ok: true; row: NormalizedRow } | { ok: false; error: string } => {
+  ): { ok: true; row: NormalizedRow; dateVia: DateParseVia; rawDate: string } | { ok: false; error: string } => {
     const rawDate = fields[dateIdx]
     const rawAmount = fields[amountIdx]
     const description = fields[descIdx]?.trim() ?? ''
@@ -222,8 +303,8 @@ export function processCSV(
       return { ok: false, error: `Row ${rowNum}: amount column "${mapping.amountCol}" is empty` }
     }
 
-    const date = parseRowDate(rawDate, dateFormat, autoMode)
-    if (!date) {
+    const { date, via: dateVia } = parseRowDateDetailed(rawDate, dateFormat, autoMode)
+    if (!date || !dateVia) {
       return {
         ok: false,
         error: mapping.dateFormat
@@ -261,6 +342,8 @@ export function processCSV(
 
     return {
       ok: true,
+      dateVia,
+      rawDate,
       row: {
         date,
         amount,
@@ -281,12 +364,17 @@ export function processCSV(
     const fields = structure.rows[i]
     const rowNum = (structure.headerIndex >= 0 ? structure.headerIndex + 2 : 1) + i // approximate 1-based position in parsed grid; blank lines are skipped
 
+    // A short row may be a trimmed export or a shifted amount. Legacy
+    // parsing still pads it, but neither case proves exact alignment.
+    if (capture && fields.length !== headerCount) evidenceOk = false
+
     // Pad short rows (exporter omitted trailing empty columns)
     const padded = fields.length < headerCount
       ? [...fields, ...Array(headerCount - fields.length).fill('')]
       : fields
 
     let result = tryRow(padded, rowNum)
+    let wasRepaired = false
     if (!result.ok) {
       // The row may be structurally shifted (unquoted delimiter in a memo,
       // split thousands separator…). Repair only when unambiguous.
@@ -294,10 +382,24 @@ export function processCSV(
       const hasTwoSplitAmounts = splitAmount !== null && !splitAmount.ok && splitAmount.reason === 'both'
       const repairIsUnsafe = split && (fields.length <= headerCount || hasTwoSplitAmounts)
       const repaired = repairIsUnsafe ? null : repairRow(fields, repairCtx)
-      if (repaired) result = tryRow(repaired, rowNum)
+      if (repaired) {
+        wasRepaired = true
+        result = tryRow(repaired, rowNum)
+      }
     }
 
     if (result.ok) {
+      if (capture) ordinals.push(i)
+      // Repaired rows are reconstructions, not the record as written.
+      if (wasRepaired || result.dateVia === 'native') evidenceOk = false
+      if (capture && result.dateVia === 'structured' && !isDateValueUnambiguous(result.rawDate)) evidenceOk = false
+      if (capture && amountHasUnsupportedPrecision(result.row.amount)) evidenceOk = false
+      if (capture) {
+        for (const index of amountColumns) {
+          if (fields[index]?.trim() && !hasClearAmountFormat(fields[index])) evidenceOk = false
+        }
+        if (split && (parseAmount(fields[creditIdx], false) ?? 0) < 0) evidenceOk = false
+      }
       const baseHash = result.row.duplicateHash
       const occurrence = occurrenceCounts.get(baseHash) ?? 0
       occurrenceCounts.set(baseHash, occurrence + 1)
@@ -354,5 +456,10 @@ export function processCSV(
     }
   }
 
-  return { rows, errors, skippedCount, totalParsed, ...(reconciliation ? { reconciliation } : {}), statementHeader: headerDraftFromPreamble(structure.preamble) }
+  return {
+    rows, errors: [...structureErrors, ...errors], skippedCount, totalParsed,
+    ...(reconciliation ? { reconciliation } : {}),
+    statementHeader: headerDraftFromPreamble(structure.preamble),
+    ...(capture ? { profileHeaders, extraction: makeExtraction(evidenceOk, skippedCount, ordinals, dateFormat ?? '') } : {}),
+  }
 }

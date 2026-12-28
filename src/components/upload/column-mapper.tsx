@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useUploadStore } from '@/stores/upload-store'
 import type { AssignmentContext } from '@/components/assignment-upgrade'
 import { AssignmentOptions } from '@/components/assignment-options'
-import { planPreview } from '@/lib/import-preview'
+import { canCheckExistingEntries, planPreview } from '@/lib/import-preview'
 import { analyzeCsv } from '@/lib/csv-structure'
 import { isMappingComplete, type CsvMapping } from '@/lib/csv-processor'
 import { guessMapping, scoreCandidates, type MappedField } from '@/lib/guess-mapping'
@@ -25,6 +25,7 @@ import { FileListPanel } from './file-list-panel'
 import { useAiColumnHelp } from './hooks/use-ai-column-help'
 import { useImportPreview } from './hooks/use-import-preview'
 import { useImportSubmit } from './hooks/use-import-submit'
+import type { UploadChecks } from '@/lib/source-statements/check'
 import { useMappingValidation } from './hooks/use-mapping-validation'
 import { ProfileHitBanner } from './profile-hit-banner'
 import { activeAccountDestinations, resolveActiveAccountId, staleSelectionMessage } from './account-destinations'
@@ -36,9 +37,12 @@ export function ColumnMapper({
   loadingAccounts = false,
   onAccountCreated,
   onAccountArchived,
+  onBankChecks,
   staleDeepLink = false,
   onStartOver,
-}: { reviewId?: string; assignments?: AssignmentContext; accounts?: Account[]; loadingAccounts?: boolean; onAccountCreated?: (account: Account) => void; onAccountArchived?: (accountId: string) => void; staleDeepLink?: boolean; onStartOver: () => void | Promise<void> }) {
+}: { reviewId?: string; assignments?: AssignmentContext; accounts?: Account[]; loadingAccounts?: boolean; onAccountCreated?: (account: Account) => void; onAccountArchived?: (accountId: string) => void; staleDeepLink?: boolean; onStartOver: () => void | Promise<void>
+  onBankChecks?: (checks: UploadChecks | undefined) => void
+}) {
   const { files, accountId, profileHit, profileStatus, setAccountId, clearProfileHit } = useUploadStore()
   const csvHeaders = files[0]?.headers ?? []
   const source = files[0]?.source ?? 'csv'
@@ -143,6 +147,7 @@ export function ColumnMapper({
     unreadableCount: skippedCount,
     defaults, perFile,
     reconciliations,
+    onBankChecks,
     onAccountArchived: handleAccountArchived,
   })
   const {
@@ -231,13 +236,17 @@ export function ColumnMapper({
   }, [mapping.dateCol, files, profileHit])
 
   const newCount = previewNewCount(previewRows)
+  const canCheckExisting = canCheckExistingEntries({
+    rows: previewRows, files, perFile, unreadableCount: skippedCount,
+  })
   const hasMismatch = reconciliations.some((item) => !item.matched)
 
   const requestImport = () => {
     if (discarding || startOverOpen) return
     setCancelledNotice(null)
     keepAiChanges()
-    if (skippedCount > 0 || hasMismatch) setPartialImportOpen(true)
+    if (canCheckExisting) void handleImport('check_existing')
+    else if (skippedCount > 0 || hasMismatch) setPartialImportOpen(true)
     else void handleImport()
   }
 
@@ -346,11 +355,12 @@ export function ColumnMapper({
         {/* Import button */}
         <div className="sticky bottom-0 -mx-1 mt-auto bg-background px-1 pt-3 pb-1 border-t space-y-2">
           <button onClick={requestImport}
-            disabled={importing || discarding || startOverOpen || newCount === 0 || previewLoading || !accountId}
+            disabled={importing || discarding || startOverOpen || (!canCheckExisting && newCount === 0) || previewLoading || !accountId}
              className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
-             data-testid="confirm-import-btn"
-             aria-label={importing ? 'Importing…' : `Import ${newCount} new transactions`}>
-            {importing ? 'Importing…' : `Import ${newCount} transaction${newCount !== 1 ? 's' : ''}`}
+             data-testid={canCheckExisting ? 'check-existing-btn' : 'confirm-import-btn'}
+             aria-label={canCheckExisting ? undefined : importing ? 'Importing…' : `Import ${newCount} new transactions`}>
+            {canCheckExisting ? (importing ? 'Checking…' : 'Check existing entries')
+              : importing ? 'Importing…' : `Import ${newCount} transaction${newCount !== 1 ? 's' : ''}`}
           </button>
           <button onClick={() => setStartOverOpen(true)}
             disabled={importing || discarding}

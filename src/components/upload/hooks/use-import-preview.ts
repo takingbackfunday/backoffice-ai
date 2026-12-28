@@ -5,6 +5,7 @@ import type { ReconciliationMeta } from '../reconciliation-notices'
 import type { AssignmentProject } from '@/lib/assignments'
 import type { BusinessType } from '@/lib/business-type'
 import { useUploadStore } from '@/stores/upload-store'
+import { isBankWorkerFile } from '@/lib/import-preview'
 import { ACCOUNT_ARCHIVED_MESSAGE, isAccountArchivedError } from '../account-destinations'
 
 export function useImportPreview({
@@ -64,10 +65,18 @@ export function useImportPreview({
           signal: controller.signal,
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          // Per-file source kind is sent independently of header
+          // availability. Bank-worker artifacts stay in the request at
+          // their own index (same preview/import flow) but carry no
+          // source claim, so the server cannot treat them as eligible
+          // owner-uploaded statement files. The mapping sent here is
+          // the exact mapping later submitted in the import profile.
           body: JSON.stringify({
             accountId, reviewId,
             mapping,
-            files: files.map((f) => ({ filename: f.filename, csvText: f.csvText })),
+            files: files.map((f) => isBankWorkerFile(f)
+              ? { filename: f.filename, csvText: f.csvText }
+              : { filename: f.filename, csvText: f.csvText, source: f.source }),
           }),
         })
         const json = await res.json()
@@ -93,6 +102,8 @@ export function useImportPreview({
         setSkippedCount(json.meta?.skippedCount ?? 0)
         setOutside(json.meta?.outOfPeriodCount ?? 0)
         setSkippedAssignmentRuleCount(json.meta?.skippedAssignmentRuleCount ?? 0)
+        // Server flags (locked/isDuplicate/...) and per-file manifest
+        // tokens are kept exactly as returned, in memory only.
         setPerFile(json.meta?.perFile ?? [])
         setParseErrors(json.meta?.errors ?? [])
         setReconciliations(json.meta?.reconciliations ?? [])

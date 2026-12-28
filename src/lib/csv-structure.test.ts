@@ -207,3 +207,31 @@ describe('findStatementPeriod', () => {
     expect(findStatementPeriod(reversed)).toEqual({})
   })
 })
+
+describe('analyzeCsv — extraction evidence signals', () => {
+  it('reports no tokenizer errors for a clean file', () => {
+    const s = analyzeCsv('Date,Description,Amount\n1/2/2026,A,1.00\n1/3/2026,B,2.00')
+    expect(s.tokenizerErrors).toEqual([])
+    expect(s.headerAmbiguous).toBe(false)
+  })
+
+  it('surfaces an unterminated quote as a tokenizer error', () => {
+    const s = analyzeCsv('Date,Description,Amount\n2026-01-01,"A,1.00\n2026-01-02,B,2.00')
+    expect(s.tokenizerErrors.some((e) => e.includes('MissingQuotes'))).toBe(true)
+    // The merged record is still what normal import sees.
+    expect(s.rows).toHaveLength(1)
+  })
+
+  it('does not flag the Chase fixture header as ambiguous', () => {
+    const s = analyzeCsv(fixture('chase-statement-preamble.csv'))
+    expect(s.headerAmbiguous).toBe(false)
+    expect(s.tokenizerErrors).toEqual([])
+  })
+
+  it('flags near-tied header candidates as ambiguous', () => {
+    const data = Array.from({ length: 60 }, (_, i) => `2026-01-${String((i % 28) + 1).padStart(2, '0')},X${i},-1.00`)
+    const s = analyzeCsv(['Date,Description,Amount', 'Date,Description,Amount', ...data].join('\n'))
+    expect(s.headerIndex).toBe(1)
+    expect(s.headerAmbiguous).toBe(true)
+  })
+})

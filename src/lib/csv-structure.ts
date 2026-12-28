@@ -37,6 +37,21 @@ export interface CsvStructure {
   preamble: string[][]
   /** True when no header row was found and headers were synthesised. */
   headerless: boolean
+  /**
+   * Papaparse tokenizer problems (e.g. an unterminated quoted field merging
+   * records). Empty for a clean tokenization. Normal import behaviour is
+   * unchanged — this is evidence metadata for source-statement capture,
+   * which must fail closed when the tokenizer could not account for the
+   * physical records.
+   */
+  tokenizerErrors: string[]
+  /**
+   * True when two header candidates scored within a small margin of each
+   * other, so the chosen header row is not clearly the winner. Always
+   * false for headerless files (classification there rests on the winning
+   * row looking like data, not on a score margin).
+   */
+  headerAmbiguous: boolean
 }
 
 // ─── Delimiter sniffing ─────────────────────────────────────────────────────
@@ -113,7 +128,7 @@ const CONTAINS_TOKENS = [
   'empfaenger', 'waehrung', 'beguenstigter',
 ]
 
-function normalizeHeaderCell(cell: string): string {
+export function normalizeHeaderCell(cell: string): string {
   return cell
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '') // strip diacritics: währung → wahrung
@@ -129,8 +144,13 @@ function isVocabHeader(cell: string): boolean {
   return CONTAINS_TOKENS.some((t) => joined.includes(t))
 }
 
-const MAX_HEADER_SCAN = 15
+export const MAX_HEADER_SCAN = 15
 const SAMPLE_ROWS = 50
+
+/** The mapper and the signed preview use the same ordered, selectable names. */
+export function profileColumnNames(headers: string[]): string[] {
+  return [...new Set(headers.map(h => h.trim()).filter(Boolean))]
+}
 
 /** Score a grid row as a potential header by how well the data beneath it parses. */
 function scoreHeaderCandidate(grid: string[][], h: number): number {
@@ -184,9 +204,12 @@ export function analyzeCsv(text: string): CsvStructure {
     delimiter,
     skipEmptyLines: 'greedy',
   })
+  const tokenizerErrors = (parsed.errors ?? []).map(
+    (e) => `${e.code ?? e.type}: ${e.message}`,
+  )
   const grid = parsed.data.filter((r) => r.length > 0)
   if (grid.length === 0) {
-    return { delimiter, headerIndex: -1, headers: [], rows: [], preamble: [], headerless: false }
+    return { delimiter, headerIndex: -1, headers: [], rows: [], preamble: [], headerless: false, tokenizerErrors, headerAmbiguous: false }
   }
   if (grid.length === 1) {
     return {
@@ -196,14 +219,18 @@ export function analyzeCsv(text: string): CsvStructure {
       rows: [],
       preamble: [],
       headerless: false,
+      tokenizerErrors,
+      headerAmbiguous: false,
     }
   }
 
   const scanLimit = Math.min(MAX_HEADER_SCAN, grid.length - 1)
+  const scores: number[] = []
   let bestIdx = 0
   let bestScore = -Infinity
   for (let h = 0; h <= scanLimit; h++) {
     const score = scoreHeaderCandidate(grid, h)
+    scores.push(score)
     if (score > bestScore) {
       bestScore = score
       bestIdx = h
@@ -229,8 +256,16 @@ export function analyzeCsv(text: string): CsvStructure {
       rows: grid,
       preamble: [],
       headerless: true,
+      tokenizerErrors,
+      headerAmbiguous: false,
     }
   }
+
+  // Header ambiguity: a runner-up candidate within half a point of the
+  // winner (one vocabulary hit is worth 0.5) means the scoring did not
+  // clearly separate the real header from a preamble/summary row.
+  const runnerUp = scores.filter((_, i) => i !== bestIdx).reduce((m, s) => Math.max(m, s), -Infinity)
+  const headerAmbiguous = Number.isFinite(runnerUp) && bestScore - runnerUp < 0.5
 
   return {
     delimiter,
@@ -239,6 +274,8 @@ export function analyzeCsv(text: string): CsvStructure {
     rows: grid.slice(bestIdx + 1),
     preamble: grid.slice(0, bestIdx),
     headerless: false,
+    tokenizerErrors,
+    headerAmbiguous,
   }
 }
 

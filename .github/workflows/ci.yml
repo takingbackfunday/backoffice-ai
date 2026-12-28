@@ -77,12 +77,14 @@ jobs:
           DIRECT_URL: postgresql://postgres:postgres@localhost:5432/backoffice_migrate_test
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/backoffice_migrate_test
           ACCOUNTS_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_migrate_test
+          SOURCE_STATEMENTS_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/backoffice_migrate_test
         run: |
           psql "postgresql://postgres:postgres@localhost:5432/postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE backoffice_migrate_test"
           pnpm prisma migrate deploy
           pnpm db:guards
           pnpm validate:sql
           pnpm test:accounts-postgres
+          pnpm test:source-statements-postgres
 
       - name: Verify atomic ledger proposals on disposable PostgreSQL
         env:

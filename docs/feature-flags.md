@@ -14,6 +14,7 @@ Decisions:
 
 | Flag | Where read | Decision | Rationale |
 |---|---|---|---|
+| `SOURCE_STATEMENT_CHECK_ENABLED` | `src/lib/source-statements/flags.ts` | Keep | Default off. `1` enables signed CSV previews, atomic capture with [restricted runtime privileges](source-statement-roles.md), and a read-only comparison in the upload dialog after commit. Independent of interval coverage. Keep off until return visits, corrections and role cutover are approved and verified. Disabling hides checks and stops capture, not retention guards or operator erasure. |
 | `BANK_IMPORT_ENABLED` | `src/lib/bank-import/flags.ts` | Keep | Experimental attended bank-import worker; also needs `BANK_IMPORT_ENABLED_USER_IDS`. |
 | `BANK_IMPORT_ENABLED_USER_IDS` | `src/lib/bank-import/flags.ts` | Keep | Gradual allow-list for the experimental bank-import rollout. |
 | `CLOSE_VELOCITY_ENABLED` | `src/lib/workspaces/close-velocity-config.ts` | Graduate | Shipped Phase 1/3 tax-close velocity features; no longer a dark gate. |

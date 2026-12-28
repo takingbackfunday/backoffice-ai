@@ -46,7 +46,7 @@ export async function purgeSourceStatementsForOwner(
   if (!ownerId) throw new Error('purgeSourceStatementsForOwner requires a non-empty owner userId.')
   const rows = await tx.$queryRaw<{ batches_deleted: number | bigint; lines_deleted: number | bigint }[]>`
     SELECT "batches_deleted", "lines_deleted"
-    FROM backoffice_purge_source_statements_for_owner(${ownerId})`
+    FROM public.backoffice_purge_source_statements_for_owner(${ownerId})`
   const row = rows[0]
   return {
     batchesDeleted: Number(row?.batches_deleted ?? 0),

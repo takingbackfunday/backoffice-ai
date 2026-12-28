@@ -44,6 +44,7 @@
 -- the provider cycle and are never rewritten.
 
 BEGIN;
+SET LOCAL search_path = public, pg_temp;
 
 CREATE OR REPLACE FUNCTION backoffice_source_statement_purge_active() RETURNS boolean
 LANGUAGE sql VOLATILE SET search_path = public, pg_temp AS $$
