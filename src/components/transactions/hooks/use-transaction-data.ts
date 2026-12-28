@@ -2,7 +2,15 @@
 
 import { useState, useEffect, useCallback, useRef, type Dispatch, type SetStateAction } from 'react'
 import type { TransactionWithRelations } from '@/types'
+import {
+  resolveDatePreset,
+  resolveTransactionViewDates,
+  type DatePreset,
+  type TransactionView,
+} from '@/lib/transactions/saved-views'
 import { normalizeTransactionRows, resolveFilterProjectId } from '../transaction-project'
+
+export type { DatePreset }
 
 type SortField = 'date' | 'amount' | 'description' | 'category'
 type SortDir = 'asc' | 'desc'
@@ -33,8 +41,6 @@ function normalizeInitialFilters(filters?: ColumnFilters): ColumnFilters {
   if (rest.accountId) delete rest.accountName
   return { ...rest, ...(projectId ? { projectId } : {}) }
 }
-
-type DatePreset = 'this-month' | 'last-month' | 'last-3-months' | 'last-6-months' | 'ytd'
 
 /** One currency bucket of the full-filtered-set totals (SDD §5 D2, R1a line-basis). */
 export interface TotalsByCurrencyEntry {
@@ -135,10 +141,23 @@ export function useTransactionData(initialProps: {
   const [sortBy, setSortBy] = useState<SortField>('date')
   const [sortDir, setSortDir] = useState<SortDir>('desc')
 
-  const [dateFrom, setDateFrom] = useState(initialDateFrom ?? '')
-  const [dateTo, setDateTo] = useState(initialDateTo ?? '')
+  const [dateFrom, setDateFromState] = useState(initialDateFrom ?? '')
+  const [dateTo, setDateToState] = useState(initialDateTo ?? '')
   const [customFrom, setCustomFrom] = useState(initialDateFrom ?? '')
   const [customTo, setCustomTo] = useState(initialDateTo ?? '')
+  // The rolling preset behind the current dates, when one was picked (R1b).
+  // SSRed/deep-linked dates are fixed, so this starts null. External date
+  // setters (e.g. NL search) clear it, so a view can never capture a stale
+  // preset alongside dates that no longer match it.
+  const [datePreset, setDatePreset] = useState<DatePreset | null>(null)
+  const setDateFrom = useCallback<Dispatch<SetStateAction<string>>>((update) => {
+    setDatePreset(null)
+    setDateFromState(update)
+  }, [])
+  const setDateTo = useCallback<Dispatch<SetStateAction<string>>>((update) => {
+    setDatePreset(null)
+    setDateToState(update)
+  }, [])
 
   const pageSize = 200
   const isFirstRender = useRef(true)
@@ -191,36 +210,58 @@ export function useTransactionData(initialProps: {
   }, [debouncedFilters, dateFrom, dateTo, page, returnTo])
 
   function applyPreset(preset: DatePreset) {
-    const now = new Date()
-    const pad = (n: number) => String(n).padStart(2, '0')
-    const fmt = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-    let from: Date
-    const to = new Date(now.getFullYear(), now.getMonth() + 1, 0)
-    switch (preset) {
-      case 'this-month': from = new Date(now.getFullYear(), now.getMonth(), 1); break
-      case 'last-month': from = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        to.setFullYear(now.getFullYear()); to.setMonth(now.getMonth()); to.setDate(0); break
-      case 'last-3-months': from = new Date(now.getFullYear(), now.getMonth() - 2, 1); break
-      case 'last-6-months': from = new Date(now.getFullYear(), now.getMonth() - 5, 1); break
-      case 'ytd': from = new Date(now.getFullYear(), 0, 1); break
-    }
-    setDateFrom(fmt(from!))
-    setDateTo(fmt(to))
+    const { dateFrom: from, dateTo: to } = resolveDatePreset(preset)
+    setDatePreset(preset)
+    setDateFromState(from)
+    setDateToState(to)
+    setCustomFrom(from)
+    setCustomTo(to)
     setPage(1)
   }
 
   function applyCustomDates() {
     if (!customFrom && !customTo) return
-    setDateFrom(customFrom)
-    setDateTo(customTo)
+    setDatePreset(null)
+    setDateFromState(customFrom)
+    setDateToState(customTo)
     setPage(1)
   }
 
   function clearDateFilter() {
-    setDateFrom('')
-    setDateTo('')
+    setDatePreset(null)
+    setDateFromState('')
+    setDateToState('')
     setCustomFrom('')
     setCustomTo('')
+    setPage(1)
+  }
+
+  /**
+   * Apply a saved view (R1b): replaces the whole filter set with the view's
+   * URL-backed conditions — non-URL filters (search text, description,
+   * amounts, notes, payee) are cleared, never merged — and rolls a date
+   * preset forward to today while fixed dates stay verbatim. Scope validity
+   * is the caller's fail-closed check (`use-saved-views`); this runs only
+   * for views whose referenced ids all still belong to the owner.
+   */
+  function applyTransactionView(view: TransactionView) {
+    const f = view.filters
+    const nextFilters: ColumnFilters = {
+      ...(f.accountId ? { accountId: f.accountId } : {}),
+      ...(f.categoryId ? { categoryId: f.categoryId } : {}),
+      ...(f.categoryGroupId ? { categoryGroupId: f.categoryGroupId } : {}),
+      ...(f.projectId ? { projectId: f.projectId } : {}),
+    }
+    setFilters(nextFilters)
+    setDebouncedFilters(nextFilters)
+    setSearch('')
+    setDebouncedSearch('')
+    const dates = resolveTransactionViewDates(f)
+    setDatePreset(f.datePreset ?? null)
+    setDateFromState(dates.dateFrom)
+    setDateToState(dates.dateTo)
+    setCustomFrom(dates.dateFrom)
+    setCustomTo(dates.dateTo)
     setPage(1)
   }
 
@@ -318,7 +359,8 @@ export function useTransactionData(initialProps: {
     setSearch(''); setDebouncedSearch('')
     setFilters({})
     setDebouncedFilters({})
-    setDateFrom(''); setDateTo(''); setCustomFrom(''); setCustomTo('')
+    setDatePreset(null)
+    setDateFromState(''); setDateToState(''); setCustomFrom(''); setCustomTo('')
     setPage(1)
   }
 
@@ -355,12 +397,13 @@ export function useTransactionData(initialProps: {
     sortDir, setSortDir,
     dateFrom, setDateFrom,
     dateTo, setDateTo,
+    datePreset,
     customFrom, setCustomFrom,
     customTo, setCustomTo,
     activeFilterCount, hasActiveFilters,
     totalsByCurrency: visibleTotalsByCurrency,
     hasLineLevelFilter,
-    applyPreset, applyCustomDates, clearDateFilter, clearAllFilters,
+    applyPreset, applyCustomDates, clearDateFilter, clearAllFilters, applyTransactionView,
     handleSort,
     refetch,
     todayISO,

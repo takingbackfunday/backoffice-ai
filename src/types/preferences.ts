@@ -2,6 +2,7 @@ import type { PaymentMethods } from '@/lib/pdf/invoice-pdf'
 import type { InvoiceTemplateId } from '@/lib/pdf/invoice-templates'
 import type { PivotConfig } from '@/lib/pivot/types'
 import type { BusinessType } from '@/lib/business-type'
+import type { TransactionView } from '@/lib/transactions/saved-views'
 
 export interface AiSettings {
   enabled: boolean
@@ -70,6 +71,9 @@ export interface UserPreferenceData {
 
   // Pivot table
   pivotConfig?: Partial<PivotConfig>
+
+  // Transactions saved views (R1b, zero migration; capped at 20, URL-backed filters only)
+  transactionViews?: TransactionView[]
 }
 
 export const DEFAULT_PAYMENT_NOTE = 'Please include your invoice number and full name in your payment reference.'

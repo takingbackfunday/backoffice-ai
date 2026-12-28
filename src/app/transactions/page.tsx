@@ -16,6 +16,7 @@ import {
   type TransactionFilters,
 } from '@/lib/transactions/query'
 import { safeReturnTo } from '@/lib/safe-return-to'
+import { parseStoredTransactionViews } from '@/lib/transactions/saved-views'
 
 const PAGE_SIZE = 200
 
@@ -153,6 +154,10 @@ export default async function TransactionsPage({
     prisma.userPreference.findUnique({ where: { userId } }),
   ])
   const aiSuggestionsEnabled = resolveAiSettings(parsePreferences(prefRow?.data)).ruleSuggestions
+  // R1b saved views: malformed stored entries are dropped here so they are
+  // never offered for applying; scope itself is re-checked fail-closed on
+  // apply (a deleted account/project/category/group blocks the view).
+  const initialTransactionViews = parseStoredTransactionViews(parsePreferences(prefRow?.data).transactionViews)
   // Count, page and totals read from one repeatable-read snapshot so a
   // concurrent split edit cannot make the rows and their totals disagree.
   // Totals are line-basis while a line-level filter is active (matching
@@ -234,6 +239,7 @@ export default async function TransactionsPage({
               initialDateFrom={dateFrom}
               initialDateTo={dateTo}
               initialTotalsByCurrency={initialTotalsByCurrency}
+              initialTransactionViews={initialTransactionViews}
               returnTo={returnTo}
             />
           </AssignmentLabelProvider>

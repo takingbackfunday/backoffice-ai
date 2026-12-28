@@ -19,6 +19,9 @@ import { BulkDeleteDialog } from './toolbar/bulk-delete-dialog'
 import { BulkDeleteStatus } from './toolbar/bulk-delete-status'
 import type { BulkDeleteRowLike } from './hooks/use-bulk-select'
 import { NlSearchBar } from './toolbar/nl-search-bar'
+import { SavedViewsBar } from './toolbar/saved-views-bar'
+import { useSavedViews } from './hooks/use-saved-views'
+import type { TransactionView } from '@/lib/transactions/saved-views'
 import { DateFilterHeader } from './headers/date-filter-header'
 import { FilterableSortHeader } from './headers/filterable-sort-header'
 import {
@@ -40,6 +43,8 @@ interface Props {
   initialDateFrom?: string
   initialDateTo?: string
   initialTotalsByCurrency?: TotalsByCurrencyEntry[]
+  /** R1b saved views seeded by the server page from `UserPreference.data.transactionViews`. */
+  initialTransactionViews?: TransactionView[]
   returnTo?: string | null
 }
 
@@ -63,7 +68,7 @@ function formatObservedNetActivity({ currency, netActivity, entryCount, lineCoun
   return `Observed net activity (${entryCount} ${entryCount === 1 ? 'entry' : 'entries'}): ${signed}`
 }
 
-export function TransactionTable({ initialRows, initialTotal, initialPage, initialProjects, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, returnTo }: Props) {
+export function TransactionTable({ initialRows, initialTotal, initialPage, initialProjects, initialCategoryGroups, initialPayees, initialAccounts, aiSuggestionsEnabled = false, splitsEnabled = false, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, initialTransactionViews, returnTo }: Props) {
   const data = useTransactionData({ initialRows, initialTotal, initialPage, initialFilters, initialDateFrom, initialDateTo, initialTotalsByCurrency, returnTo })
 
   const [accounts, setAccounts] = useState<TransactionAccountOption[]>(initialAccounts ?? [])
@@ -151,6 +156,31 @@ export function TransactionTable({ initialRows, initialTotal, initialPage, initi
       ? accounts
       : [...new Map(data.localRows.map((r) => [r.account.id, r.account])).values()],
   )
+
+  // Saved views (R1b): capture/apply only URL-backed filters, fail-closed on
+  // scope that no longer belongs to the owner. Account scope comes from the
+  // filter options (full owned list incl. archived, or visible rows while
+  // the list loads); archived accounts/projects stay valid history scope.
+  const savedViewScope = {
+    accountIds: new Set(accountOptions.map((o) => o.value)),
+    projectIds: new Set(projects.map((p) => p.id)),
+    categoryIds: new Set(categoryGroups.flatMap((g) => g.categories.map((c) => c.id))),
+    categoryGroupIds: new Set(categoryGroups.map((g) => g.id)),
+  }
+  const savedViews = useSavedViews({
+    initialViews: initialTransactionViews,
+    current: {
+      accountId: data.filters.accountId,
+      categoryId: data.filters.categoryId,
+      categoryGroupId: data.filters.categoryGroupId,
+      projectId: data.filters.projectId,
+      datePreset: data.datePreset,
+      dateFrom: data.dateFrom,
+      dateTo: data.dateTo,
+    },
+    scope: savedViewScope,
+    onApply: data.applyTransactionView,
+  })
 
   // Load lookups (skip if passed from server)
   useEffect(() => {
@@ -262,6 +292,23 @@ export function TransactionTable({ initialRows, initialTotal, initialPage, initi
           onHandleAiSearch={ai.handleAiSearch}
           onClearAiSearch={ai.clearAiSearch}
           loading={data.loading}
+        />
+
+        <SavedViewsBar
+          views={savedViews.views}
+          currentFilters={savedViews.currentFilters}
+          canSaveCurrent={savedViews.canSaveCurrent}
+          error={savedViews.error}
+          notice={savedViews.notice}
+          saving={savedViews.saving}
+          deletingId={savedViews.deletingId}
+          scope={savedViewScope}
+          accounts={accounts}
+          projects={projects}
+          categoryGroups={categoryGroups}
+          onApply={savedViews.applyView}
+          onSave={savedViews.saveView}
+          onDelete={savedViews.deleteView}
         />
 
         <div className="flex-1" />

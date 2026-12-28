@@ -73,6 +73,7 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
   let events: string[]
   let failNextGet: boolean
   let forcedTotal: number | undefined
+  let postedTransactionViews: { id: string; name: string; filters: Record<string, string> }[] | undefined
   const pageErrors: string[] = []
   const unexpectedRequests: string[] = []
 
@@ -110,6 +111,11 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
                 initialDateFrom="2026-12-01"
                 initialDateTo="2026-12-31"
                 initialTotalsByCurrency={[{ currency: 'EUR', netActivity: '150.00', entryCount: 2 }]}
+                initialTransactionViews={[
+                  { id: 'view-fixed', name: 'Fixed view', createdAt: '2026-12-01T00:00:00.000Z', filters: { accountId: 'acc-2', dateFrom: '2026-12-01', dateTo: '2026-12-31' } },
+                  { id: 'view-preset', name: 'Preset view', createdAt: '2026-12-01T00:00:00.000Z', filters: { datePreset: 'last-month', projectId: 'unassigned' } },
+                  { id: 'view-broken', name: 'Broken view', createdAt: '2026-12-01T00:00:00.000Z', filters: { accountId: 'acc-deleted' } },
+                ]}
                 returnTo="/review/review-1"
               />
             );
@@ -151,6 +157,7 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
     events = []
     failNextGet = false
     forcedTotal = undefined
+    postedTransactionViews = undefined
     pageErrors.length = 0
     unexpectedRequests.length = 0
   })
@@ -305,6 +312,16 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
             data: { deletedCount: body.ids.length, deletedIds: body.ids, unlinkedReceiptCount: 0 },
             error: null,
           }),
+        })
+        return
+      }
+      if (url.pathname === '/api/preferences' && request.method() === 'POST') {
+        events.push('POST /api/preferences')
+        const body = request.postDataJSON() as { transactionViews: typeof postedTransactionViews }
+        postedTransactionViews = body.transactionViews
+        await route.fulfill({
+          contentType: 'application/json',
+          body: JSON.stringify({ data: { transactionViews: body.transactionViews }, error: null }),
         })
         return
       }
@@ -510,5 +527,77 @@ describe.skipIf(!chromeAvailable)('transaction table D2 totals + URL sync in Chr
     await page.getByRole('button', { name: 'Retry' }).click()
     await page.getByTestId('observed-net-activity').getByText('Observed net activity (1 entry): +€30.00').waitFor()
     expect(await page.getByRole('alert').count()).toBe(0)
+  })
+
+  it('applies a fixed saved view: URL filters and totals follow the view exactly', { timeout: 30_000 }, async () => {
+    await mount()
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
+
+    await page.getByTestId('saved-views-btn').click()
+    await page.getByTestId('saved-view-apply-view-fixed').click()
+
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (1 entry): +€30.00').waitFor()
+    expect(urlParams().get('accountId')).toBe('acc-2')
+    expect(urlParams().get('dateFrom')).toBe('2026-12-01')
+    expect(urlParams().get('dateTo')).toBe('2026-12-31')
+    await expect.poll(() => events.some((e) => e.includes('accountId=acc-2'))).toBe(true)
+  })
+
+  it('rolls a preset saved view forward and replaces (never merges) prior filters', { timeout: 30_000 }, async () => {
+    await mount()
+    await page.getByTestId('observed-net-activity').waitFor()
+
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const fmt = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+    const expectedFrom = fmt(new Date(now.getFullYear(), now.getMonth() - 1, 1))
+    const expectedTo = fmt(new Date(now.getFullYear(), now.getMonth(), 0))
+
+    await page.getByTestId('saved-views-btn').click()
+    await page.getByTestId('saved-view-apply-view-preset').click()
+
+    await expect.poll(() => urlParams().get('projectId')).toBe('unassigned')
+    expect(urlParams().get('dateFrom')).toBe(expectedFrom)
+    expect(urlParams().get('dateTo')).toBe(expectedTo)
+    // The saved view has no account, so applying it clears the acc-1 deep link rather than intersecting.
+    expect(urlParams().has('accountId')).toBe(false)
+    await expect.poll(() => events.some(
+      (e) => e.includes('projectId=unassigned') && e.includes(`dateFrom=${expectedFrom}`),
+    )).toBe(true)
+  })
+
+  it('fails closed on a view referencing deleted scope: not applied, never widened', { timeout: 30_000 }, async () => {
+    await mount()
+    await page.getByTestId('observed-net-activity').waitFor()
+
+    await page.getByTestId('saved-views-btn').click()
+    const missing = page.getByTestId('saved-view-missing-view-broken')
+    await missing.waitFor()
+    expect(await missing.innerText()).toContain('Missing account')
+    expect(await page.getByTestId('saved-view-apply-view-broken').isDisabled()).toBe(true)
+
+    // Nothing was applied: the account deep link is untouched and no fetch widened to all accounts.
+    expect(urlParams().get('accountId')).toBe('acc-1')
+    expect(events.some((e) => e.includes('accountId=acc-deleted'))).toBe(false)
+    await page.getByTestId('observed-net-activity').getByText('Observed net activity (2 entries): +€150.00').waitFor()
+  })
+
+  it('creates a view from the current URL filters and deletes one, via /api/preferences only', { timeout: 30_000 }, async () => {
+    await mount()
+    await page.getByTestId('observed-net-activity').waitFor()
+
+    await page.getByTestId('saved-views-btn').click()
+    await page.getByTestId('saved-view-name-input').fill('My December view')
+    await page.getByTestId('saved-view-save-btn').click()
+
+    await expect.poll(() => postedTransactionViews?.some((v) => v.name === 'My December view')).toBe(true)
+    const created = postedTransactionViews!.find((v) => v.name === 'My December view')!
+    expect(created.filters).toEqual({ accountId: 'acc-1', dateFrom: '2026-12-01', dateTo: '2026-12-31' })
+    await page.getByTestId('saved-views-notice').getByText('“My December view” saved.').waitFor()
+    await page.getByTestId('saved-views-panel').locator('[data-testid^="saved-view-apply-"]', { hasText: 'My December view' }).first().waitFor()
+
+    await page.getByTestId('saved-view-delete-view-fixed').click()
+    await expect.poll(() => postedTransactionViews?.some((v) => v.id === 'view-fixed')).toBe(false)
+    await expect.poll(async () => page.getByTestId('saved-view-apply-view-fixed').count()).toBe(0)
   })
 })
