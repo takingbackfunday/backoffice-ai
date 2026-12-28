@@ -9,7 +9,19 @@ const mocks = vi.hoisted(() => ({
   accountFindMany: vi.fn(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
-vi.mock('@/lib/prisma', () => ({ prisma: { transaction: mocks, account: { findMany: mocks.accountFindMany } } }))
+vi.mock('@/lib/prisma', () => {
+  const txClient = {
+    transaction: mocks,
+    account: { findMany: mocks.accountFindMany },
+    transactionSplit: { aggregate: vi.fn().mockResolvedValue({ _sum: { amount: null }, _count: { _all: 0 } }) },
+  }
+  return {
+    prisma: {
+      ...txClient,
+      $transaction: vi.fn(async (fn: (tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+    },
+  }
+})
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: vi.fn() }))
 vi.mock('@/lib/receipt-matching', () => ({ matchReceiptTransactions: vi.fn() }))
 
