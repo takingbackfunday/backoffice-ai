@@ -4,6 +4,10 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY . .
+RUN test ! -e scripts/run-rules-agent.ts \
+ && test ! -e HANDOVER.md \
+ && test ! -e SESSION_HANDOFF.md \
+ && test -z "$(find . -maxdepth 1 -name 'HANDOVER-*.md' -print -quit)"
 ENV DIRECT_URL="postgresql://x:x@localhost/x"
 RUN pnpm prisma generate && echo "export * from './client'" > src/generated/prisma/index.ts
 ENV NODE_ENV=production
