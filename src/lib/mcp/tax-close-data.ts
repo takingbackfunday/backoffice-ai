@@ -106,6 +106,7 @@ export const listCloseSnapshotsSchema = z.strictObject({ closeId: id })
 export const getStatementPeriodDetailSchema = z.strictObject({ periodId: id })
 export const applyMovementMatchSchema = z.strictObject({
   closeId: id,
+  expectedUpdatedAt: z.iso.datetime({ precision: 3 }).optional().describe('updatedAt from list_tax_closes or the previous write. Required to save a new match; an exact replay of an existing match writes nothing and needs no fresh revision.'),
   kind: z.enum(['TRANSFER', 'CARD_SETTLEMENT']),
   fromTransactionId: id,
   toTransactionId: id,

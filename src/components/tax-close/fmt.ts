@@ -173,4 +173,20 @@ export type MovementProposal = {
   unmatchedTransactionIds: string[]
   alreadyMatchedPairCount?: number
 }
+export type SavedMovementMatch = {
+  id: string
+  kind: 'TRANSFER' | 'CARD_SETTLEMENT'
+  matchedCents: number
+  remainderCents: number
+  createdAt: string
+  fromLeg: ProposedMatchLeg | null
+  toLeg: ProposedMatchLeg | null
+}
+export type CloseMovementMatches = {
+  closeId: string
+  closeUpdatedAt: string
+  editable: boolean
+  lockedThroughDate: string | null
+  matches: SavedMovementMatch[]
+}
 export type SnapshotSummary = { id: string; revision: number; contentHash: string; isDraft: boolean; taxMapVersion: string; createdAt: string }

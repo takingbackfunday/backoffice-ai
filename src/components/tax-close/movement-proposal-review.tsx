@@ -1,10 +1,10 @@
 import { formatCents, type MovementProposal, type ProposedMatch, type ProposedMatchLeg } from './fmt'
 
-function kindLabel(kind: 'TRANSFER' | 'CARD_SETTLEMENT'): string {
+export function kindLabel(kind: 'TRANSFER' | 'CARD_SETTLEMENT'): string {
   return kind === 'CARD_SETTLEMENT' ? 'Card settlement' : 'Transfer'
 }
 
-function ProposalLeg({ label, leg }: { label: string; leg: ProposedMatchLeg }) {
+export function ProposalLeg({ label, leg }: { label: string; leg: ProposedMatchLeg }) {
   return (
     <div className="space-y-0.5">
       <p className="font-medium">{label}</p>

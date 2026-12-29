@@ -1,7 +1,9 @@
 import { z } from 'zod'
+import type { Prisma } from '@/generated/prisma/client'
 import { prisma } from '@/lib/prisma'
 import { ok, badRequest, conflict } from '@/lib/api-response'
 import { authedRoute } from '@/lib/api-handler'
+import { DomainError } from '@/lib/domain/errors'
 import { hasSplitsRefusal } from '@/lib/ledger/splits'
 import { transactionHasSplits } from '@/lib/ledger/splits-service'
 import { commitAssignment, previewAssignment } from '@/lib/domain/assignment'
@@ -9,6 +11,7 @@ import { AssignmentCommitBodySchema } from '@/lib/domain/review-schemas'
 import { requireReviewPilot } from '@/lib/domain/review-pilot'
 import { withProjectAlias, withOwnedProjectRelation } from '@/lib/project-fields'
 import { deleteConflictFromError, deleteOwnedTransactions } from '@/lib/transactions/delete-transactions'
+import { MatchedMovementEditError, runMatchedLegShapeEdit } from '@/lib/transactions/movement-edit-guard'
 
 const ParamsSchema = z.object({ id: z.string() })
 
@@ -66,7 +69,8 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
       const payee = await prisma.payee.findFirst({ where: { id: body.payeeId, userId } })
       if (!payee) return badRequest('Payee not found or does not belong to you')
     }
-    const updated = await prisma.transaction.update({
+
+    const write = (db: Pick<Prisma.TransactionClient, 'transaction'>) => db.transaction.update({
       where: {
         id: params.id, account: { userId },
         ...(touchesLedgerShape ? { splits: { none: {} } } : {}),
@@ -80,9 +84,25 @@ export const PATCH = authedRoute<{ id: string }, z.infer<typeof UpdateTransactio
         payee: true,
       },
     }).catch(error => {
-      if (error?.code === 'P2025') return null
+      if ((error as { code?: string } | null)?.code === 'P2025') return null
       throw error
     })
+
+    let updated
+    try {
+      updated = body.amount !== undefined || body.date !== undefined
+        ? await runMatchedLegShapeEdit(userId, params.id, write)
+        : await write(prisma)
+    } catch (error) {
+      if (error instanceof MatchedMovementEditError) {
+        return conflict(error.message, { meta: { code: error.code } })
+      }
+      if (error instanceof DomainError) {
+        if (error.code === 'NOT_FOUND') return badRequest('Transaction not found')
+        return conflict(error.message, { meta: { code: error.code } })
+      }
+      throw error
+    }
     if (!updated) return conflict('This transaction changed or is linked. Refresh before editing.')
 
     return ok(withOwnedProjectRelation(userId, updated))

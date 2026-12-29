@@ -22,7 +22,7 @@
  "meta": {
   "baselineCommit": "a5106a29d9ce08151e91b7c2d191253dee4d8197",
   "baselineCompactBytes": 349954,
-  "baselineStrippedSha256": "4c7652541cb8a0a9ae455e6a0c38ac95a0c79803f620e03c80e64b980c086a31",
+  "baselineStrippedSha256": "81ab6a801c387d4eaa0d81045bcd20bdb03771fc832c8c44ab86c260afb818c3",
   "baselineToolCount": 128,
   "currentRoffCompactBytes": 359045,
   "currentRonCompactBytes": 378792,
@@ -30,9 +30,9 @@
   "currentRonPonCompactBytes": 393211,
   "notes": "inD/outD are SHA-256 of the test JS stableStringify (sorted keys, compact, UTF-8) of inputSchema/outputSchema. Compare digests exactly; failure messages include the actual top-level property summary. listReviewsScoped pins list_reviews only under MCP_REVIEW_HANDOFF_ENABLED=1 + MCP_REVIEW_READS_ENABLED=1; reviewReads entries pin the three M2 tools required in that configuration; reviewPrepare entry pins preview_review_decision under H+R+P. rOnStrippedSha256 pins the R-on/P-off catalog; rOnPOnStrippedSha256 pins R-on/P-on; rOnPOnAOnStrippedSha256 pins R-on/P-on/A-on (134 tools) and reviewApply entries pin request_review_confirmation + apply_review_decision under H+R+P+A.",
   "originalBaseline": "git archive HEAD catalog (128 tools) preserved in temp archive mcp-baseline.LwiMXN/catalog-all.json; this fixture stores only per-tool digests/summaries of that baseline (descriptions omitted: M1 rewrites them).",
-  "rOnPOnAOnStrippedSha256": "2031150d17e4ca8ce89e3944f8bea0b54453c004f2594717e67859260e2ab640",
-  "rOnPOnStrippedSha256": "fa2be6176129464df480dee036e2660bdd53003e979ad25b73c7f54299f0ee78",
-  "rOnStrippedSha256": "f55d6e4389bb732e52b4ed4f68b240da958170adfb00a5e9af20db0eec1edcc4",
+  "rOnPOnAOnStrippedSha256": "fe54242b748f8583836ac210e7973c3de04c196fdb9881f04fdca244a6b00b0c",
+  "rOnPOnStrippedSha256": "b6543e0da83351116b16bc4bc9701e19ba04c29b8b04847941209304bae66e2d",
+  "rOnStrippedSha256": "20de8aca6bfeed09886399a0f3a0a910ce180f31d873c2e022294dae692eff5e",
   "textOnly": [
    "update_project",
    "create_category_group",
@@ -1094,8 +1094,8 @@
    "title": "Freeze tax close"
   },
   {
-   "inB": 787,
-   "inD": "68acfa18c13ab6d381022bd557696a2aab3d2766534b18b7f14668d79b04c482",
+   "inB": 1308,
+   "inD": "d17297f4be1d4a0ab28fcf45924d8780c629d5f9b98daab0d9c60ba23b7cd365",
    "name": "apply_movement_match",
    "outB": 0,
    "outD": null,

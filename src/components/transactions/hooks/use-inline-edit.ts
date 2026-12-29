@@ -242,6 +242,7 @@ export function useInlineEdit(opts: {
     )
 
     setSavingIds((s) => new Set(s).add(id))
+    let saved = false
 
     try {
       const patchBody: Record<string, unknown> = { [field]: patchValue }
@@ -256,17 +257,23 @@ export function useInlineEdit(opts: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patchBody),
       })
-      if (!res.ok) throw new Error('patch failed')
-    } catch {
-      // Revert on error
+      if (!res.ok) {
+        const json = await res.json().catch(() => null) as { error?: string | null } | null
+        throw new Error(json?.error || 'Could not save the transaction. Please try again.')
+      }
+      saved = true
+    } catch (err) {
+      // Revert on error and keep the server message visible instead of a brief ring only.
       if (field === 'date' && dateDraftRef.current?.rowId === id) dateDraftRef.current = null
       if (row) {
         setLocalRows((rows) => rows.map((r) => (r.id === id ? row : r)))
       }
+      setError(err instanceof Error ? err.message : 'Could not save the transaction. Please try again.')
       setErrorIds((s) => new Set(s).add(id))
       setTimeout(() => setErrorIds((s) => { const n = new Set(s); n.delete(id); return n }), 1500)
     } finally {
-      opts.onRowsChanged?.()
+      // A failed save leaves the ledger unchanged; refetching would also clear the visible error.
+      if (saved) opts.onRowsChanged?.()
       setSavingIds((s) => { const n = new Set(s); n.delete(id); return n })
     }
   }

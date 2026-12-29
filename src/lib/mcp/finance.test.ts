@@ -37,7 +37,7 @@ const mocks = vi.hoisted(() => ({
   splitFindMany: vi.fn(), splitCount: vi.fn(), splitCreateMany: vi.fn(), splitDeleteMany: vi.fn(),
   listFixedAssets: vi.fn(), findFixedAssetRow: vi.fn(), createFixedAssetRow: vi.fn(),
   listMileageTrips: vi.fn(), createMileageTripRow: vi.fn(),
-  findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(), countTransactions: vi.fn(),
+  findTransaction: vi.fn(), updateManyTransactions: vi.fn(), findCategories: vi.fn(), listDebts: vi.fn(), findMatchedMovement: vi.fn(), queryRaw: vi.fn(), countTransactions: vi.fn(),
   findDebt: vi.fn(), listEscrowEntries: vi.fn(), findUserPreference: vi.fn(),
   financialReviewFindMany: vi.fn(), financialReviewFindFirst: vi.fn(), reviewReceiptFindMany: vi.fn(),
   mockListReviews: vi.fn(), mockPreviewScope: vi.fn(), mockReviewDetail: vi.fn(), mockGetObservedCoverage: vi.fn(),
@@ -66,7 +66,7 @@ vi.mock('@clerk/nextjs/server', () => ({ clerkClient: async () => ({
 vi.mock('@/lib/prisma', () => ({ prisma: {
   $transaction: mocks.readTransaction,
   categorizationRule: { findMany: mocks.listSavedRules },
-  $queryRaw: async () => [{ acquired: 1 }],
+  $queryRaw: mocks.queryRaw,
   periodLock: { findUnique: async () => null },
   account: { findMany: mocks.listAccounts, findFirst: mocks.findAccount, create: mocks.createAccount, update: mocks.updateAccount },
   institutionSchema: { findFirst: mocks.findInstitution },
@@ -217,6 +217,10 @@ describe('finance MCP', () => {
     })
     mocks.splitFindMany.mockResolvedValue([])
     mocks.splitCount.mockResolvedValue(0)
+    mocks.queryRaw.mockImplementation(async (...args: unknown[]) => {
+      const ids = args.at(-1)
+      return Array.isArray(ids) ? ids.map(id => ({ id })) : [{ acquired: 1 }]
+    })
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -1273,6 +1277,58 @@ describe('finance MCP', () => {
         expect(reply.result).toMatchObject({ isError: true })
         expect(reply.result.content[0].text).toContain('split editor')
       }
+      expect(mocks.updateTransaction).not.toHaveBeenCalled()
+    })
+
+    it('refuses amount and date edits on a matched movement leg through update_transaction', async () => {
+      const { prisma } = await import('@/lib/prisma')
+      mocks.readTransaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma))
+      mocks.splitCount.mockResolvedValue(0)
+      for (const changes of [{ amount: '10.00' }, { date: '2026-01-02' }]) {
+        mocks.findMatchedMovement.mockResolvedValueOnce({ id: 'match-1' })
+        const reply = await rpcBodyForTool('update_transaction', { id: 'tx-matched', changes })
+        expect(reply.result).toMatchObject({ isError: true })
+        expect(reply.result.content[0].text).toContain('Unmatch it in Tax Close before changing its amount or date')
+        expect(reply.result.content[0].text).toContain('finalized closes and locked periods cannot be changed')
+      }
+      expect(mocks.readTransaction).toHaveBeenCalledTimes(2)
+      expect(mocks.updateTransaction).not.toHaveBeenCalled()
+      mocks.findMatchedMovement.mockResolvedValueOnce({ id: 'match-1' })
+      mocks.updateTransaction.mockResolvedValueOnce({
+        id: 'tx-matched', date: new Date('2026-01-01T00:00:00.000Z'), amount: money('10.00'),
+        description: 'Synthetic', categoryId: null, category: null, accountId: 'acc', payeeId: null,
+        notes: 'still allowed', tags: [], account: { currency: 'USD' }, project: null,
+      })
+      const notes = await rpcBodyForTool('update_transaction', { id: 'tx-matched', changes: { notes: 'still allowed' } })
+      expect(notes.result.isError).not.toBe(true)
+      expect(mocks.readTransaction).toHaveBeenCalledTimes(2)
+      expect(mocks.updateTransaction).toHaveBeenCalledOnce()
+    })
+
+    it('rejects an accountId change through update_transaction without updating', async () => {
+      const reply = await rpcBodyForTool('update_transaction', { id: 'tx', changes: { accountId: 'acc-2' } })
+      expect(reply.result?.isError ?? !!reply.error).toBe(true)
+      expect(mocks.readTransaction).not.toHaveBeenCalled()
+      expect(mocks.updateTransaction).not.toHaveBeenCalled()
+    })
+
+    it('maps an exhausted edit conflict to a safe MCP error without updating', async () => {
+      mocks.splitCount.mockResolvedValue(0)
+      mocks.readTransaction.mockRejectedValue(Object.assign(new Error('serialization failure'), { code: 'P2034' }))
+      const reply = await rpcBodyForTool('update_transaction', { id: 'tx', changes: { amount: '10.00' } })
+      expect(reply.result).toMatchObject({
+        isError: true, content: [{ text: 'The transaction changed while saving. Refresh and try again.' }],
+      })
+      expect(mocks.readTransaction).toHaveBeenCalledTimes(3)
+      expect(mocks.updateTransaction).not.toHaveBeenCalled()
+    })
+
+    it('maps a row missing under lock to Record not found. without updating', async () => {
+      const { prisma } = await import('@/lib/prisma')
+      mocks.readTransaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma))
+      mocks.queryRaw.mockResolvedValueOnce([])
+      const reply = await rpcBodyForTool('update_transaction', { id: 'tx-missing', changes: { date: '2026-01-02' } })
+      expect(reply.result).toMatchObject({ isError: true, content: [{ text: 'Record not found.' }] })
       expect(mocks.updateTransaction).not.toHaveBeenCalled()
     })
 

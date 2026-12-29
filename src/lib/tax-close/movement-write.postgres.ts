@@ -13,7 +13,8 @@ vi.mock('@/lib/prisma', async () => {
 import { prisma as db } from '@/lib/prisma'
 import { setTransactionSplits } from '@/lib/ledger/splits-service'
 import { deleteOwnedTransactions } from '@/lib/transactions/delete-transactions'
-import { applyMovementMatch, createTaxClose, deleteTaxClose, lockOwnedClose, proposeCloseMovements, updateTaxClose } from './service'
+import { MatchedMovementEditError, runMatchedLegShapeEdit } from '@/lib/transactions/movement-edit-guard'
+import { applyMovementMatch, createTaxClose, deleteTaxClose, listCloseMovementMatches, lockOwnedClose, proposeCloseMovements, unmatchMovementMatch, updateTaxClose } from './service'
 import { freezeTaxClose } from './report'
 import { raceAtRow } from './race-at-row.postgres-helper'
 
@@ -44,8 +45,8 @@ async function seed() {
   const out = await leg('z', a.id, '-500.01', '2025-01-10')
   const credit = await leg('a', b.id, '500.01', '2025-01-11')
   const close = await createTaxClose(userId, { taxYear: 2025, accountIds: [a.id, b.id] })
-  const input = { closeId: close.id, kind: 'TRANSFER' as const, fromTransactionId: out.id,
-    toTransactionId: credit.id, matchedCents: 50_001, idempotencyKey: 'apply' }
+  const input = { closeId: close.id, expectedUpdatedAt: close.updatedAt, kind: 'TRANSFER' as const,
+    fromTransactionId: out.id, toTransactionId: credit.id, matchedCents: 50_001, idempotencyKey: 'apply' }
   return { userId, out, credit, close, input, apply: () => applyMovementMatch(userId, input), leg }
 }
 
@@ -83,7 +84,9 @@ it('refuses concurrent leg reuse, while allowing the same pair in a separate clo
   expect(first).toMatchObject({ status: 'fulfilled', value: { matchId: rows[0].id, toTransactionId: f.credit.id } })
   expect(second).toMatchObject({ status: 'rejected', reason: { status: 409, message: 'A movement leg is already matched.' } })
   const next = await createTaxClose(f.userId, { taxYear: 2025, accountIds: f.close.accountIds })
-  const repeated = await applyMovementMatch(f.userId, { ...f.input, closeId: next.id })
+  const repeated = await applyMovementMatch(f.userId, {
+    ...f.input, closeId: next.id, expectedUpdatedAt: next.updatedAt,
+  })
   expect(repeated.matchId).not.toBe(rows[0].id)
   expect(await db.movementMatch.count({ where: { userId: f.userId } })).toBe(2)
 })
@@ -219,4 +222,161 @@ it('masks missing and foreign legs and closes with the same refusal', async () =
   }
   expect(await matches()).toEqual([])
   expect(await revision()).toBe(f.close.updatedAt)
+})
+
+it('lists saved match legs and the current revision only for the owner', async () => {
+  const applied = await f.apply()
+  const view = await listCloseMovementMatches(f.userId, f.close.id)
+  expect(view).toMatchObject({
+    closeId: f.close.id, closeUpdatedAt: await revision(), editable: true, lockedThroughDate: null,
+    matches: [{
+      id: applied.matchId, kind: 'TRANSFER', matchedCents: 50_001, remainderCents: 0,
+      fromLeg: { transactionId: f.out.id, accountName: 'Checking', accountReference: `#${f.out.accountId.slice(-6)}`,
+        date: '2025-01-10', description: 'Transfer', amountCents: -50_001, currency: 'EUR' },
+      toLeg: { transactionId: f.credit.id, accountName: 'Savings', accountReference: `#${f.credit.accountId.slice(-6)}`,
+        date: '2025-01-11', description: 'Transfer', amountCents: 50_001, currency: 'EUR' },
+    }],
+  })
+  const foreign = await seed()
+  await expect(listCloseMovementMatches(foreign.userId, f.close.id)).rejects.toMatchObject({ status: 404 })
+  await expect(listCloseMovementMatches(f.userId, foreign.close.id)).rejects.toMatchObject({ status: 404 })
+})
+
+it('unmatches an editable match, bumps the revision and fails closed on stale or repeated replay', async () => {
+  const applied = await f.apply()
+  const before = await revision()
+  const result = await unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: applied.matchId, expectedUpdatedAt: before })
+  expect(result).toMatchObject({ matchId: applied.matchId, closeId: f.close.id, deleted: true })
+  expect(result.closeUpdatedAt > before).toBe(true)
+  expect(await matches()).toEqual([])
+  expect(await revision()).toBe(result.closeUpdatedAt)
+  await expect(unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: applied.matchId, expectedUpdatedAt: before }))
+    .rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+  await expect(unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: applied.matchId, expectedUpdatedAt: result.closeUpdatedAt }))
+    .rejects.toMatchObject({ status: 404, message: 'Record not found.' })
+  expect(await matches()).toEqual([])
+  expect(await revision()).toBe(result.closeUpdatedAt)
+})
+
+it('refuses a delayed apply retry after unmatch, then accepts a fresh match with the current revision', async () => {
+  const applied = await f.apply()
+  const beforeUndo = await revision()
+  const undone = await unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: applied.matchId, expectedUpdatedAt: beforeUndo })
+  expect(await matches()).toEqual([])
+
+  await expect(f.apply()).rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+  expect(await matches()).toEqual([])
+  expect(await revision()).toBe(undone.closeUpdatedAt)
+
+  const fresh = await applyMovementMatch(f.userId, {
+    ...f.input, expectedUpdatedAt: undone.closeUpdatedAt,
+  })
+  expect(fresh.matchId).not.toBe(applied.matchId)
+  expect(fresh.closeUpdatedAt > undone.closeUpdatedAt).toBe(true)
+  expect(await matches()).toHaveLength(1)
+  expect(await revision()).toBe(fresh.closeUpdatedAt)
+})
+
+it('refuses a match against a revision superseded by another close edit, then accepts the returned revision', async () => {
+  const edited = await updateTaxClose(f.userId, {
+    closeId: f.close.id, expectedUpdatedAt: f.close.updatedAt, filingOwner: 'Synthetic owner',
+  })
+  expect(edited.updatedAt > f.close.updatedAt).toBe(true)
+  await expect(f.apply()).rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+  expect(await matches()).toEqual([])
+
+  const applied = await applyMovementMatch(f.userId, { ...f.input, expectedUpdatedAt: edited.updatedAt })
+  expect(applied.closeUpdatedAt > edited.updatedAt).toBe(true)
+  expect(await revision()).toBe(applied.closeUpdatedAt)
+  expect(await matches()).toHaveLength(1)
+})
+
+it('requires the current revision for a new match but replays an existing match without one', async () => {
+  const { expectedUpdatedAt: _omitted, ...withoutRevision } = f.input
+  await expect(applyMovementMatch(f.userId, withoutRevision)).rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+  expect(await matches()).toEqual([])
+  await expect(applyMovementMatch(f.userId, { ...f.input, expectedUpdatedAt: '2000-01-01T00:00:00.000Z' }))
+    .rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+  expect(await matches()).toEqual([])
+  const created = await f.apply()
+  expect(await applyMovementMatch(f.userId, withoutRevision)).toMatchObject({ matchId: created.matchId })
+  expect(await applyMovementMatch(f.userId, { ...f.input, expectedUpdatedAt: '2000-01-01T00:00:00.000Z' }))
+    .toMatchObject({ matchId: created.matchId })
+  expect(await matches()).toHaveLength(1)
+})
+
+it('allows unmatch in NEEDS_REVIEW and masks foreign, wrong-close and missing matches', async () => {
+  const applied = await f.apply()
+  await db.taxClose.update({ where: { id: f.close.id }, data: { status: 'NEEDS_REVIEW' } })
+  const token = await revision()
+  const foreign = await seed()
+  await expect(unmatchMovementMatch(foreign.userId, { closeId: f.close.id, matchId: applied.matchId, expectedUpdatedAt: token }))
+    .rejects.toMatchObject({ status: 404, message: 'Record not found.' })
+  await expect(unmatchMovementMatch(f.userId, { closeId: foreign.close.id, matchId: applied.matchId, expectedUpdatedAt: token }))
+    .rejects.toMatchObject({ status: 404, message: 'Record not found.' })
+  await expect(unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: 'missing', expectedUpdatedAt: token }))
+    .rejects.toMatchObject({ status: 404, message: 'Record not found.' })
+  expect(await matches()).toHaveLength(1)
+  expect(await revision()).toBe(token)
+  await expect(unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: applied.matchId, expectedUpdatedAt: token }))
+    .resolves.toMatchObject({ matchId: applied.matchId, deleted: true })
+})
+
+it.each(['status', 'snapshot'])('refuses unmatch in a finalized close by %s without deleting or bumping', async kind => {
+  const applied = await f.apply()
+  if (kind === 'status') await db.taxClose.update({ where: { id: f.close.id }, data: { status: 'RECONCILED' } })
+  else {
+    const draft = await freezeTaxClose(f.userId, f.close.id)
+    await db.closeSnapshot.update({ where: { id: draft.id }, data: { isDraft: false } })
+  }
+  const token = await revision()
+  await expect(unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: applied.matchId, expectedUpdatedAt: token }))
+    .rejects.toMatchObject({ status: 409, code: 'CLOSE_FINALIZED' })
+  expect(await matches()).toHaveLength(1)
+  expect(await revision()).toBe(token)
+})
+
+it.each(['debit', 'credit'])('refuses unmatch when the %s leg date is locked without deleting or bumping', async side => {
+  if (side === 'credit') {
+    await db.transaction.update({ where: { id: f.out.id }, data: { date: new Date('2025-01-11') } })
+    await db.transaction.update({ where: { id: f.credit.id }, data: { date: new Date('2025-01-10') } })
+  }
+  const applied = await f.apply()
+  const token = await revision()
+  await lockPeriod()
+  await expect(unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: applied.matchId, expectedUpdatedAt: token }))
+    .rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED', date: '2025-01-10' })
+  expect(await matches()).toHaveLength(1)
+  expect(await revision()).toBe(token)
+})
+
+for (const editFirst of [true, false]) {
+  it(`serializes an atomic matched-leg amount edit with a concurrent match (edit first: ${editFirst})`, async () => {
+    const edit = () => runMatchedLegShapeEdit(f.userId, f.out.id, tx => tx.transaction.update({
+      where: { id: f.out.id }, data: { amount: '-400.00' },
+    }))
+    const [first, second] = await raceAtRow(url, 'Transaction', f.out.id, editFirst ? edit : f.apply, editFirst ? f.apply : edit)
+    const [edited, applied] = editFirst ? [first, second] : [second, first]
+    if (editFirst) {
+      expect(edited).toMatchObject({ status: 'fulfilled' })
+      expect(applied).toMatchObject({ status: 'rejected', reason: { status: 400, message: 'matchedCents must equal the smaller leg.' } })
+      expect(await matches()).toEqual([])
+      expect((await db.transaction.findUniqueOrThrow({ where: { id: f.out.id } })).amount.toFixed(2)).toBe('-400.00')
+    } else {
+      expect(applied).toMatchObject({ status: 'fulfilled', value: { matchId: expect.any(String) } })
+      expect(edited).toMatchObject({ status: 'rejected', reason: { status: 409, code: 'MATCHED_MOVEMENT' } })
+      if (edited.status === 'rejected') expect(edited.reason).toBeInstanceOf(MatchedMovementEditError)
+      expect(await matches()).toHaveLength(1)
+      expect((await db.transaction.findUniqueOrThrow({ where: { id: f.out.id } })).amount.toFixed(2)).toBe('-500.01')
+    }
+  })
+}
+
+it('refuses an atomic shape edit on an active matched leg without changing the row', async () => {
+  await f.apply()
+  await expect(runMatchedLegShapeEdit(f.userId, f.out.id, tx => tx.transaction.update({
+    where: { id: f.out.id }, data: { amount: '-400.00' },
+  }))).rejects.toMatchObject({ status: 409, code: 'MATCHED_MOVEMENT' })
+  expect((await db.transaction.findUniqueOrThrow({ where: { id: f.out.id } })).amount.toFixed(2)).toBe('-500.01')
+  expect(await matches()).toHaveLength(1)
 })

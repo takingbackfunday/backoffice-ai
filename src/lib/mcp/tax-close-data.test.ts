@@ -165,8 +165,11 @@ describe('close read schemas', () => {
 
 describe('applyMovementMatchSchema', () => {
   it('accepts a transfer match and rejects invalid legs/amounts', () => {
-    const base = { closeId: 'close-1', kind: 'TRANSFER' as const, fromTransactionId: 'tx-a', toTransactionId: 'tx-b', matchedCents: 50000, idempotencyKey: 'key-1' }
+    const base = { closeId: 'close-1', expectedUpdatedAt: '2025-01-10T00:00:00.000Z', kind: 'TRANSFER' as const, fromTransactionId: 'tx-a', toTransactionId: 'tx-b', matchedCents: 50000, idempotencyKey: 'key-1' }
     expect(applyMovementMatchSchema.safeParse(base).success).toBe(true)
+    const { expectedUpdatedAt: _omitted, ...withoutRevision } = base
+    expect(applyMovementMatchSchema.safeParse(withoutRevision).success).toBe(true)
+    expect(applyMovementMatchSchema.safeParse({ ...base, expectedUpdatedAt: '2025-01-10' }).success).toBe(false)
     expect(applyMovementMatchSchema.safeParse({ ...base, matchedCents: 0 }).success).toBe(false)
     expect(applyMovementMatchSchema.safeParse({ ...base, kind: 'UNKNOWN' }).success).toBe(false)
     expect(applyMovementMatchSchema.safeParse({ ...base, idempotencyKey: '' }).success).toBe(false)

@@ -6,11 +6,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), findMany: vi.fn(), count: vi.fn(), groupBy: vi.fn(),
-  accountFindMany: vi.fn(),
+  accountFindMany: vi.fn(), lockRows: vi.fn(), findMovement: vi.fn(),
 }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/prisma', () => {
   const txClient = {
+    $queryRaw: mocks.lockRows,
+    movementMatch: { findFirst: mocks.findMovement },
     transaction: mocks,
     account: { findMany: mocks.accountFindMany },
     transactionSplit: { aggregate: vi.fn().mockResolvedValue({ _sum: { amount: null }, _count: { _all: 0 } }) },
@@ -124,6 +126,9 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
     searchGate = undefined
     releaseSearch = undefined
     mocks.auth.mockResolvedValue({ userId: 'synthetic-owner' })
+    mocks.lockRows.mockImplementation(async (_query, userId: string, ids: string[]) =>
+      stored.filter(row => row.account.userId === userId && ids.includes(row.id)).map(({ id }) => ({ id })))
+    mocks.findMovement.mockResolvedValue(null)
     mocks.findFirst.mockImplementation(async ({ where }) => stored.find(row => row.id === where.id && row.account.userId === where.account.userId) ?? null)
     mocks.update.mockImplementation(async ({ where, data }) => {
       if (failPatch) throw new Error('Synthetic persistence failure')
@@ -347,6 +352,23 @@ describe.skipIf(!chromeAvailable)('transaction date editing with actual React UI
     await row().getByRole('button', { name: 'Done', exact: true }).first().click()
     expect(await row().locator('[data-testid="cell-date"]').innerText()).toBe('10/9/2026')
     expect(patches).toEqual([])
+    expect(stored[0].date).toBe(originalDate)
+  })
+
+  it('rolls back a date change refused by the saved movement guard', async () => {
+    mocks.findMovement.mockResolvedValue({ id: 'saved-match' })
+    await mount()
+    await selectDate()
+    const pending = page.waitForResponse(response => response.request().method() === 'PATCH')
+    await page.locator('#outside').click()
+    const response = await pending
+    expect(response.status()).toBe(409)
+    expect(await response.json()).toMatchObject({ meta: { code: 'MATCHED_MOVEMENT' } })
+    const alert = page.getByRole('alert').filter({ hasText: 'Unmatch it in Tax Close before changing its amount or date' })
+    await alert.waitFor()
+    expect(await alert.innerText()).toContain('finalized closes and locked periods cannot be changed')
+    await expect.poll(async () => row().locator('[data-testid="cell-date"]').innerText()).toBe('10/9/2026')
+    expect(mocks.update).not.toHaveBeenCalled()
     expect(stored[0].date).toBe(originalDate)
   })
 

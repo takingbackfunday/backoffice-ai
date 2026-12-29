@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Prisma } from '@/generated/prisma/client'
 import { money } from '@/lib/money'
 import {
-  applyMovementMatch, createTaxClose, deleteTaxClose, listCloseTransactions, listTaxCloses, proposeCloseMovements,
-  updateTaxClose, upsertStatementPeriod,
+  applyMovementMatch, createTaxClose, deleteTaxClose, listCloseMovementMatches, listCloseTransactions, listTaxCloses,
+  proposeCloseMovements, unmatchMovementMatch, updateTaxClose, upsertStatementPeriod,
 } from './service'
 
 const mocks = vi.hoisted(() => ({
@@ -37,7 +37,9 @@ const mocks = vi.hoisted(() => ({
   setFindMany: vi.fn(),
   snapshotFindMany: vi.fn(),
   movementFindMany: vi.fn(),
+  movementFindFirst: vi.fn(),
   movementCreate: vi.fn(),
+  movementDeleteMany: vi.fn(),
   queryRaw: vi.fn(),
   runTransaction: vi.fn(),
   txn: {} as Record<string, unknown>,
@@ -53,7 +55,7 @@ vi.mock('@/lib/prisma', () => ({
     transactionSplit: { findMany: mocks.splitFindMany },
     allocationSet: { findMany: mocks.setFindMany, count: mocks.setCount },
     closeSnapshot: { findMany: mocks.snapshotFindMany, findFirst: mocks.snapshotFindFirst },
-    movementMatch: { findMany: mocks.movementFindMany, create: mocks.movementCreate, count: mocks.movementCount },
+    movementMatch: { findMany: mocks.movementFindMany, findFirst: mocks.movementFindFirst, create: mocks.movementCreate, deleteMany: mocks.movementDeleteMany, count: mocks.movementCount },
     periodLock: { findUnique: mocks.periodLockFindUnique },
     $transaction: mocks.runTransaction,
   },
@@ -95,6 +97,7 @@ beforeEach(() => {
     id: 'match-1', closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
     matchedAmount: money('500.00'), remainderAmount: money('0.00'),
   })
+  mocks.movementDeleteMany.mockResolvedValue({ count: 1 })
   // Resolve the scoped close lock and the account/leg array locks.
   mocks.queryRaw.mockImplementation(async (...args: unknown[]) => {
     const ids = args.at(-1)
@@ -104,6 +107,7 @@ beforeEach(() => {
   })
   mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
     $queryRaw: mocks.queryRaw,
+    $executeRaw: vi.fn().mockResolvedValue(1),
     taxClose: { create: mocks.taxCloseCreate, findFirst: mocks.taxCloseFindFirst, updateMany: mocks.taxCloseUpdateMany, deleteMany: mocks.taxCloseDeleteMany },
     account: { findMany: mocks.accountFindMany, findFirst: mocks.accountFindFirst },
     project: { findFirst: mocks.workspaceFindFirst },
@@ -115,7 +119,7 @@ beforeEach(() => {
     transaction: { findMany: mocks.txFindMany, findFirst: mocks.txFindFirst },
     transactionSplit: { findMany: mocks.splitFindMany },
     allocationSet: { findMany: mocks.setFindMany, count: mocks.setCount },
-    movementMatch: { findMany: mocks.movementFindMany, create: mocks.movementCreate, count: mocks.movementCount },
+    movementMatch: { findMany: mocks.movementFindMany, findFirst: mocks.movementFindFirst, create: mocks.movementCreate, deleteMany: mocks.movementDeleteMany, count: mocks.movementCount },
     closeSnapshot: { findMany: mocks.snapshotFindMany, findFirst: mocks.snapshotFindFirst },
     periodLock: { findUnique: mocks.periodLockFindUnique },
     statementLine: { deleteMany: mocks.lineDeleteMany, createMany: mocks.lineCreateMany },
@@ -204,7 +208,11 @@ describe('updateTaxClose', () => {
   it('clears the filing owner with null and no-ops without any change', async () => {
     const cleared = await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), filingOwner: null })
     expect(cleared).toMatchObject({ id: 'close-1', addedAccountIds: [], seededPeriods: 0 })
-    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { filingOwner: null } }))
+    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { filingOwner: null, updatedAt: expect.any(Date) },
+    }))
+    expect((mocks.taxCloseUpdateMany.mock.calls[0][0].data as { updatedAt: Date }).updatedAt.getTime())
+      .toBeGreaterThan(CLOSE.updatedAt.getTime())
 
     vi.clearAllMocks()
     mocks.taxCloseFindFirst.mockResolvedValue(CLOSE)
@@ -257,19 +265,19 @@ describe('updateTaxClose', () => {
     mocks.workspaceFindFirst.mockResolvedValue({ id: 'ws-1' })
     await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), propertyOwners: { 'ws-1': '  Samuel  ' } })
     expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: { propertyOwners: { 'ws-1': 'Samuel' } },
+      data: { propertyOwners: { 'ws-1': 'Samuel' }, updatedAt: expect.any(Date) },
     }))
 
     mocks.taxCloseUpdateMany.mockClear()
     await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), propertyOwners: null })
     expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: { propertyOwners: Prisma.DbNull },
+      data: { propertyOwners: Prisma.DbNull, updatedAt: expect.any(Date) },
     }))
 
     mocks.taxCloseUpdateMany.mockClear()
     await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), propertyOwners: {} })
     expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
-      data: { propertyOwners: Prisma.DbNull },
+      data: { propertyOwners: Prisma.DbNull, updatedAt: expect.any(Date) },
     }))
 
     mocks.workspaceFindFirst.mockResolvedValue(null)
@@ -288,7 +296,9 @@ describe('updateTaxClose', () => {
     mocks.setCount.mockResolvedValue(0)
     const result = await updateTaxClose('user-1', { closeId: 'close-1', expectedUpdatedAt: expected(), workspaceId: 'ws-1' })
     expect(result).toMatchObject({ id: 'close-1' })
-    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { projectId: 'ws-1' } }))
+    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: { projectId: 'ws-1', updatedAt: expect.any(Date) },
+    }))
   })
 })
 
@@ -454,7 +464,8 @@ describe('applyMovementMatch', () => {
   })
 
   const input = {
-    closeId: 'close-1', kind: 'TRANSFER' as const, fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
+    closeId: 'close-1', expectedUpdatedAt: CLOSE.updatedAt.toISOString(),
+    kind: 'TRANSFER' as const, fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
     matchedCents: 50_000, remainderCents: 0, idempotencyKey: 'match-key-1',
   }
   it('creates an exact transfer match', async () => {
@@ -470,6 +481,29 @@ describe('applyMovementMatch', () => {
     }])
     const result = await applyMovementMatch('user-1', input)
     expect(result.matchId).toBe('match-1')
+    expect(mocks.movementCreate).not.toHaveBeenCalled()
+    expect(mocks.taxCloseUpdateMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a new match when the close revision is missing or stale', async () => {
+    const { expectedUpdatedAt: _omitted, ...withoutRevision } = input
+    await expect(applyMovementMatch('user-1', withoutRevision))
+      .rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+    await expect(applyMovementMatch('user-1', { ...input, expectedUpdatedAt: '2000-01-01T00:00:00.000Z' }))
+      .rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+    expect(mocks.movementCreate).not.toHaveBeenCalled()
+    expect(mocks.taxCloseUpdateMany).not.toHaveBeenCalled()
+  })
+
+  it('reads an existing match back on replay without requiring a fresh revision', async () => {
+    mocks.movementFindMany.mockResolvedValue([{
+      id: 'match-1', closeId: 'close-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
+      matchedAmount: money('500.00'), remainderAmount: money('0.00'),
+    }])
+    const { expectedUpdatedAt: _omitted, ...withoutRevision } = input
+    await expect(applyMovementMatch('user-1', withoutRevision)).resolves.toMatchObject({ matchId: 'match-1' })
+    await expect(applyMovementMatch('user-1', { ...input, expectedUpdatedAt: '2000-01-01T00:00:00.000Z' }))
+      .resolves.toMatchObject({ matchId: 'match-1' })
     expect(mocks.movementCreate).not.toHaveBeenCalled()
     expect(mocks.taxCloseUpdateMany).not.toHaveBeenCalled()
   })
@@ -530,6 +564,147 @@ describe('applyMovementMatch', () => {
     }))
     await expect(applyMovementMatch('user-1', { ...input, matchedCents: 60_000 })).rejects.toMatchObject({ status: 400 })
     await expect(applyMovementMatch('user-1', { ...input, kind: 'CARD_SETTLEMENT' })).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+describe('listCloseMovementMatches', () => {
+  const legs = () => mocks.txFindMany.mockResolvedValue([
+    { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), description: 'Transfer out',
+      account: { type: 'CHECKING', currency: 'USD', name: 'Checking', bankAccountHint: '4321' } },
+    { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), description: 'Transfer in',
+      account: { type: 'SAVINGS', currency: 'USD', name: 'Savings', bankAccountHint: null } },
+  ])
+  beforeEach(() => {
+    mocks.taxCloseFindFirst.mockResolvedValue({ ...CLOSE, accountIds: ['acct-1', 'acct-2'] })
+    mocks.movementFindMany.mockResolvedValue([{
+      id: 'match-1', kind: 'TRANSFER', fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
+      matchedAmount: money('500.00'), remainderAmount: money('0.00'), createdAt: new Date('2025-01-12T00:00:00.000Z'),
+    }])
+    legs()
+  })
+
+  it('returns saved match legs, close revision and editability for recovery', async () => {
+    const result = await listCloseMovementMatches('user-1', 'close-1')
+    expect(result).toMatchObject({
+      closeId: 'close-1', closeUpdatedAt: CLOSE.updatedAt.toISOString(), editable: true, lockedThroughDate: null,
+      matches: [{
+        id: 'match-1', kind: 'TRANSFER', matchedCents: 50_000, remainderCents: 0,
+        fromLeg: { transactionId: 'tx-out', accountName: 'Checking', accountReference: '4321', date: '2025-01-10', amountCents: -50_000 },
+        toLeg: { transactionId: 'tx-in', accountName: 'Savings', accountReference: '#acct-2', date: '2025-01-12', amountCents: 50_000 },
+      }],
+    })
+    expect(mocks.txFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: { in: ['tx-out', 'tx-in'] }, account: { userId: 'user-1' } },
+    }))
+  })
+
+  it('marks a finalized close and exposes the owner lock date without mutating', async () => {
+    mocks.taxCloseFindFirst.mockResolvedValue({ ...CLOSE, status: 'RECONCILED' })
+    mocks.periodLockFindUnique.mockResolvedValue({ lockedThroughDate: new Date('2025-01-10') })
+    const result = await listCloseMovementMatches('user-1', 'close-1')
+    expect(result).toMatchObject({ editable: false, lockedThroughDate: '2025-01-10' })
+    expect(mocks.taxCloseUpdateMany).not.toHaveBeenCalled()
+    expect(mocks.movementDeleteMany).not.toHaveBeenCalled()
+  })
+
+  it('masks a foreign or missing close as not found', async () => {
+    mocks.taxCloseFindFirst.mockResolvedValue(null)
+    await expect(listCloseMovementMatches('user-1', 'foreign')).rejects.toMatchObject({ status: 404 })
+    expect(mocks.movementFindMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('unmatchMovementMatch', () => {
+  const expected = () => CLOSE.updatedAt.toISOString()
+  const input = { closeId: 'close-1', matchId: 'match-1', expectedUpdatedAt: expected() }
+  const editableClose = () => ({ ...CLOSE, accountIds: ['acct-1', 'acct-2'] })
+  const setLegs = () => mocks.txFindMany.mockResolvedValue([
+    { id: 'tx-out', date: new Date(Date.UTC(2025, 0, 10)) },
+    { id: 'tx-in', date: new Date(Date.UTC(2025, 0, 12)) },
+  ])
+  const setMatch = () => mocks.movementFindFirst.mockResolvedValue({
+    id: 'match-1', closeId: 'close-1', userId: 'user-1',
+    fromTransactionId: 'tx-out', toTransactionId: 'tx-in',
+  })
+
+  beforeEach(() => {
+    mocks.taxCloseFindFirst.mockResolvedValue(editableClose())
+    setLegs()
+    setMatch()
+  })
+
+  it('deletes an owned match in an editable close and bumps updatedAt', async () => {
+    const result = await unmatchMovementMatch('user-1', input)
+    expect(result).toMatchObject({ matchId: 'match-1', closeId: 'close-1', deleted: true })
+    expect(result.closeUpdatedAt).not.toBe(expected())
+    expect(mocks.movementFindFirst).toHaveBeenCalledWith({
+      where: { id: 'match-1', closeId: 'close-1', userId: 'user-1' },
+      select: { id: true, fromTransactionId: true, toTransactionId: true },
+    })
+    expect(mocks.movementDeleteMany).toHaveBeenCalledWith({
+      where: { id: 'match-1', closeId: 'close-1', userId: 'user-1' },
+    })
+    expect(mocks.taxCloseUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'close-1', userId: 'user-1', updatedAt: CLOSE.updatedAt },
+      data: { updatedAt: new Date(result.closeUpdatedAt) },
+    })
+    expect(new Date(result.closeUpdatedAt).getTime()).toBeGreaterThan(CLOSE.updatedAt.getTime())
+  })
+
+  it('allows NEEDS_REVIEW closes and refuses finalized status or a finalized snapshot', async () => {
+    mocks.taxCloseFindFirst.mockResolvedValue({ ...editableClose(), status: 'NEEDS_REVIEW' })
+    await expect(unmatchMovementMatch('user-1', input)).resolves.toMatchObject({ deleted: true })
+
+    vi.clearAllMocks()
+    mocks.taxCloseFindFirst.mockResolvedValue({ ...editableClose(), status: 'RECONCILED' })
+    setLegs()
+    setMatch()
+    await expect(unmatchMovementMatch('user-1', input)).rejects.toMatchObject({ status: 409, code: 'CLOSE_FINALIZED' })
+    expect(mocks.movementDeleteMany).not.toHaveBeenCalled()
+
+    vi.clearAllMocks()
+    mocks.taxCloseFindFirst.mockResolvedValue(editableClose())
+    setLegs()
+    setMatch()
+    mocks.snapshotFindFirst.mockResolvedValue({ id: 'snap-final' })
+    await expect(unmatchMovementMatch('user-1', input)).rejects.toMatchObject({ status: 409, code: 'CLOSE_FINALIZED' })
+    expect(mocks.movementDeleteMany).not.toHaveBeenCalled()
+  })
+
+  it('refuses a stale expectedUpdatedAt without deleting', async () => {
+    await expect(unmatchMovementMatch('user-1', { ...input, expectedUpdatedAt: '2000-01-01T00:00:00.000Z' }))
+      .rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+    expect(mocks.movementDeleteMany).not.toHaveBeenCalled()
+    expect(mocks.taxCloseUpdateMany).not.toHaveBeenCalled()
+  })
+
+  it('treats a foreign, wrong-close or unknown match as not found', async () => {
+    mocks.movementFindFirst.mockResolvedValue(null)
+    await expect(unmatchMovementMatch('user-1', input)).rejects.toMatchObject({ status: 404 })
+    expect(mocks.movementDeleteMany).not.toHaveBeenCalled()
+    expect(mocks.movementFindFirst).toHaveBeenCalledWith({
+      where: { id: 'match-1', closeId: 'close-1', userId: 'user-1' },
+      select: { id: true, fromTransactionId: true, toTransactionId: true },
+    })
+  })
+
+  it('refuses locked dates and missing legs before deleting', async () => {
+    mocks.periodLockFindUnique.mockResolvedValue({ lockedThroughDate: new Date('2025-01-10') })
+    await expect(unmatchMovementMatch('user-1', input)).rejects.toMatchObject({ status: 409, code: 'PERIOD_LOCKED' })
+    expect(mocks.movementDeleteMany).not.toHaveBeenCalled()
+
+    vi.clearAllMocks()
+    mocks.taxCloseFindFirst.mockResolvedValue(editableClose())
+    setMatch()
+    mocks.txFindMany.mockResolvedValue([{ id: 'tx-out', date: new Date(Date.UTC(2025, 0, 10)) }])
+    await expect(unmatchMovementMatch('user-1', input)).rejects.toMatchObject({ status: 404 })
+    expect(mocks.movementDeleteMany).not.toHaveBeenCalled()
+  })
+
+  it('fails closed on a close CAS race and requires input fields', async () => {
+    mocks.taxCloseUpdateMany.mockResolvedValue({ count: 0 })
+    await expect(unmatchMovementMatch('user-1', input)).rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+    await expect(unmatchMovementMatch('user-1', { ...input, matchId: ' ' })).rejects.toMatchObject({ status: 400 })
   })
 })
 

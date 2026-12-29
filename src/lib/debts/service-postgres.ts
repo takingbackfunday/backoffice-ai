@@ -206,8 +206,8 @@ it.each([
   const credit = await db.transaction.create({ data: { accountId: partner.id, amount: '1000.00', date: day('2026-03-15'),
     description: 'Transfer', duplicateHash: randomUUID(), rawData: {} } })
   const close = await createTaxClose(userId, { taxYear: 2026, accountIds: [account.id, partner.id] })
-  const match = () => applyMovementMatch(userId, { closeId: close.id, kind: 'TRANSFER', fromTransactionId: payment,
-    toTransactionId: credit.id, matchedCents: 100_000, idempotencyKey: 'match' })
+  const match = () => applyMovementMatch(userId, { closeId: close.id, expectedUpdatedAt: close.updatedAt,
+    kind: 'TRANSFER', fromTransactionId: payment, toTransactionId: credit.id, matchedCents: 100_000, idempotencyKey: 'match' })
   const split = () => debtSplitBatchStore.resolve(userId, id, reviewVersion, 'apply')
   const [winner, loser] = await raceAtRow(process.env.DEBT_SPLITS_TEST_DATABASE_URL!, 'Transaction', payment,
     matchFirst ? match : split, matchFirst ? split : match)

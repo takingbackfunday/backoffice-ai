@@ -7,6 +7,7 @@ import {
   ApiError, MovementProposal, SnapshotSummary, TaxCloseReportDto, formatCents, taxApi,
 } from './fmt'
 import { MovementProposalReview } from './movement-proposal-review'
+import { MovementMatchRecovery } from './movement-match-recovery'
 
 // Mirror of TAX_CLOSE_EXPORT_PATH in `@/lib/tax-close/report` (a server-only
 // module — do not import it into this client component).
@@ -266,6 +267,15 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
       )}
 
       {proposal && <MovementProposalReview proposal={proposal} />}
+
+      <MovementMatchRecovery
+        closeId={closeId}
+        onChanged={() => {
+          setProposal(null)
+          setReport(null)
+          onChanged()
+        }}
+      />
 
       {snapshots.length > 0 && (
         <table className="w-full text-xs">

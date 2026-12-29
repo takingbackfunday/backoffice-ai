@@ -24,7 +24,7 @@ import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSo
 import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult, ProposedMatch } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { triageCloseScope, type TaxCloseScopeTriage } from './scope-triage'
-import { acquirePeriodLockGate, assertDatesUnlocked } from '@/lib/period-locks/guard'
+import { acquirePeriodLockGate, assertDatesUnlocked, lockedThrough } from '@/lib/period-locks/guard'
 import type { ScopedStatementChecks } from '@/lib/source-statements/check'
 import { sourceStatementCheckEnabled } from '@/lib/source-statements/flags'
 import { readScopedStatementChecks } from '@/lib/source-statements/read-checks'
@@ -80,6 +80,12 @@ export async function lockOwnedClose(db: Prisma.TransactionClient, userId: strin
   const locked = await db.$queryRaw<{ id: string }[]>`
     SELECT id FROM "TaxClose" WHERE id = ${closeId} AND "userId" = ${userId} FOR UPDATE`
   if (!locked.length) throw new TaxCloseServiceError('Record not found.', 404)
+}
+
+// A close revision must advance strictly, even for two writes in one
+// millisecond or across hosts whose clocks disagree.
+function nextCloseRevision(previous: Date) {
+  return new Date(Math.max(Date.now(), previous.getTime() + 1))
 }
 
 /** Historical scope writes lock the parent accounts (ownership only, archived
@@ -665,8 +671,25 @@ export type UpdateTaxCloseResult = TaxCloseSummary & {
  * the property scope is refused while active allocation sets exist.
  */
 export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput): Promise<UpdateTaxCloseResult> {
-  return prisma.$transaction(async txn => {
-    await acquirePeriodLockGate(txn, userId, false)
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await prisma.$transaction(txn => updateLockedTaxClose(txn, userId, input),
+        { isolationLevel: 'Serializable', timeout: 15_000 })
+    } catch (error) {
+      if (!isSerializationConflict(error)) throw error
+      if (attempt >= 2) {
+        throw new TaxCloseServiceError('This close changed since you last read it. Reload list_tax_closes and try again.', 409, 'STALE_CLOSE')
+      }
+    }
+  }
+}
+
+async function updateLockedTaxClose(
+  txn: Prisma.TransactionClient,
+  userId: string,
+  input: UpdateTaxCloseInput,
+): Promise<UpdateTaxCloseResult> {
+  await acquirePeriodLockGate(txn, userId, false)
     await lockOwnedClose(txn, userId, input.closeId)
     const close = await txn.taxClose.findFirst({ where: { id: input.closeId, userId } })
     if (!close) throw new TaxCloseServiceError('Record not found.', 404)
@@ -784,6 +807,7 @@ export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput)
     if (Object.keys(data).length === 0) {
       return { ...toCloseSummary(close), addedAccountIds, removedAccountIds, seededPeriods, removedPeriods }
     }
+    data.updatedAt = nextCloseRevision(close.updatedAt)
     const updated = await txn.taxClose.updateMany({
       where: { id: input.closeId, userId, updatedAt: close.updatedAt }, data,
     })
@@ -793,12 +817,6 @@ export async function updateTaxClose(userId: string, input: UpdateTaxCloseInput)
     const fresh = await txn.taxClose.findFirst({ where: { id: input.closeId, userId } })
     if (!fresh) throw new TaxCloseServiceError('Record not found.', 404)
     return { ...toCloseSummary(fresh), addedAccountIds, removedAccountIds, seededPeriods, removedPeriods }
-  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 }).catch(error => {
-    if (isSerializationConflict(error)) {
-      throw new TaxCloseServiceError('This close changed since you last read it. Reload list_tax_closes and try again.', 409, 'STALE_CLOSE')
-    }
-    throw error
-  })
 }
 
 export type StatementLineInputDto = {
@@ -1498,6 +1516,24 @@ export type ProposeCloseMovementsResult = Omit<MovementMatchResult, 'matches'> &
   alreadyMatchedPairCount: number
 }
 
+const movementLegSelect = {
+  id: true, accountId: true, date: true, amount: true, description: true,
+  account: { select: { type: true, currency: true, name: true, bankAccountHint: true } },
+} as const
+
+function movementLegDetail(tx: Prisma.TransactionGetPayload<{ select: typeof movementLegSelect }>): ProposedMatchLeg {
+  return {
+    transactionId: tx.id,
+    accountId: tx.accountId,
+    accountName: tx.account.name,
+    accountReference: tx.account.bankAccountHint?.trim() || `#${tx.accountId.slice(-6)}`,
+    date: toIsoDate(tx.date),
+    description: tx.description,
+    amountCents: centsFromDecimal(tx.amount),
+    currency: tx.account.currency,
+  }
+}
+
 export async function proposeCloseMovements(
   userId: string,
   closeId: string,
@@ -1512,33 +1548,19 @@ export async function proposeCloseMovements(
   const claimed = new Set(existingMatches.flatMap(match => [match.fromTransactionId, match.toTransactionId]))
   const transactions = await prisma.transaction.findMany({
     where: closeTransactionScope(userId, close),
-    select: {
-      id: true, accountId: true, date: true, amount: true, description: true,
-      account: { select: { type: true, currency: true, name: true, bankAccountHint: true } },
-      _count: { select: { splits: true } },
-    },
+    select: { ...movementLegSelect, _count: { select: { splits: true } } },
     orderBy: { date: 'asc' },
   })
   const legDetails = new Map<string, ProposedMatchLeg>()
   const legs: MovementLeg[] = transactions.map(tx => {
-    const date = toIsoDate(tx.date)
-    const amountCents = centsFromDecimal(tx.amount)
-    legDetails.set(tx.id, {
-      transactionId: tx.id,
-      accountId: tx.accountId,
-      accountName: tx.account.name,
-      accountReference: tx.account.bankAccountHint?.trim() || `#${tx.accountId.slice(-6)}`,
-      date,
-      description: tx.description,
-      amountCents,
-      currency: tx.account.currency,
-    })
+    const detail = movementLegDetail(tx)
+    legDetails.set(tx.id, detail)
     return {
       transactionId: tx.id,
       accountId: tx.accountId,
       currency: tx.account.currency,
-      date,
-      amountCents,
+      date: detail.date,
+      amountCents: detail.amountCents,
       hasSplits: tx._count.splits > 0,
       kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
     }
@@ -1563,6 +1585,8 @@ export async function proposeCloseMovements(
 
 export type ApplyMovementMatchInput = {
   closeId: string
+  /** Omission is tolerated only for a read-only replay of an existing match. */
+  expectedUpdatedAt?: string
   kind: 'TRANSFER' | 'CARD_SETTLEMENT'
   fromTransactionId: string
   toTransactionId: string
@@ -1580,13 +1604,15 @@ export type AppliedMovementMatch = {
   toTransactionId: string
   matchedCents: Cents
   remainderCents: Cents
+  /** The close revision after this write, or the current one on an exact replay. */
+  closeUpdatedAt: string
 }
 
 function toAppliedMatch(row: {
   id: string; closeId: string; kind: 'TRANSFER' | 'CARD_SETTLEMENT';
   fromTransactionId: string; toTransactionId: string;
   matchedAmount: Parameters<typeof centsFromDecimal>[0]; remainderAmount: Parameters<typeof centsFromDecimal>[0];
-}): AppliedMovementMatch {
+}, closeUpdatedAt: Date): AppliedMovementMatch {
   return {
     matchId: row.id,
     closeId: row.closeId,
@@ -1595,6 +1621,7 @@ function toAppliedMatch(row: {
     toTransactionId: row.toTransactionId,
     matchedCents: centsFromDecimal(row.matchedAmount),
     remainderCents: centsFromDecimal(row.remainderAmount),
+    closeUpdatedAt: closeUpdatedAt.toISOString(),
   }
 }
 
@@ -1719,7 +1746,7 @@ async function applyLockedMovement(db: Prisma.TransactionClient, userId: string,
     row.toTransactionId === input.toTransactionId &&
     centsFromDecimal(row.matchedAmount) === matchedCents &&
     centsFromDecimal(row.remainderAmount) === remainderCents)
-  if (same && sameLegs.length === 1) return toAppliedMatch(same)
+  if (same && sameLegs.length === 1) return toAppliedMatch(same, close.updatedAt)
   if (sameLegs.length > 0) {
     throw new TaxCloseServiceError('A movement leg is already matched.', 409)
   }
@@ -1729,6 +1756,18 @@ async function applyLockedMovement(db: Prisma.TransactionClient, userId: string,
     throw new TaxCloseServiceError('This close is finalized. New movement matches cannot be added.', 409, 'CLOSE_FINALIZED')
   }
   await assertDatesUnlocked(db, userId, [fromTx.date, toTx.date])
+  if (!input.expectedUpdatedAt) {
+    throw new TaxCloseServiceError(
+      'A current close revision is required to save a new movement match. Reload the close and try again.',
+      409, 'STALE_CLOSE',
+    )
+  }
+  if (close.updatedAt.toISOString() !== input.expectedUpdatedAt) {
+    throw new TaxCloseServiceError(
+      'This close changed since you last read it. Reload list_tax_closes and try again.',
+      409, 'STALE_CLOSE',
+    )
+  }
 
   const created = await db.movementMatch.create({
     data: {
@@ -1744,12 +1783,163 @@ async function applyLockedMovement(db: Prisma.TransactionClient, userId: string,
   })
   // Advance even for two changes in the same millisecond. A waiting approval
   // with an older snapshot must fail its close lock rather than freeze stale data.
+  const nextUpdatedAt = nextCloseRevision(close.updatedAt)
   const updated = await db.taxClose.updateMany({
-    where: { id: closeId, userId },
-    data: { updatedAt: new Date(Math.max(Date.now(), close.updatedAt.getTime() + 1)) },
+    where: { id: closeId, userId, updatedAt: close.updatedAt },
+    data: { updatedAt: nextUpdatedAt },
   })
   if (updated.count !== 1) throw new TaxCloseServiceError('Record not found.', 404)
-  return toAppliedMatch(created)
+  return toAppliedMatch(created, nextUpdatedAt)
+}
+
+export type UnmatchMovementMatchInput = {
+  closeId: string
+  matchId: string
+  expectedUpdatedAt: string
+}
+
+export type UnmatchMovementMatchResult = {
+  matchId: string
+  closeId: string
+  deleted: true
+  closeUpdatedAt: string
+}
+
+/**
+ * Owner-scoped reverse of one movement match, limited to an editable
+ * draft/needs-review close. CAS on `expectedUpdatedAt` prevents a stale close
+ * view from deleting a newer decision; a repeat after success cannot replay
+ * because the row and token are both gone (fail closed as stale/not-found).
+ */
+export async function unmatchMovementMatch(
+  userId: string,
+  input: UnmatchMovementMatchInput,
+): Promise<UnmatchMovementMatchResult> {
+  if (!input.closeId.trim() || !input.matchId.trim() || !input.expectedUpdatedAt.trim()) {
+    throw new TaxCloseServiceError('closeId, matchId and expectedUpdatedAt are required.', 400)
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await prisma.$transaction(db => unmatchLockedMovement(db, userId, input),
+        { isolationLevel: 'Serializable', timeout: 15_000 })
+    } catch (error) {
+      if (!isSerializationConflict(error)) throw error
+      if (attempt >= 2) throw new TaxCloseServiceError('The close changed. Reload the movements and try again.', 409)
+    }
+  }
+}
+
+async function unmatchLockedMovement(
+  db: Prisma.TransactionClient,
+  userId: string,
+  input: UnmatchMovementMatchInput,
+): Promise<UnmatchMovementMatchResult> {
+  await acquirePeriodLockGate(db, userId, false)
+  await lockOwnedClose(db, userId, input.closeId)
+  const close = await requireClose(userId, input.closeId, db)
+  if (close.updatedAt.toISOString() !== input.expectedUpdatedAt) {
+    throw new TaxCloseServiceError('This close changed since you last read it. Reload the movements and try again.', 409, 'STALE_CLOSE')
+  }
+  if (close.status !== 'DRAFT' && close.status !== 'NEEDS_REVIEW') {
+    throw new TaxCloseServiceError('This close is finalized and cannot be edited.', 409, 'CLOSE_FINALIZED')
+  }
+  if (await db.closeSnapshot.findFirst({ where: { closeId: input.closeId, userId, isDraft: false }, select: { id: true } })) {
+    throw new TaxCloseServiceError('This close has a finalized snapshot and cannot be edited.', 409, 'CLOSE_FINALIZED')
+  }
+  await lockCloseAccounts(db, userId, close.accountIds)
+  const match = await db.movementMatch.findFirst({
+    where: { id: input.matchId, closeId: input.closeId, userId },
+    select: { id: true, fromTransactionId: true, toTransactionId: true },
+  })
+  if (!match) throw new TaxCloseServiceError('Record not found.', 404)
+  const legIds = [match.fromTransactionId, match.toTransactionId]
+  try {
+    await lockRows(db, userId, legIds)
+  } catch (error) {
+    if (error instanceof DomainError && error.status === 404) throw new TaxCloseServiceError('Record not found.', 404)
+    throw error
+  }
+  const legs = await db.transaction.findMany({
+    where: { id: { in: legIds }, account: { userId } },
+    select: { id: true, date: true },
+  })
+  if (legs.length !== legIds.length) throw new TaxCloseServiceError('Record not found.', 404)
+  await assertDatesUnlocked(db, userId, legs.map(leg => leg.date))
+  const deleted = await db.movementMatch.deleteMany({
+    where: { id: input.matchId, closeId: input.closeId, userId },
+  })
+  if (deleted.count !== 1) throw new TaxCloseServiceError('Record not found.', 404)
+  const nextUpdatedAt = nextCloseRevision(close.updatedAt)
+  const updated = await db.taxClose.updateMany({
+    where: { id: input.closeId, userId, updatedAt: close.updatedAt },
+    data: { updatedAt: nextUpdatedAt },
+  })
+  if (updated.count !== 1) {
+    throw new TaxCloseServiceError('This close changed since you last read it. Reload the movements and try again.', 409, 'STALE_CLOSE')
+  }
+  return { matchId: input.matchId, closeId: input.closeId, deleted: true, closeUpdatedAt: nextUpdatedAt.toISOString() }
+}
+
+export type SavedMovementMatch = {
+  id: string
+  kind: 'TRANSFER' | 'CARD_SETTLEMENT'
+  matchedCents: Cents
+  remainderCents: Cents
+  createdAt: string
+  fromLeg: ProposedMatchLeg | null
+  toLeg: ProposedMatchLeg | null
+}
+
+export type CloseMovementMatches = {
+  closeId: string
+  closeUpdatedAt: string
+  editable: boolean
+  lockedThroughDate: string | null
+  matches: SavedMovementMatch[]
+}
+
+/** Owner-scoped recovery read: saved matches, their visible legs and the close revision. */
+export async function listCloseMovementMatches(userId: string, closeId: string): Promise<CloseMovementMatches> {
+  return prisma.$transaction(async db => {
+    await db.$executeRaw`SET TRANSACTION READ ONLY`
+    const close = await db.taxClose.findFirst({
+      where: { id: closeId, userId },
+      select: { id: true, status: true, updatedAt: true },
+    })
+    if (!close) throw new TaxCloseServiceError('Record not found.', 404)
+    const [matches, finalSnapshot, locked] = await Promise.all([
+      db.movementMatch.findMany({
+        where: { closeId, userId },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: {
+          id: true, kind: true, fromTransactionId: true, toTransactionId: true,
+          matchedAmount: true, remainderAmount: true, createdAt: true,
+        },
+      }),
+      db.closeSnapshot.findFirst({ where: { closeId, userId, isDraft: false }, select: { id: true } }),
+      lockedThrough(db, userId),
+    ])
+    const legIds = [...new Set(matches.flatMap(match => [match.fromTransactionId, match.toTransactionId]))]
+    const legs = legIds.length
+      ? await db.transaction.findMany({ where: { id: { in: legIds }, account: { userId } }, select: movementLegSelect })
+      : []
+    const byId = new Map(legs.map(tx => [tx.id, movementLegDetail(tx)]))
+    return {
+      closeId: close.id,
+      closeUpdatedAt: close.updatedAt.toISOString(),
+      editable: (close.status === 'DRAFT' || close.status === 'NEEDS_REVIEW') && !finalSnapshot,
+      lockedThroughDate: locked,
+      matches: matches.map(match => ({
+        id: match.id,
+        kind: match.kind,
+        matchedCents: centsFromDecimal(match.matchedAmount),
+        remainderCents: centsFromDecimal(match.remainderAmount),
+        createdAt: match.createdAt.toISOString(),
+        fromLeg: byId.get(match.fromTransactionId) ?? null,
+        toLeg: byId.get(match.toTransactionId) ?? null,
+      })),
+    }
+  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
 }
 
 export type CloseSnapshotSummary = {

@@ -196,14 +196,32 @@ async function addTransfer() {
       lines: { create: [{ userId, amount, treatment: 'EXCLUDED', evidenceRef: 'Transfer', sortOrder: 0 }] },
     } })
   }
-  return () => applyMovementMatch(userId, { closeId: close.id, kind: 'TRANSFER',
-    fromTransactionId: legs[0], toTransactionId: legs[1], matchedCents: 4000, idempotencyKey: token })
+  const current = await db.taxClose.findUniqueOrThrow({ where: { id: close.id }, select: { updatedAt: true } })
+  return () => applyMovementMatch(userId, { closeId: close.id, expectedUpdatedAt: current.updatedAt.toISOString(),
+    kind: 'TRANSFER', fromTransactionId: legs[0], toTransactionId: legs[1], matchedCents: 4000, idempotencyKey: token })
 }
 
 async function validHash() {
   const { finalReview } = await previewFinalTaxClose(f.userId, f.close.id)
   expect(finalReview).toMatchObject({ blockers: [], unreadyPeriods: 0, previewHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
   return finalReview.previewHash!
+}
+
+for (const approvalFirst of [false, true]) {
+  it(`approval vs updateTaxClose (approvalFirst=${approvalFirst})`, async () => {
+    const hash = await validHash()
+    const update = () => updateTaxClose(f.userId, {
+      closeId: f.close.id, expectedUpdatedAt: f.close.updatedAt, filingOwner: 'Changed owner after preview',
+    })
+    const approve = () => approveFinalTaxClose(f.userId, f.close.id, hash)
+    const [first, second] = await raceAtRow(process.env.FINAL_APPROVAL_TEST_DATABASE_URL!, 'TaxClose', f.close.id,
+      approvalFirst ? approve : update, approvalFirst ? update : approve)
+    expect(first).toMatchObject({ status: 'fulfilled' })
+    expect(second).toMatchObject({ status: 'rejected', reason: { status: 409 } })
+    const row = await db.taxClose.findUniqueOrThrow({ where: { id: f.close.id } })
+    expect(row.filingOwner).toBe(approvalFirst ? 'Fixture owner' : 'Changed owner after preview')
+    expect(await snapshotCount()).toBe(approvalFirst ? 1 : 0)
+  })
 }
 
 for (const lockThrough of [false, true]) {

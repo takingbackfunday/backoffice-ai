@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), projectFindFirst: vi.fn(), splitCount: vi.fn(), prefFindUnique: vi.fn(), commit: vi.fn(), preview: vi.fn(), deleteOwnedTransactions: vi.fn() }))
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), findFirst: vi.fn(), update: vi.fn(), match: vi.fn(), projectFindFirst: vi.fn(), splitCount: vi.fn(), movementFindFirst: vi.fn(), queryRaw: vi.fn(), runTransaction: vi.fn(), prefFindUnique: vi.fn(), commit: vi.fn(), preview: vi.fn(), deleteOwnedTransactions: vi.fn() }))
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
 vi.mock('@/lib/transactions/delete-transactions', async importOriginal => {
   const actual = await importOriginal<typeof import('@/lib/transactions/delete-transactions')>()
@@ -9,8 +9,11 @@ vi.mock('@/lib/transactions/delete-transactions', async importOriginal => {
 vi.mock('@/lib/prisma', () => ({ prisma: {
   transaction: { findFirst: mocks.findFirst, update: mocks.update },
   transactionSplit: { count: mocks.splitCount },
+  movementMatch: { findFirst: mocks.movementFindFirst },
   project: { findFirst: mocks.projectFindFirst },
   userPreference: { findUnique: mocks.prefFindUnique },
+  $queryRaw: mocks.queryRaw,
+  $transaction: mocks.runTransaction,
 } }))
 vi.mock('@/lib/invoice-matching', () => ({ matchInvoicePayments: mocks.match }))
 vi.mock('@/lib/domain/assignment', () => ({ commitAssignment: mocks.commit, previewAssignment: mocks.preview }))
@@ -30,6 +33,7 @@ beforeEach(() => {
   mocks.findFirst.mockResolvedValue({ id: 'synthetic-row', date: storedDate, projectId: null })
   mocks.projectFindFirst.mockResolvedValue({ id: 'proj-1', userId: 'synthetic-owner', isActive: true, accountingRole: 'STANDARD', type: 'CLIENT' })
   mocks.splitCount.mockResolvedValue(0)
+  mocks.movementFindFirst.mockResolvedValue(null)
   mocks.prefFindUnique.mockResolvedValue({ businessType: 'freelance' })
   mocks.commit.mockResolvedValue({ actionType: 'ASSIGNMENT_SET', before: { projectId: null }, after: { projectId: 'proj-1' } })
   mocks.deleteOwnedTransactions.mockResolvedValue({ ok: true, deletedIds: ['synthetic-row'], deletedCount: 1, unlinkedReceiptCount: 0 })
@@ -37,6 +41,15 @@ beforeEach(() => {
     storedDate = data.date ?? storedDate
     return { id: 'synthetic-row', date: storedDate }
   })
+  mocks.queryRaw.mockImplementation(async (...args: unknown[]) => {
+    const ids = args.at(-1)
+    return Array.isArray(ids) ? ids.map(id => ({ id })) : [{ acquired: 1 }]
+  })
+  mocks.runTransaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb({
+    $queryRaw: mocks.queryRaw,
+    transaction: { update: mocks.update },
+    movementMatch: { findFirst: mocks.movementFindFirst },
+  }))
 })
 
 describe('PATCH transaction calendar date with mocked storage', () => {
@@ -64,6 +77,64 @@ describe('PATCH transaction calendar date with mocked storage', () => {
     expect(response.status).toBe(200)
     expect(mocks.update.mock.calls[0][0].data).toEqual({ notes: 'Synthetic note' })
     expect(storedDate).toEqual(originalDate)
+  })
+
+  it.each([{ amount: -99 }, { date: '2026-03-08T00:00:00.000Z' }])(
+    'blocks a matched movement leg from changing %j until unmatch', async body => {
+      mocks.movementFindFirst.mockResolvedValue({ id: 'match-1' })
+      const response = await patch(body)
+      expect(response.status).toBe(409)
+      const json = await response.json()
+      expect(json.error).toContain('Unmatch it in Tax Close before changing its amount or date')
+      expect(json.error).toContain('finalized closes and locked periods cannot be changed')
+      expect(json.meta).toMatchObject({ code: 'MATCHED_MOVEMENT' })
+      expect(mocks.update).not.toHaveBeenCalled()
+      expect(mocks.movementFindFirst).toHaveBeenCalledWith({
+        where: { userId: 'synthetic-owner', OR: [{ fromTransactionId: 'synthetic-row' }, { toTransactionId: 'synthetic-row' }] },
+        select: { id: true },
+      })
+    },
+  )
+
+  it('allows notes edits on a matched leg and shape edits on an unmatched leg', async () => {
+    mocks.movementFindFirst.mockResolvedValue({ id: 'match-1' })
+    expect((await patch({ notes: 'Still allowed' })).status).toBe(200)
+    expect(mocks.movementFindFirst).not.toHaveBeenCalled()
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+    mocks.movementFindFirst.mockResolvedValue(null)
+    expect((await patch({ amount: -99 })).status).toBe(200)
+    expect(mocks.runTransaction).toHaveBeenCalledOnce()
+    expect(mocks.update).toHaveBeenCalled()
+  })
+
+  it('rejects an accountId change before looking up or updating the transaction', async () => {
+    const response = await patch({ accountId: 'acct-2' })
+    expect(response.status).toBe(400)
+    expect(mocks.findFirst).not.toHaveBeenCalled()
+    expect(mocks.runTransaction).not.toHaveBeenCalled()
+    expect(mocks.update).not.toHaveBeenCalled()
+  })
+
+  it('maps an exhausted edit conflict to 409 EDIT_CONFLICT without updating', async () => {
+    mocks.runTransaction.mockRejectedValue(Object.assign(new Error('serialization failure'), { code: 'P2034' }))
+    const response = await patch({ amount: -99 })
+    const json = await response.json()
+    expect(response.status).toBe(409)
+    expect(json).toMatchObject({
+      error: 'The transaction changed while saving. Refresh and try again.',
+      meta: { code: 'EDIT_CONFLICT' },
+    })
+    expect(mocks.runTransaction).toHaveBeenCalledTimes(3)
+    expect(mocks.update).not.toHaveBeenCalled()
+  })
+
+  it('maps a row that disappears under lock to 400 Transaction not found', async () => {
+    mocks.queryRaw.mockResolvedValue([])
+    const response = await patch({ date: '2026-03-08T00:00:00.000Z' })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ data: null, error: 'Transaction not found' })
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(mocks.movementFindFirst).not.toHaveBeenCalled()
   })
 
   it('rejects unauthenticated edits without looking up a transaction', async () => {

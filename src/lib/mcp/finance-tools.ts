@@ -41,6 +41,7 @@ import {
   getTransactionSplitsSchema, getTransactionSplitsTool, setTransactionSplitsSchema, setTransactionSplitsTool,
 } from './ledger-splits-data'
 import { SplitServiceError } from '@/lib/ledger/splits-service'
+import { MatchedMovementEditError } from '@/lib/transactions/movement-edit-guard'
 import { ledgerSplitsEnabled } from '@/lib/ledger/splits-config'
 import { tax1099Enabled } from '@/lib/tax-1099/config'
 import {
@@ -317,7 +318,7 @@ export function registerFinanceTools(server: McpServer) {
         // missing or foreign IDs; mask both uniformly, never probe foreign records.
         if (cause instanceof NotFoundError) return error('Record not found.')
         if (cause instanceof DebtSplitError && cause.status === 404) return error('Record not found.')
-        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof VendorTaxProfileError || cause instanceof PayeeMergeError || cause instanceof FixedAssetServiceError || cause instanceof MileageServiceError || cause instanceof EscrowServiceError || cause instanceof DebtSplitError) return error(cause.message)
+        if (cause instanceof FinanceInputError || cause instanceof LedgerChangeSetError || cause instanceof PropertyChangeError || cause instanceof TaxCloseServiceError || cause instanceof FinancialStatementsError || cause instanceof AttributionPreviewError || cause instanceof WarningScanError || cause instanceof SplitServiceError || cause instanceof MatchedMovementEditError || cause instanceof VendorTaxProfileError || cause instanceof PayeeMergeError || cause instanceof FixedAssetServiceError || cause instanceof MileageServiceError || cause instanceof EscrowServiceError || cause instanceof DebtSplitError) return error(cause.message)
         const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
         if (code === 'P2025') return error('Record not found.')
         if (code === 'P2002') return error('A record with these details already exists.')
@@ -779,7 +780,7 @@ export function registerFinanceTools(server: McpServer) {
       applyAllocationSchema, true, applyAllocationTool)
     tool('freeze_tax_close', "Freeze the current rental tax close into an immutable draft workpaper, returning a snapshot ID, revision, content hash and download path. Final approval is app-only.",
       freezeTaxCloseSchema, true, (userId, input) => freezeTaxCloseTool(userId, input, userId))
-    tool('apply_movement_match', "Persist one movement match between the two legs of a transfer or card settlement. A retry of the same legs and amounts returns the applied match; reusing a leg for a different match conflicts and writes nothing.",
+    tool('apply_movement_match', "Persist one movement match between the two legs of a transfer or card settlement. Pass expectedUpdatedAt from list_tax_closes or the previous write to save a new match; an omitted or stale revision is refused. A retry of the same saved legs and amounts is read-only and returns the existing match; reusing a leg for a different match conflicts and writes nothing.",
       applyMovementMatchSchema, true, applyMovementMatchTool)
     tool('delete_tax_close', "Permanently delete one owned rental tax close and its dependent rows. Refuses when frozen snapshots exist unless force is true, because snapshots are immutable evidence.",
       deleteTaxCloseSchema, true, deleteTaxCloseTool)

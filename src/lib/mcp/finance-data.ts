@@ -7,6 +7,7 @@ import { acquirePeriodLockGate, assertDatesUnlocked } from '@/lib/period-locks/g
 import { z } from 'zod/v4'
 import { HAS_SPLITS } from '@/lib/ledger/splits'
 import { SplitServiceError } from '@/lib/ledger/splits-service'
+import { runMatchedLegShapeEdit } from '@/lib/transactions/movement-edit-guard'
 import { editableTransactionWhere, financeTransactionWhere, id } from './finance-scope'
 
 export { editableTransactionWhere, financeTransactionWhere, id } from './finance-scope'
@@ -338,8 +339,12 @@ export async function updateTransaction(userId: string, transactionId: string, f
       throw new SplitServiceError('This transaction has splits; edit its category or amount through the split editor instead.', 409, HAS_SPLITS)
     }
   }
-  return serializeTransaction(userId, await prisma.transaction.update({
+  const write = (db: Pick<Prisma.TransactionClient, 'transaction'>) => db.transaction.update({
     // Enforce write eligibility in the update itself, not only in a pre-check.
     where: { id: transactionId, AND: editableTransactionWhere(userId) }, data, select: transactionSelect,
-  }))
+  })
+  const updated = fields.amount !== undefined || fields.date !== undefined
+    ? await runMatchedLegShapeEdit(userId, transactionId, write)
+    : await write(prisma)
+  return serializeTransaction(userId, updated)
 }
