@@ -22,6 +22,7 @@ import { lockRows } from '@/lib/domain/scope'
 import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSourceInput, AllocationTreatment, validateAllocationSet } from './allocate'
 import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult, ProposedMatch } from './movements'
+import { allocationConflicts, movementReviewHash, REVIEW_WINDOW_DAYS } from './movement-review'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { triageCloseScope, type TaxCloseScopeTriage } from './scope-triage'
 import { acquirePeriodLockGate, assertDatesUnlocked, lockedThrough } from '@/lib/period-locks/guard'
@@ -373,6 +374,17 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
 
   const created = await prisma.$transaction(async txn => {
     await requireOwnedAllocationProjectIds(userId, inputProjectIds, txn)
+    // Reciprocal read with confirmation's allocation check. Serializable
+    // prevents both writers committing from snapshots that missed each other.
+    if (input.lines.some(line => line.treatment !== 'excluded')) {
+      const matched = await txn.movementMatch.findFirst({
+        where: { userId, closeId: input.closeId, remainderAmount: 0,
+          OR: [{ fromTransactionId: tx.id }, { toTransactionId: tx.id }] },
+        select: { id: true },
+      })
+      if (matched) throw new TaxCloseServiceError(
+        'This entry is fully matched. Unmatch it in Tax Close before allocating it.', 409, 'MATCHED_MOVEMENT')
+    }
     const active = await txn.allocationSet.findFirst({
       where: { closeId: input.closeId, transactionId: tx.id, isActive: true },
       select: { id: true, version: true },
@@ -417,7 +429,8 @@ export async function applyAllocation(userId: string, input: ApplyAllocationInpu
       })
     }
     return set
-  }).catch((error: unknown) => {
+  }, { isolationLevel: 'Serializable' }).catch((error: unknown) => {
+    if (isSerializationConflict(error)) throw new TaxCloseServiceError('Allocation changed. Refresh and retry.', 409)
     // A competing revision/key or a deleted reference can race the reads above.
     if (error instanceof Prisma.PrismaClientKnownRequestError) {
       if (error.code === 'P2003') throw new TaxCloseServiceError('Record not found.', 404)
@@ -1509,6 +1522,7 @@ export type ProposedMatchLeg = {
 export type EnrichedProposedMatch = ProposedMatch & {
   fromLeg: ProposedMatchLeg
   toLeg: ProposedMatchLeg
+  refundLabelConflict?: true
 }
 
 export type ProposeCloseMovementsResult = Omit<MovementMatchResult, 'matches'> & {
@@ -1541,20 +1555,37 @@ export async function proposeCloseMovements(
   options?: { includeMatched?: boolean },
 ): Promise<ProposeCloseMovementsResult> {
   const close = await requireClose(userId, closeId)
-  const existingMatches = await prisma.movementMatch.findMany({
+  return scanMovements(prisma, userId, close, windowDays, options)
+}
+
+async function scanMovements(
+  db: Prisma.TransactionClient, userId: string, close: Awaited<ReturnType<typeof requireClose>>, windowDays: number,
+  options?: { includeMatched?: boolean; reviewed?: Pick<ProposedMatch, 'fromTransactionId' | 'matchedCents'> },
+): Promise<ProposeCloseMovementsResult> {
+  const closeId = close.id
+  const existingMatches = await db.movementMatch.findMany({
     where: { closeId, userId },
     select: { fromTransactionId: true, toTransactionId: true },
   })
   const claimed = new Set(existingMatches.flatMap(match => [match.fromTransactionId, match.toTransactionId]))
-  const transactions = await prisma.transaction.findMany({
-    where: closeTransactionScope(userId, close),
-    select: { ...movementLegSelect, _count: { select: { splits: true } } },
+  const reviewed = options?.reviewed
+  const transactions = await db.transaction.findMany({
+    where: {
+      ...closeTransactionScope(userId, close),
+      // Nothing except these two signed amounts can compete for either leg.
+      ...(reviewed && { amount: { in: [centsToString(-reviewed.matchedCents), centsToString(reviewed.matchedCents)] } }),
+    },
+    select: { ...movementLegSelect, _count: { select: { splits: true } },
+      category: true, categoryId: true, categoryRef: { select: { userId: true, name: true } } },
     orderBy: { date: 'asc' },
   })
   const legDetails = new Map<string, ProposedMatchLeg>()
+  const refundLabels = new Set<string>()
   const legs: MovementLeg[] = transactions.map(tx => {
     const detail = movementLegDetail(tx)
     legDetails.set(tx.id, detail)
+    const label = tx.categoryId ? (tx.categoryRef?.userId === userId ? tx.categoryRef.name : null) : tx.category
+    if (label && /\brefund\b/i.test(label)) refundLabels.add(tx.id)
     return {
       transactionId: tx.id,
       accountId: tx.accountId,
@@ -1566,7 +1597,7 @@ export async function proposeCloseMovements(
     }
   })
   const eligibleLegs = options?.includeMatched ? legs : legs.filter(leg => !claimed.has(leg.transactionId))
-  const result = proposeMovementMatches(eligibleLegs, { windowDays })
+  const result = proposeMovementMatches(eligibleLegs, { windowDays, onlyFromTransactionId: reviewed?.fromTransactionId })
   const detailFor = (transactionId: string): ProposedMatchLeg => {
     const detail = legDetails.get(transactionId)
     if (!detail) throw new TaxCloseServiceError('Movement proposal leg is unavailable.', 500)
@@ -1576,11 +1607,39 @@ export async function proposeCloseMovements(
     ...result,
     matches: result.matches.map(match => ({
       ...match,
+      ...(refundLabels.has(match.toTransactionId) && { refundLabelConflict: true as const }),
       fromLeg: detailFor(match.fromTransactionId),
       toLeg: detailFor(match.toTransactionId),
     })),
     alreadyMatchedPairCount: existingMatches.length,
   }
+}
+
+/** Browser review only. Keep the general MCP proposal and writer contracts separate. */
+export async function reviewCloseMovements(userId: string, closeId: string, windowDays = REVIEW_WINDOW_DAYS) {
+  return prisma.$transaction(async db => {
+    await db.$executeRaw`SET TRANSACTION READ ONLY`
+    const close = await requireClose(userId, closeId, db)
+    const result = await scanMovements(db, userId, close, windowDays)
+    const finalized = (close.status !== 'DRAFT' && close.status !== 'NEEDS_REVIEW') ||
+      !!await db.closeSnapshot.findFirst({ where: { closeId, userId, isDraft: false }, select: { id: true } })
+    const through = await lockedThrough(db, userId)
+    const conflicts = await allocationConflicts(db, userId, closeId, result.matches)
+    const closeUpdatedAt = close.updatedAt.toISOString()
+    return {
+      ...result, closeId, closeUpdatedAt,
+      matches: result.matches.map(match => {
+        let blockedReason: string | null = null
+        if (finalized) blockedReason = 'This close is finalized. New matches cannot be saved.'
+        else if (through && (match.fromLeg.date <= through || match.toLeg.date <= through)) {
+          blockedReason = 'A bookkeeping period is locked. Review the lock in Tax Hub.'
+        } else if (conflicts.has(match.fromTransactionId) || conflicts.has(match.toTransactionId)) {
+          blockedReason = 'Review the existing allocation on these entries before matching.'
+        } else if (windowDays !== REVIEW_WINDOW_DAYS) blockedReason = 'Use the five-day scan to confirm a match.'
+        return { ...match, blockedReason, reviewHash: blockedReason ? null : movementReviewHash(closeId, closeUpdatedAt, match) }
+      }),
+    }
+  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
 }
 
 export type ApplyMovementMatchInput = {
@@ -1635,6 +1694,23 @@ function toAppliedMatch(row: {
  * idempotency until a stored unique key is added post-rotation.
  */
 export async function applyMovementMatch(userId: string, input: ApplyMovementMatchInput): Promise<AppliedMovementMatch> {
+  return writeMovement(userId, input)
+}
+
+type ConfirmMovementInput = Pick<ApplyMovementMatchInput, 'closeId' | 'kind' | 'fromTransactionId' | 'toTransactionId' | 'matchedCents'> &
+  { expectedUpdatedAt: string; reviewHash: string; confirmed: true }
+
+export async function confirmMovementMatch(userId: string, input: ConfirmMovementInput) {
+  if (input.confirmed !== true || !input.expectedUpdatedAt || typeof input.reviewHash !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(input.reviewHash) || !Number.isSafeInteger(input.matchedCents)) {
+    throw new TaxCloseServiceError('Review and confirm one proposed match first.', 400)
+  }
+  return writeMovement(userId, {
+    ...input, remainderCents: 0, reviewerUserId: userId, idempotencyKey: input.reviewHash,
+  }, input.reviewHash)
+}
+
+async function writeMovement(userId: string, input: ApplyMovementMatchInput, reviewHash?: string): Promise<AppliedMovementMatch> {
   const key = input.idempotencyKey.trim()
   if (!key || key.length > 200) throw new TaxCloseServiceError('idempotencyKey is required.', 400)
   const matchedCents = input.matchedCents
@@ -1657,7 +1733,7 @@ export async function applyMovementMatch(userId: string, input: ApplyMovementMat
   // are not FKs and creating a match does not update the bank entries.
   for (let attempt = 0; ; attempt++) {
     try {
-      return await prisma.$transaction(db => applyLockedMovement(db, userId, input, remainderCents),
+      return await prisma.$transaction(db => applyLockedMovement(db, userId, input, remainderCents, reviewHash),
         { isolationLevel: 'Serializable', timeout: 15_000 })
     } catch (error) {
       if (!isSerializationConflict(error)) throw error
@@ -1668,7 +1744,7 @@ export async function applyMovementMatch(userId: string, input: ApplyMovementMat
   }
 }
 
-async function applyLockedMovement(db: Prisma.TransactionClient, userId: string, input: ApplyMovementMatchInput, remainderCents: Cents) {
+async function applyLockedMovement(db: Prisma.TransactionClient, userId: string, input: ApplyMovementMatchInput, remainderCents: Cents, reviewHash?: string) {
   const { closeId, matchedCents } = input
   await acquirePeriodLockGate(db, userId, false)
   await lockOwnedClose(db, userId, closeId)
@@ -1769,6 +1845,18 @@ async function applyLockedMovement(db: Prisma.TransactionClient, userId: string,
     )
   }
 
+  if (reviewHash !== undefined) {
+    // A close revision alone cannot detect a new import, memo edit, or allocation.
+    // Re-run both directions of the scan inside *every* Serializable attempt.
+    const { matches } = await scanMovements(db, userId, close, REVIEW_WINDOW_DAYS, { reviewed: input })
+    const pair = matches.find(match => match.toTransactionId === input.toTransactionId)
+    if (!pair || movementReviewHash(closeId, input.expectedUpdatedAt, pair) !== reviewHash) {
+      throw new TaxCloseServiceError('The proposed match changed or is no longer unique. Scan again.', 409, 'STALE_MOVEMENT')
+    }
+    if ((await allocationConflicts(db, userId, closeId, [pair])).size) {
+      throw new TaxCloseServiceError('Review the existing allocation before matching. Scan again.', 409, 'ALLOCATION_CONFLICT')
+    }
+  }
   const created = await db.movementMatch.create({
     data: {
       userId,

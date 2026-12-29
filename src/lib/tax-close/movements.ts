@@ -48,7 +48,7 @@ export function classifyMovementKind(fromCard: boolean, toCard: boolean): Propos
  */
 export function proposeMovementMatches(
   legs: MovementLeg[],
-  options: { windowDays?: number } = {},
+  options: { windowDays?: number; onlyFromTransactionId?: string } = {},
 ): MovementMatchResult {
   const windowDays = options.windowDays ?? 5
   for (const leg of legs) assertCents(leg.amountCents, `leg ${leg.transactionId} amount`)
@@ -65,6 +65,8 @@ export function proposeMovementMatches(
 
   for (const from of ordered) {
     if (from.amountCents >= 0) continue
+    // For a single confirmation, still count *all* possible legs on both sides.
+    if (options.onlyFromTransactionId !== undefined && from.transactionId !== options.onlyFromTransactionId) continue
     const candidates = counterparts(from)
     if (candidates.length !== 1) continue
     const [to] = candidates

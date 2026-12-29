@@ -3,7 +3,7 @@ import pg from 'pg'
 /** Disposable Postgres only. Queue both service calls before releasing the
  * row. A second waiter may be behind the first on a row or an advisory lock. */
 export async function raceAtRow(
-  url: string, table: 'Transaction' | 'TaxClose', id: string,
+  url: string, table: 'Transaction' | 'TaxClose' | 'Account', id: string,
   first: () => Promise<unknown>, second: () => Promise<unknown>,
 ) {
   const holder = new pg.Client({ connectionString: url })

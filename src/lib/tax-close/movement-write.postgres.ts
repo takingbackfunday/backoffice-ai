@@ -11,11 +11,17 @@ vi.mock('@/lib/prisma', async () => {
 })
 
 import { prisma as db } from '@/lib/prisma'
+import { requireActiveAccount } from '@/lib/accounts'
+import { acquirePeriodLockGate } from '@/lib/period-locks/guard'
+import { allocationBatchService } from './allocation-batches'
 import { setTransactionSplits } from '@/lib/ledger/splits-service'
 import { deleteOwnedTransactions } from '@/lib/transactions/delete-transactions'
 import { MatchedMovementEditError, runMatchedLegShapeEdit } from '@/lib/transactions/movement-edit-guard'
-import { applyMovementMatch, createTaxClose, deleteTaxClose, listCloseMovementMatches, lockOwnedClose, proposeCloseMovements, unmatchMovementMatch, updateTaxClose } from './service'
-import { freezeTaxClose } from './report'
+import {
+  applyAllocation, applyMovementMatch, confirmMovementMatch, createTaxClose, deleteTaxClose,
+  listCloseMovementMatches, lockOwnedClose, proposeCloseMovements, reviewCloseMovements, unmatchMovementMatch, updateTaxClose,
+} from './service'
+import { buildTaxCloseReport, freezeTaxClose } from './report'
 import { raceAtRow } from './race-at-row.postgres-helper'
 
 const url = process.env.PHASE_C_TEST_DATABASE_URL!
@@ -58,6 +64,189 @@ const lockPeriod = () => db.periodLock.create({ data: { userId: f.userId, reason
   lockedThroughDate: new Date('2025-01-10') } })
 const removeAccount = () => updateTaxClose(f.userId, { closeId: f.close.id, expectedUpdatedAt: f.close.updatedAt,
   accountIds: [f.out.accountId] })
+
+async function review() {
+  const { closeId, closeUpdatedAt, matches } = await reviewCloseMovements(f.userId, f.close.id)
+  expect(matches).toHaveLength(1)
+  const { reviewHash, kind, fromTransactionId, toTransactionId, matchedCents } = matches[0]
+  if (!reviewHash) throw new Error('Expected a confirmable pair')
+  return { closeId, expectedUpdatedAt: closeUpdatedAt, reviewHash, confirmed: true as const,
+    kind, fromTransactionId, toTransactionId, matchedCents }
+}
+
+it('confirms only once on concurrent retries, records the owner and cannot resurrect an undone pair', async () => {
+  const input = await review()
+  const confirm = () => confirmMovementMatch(f.userId, input)
+  const results = await raceAtRow(url, 'TaxClose', f.close.id, confirm, confirm)
+  const rows = await matches()
+  expect(rows).toHaveLength(1)
+  expect(rows[0].reviewerUserId).toBe(f.userId)
+  const after = await revision()
+  expect(after > input.expectedUpdatedAt).toBe(true)
+  for (const result of results) expect(result).toMatchObject({
+    status: 'fulfilled', value: { matchId: rows[0].id, closeUpdatedAt: after },
+  })
+  await unmatchMovementMatch(f.userId, { closeId: f.close.id, matchId: rows[0].id, expectedUpdatedAt: after })
+  await expect(confirm()).rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
+  await expect(confirmMovementMatch(f.userId, { ...input, expectedUpdatedAt: await revision() }))
+    .rejects.toMatchObject({ status: 409, code: 'STALE_MOVEMENT' })
+  expect(await matches()).toEqual([])
+})
+
+it('counts a card purchase once after confirming its payment and ignores an out-of-window credit', async () => {
+  await db.account.update({ where: { id: f.credit.accountId }, data: { type: 'CREDIT_CARD' } })
+  const purchase = await f.leg('purchase', f.credit.accountId, '-500.01', '2025-01-09')
+  await applyAllocation(f.userId, {
+    closeId: f.close.id, transactionId: purchase.id, expectedRevision: 0, idempotencyKey: randomUUID(),
+    lines: [{ treatment: 'expense', amountCents: -50_001 }],
+  })
+  const input = await review()
+  await f.leg('outside', f.credit.accountId, '500.01', '2025-01-16')
+  await expect(confirmMovementMatch(f.userId, input)).resolves.toMatchObject({ kind: 'CARD_SETTLEMENT', remainderCents: 0 })
+  const report = await buildTaxCloseReport(f.userId, f.close.id)
+  expect(report.candidateTaxLines).toEqual({ expenseCents: 50_001, rentIncomeCents: 0 })
+  expect(report.bridge.buckets.excluded).toMatchObject({ count: 2, inflowCents: 50_001, outflowCents: 50_001 })
+  expect(report.unresolvedItems).toHaveLength(1)
+  expect(report.bridge.ties).toBe(true)
+})
+
+it('invalidates the review when a refund label appears and exposes the warning on rescan', async () => {
+  const input = await review()
+  await db.transaction.update({ where: { id: f.credit.id }, data: { category: 'Merchant refund' } })
+  await expect(confirmMovementMatch(f.userId, input)).rejects.toMatchObject({ status: 409, code: 'STALE_MOVEMENT' })
+  const fresh = await reviewCloseMovements(f.userId, f.close.id)
+  expect(fresh.matches[0].refundLabelConflict).toBe(true)
+  expect(fresh.matches[0].reviewHash).not.toBe(input.reviewHash)
+  expect(await matches()).toEqual([])
+})
+
+it.each(['credit', 'debit', 'split', 'memo', 'account', 'date', 'hash'] as const)('rejects stale %s evidence even at the same close revision', async change => {
+  const input = await review()
+  if (change === 'debit') await f.leg('other', f.out.accountId, '-500.01', '2025-01-16')
+  if (change === 'credit' || change === 'split') {
+    const other = await f.leg('other', f.credit.accountId, '500.01', '2025-01-15')
+    if (change === 'split') await setTransactionSplits(f.userId, other.id, {
+      expectedSplitRevision: 0, lines: [{ amountCents: 30_001 }, { amountCents: 20_000 }],
+    })
+  }
+  if (change === 'memo') await db.transaction.update({ where: { id: f.out.id }, data: { description: 'Store refund' } })
+  if (change === 'account') await db.account.update({ where: { id: f.credit.accountId }, data: { name: 'Different savings' } })
+  if (change === 'date') await db.transaction.update({ where: { id: f.out.id }, data: { date: new Date('2025-01-09') } })
+  if (change === 'hash') input.reviewHash = '0'.repeat(64)
+  await expect(confirmMovementMatch(f.userId, input)).rejects.toMatchObject({ status: 409, code: 'STALE_MOVEMENT' })
+  expect(await matches()).toEqual([])
+  expect(await revision()).toBe(input.expectedUpdatedAt)
+})
+
+it.each(['locked', 'final'] as const)('withdraws confirmation and refuses the prior scan when %s', async reason => {
+  const input = await review()
+  if (reason === 'locked') await lockPeriod()
+  else {
+    const draft = await freezeTaxClose(f.userId, f.close.id)
+    await db.closeSnapshot.update({ where: { id: draft.id }, data: { isDraft: false } })
+  }
+  const fresh = await reviewCloseMovements(f.userId, f.close.id)
+  expect(fresh.matches[0]).toMatchObject({ reviewHash: null, blockedReason: expect.any(String) })
+  await expect(confirmMovementMatch(f.userId, input)).rejects.toMatchObject({
+    status: 409, code: reason === 'locked' ? 'PERIOD_LOCKED' : 'CLOSE_FINALIZED',
+  })
+  expect(await matches()).toEqual([])
+})
+
+it('rejects a foreign owner, foreign leg and wrong close without revealing the pair', async () => {
+  const input = await review()
+  const other = await seed()
+  await expect(reviewCloseMovements(other.userId, input.closeId)).rejects.toMatchObject({ status: 404 })
+  await expect(confirmMovementMatch(other.userId, input)).rejects.toMatchObject({ status: 404 })
+  await expect(confirmMovementMatch(f.userId, { ...input, toTransactionId: other.credit.id })).rejects.toMatchObject({ status: 404 })
+  await expect(confirmMovementMatch(f.userId, { ...input, closeId: other.close.id })).rejects.toMatchObject({ status: 404 })
+  expect(await matches()).toEqual([])
+})
+
+const allocate = (treatment: 'expense' | 'excluded', expectedRevision = 0) => applyAllocation(f.userId, {
+  closeId: f.close.id, transactionId: f.out.id, expectedRevision, idempotencyKey: randomUUID(),
+  lines: [{ treatment, amountCents: -50_001 }],
+})
+
+it('refuses competing allocations in either order without rewriting a reviewed exclusion', async () => {
+  const before = await review()
+  await allocate('expense')
+  await expect(confirmMovementMatch(f.userId, before)).rejects.toMatchObject({ status: 409, code: 'ALLOCATION_CONFLICT' })
+  expect((await reviewCloseMovements(f.userId, f.close.id)).matches[0].reviewHash).toBeNull()
+  const excluded = await allocate('excluded', 1)
+  await confirmMovementMatch(f.userId, await review())
+  await expect(allocate('expense', 2)).rejects.toMatchObject({ status: 409, code: 'MATCHED_MOVEMENT' })
+  expect(await db.allocationSet.findMany({ where: { closeId: f.close.id, isActive: true }, select: { id: true } }))
+    .toEqual([{ id: excluded.setId }])
+})
+
+it.each([false, true])('cannot commit a competing allocation alongside confirmation (allocation queued first: %s)', async allocationFirst => {
+  const input = await review()
+  const confirm = () => confirmMovementMatch(f.userId, input)
+  const expense = () => allocate('expense')
+  const results = await raceAtRow(url, 'TaxClose', f.close.id, allocationFirst ? expense : confirm, allocationFirst ? confirm : expense)
+  expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+  expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { status: 409 } })
+  const active = await db.allocationSet.count({ where: { closeId: f.close.id, isActive: true } })
+  expect(active + (await matches()).length).toBe(1)
+})
+
+it.each([false, true])('serializes a competing CSV credit with confirmation (import first: %s)', async importFirst => {
+  const input = await review()
+  const confirm = () => confirmMovementMatch(f.userId, input)
+  const accountId = f.credit.accountId
+  // Mirror the import route's period gate, account lock and lastImportAt update.
+  const importCredit = () => db.$transaction(async tx => {
+    await acquirePeriodLockGate(tx, f.userId, false)
+    await requireActiveAccount(tx, f.userId, accountId)
+    await tx.transaction.create({ data: {
+      accountId, duplicateHash: randomUUID(), date: f.credit.date, amount: f.credit.amount,
+      description: 'Separate credit', rawData: {},
+    } })
+    await tx.account.update({ where: { id: accountId }, data: { lastImportAt: new Date() } })
+  })
+  const results = await raceAtRow(url, 'Account', accountId, importFirst ? importCredit : confirm, importFirst ? confirm : importCredit)
+  expect(results[importFirst ? 0 : 1].status).toBe('fulfilled')
+  if (importFirst) expect(results[1]).toMatchObject({ status: 'rejected', reason: { status: 409, code: 'STALE_MOVEMENT' } })
+  else expect(results[0]).toMatchObject({ status: 'fulfilled', value: { toTransactionId: f.credit.id } })
+  expect(await matches()).toHaveLength(importFirst ? 0 : 1)
+})
+
+it.each([false, true])('rejects overlapping batch and match writes (batch queued first: %s)', async batchFirst => {
+  vi.stubEnv('CLOSE_VELOCITY_ENABLED', '1')
+  try {
+    const { userId, close, out } = f
+    const project = await db.project.create({ data: { userId, name: 'Rental', slug: 'test-rental', type: 'PROPERTY' } })
+    const group = await db.categoryGroup.create({ data: { userId, name: 'Expenses', taxType: 'expense' } })
+    const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Insurance' } })
+    await db.transaction.update({ where: { id: out.id }, data: { projectId: project.id, categoryId: category.id } })
+    const service = allocationBatchService(db)
+    const batch = await service.propose(userId, {
+      closeId: close.id, requestId: randomUUID(), selection: [out.id], ownerMap: { [project.id]: 'Fixture owner' },
+    })
+    const { reviewVersion } = await service.review(userId, close.id, batch.id)
+    const apply = () => service.resolve(userId, close.id, batch.id, reviewVersion, 'apply')
+    const input = await review()
+    const confirm = () => confirmMovementMatch(userId, input)
+    const results = await raceAtRow(url, 'Transaction', out.id, batchFirst ? apply : confirm, batchFirst ? confirm : apply)
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+    expect(results.find(result => result.status === 'rejected')).toMatchObject({ reason: { status: 409 } })
+    const active = await db.allocationSet.count({ where: { closeId: close.id, isActive: true } })
+    expect(active + (await matches()).length).toBe(1)
+  } finally { vi.unstubAllEnvs() }
+})
+
+it.each([false, true])('serializes date edits with confirmation (edit first: %s)', async editFirst => {
+  const input = await review()
+  const confirm = () => confirmMovementMatch(f.userId, input)
+  const edit = () => runMatchedLegShapeEdit(f.userId, f.out.id, tx => tx.transaction.update({
+    where: { id: f.out.id }, data: { date: new Date('2025-01-09') },
+  }))
+  const [winner, loser] = await raceAtRow(url, 'Transaction', f.out.id, editFirst ? edit : confirm, editFirst ? confirm : edit)
+  expect(winner.status).toBe('fulfilled')
+  expect(loser).toMatchObject({ status: 'rejected', reason: { status: 409, code: editFirst ? 'STALE_MOVEMENT' : 'MATCHED_MOVEMENT' } })
+  expect(await matches()).toHaveLength(editFirst ? 0 : 1)
+})
 
 it('returns one persisted match for simultaneous retries and advances the edit token only on creation', async () => {
   const results = await raceAtRow(url, 'TaxClose', f.close.id, f.apply, f.apply)
@@ -292,7 +481,7 @@ it('refuses a match against a revision superseded by another close edit, then ac
 })
 
 it('requires the current revision for a new match but replays an existing match without one', async () => {
-  const { expectedUpdatedAt: _omitted, ...withoutRevision } = f.input
+  const withoutRevision = { ...f.input, expectedUpdatedAt: undefined }
   await expect(applyMovementMatch(f.userId, withoutRevision)).rejects.toMatchObject({ status: 409, code: 'STALE_CLOSE' })
   expect(await matches()).toEqual([])
   await expect(applyMovementMatch(f.userId, { ...f.input, expectedUpdatedAt: '2000-01-01T00:00:00.000Z' }))

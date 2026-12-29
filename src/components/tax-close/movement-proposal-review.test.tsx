@@ -58,7 +58,7 @@ describe('MovementProposalReview (R2-v1)', () => {
     expect(html).toContain('Transfer from checking')
     expect(html).toContain('1 match')
     expect(html).toContain('1 unmatched')
-    expect(html).toContain('Saving matches is a separate, gated step.')
+    expect(html).toContain('Read-only review.')
     expect(html).not.toContain('tx-out')
     expect(html).not.toContain('tx-in')
     expect(html).not.toContain('<button')
@@ -104,5 +104,27 @@ describe('MovementProposalReview (R2-v1)', () => {
       matches: [match({ fromLeg: { ...base.fromLeg, description: '' } })],
     }))
     expect(html).toContain('No description')
+  })
+})
+
+describe('Owner confirmation eligibility', () => {
+  const renderReview = (value: MovementProposal) => renderToStaticMarkup(
+    <MovementProposalReview proposal={value} closeId="close-1" onConfirm={() => {}} />,
+  )
+  const candidate = { ...match(), reviewHash: 'a'.repeat(64), refundLabelConflict: true }
+  const reviewed = proposal({ closeId: 'close-1', closeUpdatedAt: '2026-01-01T00:00:00.000Z', matches: [candidate] })
+  it('calls out refund-label conflicts at the pair', () => {
+    const html = renderReview(reviewed)
+    expect(html).toContain('The incoming entry is labeled as a refund')
+    expect(html).toContain('Confirm transfer')
+  })
+  it('never offers a write from an incomplete, blocked, stale-scope or unequal review', () => {
+    for (const value of [
+      { ...reviewed, closeId: 'other' }, { ...reviewed, closeUpdatedAt: undefined },
+      ...[{ reviewHash: null }, { blockedReason: 'Locked' }, { fromLeg: undefined },
+        { remainderCents: 1 }, { matchedCents: 10 }, { toTransactionId: 'not-reviewed' },
+        { toLeg: { ...candidate.toLeg, currency: 'CAD' } }].map(changes =>
+        ({ ...reviewed, matches: [{ ...candidate, ...changes }] })),
+    ]) expect(renderReview(value)).not.toContain('<button')
   })
 })

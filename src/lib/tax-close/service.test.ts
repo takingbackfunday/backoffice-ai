@@ -48,6 +48,7 @@ beforeEach(() => {
   mocks.projectFindMany.mockResolvedValue([])
   mocks.transactionFindMany.mockResolvedValue([])
   mocks.runTransaction.mockImplementation(async (cb: (txn: unknown) => unknown) => cb({
+    movementMatch: { findFirst: vi.fn().mockResolvedValue(null) },
     allocationSet: { findFirst: mocks.setFindFirst, create: mocks.setCreate, update: mocks.setUpdate },
     project: { findMany: mocks.projectFindMany },
   }))

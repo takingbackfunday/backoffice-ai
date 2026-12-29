@@ -168,8 +168,15 @@ export type ProposedMatch = {
   fromLeg?: ProposedMatchLeg
   toLeg?: ProposedMatchLeg
 }
+export type MovementCandidate = ProposedMatch & {
+  reviewHash?: string | null
+  blockedReason?: string | null
+  refundLabelConflict?: boolean
+}
 export type MovementProposal = {
-  matches: ProposedMatch[]
+  closeId?: string
+  closeUpdatedAt?: string
+  matches: MovementCandidate[]
   unmatchedTransactionIds: string[]
   alreadyMatchedPairCount?: number
 }

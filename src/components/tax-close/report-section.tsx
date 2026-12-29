@@ -6,7 +6,7 @@ import { projectIdOf } from '@/lib/project-display'
 import {
   ApiError, MovementProposal, SnapshotSummary, TaxCloseReportDto, formatCents, taxApi,
 } from './fmt'
-import { MovementProposalReview } from './movement-proposal-review'
+import { kindLabel, MovementProposalReview, type ReviewedMovement } from './movement-proposal-review'
 import { MovementMatchRecovery } from './movement-match-recovery'
 
 // Mirror of TAX_CLOSE_EXPORT_PATH in `@/lib/tax-close/report` (a server-only
@@ -16,6 +16,7 @@ const TAX_CLOSE_EXPORT_PATH = '/api/finance/tax-close-export'
 export function ReportSection({ closeId, onChanged }: { closeId: string; onChanged: () => void }) {
   const [report, setReport] = useState<TaxCloseReportDto | null>(null)
   const [proposal, setProposal] = useState<MovementProposal | null>(null)
+  const [savedVersion, setSavedVersion] = useState(0)
   const [snapshots, setSnapshots] = useState<SnapshotSummary[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -44,6 +45,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
   async function propose() {
     setBusy(true)
     setError(null)
+    setNotice(null)
     setProposal(null)
     try {
       setProposal(await taxApi<MovementProposal>(`/api/finance/tax-close/${closeId}/movements/propose`, {
@@ -54,6 +56,53 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
       setError(err instanceof ApiError ? err.message : 'Could not scan movements.')
     } finally {
       setBusy(false)
+    }
+  }
+
+  function invalidateReview() {
+    setProposal(null)
+    setReport(null)
+    setConfirmed(false)
+    setAcknowledgedAttested(false)
+    setLockThrough(false)
+    onChanged()
+  }
+
+  async function confirmPair(pair: ReviewedMovement) {
+    if (busy || proposal?.closeId !== closeId || !proposal.closeUpdatedAt) return
+    const { fromLeg, toLeg, kind, fromTransactionId, toTransactionId, matchedCents, reviewHash } = pair
+    const label = kindLabel(kind).toLowerCase()
+    const account = (leg: typeof fromLeg) => `${leg.accountName} (${leg.accountReference}) on ${leg.date}`
+    const warning = pair.refundLabelConflict ? 'The credit is labeled as a refund. Confirm only if you verified it is not a merchant refund.\n\n' : ''
+    if (!window.confirm(`${warning}Confirm this ${label} of ${formatCents(matchedCents)} ${fromLeg.currency} from ${account(fromLeg)} to ${account(toLeg)}?\n\n` +
+      'Both entries stay in your books. This close will exclude the matched amounts from income and expenses. You can unmatch while the close and both periods are editable.\n\n' +
+      `Outflow: ${fromLeg.description || 'No description'}\nInflow: ${toLeg.description || 'No description'}`)) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const saved = await taxApi<{ matchId: string; closeId: string }>(
+        `/api/finance/tax-close/${encodeURIComponent(closeId)}/movements/confirm`,
+        { method: 'POST', body: {
+          confirmed: true, expectedUpdatedAt: proposal.closeUpdatedAt, reviewHash,
+          kind, fromTransactionId, toTransactionId, matchedCents,
+        } },
+      )
+      if (!saved?.matchId || saved.closeId !== closeId) throw new Error('Unexpected match response')
+      setNotice(`${kindLabel(kind)} saved. See Saved matches below. Scan again to review another pair.`)
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        const reason = err.code === 'STALE_CLOSE' ? 'This close changed since your scan.'
+          : err.status === 400 ? 'The entries no longer match the reviewed pair.' : err.message
+        setError(`${reason} Check saved matches and scan again before retrying.`)
+      } else {
+        setError('Could not verify whether the match was saved. Check saved matches before trying again.')
+      }
+    } finally {
+      // A lost response may still mean a successful write. Never reuse that scan or approval preview.
+      setSavedVersion(version => version + 1)
+      setBusy(false)
+      invalidateReview()
     }
   }
 
@@ -76,14 +125,17 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
       setNotice(`${frozen.isDraft ? 'Draft' : 'Final handoff'} saved as revision ${frozen.revision}.`)
       setConfirmed(false)
       setAcknowledgedAttested(false)
-      if (final) setReport(null)
+      if (final) {
+        setReport(null)
+        setProposal(null)
+        setSavedVersion(version => version + 1)
+      }
       onChanged()
       setSnapshots(await taxApi<SnapshotSummary[]>(`/api/finance/tax-close/${closeId}/snapshots`))
     } catch (err) {
       if (final && err instanceof ApiError && err.status === 409) {
-        setConfirmed(false)
-        setAcknowledgedAttested(false)
-        setReport(null)
+        setSavedVersion(version => version + 1)
+        invalidateReview()
       }
       setError(err instanceof ApiError ? err.message : 'Could not freeze the close.')
     } finally {
@@ -266,14 +318,16 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
         </div>
       )}
 
-      {proposal && <MovementProposalReview proposal={proposal} />}
+      {proposal && <MovementProposalReview proposal={proposal} closeId={closeId} busy={busy} onConfirm={confirmPair} />}
 
       <MovementMatchRecovery
+        key={`${closeId}:${savedVersion}`}
         closeId={closeId}
+        disabled={busy}
+        onUnmatching={setBusy}
         onChanged={() => {
-          setProposal(null)
-          setReport(null)
-          onChanged()
+          setNotice(null)
+          invalidateReview()
         }}
       />
 

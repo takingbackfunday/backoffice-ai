@@ -93,7 +93,9 @@ export function SavedMovementMatchesView({
   )
 }
 
-export function MovementMatchRecovery({ closeId, onChanged }: { closeId: string; onChanged: () => void }) {
+export function MovementMatchRecovery({ closeId, onChanged, disabled = false, onUnmatching }: {
+  closeId: string; onChanged: () => void; disabled?: boolean; onUnmatching?: (busy: boolean) => void
+}) {
   const [view, setView] = useState<CloseMovementMatches | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
@@ -129,10 +131,11 @@ export function MovementMatchRecovery({ closeId, onChanged }: { closeId: string;
   }
 
   async function unmatch(match: SavedMovementMatch) {
-    if (!view || busy || !match.fromLeg || !match.toLeg) return
+    if (!view || disabled || busy || !match.fromLeg || !match.toLeg) return
     const summary = `${formatCents(match.matchedCents)} ${match.fromLeg.currency} between ${match.fromLeg.accountName} and ${match.toLeg.accountName}`
     if (!window.confirm(`Remove this saved ${kindLabel(match.kind).toLowerCase()} match of ${summary}? Both entries stay in your books; you can edit them again and scan later.`)) return
     setBusy(true)
+    onUnmatching?.(true)
     setError(null)
     setNotice(null)
     try {
@@ -146,13 +149,13 @@ export function MovementMatchRecovery({ closeId, onChanged }: { closeId: string;
         matches: current.matches.filter(item => item.id !== match.id),
       } : current)
       setNotice('Match removed. Both entries can be edited again.')
-      await refresh()
-      onChanged()
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not remove the match.')
-      if (err instanceof ApiError && (err.status === 409 || err.status === 404)) await refresh()
     } finally {
+      await refresh()
       setBusy(false)
+      onUnmatching?.(false)
+      onChanged()
     }
   }
 
@@ -160,7 +163,7 @@ export function MovementMatchRecovery({ closeId, onChanged }: { closeId: string;
     <SavedMovementMatchesView
       view={view}
       loading={loading}
-      busy={busy}
+      busy={busy || disabled || loading}
       error={error}
       notice={notice}
       onUnmatch={match => void unmatch(match)}
