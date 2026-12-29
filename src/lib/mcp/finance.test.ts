@@ -1709,14 +1709,16 @@ describe('finance MCP', () => {
     })
 
     mocks.listTransactions.mockResolvedValue([
-      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' }, _count: { splits: 0 } },
-      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'CHECKING', currency: 'USD' }, _count: { splits: 0 } },
+      { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), description: 'Transfer to savings', account: { type: 'CHECKING', currency: 'USD', name: 'Checking', bankAccountHint: '4321' }, _count: { splits: 0 } },
+      { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), description: 'Transfer from checking', account: { type: 'CHECKING', currency: 'USD', name: 'Savings', bankAccountHint: null }, _count: { splits: 0 } },
     ])
     mocks.movementMatchFindMany.mockResolvedValue([])
     const moves = await rpcBodyForTool('propose_close_movements', { closeId: 'close-1', windowDays: 5 })
-    expect(JSON.parse(moves.result.content[0].text)).toMatchObject({
+    const movesJson = JSON.parse(moves.result.content[0].text)
+    expect(movesJson).toMatchObject({
       matches: [{ kind: 'TRANSFER', matchedCents: 50000 }], alreadyMatchedPairCount: 0,
     })
+    expect(movesJson.matches[0]).not.toHaveProperty('fromLeg')
     mocks.movementMatchFindMany.mockResolvedValue([{ fromTransactionId: 'tx-out', toTransactionId: 'tx-in' }])
     const matchedMoves = await rpcBodyForTool('propose_close_movements', { closeId: 'close-1', windowDays: 5 })
     expect(JSON.parse(matchedMoves.result.content[0].text)).toMatchObject({ matches: [], alreadyMatchedPairCount: 1 })

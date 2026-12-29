@@ -200,8 +200,20 @@ export const listCloseUnresolvedItemsTool = async (userId: string, input: z.infe
   return { items, count: items.length, totalCount, limit, offset, nextOffset, truncated: nextOffset !== null }
 }
 
-export const proposeCloseMovementsTool = (userId: string, input: z.infer<typeof proposeCloseMovementsSchema>) =>
-  proposeCloseMovements(userId, input.closeId, input.windowDays ?? 5, { includeMatched: input.includeMatched ?? false })
+export const proposeCloseMovementsTool = async (userId: string, input: z.infer<typeof proposeCloseMovementsSchema>) => {
+  const result = await proposeCloseMovements(userId, input.closeId, input.windowDays ?? 5, {
+    includeMatched: input.includeMatched ?? false,
+  })
+  // Keep the published MCP output contract unchanged while the owner UI uses
+  // the enriched service response (R2-v1).
+  return {
+    matches: result.matches.map(({ kind, fromTransactionId, toTransactionId, matchedCents, remainderCents }) => ({
+      kind, fromTransactionId, toTransactionId, matchedCents, remainderCents,
+    })),
+    unmatchedTransactionIds: result.unmatchedTransactionIds,
+    alreadyMatchedPairCount: result.alreadyMatchedPairCount,
+  }
+}
 
 export const listCloseSnapshotsTool = async (userId: string, input: z.infer<typeof listCloseSnapshotsSchema>) => {
   const items = await listCloseSnapshots(userId, input.closeId)

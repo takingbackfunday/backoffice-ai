@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Prisma, PrismaClient } from '@/generated/prisma/client'
 import { captureSourceFile, type CaptureInput } from './capture'
-import type { ScopedCheck } from './check'
+import { SCOPE_LIMIT_BATCH_ID, type ScopedCheck } from './check'
 import { SOURCE_STATEMENT_REASON_CODES } from './index'
-import { readScopedStatementChecks } from './read-checks'
+import {
+  checkCommittedUpload, readScopedStatementChecks, SCOPED_CHECK_MAX_BATCHES, SCOPED_CHECK_MAX_LINES,
+  SCOPED_CHECK_MAX_LEDGER_ROWS, SCOPED_CHECK_MAX_REPAIR_CANDIDATES,
+} from './read-checks'
 
 // ---------------------------------------------------------------------------
 // In-memory fake Prisma client. It honours only the query shapes the scoped
 // loader issues (owner-scoped account lookup, declared/observed batch
-// discovery, exact span groupBy, period ledger reads), so the real
-// evaluator runs against realistic batch/line/ledger rows. Repair-candidate
-// lookups return none: repairs are covered by evaluate.test.ts.
+// discovery, period ledger reads), so the real evaluator runs against
+// realistic batch/line/ledger rows.
 // ---------------------------------------------------------------------------
 
 const utc = (d: string) => new Date(`${d}T00:00:00.000Z`)
@@ -83,6 +85,7 @@ interface BatchWhere {
   declaredPeriodStart?: { not?: null; lte?: Date }
   declaredPeriodEnd?: { not?: null; gte?: Date }
   OR?: Array<{ declaredPeriodStart?: null; declaredPeriodEnd?: null }>
+  AND?: Array<{ lines: { some: { accountId: string; date: { gte?: Date; lte?: Date } } } }>
 }
 
 interface BatchFindManyArgs {
@@ -90,6 +93,7 @@ interface BatchFindManyArgs {
   select?: { id: true }
   include?: { lines: { where: { accountId: string }; orderBy: { sourceOrdinal: 'asc' } } }
   orderBy?: Array<Record<string, 'asc' | 'desc'>>
+  take?: number
 }
 
 function makeLine(over: Partial<FakeLine> & { ordinal: number }): FakeLine {
@@ -171,6 +175,10 @@ function matchesBatch(b: FakeBatch, where: BatchWhere | undefined): boolean {
   if (where.accountId !== undefined && b.accountId !== where.accountId) return false
   if (where.supersededBy === null && b.supersededBy !== null) return false
   if (where.id?.in && !where.id.in.includes(b.id)) return false
+  for (const { lines: { some } } of where.AND ?? []) {
+    if (!b.lines.some(line => line.accountId === some.accountId &&
+      (!some.date.gte || line.date >= some.date.gte) && (!some.date.lte || line.date <= some.date.lte))) return false
+  }
   if (where.OR) {
     const ok = where.OR.some(cond =>
       Object.entries(cond).every(([key, value]) => (value === null ? b[key as 'declaredPeriodStart' | 'declaredPeriodEnd'] === null : true)))
@@ -193,6 +201,7 @@ function createFakeDb(seed: {
   accounts?: FakeAccount[]
   batches?: FakeBatch[]
   transactions?: FakeLedger[]
+  repairCandidates?: FakeLine[]
 } = {}) {
   const accounts = seed.accounts ?? [{ id: 'acct-1', userId: 'user-1', currency: 'USD', archivedAt: null }]
   const batches = seed.batches ?? []
@@ -203,7 +212,6 @@ function createFakeDb(seed: {
     events: [] as string[],
     accountFindFirst: [] as Array<{ where: { id: string; userId: string } }>,
     batchFindMany: [] as BatchFindManyArgs[],
-    groupBy: [] as Array<{ where: { accountId: string; batchId: { in: string[] } } }>,
     ledgerFindMany: [] as Array<{ where: { accountId: string; date?: { gte: Date; lt: Date }; id?: { in: string[] } } }>,
     lineFindMany: 0,
   }
@@ -240,46 +248,68 @@ function createFakeDb(seed: {
             return 0
           })
         }
+        const limited = args.take ? filtered.slice(0, args.take) : filtered
         if (args.include) {
           const lineAccountId = args.include.lines.where.accountId
-          return filtered.map(b => ({
+          return limited.map(b => ({
             ...b,
             lines: b.lines
               .filter(l => l.accountId === lineAccountId)
               .sort((x, y) => x.sourceOrdinal - y.sourceOrdinal),
           }))
         }
-        if (args.select) return filtered.map(b => ({ id: b.id }))
-        return filtered
+        if (args.select) return limited.map(b => ({ id: b.id }))
+        return limited
       },
     },
     sourceStatementLine: {
-      groupBy: async (args: { by: string[]; where: { accountId: string; batchId: { in: string[] } } }) => {
-        calls.groupBy.push(args)
-        const rows: Array<{ batchId: string; _min: { date: Date | null }; _max: { date: Date | null } }> = []
+      findMany: async (args: {
+        where?: { accountId?: string; batchId?: { in: string[] }; bankHash?: { in: string[] }; outcome?: string }
+        orderBy?: Array<Record<string, 'asc' | 'desc'>>
+        take?: number
+        select?: Record<string, unknown>
+      }) => {
+        calls.lineFindMany++
+        if (!args.where?.batchId?.in) {
+          const { accountId, bankHash, outcome } = args.where ?? {}
+          return (seed.repairCandidates ?? []).filter(l => l.accountId === accountId &&
+            l.outcome === outcome && bankHash?.in.includes(l.bankHash)).slice(0, args.take)
+        }
+        const rows: Array<FakeLine & { batchId: string }> = []
         for (const batchId of args.where.batchId.in) {
           const batch = batches.find(b => b.id === batchId)
-          const lines = (batch?.lines ?? []).filter(l => l.accountId === args.where.accountId)
-          if (!lines.length) continue
-          const dates = lines.map(l => l.date).sort((a, b) => a.getTime() - b.getTime())
-          rows.push({ batchId, _min: { date: dates[0] }, _max: { date: dates[dates.length - 1] } })
+          if (!batch) continue
+          for (const line of batch.lines) {
+            if (args.where.accountId && line.accountId !== args.where.accountId) continue
+            rows.push({ ...line, batchId })
+          }
         }
-        return rows
-      },
-      findMany: async () => {
-        calls.lineFindMany++
-        return []
+        if (args.orderBy?.length) {
+          rows.sort((a, b) => {
+            for (const clause of args.orderBy ?? []) {
+              const key = Object.keys(clause)[0] as 'batchId' | 'sourceOrdinal'
+              const dir = clause[key]
+              const av = a[key]
+              const bv = b[key]
+              const cmp = av < bv ? -1 : av > bv ? 1 : 0
+              if (cmp) return dir === 'desc' ? -cmp : cmp
+            }
+            return 0
+          })
+        }
+        return args.take ? rows.slice(0, args.take) : rows
       },
     },
     transaction: {
-      findMany: async (args: { where: { accountId: string; date?: { gte: Date; lt: Date }; id?: { in: string[] } } }) => {
+      findMany: async (args: { where: { accountId: string; date?: { gte: Date; lt: Date }; id?: { in: string[] } }; take?: number }) => {
         calls.ledgerFindMany.push(args)
-        return transactions.filter(t => {
+        const matched = transactions.filter(t => {
           if (t.accountId !== args.where.accountId) return false
           if (args.where.date && !(t.date >= args.where.date.gte && t.date < args.where.date.lt)) return false
           if (args.where.id && !args.where.id.in.includes(t.id)) return false
           return true
         })
+        return args.take ? matched.slice(0, args.take) : matched
       },
     },
   }
@@ -342,6 +372,71 @@ describe('readScopedStatementChecks — flag and transaction envelope', () => {
     const result = await readScopedStatementChecks(db, 'user-1', 'acct-1')
     expect(result?.checks[0]).toMatchObject({ status: 'pass', batchId: 'jan', deliveryCount: 1 })
     expect(calls.accountFindFirst[0]?.where).toEqual({ id: 'acct-1', userId: 'user-1' })
+  })
+})
+
+describe('readScopedStatementChecks — bounded history fails closed', () => {
+  it('returns one explicit limit check when active batches exceed the cap', async () => {
+    const batches = Array.from({ length: SCOPED_CHECK_MAX_BATCHES + 1 }, (_, index) => makeBatch({
+      id: `batch-${index}`,
+      declaredPeriodStart: utc('2026-01-01'),
+      declaredPeriodEnd: utc('2026-01-31'),
+    }))
+    const { db, calls } = createFakeDb({ batches })
+    const result = await readScopedStatementChecks(db, 'user-1', 'acct-1')
+    expect(result?.checks).toEqual([{
+      status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID, asOf: expect.any(String), deliveryCount: 1,
+    }])
+    expect(calls.ledgerFindMany).toHaveLength(0)
+  })
+
+  it('returns one explicit limit check when statement lines exceed the cap', async () => {
+    const batch = makeBatch({
+      id: 'huge-lines',
+      declaredPeriodStart: utc('2026-01-01'),
+      declaredPeriodEnd: utc('2026-01-31'),
+      lines: Array.from({ length: SCOPED_CHECK_MAX_LINES + 1 }, (_, index) =>
+        makeLine({ ordinal: index, bankHash: `hash-${index}` })),
+    })
+    const { db, calls } = createFakeDb({ batches: [batch] })
+    const result = await readScopedStatementChecks(db, 'user-1', 'acct-1')
+    expect(result?.checks).toEqual([{
+      status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID, asOf: expect.any(String), deliveryCount: 1,
+    }])
+    expect(calls.ledgerFindMany).toHaveLength(0)
+  })
+
+  it('returns one explicit limit check when period ledger rows exceed the cap', async () => {
+    const batch = makeBatch({
+      id: 'huge-ledger',
+      declaredPeriodStart: utc('2026-01-01'),
+      declaredPeriodEnd: utc('2026-01-31'),
+      lines: [makeLine({ ordinal: 0, transactionId: 'tx-0', bankHash: 'hash-0' })],
+    })
+    const transactions = Array.from({ length: SCOPED_CHECK_MAX_LEDGER_ROWS + 1 }, (_, index) =>
+      makeLedger(`tx-${index}`, { date: utc('2026-01-05') }))
+    const { db } = createFakeDb({ batches: [batch], transactions })
+    const result = await readScopedStatementChecks(db, 'user-1', 'acct-1')
+    expect(result?.checks).toEqual([{
+      status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID, asOf: expect.any(String), deliveryCount: 1,
+    }])
+    const upload = await checkCommittedUpload(db, 'user-1', 'acct-1', [{ sourceBatchId: batch.id }])
+    expect(upload).toMatchObject({ kind: 'checked', results: [{ status: 'difference', matched: 1 }] })
+    if (upload?.kind === 'checked' && upload.results[0].status === 'difference') {
+      expect(upload.results[0].extra).toHaveLength(SCOPED_CHECK_MAX_LEDGER_ROWS)
+    }
+  })
+
+  it('fails the entire scoped read on repair overflow but checks the complete upload', async () => {
+    const batch = makeBatch({ lines: [makeLine({ ordinal: 0, outcome: 'SOURCE_ONLY' })] })
+    const repairCandidates = Array.from({ length: SCOPED_CHECK_MAX_REPAIR_CANDIDATES + 1 }, (_, i) =>
+      makeLine({ ordinal: 0, transactionId: `repair-${i}` }))
+    const { db } = createFakeDb({ batches: [batch], repairCandidates,
+      transactions: [makeLedger(`repair-${SCOPED_CHECK_MAX_REPAIR_CANDIDATES}`)] })
+    const scoped = await readScopedStatementChecks(db, 'user-1', 'acct-1')
+    expect(scoped?.checks).toMatchObject([{ status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID }])
+    const upload = await checkCommittedUpload(db, 'user-1', 'acct-1', [{ sourceBatchId: batch.id }])
+    expect(upload).toMatchObject({ kind: 'checked', results: [{ status: 'pass', matched: 1 }] })
   })
 })
 
@@ -430,18 +525,37 @@ describe('readScopedStatementChecks — observed-span discovery', () => {
     return { batch, ledgers }
   }
 
+  it('counts only intersecting observed spans, while still rejecting an oversized selection', async () => {
+    const old = Array.from({ length: SCOPED_CHECK_MAX_BATCHES }, (_, i) =>
+      observedDelivery(`old-${i}`, [{ date: '2024-02-15', amount: '-1.00' }]).batch)
+    const current = observedDelivery('current', [{ date: '2026-01-15', amount: '-5.00' }])
+    const { db } = createFakeDb({ batches: [...old, current.batch], transactions: current.ledgers })
+    const january = await readScopedStatementChecks(db, 'user-1', 'acct-1', { dateFrom: '2026-01-01', dateTo: '2026-01-31' })
+    expect(january?.checks).toMatchObject([{ status: 'pass', batchId: 'current' }])
+    const all = await readScopedStatementChecks(db, 'user-1', 'acct-1', { dateTo: '2026-01-31' })
+    expect(all?.checks).toMatchObject([{ status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID }])
+  })
+
+  it('shares the batch limit across declared and observed deliveries before reading details', async () => {
+    const declared = Array.from({ length: SCOPED_CHECK_MAX_BATCHES }, () => makeBatch())
+    const current = observedDelivery('current', [{ date: '2026-01-15', amount: '-5.00' }])
+    const { db, calls } = createFakeDb({ batches: [...declared, current.batch] })
+    const result = await readScopedStatementChecks(db, 'user-1', 'acct-1', { dateFrom: '2026-01-01' })
+    expect(result?.checks).toMatchObject([{ status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID }])
+    expect(calls.lineFindMany).toBe(0)
+  })
+
   it('includes a batch whose span intersects the filter even with no line inside it', async () => {
     const { batch, ledgers } = observedDelivery('span', [
       { date: '2026-01-01', amount: '-10.00' },
       { date: '2026-01-31', amount: '-20.00' },
     ])
-    const { db, calls } = createFakeDb({ batches: [batch], transactions: ledgers })
+    const { db } = createFakeDb({ batches: [batch], transactions: ledgers })
     const result = await readScopedStatementChecks(db, 'user-1', 'acct-1', { dateFrom: '2026-01-10', dateTo: '2026-01-20' })
     expect(result?.checks).toHaveLength(1)
     expect(result?.checks[0]).toMatchObject({
       status: 'pass', batchId: 'span', from: '2026-01-01', to: '2026-01-31', deliveryCount: 1,
     })
-    expect(calls.groupBy[0]?.where).toEqual({ accountId: 'acct-1', batchId: { in: ['span'] } })
     const outside = await readScopedStatementChecks(db, 'user-1', 'acct-1', { dateFrom: '2026-02-01', dateTo: '2026-02-28' })
     expect(outside?.checks).toEqual([])
   })

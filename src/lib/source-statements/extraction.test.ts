@@ -158,3 +158,86 @@ describe('extractDeclaredFacts — explicit currency (Intl.supportedValuesOf)', 
     expect(facts.ambiguous).toBe(true)
   })
 })
+
+describe('extractDeclaredFacts — currency symbols with explicit declarations', () => {
+  it('does not treat ordinary words or unmapped memo labels as split currency declarations', () => {
+    const facts = extractDeclaredFacts([], ['Memo CAD', 'All debits', 'Credits'], [['£5', '$4.50', '']], [1, 2])
+    expect(facts).toMatchObject({ declaredCurrency: null, ambiguous: true })
+    expect(extractDeclaredFacts([], ['ALL DEBITS', 'Top up'], [['', '1.00']], [0, 1]))
+      .toMatchObject({ declaredCurrency: null, ambiguous: false })
+    expect(extractDeclaredFacts([], ['Debit (ALL)', 'Credit (TOP)'], [], [0, 1]))
+      .toMatchObject({ declaredCurrency: 'INVALID:ALL,TOP', ambiguous: true })
+  })
+
+  it.each(['Debit XYZ', 'Credit (XYZ)'])('does not confirm an unsupported code on %s with a separate USD declaration', header => {
+    expect(extractDeclaredFacts([], [header, 'Currency'], [['$4.50', 'USD']], [0])).toMatchObject({ ambiguous: true })
+  })
+
+  it('includes a plural currency column when checking a mapped monetary header', () => {
+    expect(extractDeclaredFacts([], ['Paid out CAD', 'Currencies'], [['$4.50', 'USD']], [0]))
+      .toMatchObject({ declaredCurrency: 'INVALID:CAD,USD', ambiguous: true })
+  })
+
+  it('counts a conflicting credit header even if all amounts are debits', () => {
+    const facts = extractDeclaredFacts([['Currency', 'USD']], ['Money out', 'Money in CAD'], [['$4.50', '']], [0, 1])
+    expect(facts).toMatchObject({ declaredCurrency: 'INVALID:CAD,USD', ambiguous: true })
+  })
+
+  it('confirms $ amounts with an explicit USD header', () => {
+    const facts = extractDeclaredFacts(
+      [],
+      ['Date', 'Description', 'Amount USD'],
+      [['2026-01-01', 'Coffee', '$12.50'], ['2026-01-02', 'Refund', '($3.00)']],
+      [2],
+    )
+    expect(facts).toMatchObject({ declaredCurrency: 'USD', ambiguous: false })
+  })
+
+  it('confirms £ amounts with an explicit GBP declaration', () => {
+    const facts = extractDeclaredFacts(
+      [['Account currency', 'GBP']],
+      ['Date', 'Description', 'Amount (£)'],
+      [['2026-01-01', 'Coffee', '-£12.50']],
+      [2],
+    )
+    expect(facts).toMatchObject({ declaredCurrency: 'GBP', ambiguous: false })
+  })
+
+  it('accepts another explicitly declared dollar currency with $ symbols', () => {
+    const facts = extractDeclaredFacts([], ['Date', 'Description', 'Amount CAD'], [['2026-01-01', 'Coffee', '$12.50']], [2])
+    expect(facts).toMatchObject({ declaredCurrency: 'CAD', ambiguous: false })
+  })
+
+  it('keeps bare $ and £ fail-closed without an explicit code', () => {
+    expect(extractDeclaredFacts([], ['Date', 'Description', 'Amount ($)'], [['2026-01-01', 'Coffee', '$12.50']], [2]))
+      .toMatchObject({ declaredCurrency: null, ambiguous: true })
+    expect(extractDeclaredFacts([], ['Date', 'Description', 'Amount (£)'], [['2026-01-01', 'Coffee', '£12.50']], [2]))
+      .toMatchObject({ declaredCurrency: null, ambiguous: true })
+  })
+
+  it('keeps conflicting code and symbol declarations fail-closed', () => {
+    const facts = extractDeclaredFacts([], ['Date', 'Description', 'Amount USD'], [['2026-01-01', 'Coffee', '£12.50']], [2])
+    expect(facts.declaredCurrency).toBe(`${CONFLICTING_CURRENCY_PREFIX}GBP,USD`)
+    expect(facts.ambiguous).toBe(true)
+  })
+
+  it('keeps a mismatched $ symbol against a non-dollar code fail-closed', () => {
+    const facts = extractDeclaredFacts([], ['Date', 'Description', 'Amount EUR'], [['2026-01-01', 'Coffee', '$12.50']], [2])
+    expect(facts.ambiguous).toBe(true)
+  })
+
+  it('keeps a mixture of $ and £ with one explicit code fail-closed', () => {
+    const facts = extractDeclaredFacts([], ['Date', 'Description', 'Amount USD'], [['2026-01-01', 'Coffee', '$12.50'], ['2026-01-02', 'Tea', '£3.00']], [2])
+    expect(facts).toMatchObject({ declaredCurrency: `${CONFLICTING_CURRENCY_PREFIX}GBP,USD`, ambiguous: true })
+  })
+
+  it('ignores currency symbols outside the amount columns (memo text)', () => {
+    const facts = extractDeclaredFacts(
+      [],
+      ['Date', 'Description', 'Amount USD'],
+      [['2026-01-01', 'Tea £3', '$12.50']],
+      [2],
+    )
+    expect(facts).toMatchObject({ declaredCurrency: 'USD', ambiguous: false })
+  })
+})

@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import type { ReviewDetail } from '@/lib/domain/review-schemas'
 import { isFullyBankReconciled, statementEvidenceNote, tierNote } from '@/lib/domain/coverage-tier'
-import { OBSERVED_SCOPE_LIMIT, type ScopedCheck, type ScopedStatementChecks } from '@/lib/source-statements/check'
+import { OBSERVED_SCOPE_LIMIT, SCOPE_LIMIT_BATCH_ID, SCOPE_LIMIT_MESSAGE, type ScopedCheck, type ScopedStatementChecks } from '@/lib/source-statements/check'
 import type { StatementEvidence } from './format'
 import { button, card } from './styles'
 
@@ -63,6 +63,7 @@ function AutomaticBankCheckNote({ sourceChecks }: { sourceChecks: ScopedStatemen
           <p className="text-muted-foreground">
             <time dateTime={check.asOf}>As of {check.asOf.slice(0, 16).replace('T', ' ')} UTC</time>
           </p>
+          {check.status === 'failed' && check.batchId === SCOPE_LIMIT_BATCH_ID && <p>{SCOPE_LIMIT_MESSAGE}</p>}
           {check.status !== 'failed' && (
             <>
               <p>{sanitizeText(basisText(check))}</p>

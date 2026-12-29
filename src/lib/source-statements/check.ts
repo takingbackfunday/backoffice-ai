@@ -1,6 +1,8 @@
 import type { SourceBasis, SourceCompleteness, SourceLineOutcome, SourceOutcomeCounts } from './policy'
 
 export const OBSERVED_SCOPE_LIMIT = 'Checked imported rows only; no statement period was declared, so coverage is unknown.'
+export const SCOPE_LIMIT_BATCH_ID = 'scope-limit'
+export const SCOPE_LIMIT_MESSAGE = 'Too much statement history is in scope to check safely. Narrow the date range and try again.'
 
 /** Calendar days and exact signed decimal strings, never display-rounded numbers. */
 export type BankFact = { date: string; amount: string }

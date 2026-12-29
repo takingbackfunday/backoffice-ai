@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from 'react'
 import type { ScopedCheck, ScopedStatementChecks, StatementCheck } from '@/lib/source-statements/check'
-import { OBSERVED_SCOPE_LIMIT } from '@/lib/source-statements/check'
+import { OBSERVED_SCOPE_LIMIT, SCOPE_LIMIT_BATCH_ID, SCOPE_LIMIT_MESSAGE } from '@/lib/source-statements/check'
 
 const PAGE_SIZE = 20
 
@@ -171,7 +171,7 @@ function CheckSection({
           <strong>Bank check failed</strong>
           <time dateTime={check.asOf}>{asOfLabel(check.asOf)}</time>
         </div>
-        <p>This delivery&apos;s check could not finish.</p>
+        <p>{check.batchId === SCOPE_LIMIT_BATCH_ID ? SCOPE_LIMIT_MESSAGE : 'This delivery\u2019s check could not finish.'}</p>
       </section>
     )
   }

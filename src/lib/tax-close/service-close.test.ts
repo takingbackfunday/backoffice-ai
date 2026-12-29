@@ -386,24 +386,44 @@ describe('listCloseTransactions', () => {
 
 describe('proposeCloseMovements', () => {
   const transfer = [
-    { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), account: { type: 'CHECKING', currency: 'USD' }, _count: { splits: 0 } },
-    { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), account: { type: 'SAVINGS', currency: 'USD' }, _count: { splits: 0 } },
+    { id: 'tx-out', accountId: 'acct-1', date: new Date(Date.UTC(2025, 0, 10)), amount: money('-500.00'), description: 'Transfer to savings', account: { type: 'CHECKING', currency: 'USD', name: 'Checking', bankAccountHint: '4321' }, _count: { splits: 0 } },
+    { id: 'tx-in', accountId: 'acct-2', date: new Date(Date.UTC(2025, 0, 12)), amount: money('500.00'), description: 'Transfer from checking', account: { type: 'SAVINGS', currency: 'USD', name: 'Savings', bankAccountHint: null }, _count: { splits: 0 } },
   ]
   it('proposes an exact opposite-leg transfer within the window', async () => {
     mocks.txFindMany.mockResolvedValue(transfer)
     const result = await proposeCloseMovements('user-1', 'close-1')
     expect(result.matches).toHaveLength(1)
-    expect(result.matches[0]).toMatchObject({ kind: 'TRANSFER', matchedCents: 50_000 })
+    expect(result.matches[0]).toMatchObject({
+      kind: 'TRANSFER', matchedCents: 50_000, remainderCents: 0,
+      fromLeg: {
+        transactionId: 'tx-out', accountId: 'acct-1', accountName: 'Checking', accountReference: '4321',
+        date: '2025-01-10', description: 'Transfer to savings', amountCents: -50_000, currency: 'USD',
+      },
+      toLeg: {
+        transactionId: 'tx-in', accountId: 'acct-2', accountName: 'Savings', accountReference: '#acct-2',
+        date: '2025-01-12', description: 'Transfer from checking', amountCents: 50_000, currency: 'USD',
+      },
+    })
     expect(result.unmatchedTransactionIds).toEqual([])
+    expect(mocks.txFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({
+        description: true,
+        account: { select: { type: true, currency: true, name: true, bankAccountHint: true } },
+      }),
+    }))
   })
 
   it('tags credit-card legs as card settlements', async () => {
     mocks.txFindMany.mockResolvedValue([
-      { id: 'tx-pay', accountId: 'acct-check', date: new Date(Date.UTC(2025, 0, 3)), amount: money('-800.00'), account: { type: 'CHECKING', currency: 'USD' }, _count: { splits: 0 } },
-      { id: 'tx-settle', accountId: 'acct-card', date: new Date(Date.UTC(2025, 0, 5)), amount: money('800.00'), account: { type: 'CREDIT_CARD', currency: 'USD' }, _count: { splits: 0 } },
+      { id: 'tx-pay', accountId: 'acct-check', date: new Date(Date.UTC(2025, 0, 3)), amount: money('-800.00'), description: 'Card payment', account: { type: 'CHECKING', currency: 'USD', name: 'Checking', bankAccountHint: '1111' }, _count: { splits: 0 } },
+      { id: 'tx-settle', accountId: 'acct-card', date: new Date(Date.UTC(2025, 0, 5)), amount: money('800.00'), description: 'Payment received', account: { type: 'CREDIT_CARD', currency: 'USD', name: 'Rewards card', bankAccountHint: null }, _count: { splits: 0 } },
     ])
     const result = await proposeCloseMovements('user-1', 'close-1')
-    expect(result.matches[0]?.kind).toBe('CARD_SETTLEMENT')
+    expect(result.matches[0]).toMatchObject({
+      kind: 'CARD_SETTLEMENT',
+      fromLeg: { accountName: 'Checking', accountReference: '1111', amountCents: -80_000, description: 'Card payment' },
+      toLeg: { accountName: 'Rewards card', accountReference: '#t-card', amountCents: 80_000, description: 'Payment received' },
+    })
   })
 
   it('excludes already-matched legs by default and re-includes them with includeMatched', async () => {

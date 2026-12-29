@@ -6,6 +6,7 @@ import { projectIdOf } from '@/lib/project-display'
 import {
   ApiError, MovementProposal, SnapshotSummary, TaxCloseReportDto, formatCents, taxApi,
 } from './fmt'
+import { MovementProposalReview } from './movement-proposal-review'
 
 // Mirror of TAX_CLOSE_EXPORT_PATH in `@/lib/tax-close/report` (a server-only
 // module — do not import it into this client component).
@@ -42,6 +43,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
   async function propose() {
     setBusy(true)
     setError(null)
+    setProposal(null)
     try {
       setProposal(await taxApi<MovementProposal>(`/api/finance/tax-close/${closeId}/movements/propose`, {
         method: 'POST',
@@ -263,24 +265,7 @@ export function ReportSection({ closeId, onChanged }: { closeId: string; onChang
         </div>
       )}
 
-      {proposal && (
-        <div className="border rounded p-4 text-xs space-y-1">
-          <p className="font-medium">Proposed matches (not yet saved)</p>
-          <p className="text-muted-foreground">
-            {proposal.matches.length} match{proposal.matches.length === 1 ? '' : 'es'} ·{' '}
-            {proposal.unmatchedTransactionIds.length} unmatched. Saving matches is a separate, gated step.
-          </p>
-          <ul className="tabular-nums space-y-0.5">
-            {proposal.matches.slice(0, 50).map(match => (
-              <li key={`${match.fromTransactionId}-${match.toTransactionId}`}>
-                {match.kind} · {formatCents(match.matchedCents)} · {match.fromTransactionId} ↔ {match.toTransactionId}
-                {match.remainderCents !== 0 ? ` · remainder ${formatCents(match.remainderCents)}` : ''}
-              </li>
-            ))}
-          </ul>
-          {proposal.matches.length > 50 && <p className="text-muted-foreground">Showing first 50.</p>}
-        </div>
-      )}
+      {proposal && <MovementProposalReview proposal={proposal} />}
 
       {snapshots.length > 0 && (
         <table className="w-full text-xs">

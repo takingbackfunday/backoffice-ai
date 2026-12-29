@@ -1,9 +1,9 @@
 import type { Prisma, PrismaClient } from '@/generated/prisma/client'
 import { missing } from '@/lib/domain/errors'
 import { day, range, type Tx } from '@/lib/domain/scope'
-import type {
-  CheckInput, CheckLine, FileCheck, LedgerFact, ScopedCheck, ScopedStatementChecks,
-  StatementCheck, UploadChecks,
+import {
+  SCOPE_LIMIT_BATCH_ID, type CheckInput, type CheckLine, type FileCheck, type LedgerFact,
+  type ScopedCheck, type ScopedStatementChecks, type StatementCheck, type UploadChecks,
 } from './check'
 import { evaluateStatement, statementScope } from './evaluate'
 import { sourceStatementCheckEnabled } from './flags'
@@ -12,12 +12,33 @@ const ledgerSelect = { id: true, date: true, amount: true } as const
 const chunkSize = 5000
 const utcDate = (d: string) => new Date(`${d}T00:00:00.000Z`)
 
+// Return-visit hardening (R2 slice 4): normal accounts stay below these caps;
+// an oversized history fails closed with one explicit limit check instead of
+// loading all rows or returning a partial pass.
+export const SCOPED_CHECK_MAX_BATCHES = 200
+export const SCOPED_CHECK_MAX_LINES = 20_000
+export const SCOPED_CHECK_MAX_LEDGER_ROWS = 10_000
+export const SCOPED_CHECK_MAX_REPAIR_CANDIDATES = 10_000
+
+class ScopeLimitExceeded extends Error {}
+
+function scopeBudget() {
+  return { ledgerRowsLeft: SCOPED_CHECK_MAX_LEDGER_ROWS, repairsLeft: SCOPED_CHECK_MAX_REPAIR_CANDIDATES }
+}
+
+// Post-commit comparisons must see the whole period, including on receipt retries.
+type ScopeBudget = ReturnType<typeof scopeBudget> | null
+
+function scopeLimitCheck(asOf: string): ScopedCheck {
+  return { status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID, asOf, deliveryCount: 1 }
+}
+
 type BatchWithLines = Prisma.SourceStatementBatchGetPayload<{ include: { lines: true } }>
 
 // A link survives a move, even outside the statement dates. Fetch only the
 // missing IDs, scoped again to this account. Splits never multiply a bank row.
 async function liveParents(tx: Tx, accountId: string, lines: CheckLine[], start: string | null, end: string | null,
-  periods: Map<string, Map<string, LedgerFact>>) {
+  periods: Map<string, Map<string, LedgerFact>>, budget: ScopeBudget) {
   const { from, to } = statementScope({ start, end, lines })
   const scope = `${from}:${to}`
   const cached = periods.get(scope)
@@ -27,7 +48,11 @@ async function liveParents(tx: Tx, accountId: string, lines: CheckLine[], start:
   if (!cached && from && to && from <= to) {
     const date = range({ accountIds: [accountId], periodStart: from, periodEnd: to })
     const rows = await tx.transaction.findMany({ where: { accountId, date }, select: ledgerSelect,
-      orderBy: [{ date: 'asc' }, { id: 'asc' }] })
+      orderBy: [{ date: 'asc' }, { id: 'asc' }], ...(budget && { take: budget.ledgerRowsLeft + 1 }) })
+    if (budget) {
+      if (rows.length > budget.ledgerRowsLeft) throw new ScopeLimitExceeded()
+      budget.ledgerRowsLeft -= rows.length
+    }
     rows.forEach(add)
     periods.set(scope, parents)
   }
@@ -37,7 +62,12 @@ async function liveParents(tx: Tx, accountId: string, lines: CheckLine[], start:
   for (let i = 0; i < absent.length; i += chunkSize) {
     const rows = await tx.transaction.findMany({
       where: { accountId, id: { in: absent.slice(i, i + chunkSize) } }, select: ledgerSelect,
+      ...(budget && { take: budget.ledgerRowsLeft + 1 }),
     })
+    if (budget) {
+      if (rows.length > budget.ledgerRowsLeft) throw new ScopeLimitExceeded()
+      budget.ledgerRowsLeft -= rows.length
+    }
     rows.forEach(add)
   }
   return parents
@@ -45,7 +75,8 @@ async function liveParents(tx: Tx, accountId: string, lines: CheckLine[], start:
 
 // Allocated ledger hashes can fill occurrence holes. Only a later normal
 // insertion with original CSV provenance can establish a repair candidate.
-async function laterInsertions(tx: Tx, accountId: string, createdAt: Date, lines: CheckLine[], parents: Map<string, LedgerFact>) {
+async function laterInsertions(tx: Tx, accountId: string, createdAt: Date, lines: CheckLine[], parents: Map<string, LedgerFact>,
+  budget: ScopeBudget) {
   const hashes = lines.filter(l => l.outcome === 'SOURCE_ONLY' || (l.transactionId && !parents.has(l.transactionId)))
     .map(l => l.bankHash)
   const repairs: CheckInput['repairs'] = []
@@ -54,7 +85,12 @@ async function laterInsertions(tx: Tx, accountId: string, createdAt: Date, lines
       where: { accountId, outcome: 'INSERTED', bankHash: { in: hashes.slice(i, i + chunkSize) },
         batch: { accountId, createdAt: { gt: createdAt }, importBatchId: { not: null }, supersededBy: null } },
       select: { bankHash: true, occurrence: true, transactionId: true },
+      ...(budget && { take: budget.repairsLeft + 1 }),
     })
+    if (budget) {
+      if (candidates.length > budget.repairsLeft) throw new ScopeLimitExceeded()
+      budget.repairsLeft -= candidates.length
+    }
     for (const row of candidates) {
       if (row.transactionId && parents.has(row.transactionId)) repairs.push({ ...row, transactionId: row.transactionId })
     }
@@ -66,7 +102,7 @@ async function laterInsertions(tx: Tx, accountId: string, createdAt: Date, lines
 // one pure comparison for one already-fetched batch, reusing the snapshot's
 // per-period ledger cache across batches.
 async function compareBatch(tx: Tx, accountId: string, accountCurrency: string, b: BatchWithLines,
-  asOf: string, periods: Map<string, Map<string, LedgerFact>>): Promise<StatementCheck> {
+  asOf: string, periods: Map<string, Map<string, LedgerFact>>, budget: ScopeBudget): Promise<StatementCheck> {
   const start = b.declaredPeriodStart && day(b.declaredPeriodStart)
   const end = b.declaredPeriodEnd && day(b.declaredPeriodEnd)
   const lines = b.lines.map(l => {
@@ -75,8 +111,8 @@ async function compareBatch(tx: Tx, accountId: string, accountCurrency: string, 
       date: day(l.date), amount: l.amount.toFixed(2), transactionId: l.transactionId,
       outcome: l.outcome, bankHash: l.bankHash, occurrence: l.occurrence }
   })
-  const parents = await liveParents(tx, accountId, lines, start, end, periods)
-  const repairs = await laterInsertions(tx, accountId, b.createdAt, lines, parents)
+  const parents = await liveParents(tx, accountId, lines, start, end, periods, budget)
+  const repairs = await laterInsertions(tx, accountId, b.createdAt, lines, parents, budget)
   return evaluateStatement({
     batchId: b.id, accountId, asOf, accountCurrency, currency: b.currency, currencyBasis: b.currencyBasis,
     basis: b.basis, completeness: b.completeness, inputCount: b.inputCount, start, end,
@@ -94,6 +130,7 @@ async function compareBatch(tx: Tx, accountId: string, accountCurrency: string, 
 /** One snapshot per read, one independent comparison per active statement. */
 async function snapshot(db: PrismaClient, userId: string, accountId: string, batchIds: string[], upload: boolean) {
   if (!sourceStatementCheckEnabled() || !batchIds.length || new Set(batchIds).size !== batchIds.length) throw missing()
+  if (!upload && batchIds.length > SCOPED_CHECK_MAX_BATCHES) throw new ScopeLimitExceeded()
   return db.$transaction(async tx => {
     await tx.$executeRaw`SET TRANSACTION READ ONLY`
     const asOf = new Date().toISOString()
@@ -106,10 +143,11 @@ async function snapshot(db: PrismaClient, userId: string, accountId: string, bat
     if (!upload && batches.length !== batchIds.length) throw missing()
     const byId = new Map(batches.map(b => [b.id, b]))
     const periods = new Map<string, Map<string, LedgerFact>>()
+    const budget = upload ? null : scopeBudget()
     async function compare(batchId: string): Promise<StatementCheck> {
       const b = byId.get(batchId)
       if (!b || !account) throw missing()
-      return compareBatch(tx, accountId, account.currency, b, asOf, periods)
+      return compareBatch(tx, accountId, account.currency, b, asOf, periods, budget)
     }
     const results: FileCheck[] = []
     for (const batchId of batchIds) {
@@ -203,81 +241,97 @@ export async function readScopedStatementChecks(
   if (!sourceStatementCheckEnabled()) return undefined
   const dateFrom = scope?.dateFrom || undefined
   const dateTo = scope?.dateTo || undefined
-  return db.$transaction(async tx => {
-    await tx.$executeRaw`SET TRANSACTION READ ONLY`
-    const asOf = new Date().toISOString()
-    // No isActive/archived filter: archived history remains readable, while
-    // ownership scoping still makes foreign accounts indistinguishable 404s.
-    const account = await tx.account.findFirst({ where: { id: accountId, userId }, select: { currency: true } })
-    if (!account) throw missing()
+  const asOf = new Date().toISOString()
+  try {
+    return await db.$transaction(async tx => {
+      await tx.$executeRaw`SET TRANSACTION READ ONLY`
+      // No isActive/archived filter: archived history remains readable, while
+      // ownership scoping still makes foreign accounts indistinguishable 404s.
+      const account = await tx.account.findFirst({ where: { id: accountId, userId }, select: { currency: true } })
+      if (!account) throw missing()
 
-    // Declared-period batches via the [accountId, declaredPeriodStart,
-    // declaredPeriodEnd] index. Inverted periods are not special-cased here:
-    // they surface when this intersection admits them and the evaluator
-    // reports them unavailable.
-    const declared = await tx.sourceStatementBatch.findMany({
-      where: {
-        accountId, supersededBy: null,
-        declaredPeriodStart: { not: null, ...(dateTo ? { lte: utcDate(dateTo) } : {}) },
-        declaredPeriodEnd: { not: null, ...(dateFrom ? { gte: utcDate(dateFrom) } : {}) },
-      },
-      select: { id: true },
-    })
-
-    // Observed-span batches (either declared date absent) intersect by their
-    // exact captured span, never by "has a line inside the filter".
-    const observed = await tx.sourceStatementBatch.findMany({
-      where: {
-        accountId, supersededBy: null,
-        OR: [{ declaredPeriodStart: null }, { declaredPeriodEnd: null }],
-      },
-      select: { id: true },
-    })
-    let observedIds = observed.map(b => b.id)
-    if ((dateFrom || dateTo) && observedIds.length) {
-      const spans = await tx.sourceStatementLine.groupBy({
-        by: ['batchId'],
-        where: { accountId, batchId: { in: observedIds } },
-        _min: { date: true }, _max: { date: true },
+      // Declared-period batches via the [accountId, declaredPeriodStart,
+      // declaredPeriodEnd] index. Inverted periods are not special-cased here:
+      // they surface when this intersection admits them and the evaluator
+      // reports them unavailable.
+      const declared = await tx.sourceStatementBatch.findMany({
+        where: {
+          accountId, supersededBy: null,
+          declaredPeriodStart: { not: null, ...(dateTo ? { lte: utcDate(dateTo) } : {}) },
+          declaredPeriodEnd: { not: null, ...(dateFrom ? { gte: utcDate(dateFrom) } : {}) },
+        },
+        select: { id: true },
+        take: SCOPED_CHECK_MAX_BATCHES + 1,
       })
-      const spanById = new Map(spans.map(s => [s.batchId, s]))
-      observedIds = observedIds.filter(id => {
-        const span = spanById.get(id)
-        const min = span?._min.date
-        const max = span?._max.date
-        return !!min && !!max && (!dateTo || day(min) <= dateTo) && (!dateFrom || day(max) >= dateFrom)
+      if (declared.length > SCOPED_CHECK_MAX_BATCHES) throw new ScopeLimitExceeded()
+
+      // Test max(date) >= from and min(date) <= to before applying the cap.
+      // Different lines may satisfy each bound, even with none inside the filter.
+      const span: Prisma.SourceStatementBatchWhereInput[] = []
+      if (dateFrom) span.push({ lines: { some: { accountId, date: { gte: utcDate(dateFrom) } } } })
+      if (dateTo) span.push({ lines: { some: { accountId, date: { lte: utcDate(dateTo) } } } })
+      const observed = await tx.sourceStatementBatch.findMany({
+        where: {
+          accountId, supersededBy: null,
+          OR: [{ declaredPeriodStart: null }, { declaredPeriodEnd: null }],
+          AND: span,
+        },
+        select: { id: true },
+        take: SCOPED_CHECK_MAX_BATCHES - declared.length + 1,
       })
-    }
-
-    const ids = [...declared.map(b => b.id), ...observedIds]
-    if (!ids.length) return { asOf, checks: [] }
-    // Newest first so an equivalent group keeps its most recent batchId.
-    const batches = await tx.sourceStatementBatch.findMany({
-      where: { id: { in: ids }, accountId, supersededBy: null },
-      include: { lines: { where: { accountId }, orderBy: { sourceOrdinal: 'asc' } } },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    })
-
-    const periods = new Map<string, Map<string, LedgerFact>>()
-    const checks: ScopedCheck[] = []
-    const equivalent = new Map<string, Extract<ScopedCheck, { deliveryCount: number }>>()
-    for (const batch of batches) {
-      try {
-        const result = await compareBatch(tx, accountId, account.currency, batch, asOf, periods)
-        const key = equivalenceKey(batch, result)
-        const existing = equivalent.get(key)
-        if (existing) {
-          existing.deliveryCount++
-        } else {
-          const entry = { ...result, deliveryCount: 1 }
-          equivalent.set(key, entry)
-          checks.push(entry)
-        }
-      } catch {
-        checks.push({ status: 'failed', batchId: batch.id, asOf, deliveryCount: 1 })
+      const ids = [...declared, ...observed].map(b => b.id)
+      if (ids.length > SCOPED_CHECK_MAX_BATCHES) throw new ScopeLimitExceeded()
+      if (!ids.length) return { asOf, checks: [] }
+      // Newest first so an equivalent group keeps its most recent batchId.
+      const batchRows = await tx.sourceStatementBatch.findMany({
+        where: { id: { in: ids }, accountId, supersededBy: null },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: SCOPED_CHECK_MAX_BATCHES + 1,
+      })
+      if (batchRows.length > SCOPED_CHECK_MAX_BATCHES) throw new ScopeLimitExceeded()
+      const lineRows = await tx.sourceStatementLine.findMany({
+        where: { accountId, batchId: { in: ids } },
+        orderBy: [{ batchId: 'asc' }, { sourceOrdinal: 'asc' }],
+        take: SCOPED_CHECK_MAX_LINES + 1,
+      })
+      if (lineRows.length > SCOPED_CHECK_MAX_LINES) throw new ScopeLimitExceeded()
+      const linesByBatch = new Map<string, typeof lineRows>()
+      for (const line of lineRows) {
+        const bucket = linesByBatch.get(line.batchId)
+        if (bucket) bucket.push(line)
+        else linesByBatch.set(line.batchId, [line])
       }
-    }
-    checks.sort(compareScoped)
-    return { asOf, checks }
-  }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
+      const batches: BatchWithLines[] = batchRows.map(batch => ({
+        ...batch,
+        lines: linesByBatch.get(batch.id) ?? [],
+      }))
+
+      const periods = new Map<string, Map<string, LedgerFact>>()
+      const budget = scopeBudget()
+      const checks: ScopedCheck[] = []
+      const equivalent = new Map<string, Extract<ScopedCheck, { deliveryCount: number }>>()
+      for (const batch of batches) {
+        try {
+          const result = await compareBatch(tx, accountId, account.currency, batch, asOf, periods, budget)
+          const key = equivalenceKey(batch, result)
+          const existing = equivalent.get(key)
+          if (existing) {
+            existing.deliveryCount++
+          } else {
+            const entry = { ...result, deliveryCount: 1 }
+            equivalent.set(key, entry)
+            checks.push(entry)
+          }
+        } catch (error) {
+          if (error instanceof ScopeLimitExceeded) throw error
+          checks.push({ status: 'failed', batchId: batch.id, asOf, deliveryCount: 1 })
+        }
+      }
+      checks.sort(compareScoped)
+      return { asOf, checks }
+    }, { isolationLevel: 'RepeatableRead', timeout: 15_000 })
+  } catch (error) {
+    if (error instanceof ScopeLimitExceeded) return { asOf, checks: [scopeLimitCheck(asOf)] }
+    throw error
+  }
 }

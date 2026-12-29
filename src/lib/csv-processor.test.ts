@@ -665,6 +665,50 @@ describe('processCSV — capture extraction evidence (Increment 2 F2)', () => {
     expect(result.extraction?.extractionVerified).toBe(false)
   })
 
+  it.each([
+    ['Debit CAD', 'Credit CAD', 'USD', 'INVALID:CAD,USD', false],
+    ['CAD Debit', 'Credit USD', 'USD', 'INVALID:CAD,USD', false],
+    ['Debit USD', 'Credit in cad', 'USD', 'INVALID:CAD,USD', false],
+    ['Paid out USD', 'Paid in CAD', 'USD', 'INVALID:CAD,USD', false],
+    ['Debit USD', 'Credit USD', 'USD', 'USD', true],
+    ['Debit CAD', 'Credit CAD', '', 'CAD', true],
+  ] as const)('checks both mapped headers %s / %s against currency %s', (debitCol, creditCol, code, declaredCurrency, extractionVerified) => {
+    const csv = [
+      `Date,Description,${debitCol},${creditCol},Currency`,
+      `2026-10-15,Alpha,$12.50,,${code}`,
+      `2026-10-16,Beta,,$3.00,${code}`,
+    ].join('\n')
+    const result = processCSV(csv, {
+      dateCol: 'Date', descCol: 'Description', amountMode: 'split', debitCol, creditCol,
+      dateFormat: 'YYYY-MM-DD', amountSign: 'normal',
+    }, 'acct-1', true)
+    expect(result.rows.map(row => row.amount)).toEqual([-12.5, 3])
+    expect(result.extraction).toMatchObject({ declaredCurrency, extractionVerified })
+  })
+
+  it('verifies formatted USD and GBP files when the currency is explicitly declared', () => {
+    const usd = processCSV(fixture('usd-formatted-statement.csv'), {
+      dateCol: 'Date', amountCol: 'Amount', descCol: 'Description', dateFormat: 'MM/DD/YYYY', amountSign: 'normal',
+    }, 'acct-1', true)
+    expect(usd.extraction).toMatchObject({ declaredCurrency: 'USD', extractionVerified: true, inputCount: 2 })
+    expect(usd.rows.map(row => row.amount)).toEqual([-12.5, 3])
+
+    const gbp = processCSV(fixture('gbp-formatted-statement.csv'), {
+      dateCol: 'Date', amountCol: 'Amount', descCol: 'Description', dateFormat: 'DD/MM/YYYY', amountSign: 'normal',
+    }, 'acct-1', true)
+    expect(gbp.extraction).toMatchObject({ declaredCurrency: 'GBP', extractionVerified: true, inputCount: 2 })
+    expect(gbp.rows.map(row => row.amount)).toEqual([-12.5, 3])
+  })
+
+  it('keeps formatted amounts without an explicit currency code unavailable', () => {
+    const csv = 'Date,Description,Amount\n01/05/2026,Coffee,-$12.50\n01/10/2026,Refund,$3.00'
+    const result = processCSV(csv, {
+      dateCol: 'Date', amountCol: 'Amount', descCol: 'Description', dateFormat: 'MM/DD/YYYY', amountSign: 'normal',
+    }, 'acct-1', true)
+    expect(result.extraction?.declaredCurrency).toBeNull()
+    expect(result.extraction?.extractionVerified).toBe(false)
+  })
+
   it('handles headerless files at headerIndex -1', () => {
     const headerless = fixture('headerless-transactions.csv')
     const cols = { dateCol: 'Column 1', amountCol: 'Column 3', descCol: 'Column 2', amountSign: 'normal' as const }

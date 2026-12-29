@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { PeriodDetailPanel, ReconciliationSection } from './reconciliation-section'
+import { SCOPE_LIMIT_BATCH_ID, SCOPE_LIMIT_MESSAGE } from '@/lib/source-statements/check'
 import type { PeriodDetail } from './fmt'
 
 // Editor gating: a loaded/preselected period shows the read-only summary
@@ -128,6 +129,16 @@ describe('PeriodDetailPanel automatic bank check section (F4)', () => {
     expect(html).toContain('Basis unavailable: no usable statement period is available for this check.')
     expect(html).toContain('Bank check failed')
     expect(html).not.toContain('×1 deliveries')
+  })
+
+  it('explains a bounded-history limit result without claiming a pass', () => {
+    const html = panelWith({
+      asOf: AS_OF,
+      checks: [{ status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID, asOf: AS_OF, deliveryCount: 1 }],
+    })
+    expect(html).toContain('Bank check failed')
+    expect(html).toContain(SCOPE_LIMIT_MESSAGE)
+    expect(html).not.toContain('Bank check passed')
   })
 })
 

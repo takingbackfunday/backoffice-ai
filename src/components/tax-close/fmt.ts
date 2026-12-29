@@ -148,6 +148,29 @@ export type TaxCloseReportDto = {
     ownerAttestedPeriods: { accountId: string; accountName: string; period: string; kind: string | null; note: string | null; attestedAt: string | null }[]
   }
 }
-export type ProposedMatch = { kind: string; fromTransactionId: string; toTransactionId: string; matchedCents: number; remainderCents: number }
-export type MovementProposal = { matches: ProposedMatch[]; unmatchedTransactionIds: string[] }
+export type ProposedMatchLeg = {
+  transactionId: string
+  accountId: string
+  accountName: string
+  accountReference: string
+  date: string
+  description: string
+  amountCents: number
+  currency: string
+}
+export type ProposedMatch = {
+  kind: 'TRANSFER' | 'CARD_SETTLEMENT'
+  fromTransactionId: string
+  toTransactionId: string
+  matchedCents: number
+  remainderCents: number
+  // Earlier proposal responses contain only IDs and amounts.
+  fromLeg?: ProposedMatchLeg
+  toLeg?: ProposedMatchLeg
+}
+export type MovementProposal = {
+  matches: ProposedMatch[]
+  unmatchedTransactionIds: string[]
+  alreadyMatchedPairCount?: number
+}
 export type SnapshotSummary = { id: string; revision: number; contentHash: string; isDraft: boolean; taxMapVersion: string; createdAt: string }

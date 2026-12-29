@@ -105,7 +105,16 @@ function declaredKind(label: string): DeclaredKind {
 const SUPPORTED_CURRENCIES = typeof Intl.supportedValuesOf === 'function'
   ? new Set(Intl.supportedValuesOf('currency'))
   : new Set<string>()
-const AMOUNT_WORDS = new Set(['amount', 'betrag', 'balance', 'saldo', 'currency', 'waehrung', 'wahrung'])
+// Bare $/£ do not identify one currency ($ can be USD/CAD/AUD/…; £ is used by
+// several pounds), so a symbol is confirmable only when the same file explicitly
+// declares one currency that uses it. € retains its existing EUR mapping.
+const SYMBOL_CURRENCIES: Record<string, ReadonlySet<string>> = {
+  '€': new Set(['EUR']),
+  '£': new Set(['GBP']),
+  '$': new Set(['AUD', 'CAD', 'HKD', 'MXN', 'NZD', 'SGD', 'USD']),
+}
+const AMOUNT_WORDS = new Set(['amount', 'amounts', 'betrag', 'balance', 'balances', 'saldo', 'currency', 'waehrung', 'wahrung'])
+const SPLIT_WORDS = new Set(['debit', 'debits', 'credit', 'credits'])
 function scanCurrencies(
   preamble: string[][],
   headers: string[],
@@ -120,7 +129,7 @@ function scanCurrencies(
     if (SUPPORTED_CURRENCIES.has(code)) codes.add(code)
     else invalid = true
   }
-  for (const header of headers) {
+  for (const [index, header] of headers.entries()) {
     const raw = header.trim()
     if (!raw) continue
     if (/^[A-Za-z]{3}$/.test(raw)) {
@@ -128,14 +137,34 @@ function scanCurrencies(
       continue
     }
     const words = raw.split(/[^A-Za-z]+/).filter(Boolean)
+    // Mapped money columns can have bank-specific labels (e.g. "Paid out CAD").
+    // Inspect both split headers even if only one side has populated rows.
+    const mappedAmount = amountColumns.includes(index)
     const bracketed = new Set(Array.from(raw.matchAll(/[\[(]\s*([A-Za-z]{3})\s*[\])]/g), m => m[1]))
     words.forEach((word, i) => {
+      if (word.length !== 3) return
       const code = word.toUpperCase()
-      if (!SUPPORTED_CURRENCIES.has(code)) return
       const prev = words[i - 1]?.toLowerCase()
-      const followsAmount = AMOUNT_WORDS.has(prev === 'in' ? words[i - 2]?.toLowerCase() : prev)
-      const beforeAmount = (code !== 'ALL' || word === code) && AMOUNT_WORDS.has(words[i + 1]?.toLowerCase())
-      if (bracketed.has(word) || followsAmount || beforeAmount) codes.add(code)
+      const label = prev === 'in' ? words[i - 2]?.toLowerCase() : prev
+      const next = words[i + 1]?.toLowerCase()
+      // On mapped columns, an explicit but unsupported code must not let a
+      // second declaration confirm the file. Ignore common field qualifiers.
+      const followsLabel = AMOUNT_WORDS.has(label) || (mappedAmount && SPLIT_WORDS.has(label))
+      const labelledCode = followsLabel && word === code && !['AMT', 'NET', 'OUT'].includes(code)
+      if (mappedAmount && (bracketed.has(word) || labelledCode)) {
+        addLabelled(word)
+        return
+      }
+      if (!SUPPORTED_CURRENCIES.has(code)) return
+      if (bracketed.has(word) || followsLabel) {
+        codes.add(code)
+        return
+      }
+      // ISO 4217 also contains ordinary words in headers such as "ALL DEBITS"
+      // and "Top up". An explicit (ALL) or (TOP) still counts above.
+      if (code === 'ALL' && (word !== code || next === 'debits' || next === 'credits')) return
+      if (code === 'TOP' && next === 'up') return
+      if (mappedAmount || AMOUNT_WORDS.has(next)) codes.add(code)
     })
   }
   for (const row of preamble) {
@@ -159,22 +188,36 @@ function scanCurrencies(
   }
   headers.forEach((header, idx) => {
     const tokens = normalizeHeaderCell(header).split(/[^a-z0-9]+/)
-    if (!tokens.some(t => ['currency', 'waehrung', 'wahrung', 'devise', 'ccy', 'curr'].includes(t))) return
+    if (!tokens.some(t => ['currency', 'currencies', 'waehrung', 'wahrung', 'devise', 'ccy', 'curr'].includes(t))) return
     for (const row of rows) {
       const value = row[idx]?.trim() ?? ''
       if (/^[A-Za-z]{3}$/.test(value)) addLabelled(value)
       else if (value) invalid = true
     }
   })
-  // A dollar sign alone does not distinguish USD from CAD, AUD, etc.
   // Only inspect monetary columns: a symbol in a memo is not a declaration.
   for (const i of amountColumns) {
     for (const symbol of headers[i]?.match(/[$€£]/g) ?? []) symbols.add(symbol)
     for (const row of rows) for (const symbol of row[i]?.match(/[$€£]/g) ?? []) symbols.add(symbol)
   }
-  if (symbols.has('€')) codes.add('EUR')
-  if (symbols.size > 1) codes.add('MIXED')
-  if (symbols.has('$') || symbols.has('£')) invalid = true
+  const explicitCodes = new Set(codes)
+  if (symbols.size > 0) {
+    if (explicitCodes.size === 1) {
+      const code = [...explicitCodes][0]
+      for (const symbol of symbols) {
+        if (SYMBOL_CURRENCIES[symbol]?.has(code)) continue
+        invalid = true
+        if (symbol === '€') codes.add('EUR')
+        else if (symbol === '£') codes.add('GBP')
+      }
+    } else if (explicitCodes.size > 1) {
+      invalid = true
+    } else {
+      if (symbols.has('€')) codes.add('EUR')
+      if (symbols.size > 1) codes.add('MIXED')
+      if (symbols.has('$') || symbols.has('£')) invalid = true
+    }
+  }
   return { codes, invalid }
 }
 

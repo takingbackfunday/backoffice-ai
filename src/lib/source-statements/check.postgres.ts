@@ -10,7 +10,8 @@ import type { Account } from '@/generated/prisma/client'
 import { buildDuplicateHash } from '@/lib/dedup'
 import { adminDb, adminPg, appDb, operatorDb } from './fixture-postgres'
 import { purgeSourceStatementsForOwner } from './purge'
-import { readScopedStatementChecks, readStatementChecks } from './read-checks'
+import { SCOPE_LIMIT_BATCH_ID } from './check'
+import { readScopedStatementChecks, readStatementChecks, SCOPED_CHECK_MAX_BATCHES } from './read-checks'
 
 let userId!: string
 let foreignUserId!: string
@@ -336,6 +337,26 @@ it('scoped read includes an observed batch whose span intersects but has no line
   const outside = await readScopedStatementChecks(appDb, userId, account.id,
     { dateFrom: '2026-02-01', dateTo: '2026-02-28' })
   expect(outside?.checks).toEqual([])
+})
+
+it('applies the observed-span limit after filtering, before collapsing equivalent deliveries', async () => {
+  const observed = { inputCount: 1, sourceOnlyCount: 1, basis: 'OBSERVED_SPAN',
+    declaredPeriodStart: null, declaredPeriodEnd: null } as const
+  for (let i = 0; i < SCOPED_CHECK_MAX_BATCHES; i++) {
+    const old = await seedBatch(account.id, observed)
+    await seedLines(old.id, account.id, [
+      { date: '2025-12-15', amount: '-1.00', description: 'Prior month', outcome: 'SOURCE_ONLY' },
+    ])
+  }
+  const current = await seedBatch(account.id, observed)
+  await seedLines(current.id, account.id, [
+    { date: '2026-01-15', amount: '-2.00', description: 'Current month', outcome: 'SOURCE_ONLY' },
+  ])
+
+  const january = await readScopedStatementChecks(appDb, userId, account.id, { dateFrom: '2026-01-01' })
+  expect(january?.checks).toMatchObject([{ batchId: current.id, status: 'difference' }])
+  const both = await readScopedStatementChecks(appDb, userId, account.id, { dateTo: '2026-01-31' })
+  expect(both?.checks).toMatchObject([{ batchId: SCOPE_LIMIT_BATCH_ID, status: 'failed' }])
 })
 
 it('scoped read still reads history for an archived account', async () => {

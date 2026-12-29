@@ -21,7 +21,7 @@ import { DomainError } from '@/lib/domain/errors'
 import { lockRows } from '@/lib/domain/scope'
 import { ownedProjectIdSet } from '@/lib/owned-projects'
 import { allocationEffects, AllocationEffects, AllocationLineInput, AllocationSourceInput, AllocationTreatment, validateAllocationSet } from './allocate'
-import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult } from './movements'
+import { classifyMovementKind, proposeMovementMatches, MovementLeg, MovementMatchResult, ProposedMatch } from './movements'
 import { reconcilePeriod, ReconcileResult, TimingItemInput } from './reconcile'
 import { triageCloseScope, type TaxCloseScopeTriage } from './scope-triage'
 import { acquirePeriodLockGate, assertDatesUnlocked } from '@/lib/period-locks/guard'
@@ -1474,8 +1474,29 @@ export async function listCloseTransactions(userId: string, closeId: string,
 /**
  * Proposal-only movement scan over in-scope transactions. Persists nothing —
  * writing a `MovementMatch` is a separate step after human review.
+ * Each proposed pair carries both owner-visible legs so the review UI does not
+ * need a second lookup or expose raw IDs as its only description.
  */
-export type ProposeCloseMovementsResult = MovementMatchResult & { alreadyMatchedPairCount: number }
+export type ProposedMatchLeg = {
+  transactionId: string
+  accountId: string
+  accountName: string
+  accountReference: string
+  date: string
+  description: string
+  amountCents: Cents
+  currency: string
+}
+
+export type EnrichedProposedMatch = ProposedMatch & {
+  fromLeg: ProposedMatchLeg
+  toLeg: ProposedMatchLeg
+}
+
+export type ProposeCloseMovementsResult = Omit<MovementMatchResult, 'matches'> & {
+  matches: EnrichedProposedMatch[]
+  alreadyMatchedPairCount: number
+}
 
 export async function proposeCloseMovements(
   userId: string,
@@ -1491,21 +1512,53 @@ export async function proposeCloseMovements(
   const claimed = new Set(existingMatches.flatMap(match => [match.fromTransactionId, match.toTransactionId]))
   const transactions = await prisma.transaction.findMany({
     where: closeTransactionScope(userId, close),
-    select: { id: true, accountId: true, date: true, amount: true, account: { select: { type: true, currency: true } },
-      _count: { select: { splits: true } } },
+    select: {
+      id: true, accountId: true, date: true, amount: true, description: true,
+      account: { select: { type: true, currency: true, name: true, bankAccountHint: true } },
+      _count: { select: { splits: true } },
+    },
     orderBy: { date: 'asc' },
   })
-  const legs: MovementLeg[] = transactions.map(tx => ({
-    transactionId: tx.id,
-    accountId: tx.accountId,
-    currency: tx.account.currency,
-    date: toIsoDate(tx.date),
-    amountCents: centsFromDecimal(tx.amount),
-    hasSplits: tx._count.splits > 0,
-    kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
-  }))
+  const legDetails = new Map<string, ProposedMatchLeg>()
+  const legs: MovementLeg[] = transactions.map(tx => {
+    const date = toIsoDate(tx.date)
+    const amountCents = centsFromDecimal(tx.amount)
+    legDetails.set(tx.id, {
+      transactionId: tx.id,
+      accountId: tx.accountId,
+      accountName: tx.account.name,
+      accountReference: tx.account.bankAccountHint?.trim() || `#${tx.accountId.slice(-6)}`,
+      date,
+      description: tx.description,
+      amountCents,
+      currency: tx.account.currency,
+    })
+    return {
+      transactionId: tx.id,
+      accountId: tx.accountId,
+      currency: tx.account.currency,
+      date,
+      amountCents,
+      hasSplits: tx._count.splits > 0,
+      kind: tx.account.type === 'CREDIT_CARD' ? 'card_settlement' : 'unknown',
+    }
+  })
   const eligibleLegs = options?.includeMatched ? legs : legs.filter(leg => !claimed.has(leg.transactionId))
-  return { ...proposeMovementMatches(eligibleLegs, { windowDays }), alreadyMatchedPairCount: existingMatches.length }
+  const result = proposeMovementMatches(eligibleLegs, { windowDays })
+  const detailFor = (transactionId: string): ProposedMatchLeg => {
+    const detail = legDetails.get(transactionId)
+    if (!detail) throw new TaxCloseServiceError('Movement proposal leg is unavailable.', 500)
+    return detail
+  }
+  return {
+    ...result,
+    matches: result.matches.map(match => ({
+      ...match,
+      fromLeg: detailFor(match.fromTransactionId),
+      toLeg: detailFor(match.toTransactionId),
+    })),
+    alreadyMatchedPairCount: existingMatches.length,
+  }
 }
 
 export type ApplyMovementMatchInput = {

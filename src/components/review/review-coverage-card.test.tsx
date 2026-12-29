@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { ReviewCoverageCard } from './review-coverage-card'
+import { SCOPE_LIMIT_BATCH_ID, SCOPE_LIMIT_MESSAGE } from '@/lib/source-statements/check'
 import type { ScopedCheck, ScopedStatementChecks } from '@/lib/source-statements/check'
 import type { ReviewDetail } from '@/lib/domain/review-schemas'
 
@@ -85,6 +86,16 @@ describe('ReviewCoverageCard automatic bank check note (F4)', () => {
     const html = render({ asOf: AS_OF, checks: [check()] })
     expect(html).not.toContain('deliveries')
     expect(html).not.toContain('×1')
+  })
+
+  it('explains a bounded-history limit result without claiming a pass', () => {
+    const html = render({
+      asOf: AS_OF,
+      checks: [{ status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID, asOf: AS_OF, deliveryCount: 1 }],
+    })
+    expect(html).toContain('Bank check failed')
+    expect(html).toContain(SCOPE_LIMIT_MESSAGE)
+    expect(html).not.toContain('Bank check passed')
   })
 
   it('renders difference, unavailable, and failed headings with count summaries', () => {

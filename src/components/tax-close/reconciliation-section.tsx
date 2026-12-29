@@ -6,7 +6,7 @@ import { ApiError, CloseStatus, CloseStatusPeriod, PeriodDetail, formatCents, ta
 import { PeriodDetailRequestTracker } from './period-detail-request'
 import { PeriodEditor } from './period-editor'
 import { PeriodReconciliationSummary } from './period-reconciliation-summary'
-import { OBSERVED_SCOPE_LIMIT, type ScopedCheck, type ScopedStatementChecks } from '@/lib/source-statements/check'
+import { OBSERVED_SCOPE_LIMIT, SCOPE_LIMIT_BATCH_ID, SCOPE_LIMIT_MESSAGE, type ScopedCheck, type ScopedStatementChecks } from '@/lib/source-statements/check'
 
 /** Plain display text only: control/format characters never reach the owner UI raw. */
 function sanitizeText(value: string): string {
@@ -67,6 +67,7 @@ function AutomaticBankCheckSection({ sourceChecks }: { sourceChecks: ScopedState
           <p className="text-muted-foreground">
             <time dateTime={check.asOf}>As of {check.asOf.slice(0, 16).replace('T', ' ')} UTC</time>
           </p>
+          {check.status === 'failed' && check.batchId === SCOPE_LIMIT_BATCH_ID && <p>{SCOPE_LIMIT_MESSAGE}</p>}
           {check.status !== 'failed' && (
             <>
               <p>{sanitizeText(basisText(check))}</p>

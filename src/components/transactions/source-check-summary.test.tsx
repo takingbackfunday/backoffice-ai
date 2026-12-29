@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { SourceCheckSummary, type SourceCheckSummaryProps } from './source-check-summary'
+import { SCOPE_LIMIT_BATCH_ID, SCOPE_LIMIT_MESSAGE } from '@/lib/source-statements/check'
 import type { ScopedCheck, ScopedStatementChecks, StatementCheck } from '@/lib/source-statements/check'
 
 const AS_OF = '2026-12-28T10:15:00.000Z'
@@ -60,6 +61,15 @@ describe('SourceCheckSummary', () => {
     const html = render({ error: 'Record not found.', checks: scoped([makeCheck()]) })
     expect(html).toContain('Bank check failed')
     expect(html).toContain('The bank check could not be loaded. Your transactions are unaffected.')
+    expect(html).not.toContain('Bank check passed')
+  })
+
+  it('explains a bounded-history limit result without claiming a pass', () => {
+    const html = render({
+      checks: scoped([{ status: 'failed', batchId: SCOPE_LIMIT_BATCH_ID, asOf: AS_OF, deliveryCount: 1 }]),
+    })
+    expect(html).toContain('Bank check failed')
+    expect(html).toContain(SCOPE_LIMIT_MESSAGE)
     expect(html).not.toContain('Bank check passed')
   })
 
