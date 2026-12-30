@@ -24,6 +24,7 @@ vi.mock('./saved-rule-domain', () => ({
 
 import { simulateChange } from './saved-rule-simulation'
 import { hydrateUserRules } from '@/lib/rules/user-rules'
+import { categorizeRows } from '@/lib/rules/categorize-batch'
 
 const USER = 'user-1'
 
@@ -74,6 +75,13 @@ interface ExampleRow {
   before: ExampleWinner; after: ExampleWinner; [key: string]: unknown
 }
 interface SimSummary {
+  importEquivalent: {
+    evaluatedCount: number
+    target: { after: TargetState | null } | null
+    competingRules: { ruleId: string; ruleName: string; priority: number; count: number }[]
+    competingRulesTruncated: boolean
+    actionChangeByField: Record<string, number>
+  }
   candidateCount: number; evaluatedCount: number
   target: { ruleId: string; before: TargetState | null; after: TargetState | null } | null
   winnerChanges: number; actionChanges: number; changedCount: number
@@ -91,6 +99,63 @@ const sim = async (...args: Parameters<typeof simulateChange>) => {
 beforeEach(() => { mocks.assertEvaluable.mockClear() })
 
 describe('simulateChange', () => {
+  it('separates ledger-only payee and tag winners from import matches, wins and changed actions', async () => {
+    const earlier = rule({ id: 'earlier', name: 'Hosting renewals', priority: 10,
+      conditions: { all: [{ field: 'notes', operator: 'contains', value: 'renewal' }] } })
+    const linked = rule({ id: 'linked', priority: 1,
+      conditions: { any: [{ field: 'payeeName', operator: 'equals', value: 'Acme Ltd' },
+        { field: 'tag', operator: 'contains', value: 'booked' }] } })
+    const proposed = rule({ id: 'new', priority: 40, projectId: 'project-1', categoryName: 'Hosting' })
+    const transactions = Array.from({ length: 18 }, (_, i) => tx({
+      id: `sample-${i}`, notes: i < 6 ? 'renewal' : 'private note',
+      ...(i % 2 ? { tags: ['booked'] } : { payee: { userId: USER, name: 'Acme Ltd' } }),
+    }))
+    const db = fakeDb({ transactions })
+    const { summary } = await sim(asDb(db), USER, scope(), [linked, earlier], null, proposed)
+    expect(db.transaction.findMany).toHaveBeenCalledOnce()
+    expect(summary.target?.after).toMatchObject({ predicateMatches: 18, wins: 0, shadowedMatches: 18 })
+    expect(summary.actionChanges).toBe(0)
+    expect(summary.importEquivalent).toMatchObject({
+      evaluatedCount: 18, target: { after: { predicateMatches: 18, wins: 12, shadowedMatches: 6 } },
+      competingRules: [{ ruleId: 'earlier', ruleName: 'Hosting renewals', priority: 10, count: 6 }],
+      competingRulesTruncated: false, winnerChanges: 12, actionChanges: 12,
+    })
+    expect(summary.importEquivalent.actionChangeByField).toEqual({
+      projectId: 12, categoryName: 12, categoryId: 12, payeeId: 12, notes: 12, addTags: 12,
+    })
+    const imported = categorizeRows(transactions.map(row => ({
+      description: row.description, notes: row.notes, date: row.date.toISOString(), duplicateHash: row.id,
+      accountName: row.account.name, currency: row.account.currency, amount: -25.50,
+    })), hydrateUserRules([linked, earlier, proposed]))
+    expect(imported.filter(row => row.matchedRuleId === proposed.id)).toHaveLength(12)
+    expect(JSON.stringify(summary)).not.toMatch(/private note|Acme Ltd|booked/)
+    expect(summary.importEquivalent).not.toHaveProperty('examples')
+  })
+
+  it('counts negative tag conditions on empty import tags and retains ledger drift in the digest', async () => {
+    const proposed = rule({ conditions: { all: [{ field: 'tag', operator: 'not_contains', value: 'booked' }] } })
+    const compare = (tags: string[]) => sim(asDb(fakeDb({ transactions: [tx({ tags })] })), USER, scope(), [], null, proposed)
+    const booked = await compare(['booked'])
+    const untagged = await compare([])
+    expect(booked.summary.target?.after?.wins).toBe(0)
+    expect(untagged.summary.target?.after?.wins).toBe(1)
+    expect(booked.summary.importEquivalent.target?.after?.wins).toBe(1)
+    expect(booked.summary.importEquivalent).toEqual(untagged.summary.importEquivalent)
+    expect(booked.digest).not.toBe(untagged.digest)
+  })
+
+  it('caps competing rule details but counts every shadowed import in priority order', async () => {
+    const transactions = Array.from({ length: 23 }, (_, i) => tx({ id: `id-${i}`, description: `ACME ${i}` }))
+    const winners = transactions.map((row, i) => rule({
+      id: `earlier-${i}`, priority: i + 1, conditions: { all: [{ field: 'description', operator: 'equals', value: row.description }] },
+    }))
+    const { summary } = await sim(asDb(fakeDb({ transactions })), USER, scope(), winners.reverse(), null, rule())
+    expect(summary.importEquivalent.target?.after?.shadowedMatches).toBe(23)
+    expect(summary.importEquivalent.competingRules).toHaveLength(20)
+    expect(summary.importEquivalent.competingRules[0]).toMatchObject({ ruleId: 'earlier-0', count: 1 })
+    expect(summary.importEquivalent.competingRulesTruncated).toBe(true)
+  })
+
   it('create ahead of a general rule: new rule wins, losing the old actions counts as action changes', async () => {
     const general = rule({ id: 'general', priority: 50 })
     const created = rule({
@@ -198,19 +263,19 @@ describe('simulateChange', () => {
     const db = fakeDb({ transactions: [tx()] })
 
     const masked = await sim(asDb(db), USER, scope(), [before], before, after, new Set(['proj-1']))
-    const unmasked = await sim(asDb(db), USER, scope(), [before], before, after)
+    const noOwnershipProof = await sim(asDb(db), USER, scope(), [before], before, after)
 
     // The foreign assignment appears nowhere in the masked summary, while
     // the owned after-action assignment is preserved in the example.
     expect(JSON.stringify(masked.summary.examples)).not.toContain('proj-foreign')
     expect(JSON.stringify(masked.summary.examples)).toContain('proj-1')
     expect(masked.summary.examples[0].before.action).toMatchObject({ categoryId: 'cat-misc' })
-    expect(JSON.stringify(unmasked.summary.examples)).toContain('proj-foreign')
+    expect(JSON.stringify(noOwnershipProof.summary)).not.toMatch(/proj-foreign|proj-1/)
 
     // Counting and the digest plan use the raw actions either way.
-    expect(masked.summary.actionChanges).toBe(unmasked.summary.actionChanges)
+    expect(masked.summary.actionChanges).toBe(noOwnershipProof.summary.actionChanges)
     expect(masked.summary.actionChanges).toBe(1)
-    expect(masked.digest).toBe(unmasked.digest)
+    expect(masked.digest).toBe(noOwnershipProof.digest)
   })
 
   it('ties break by rule ID even when the proposed row is inserted out of order', async () => {

@@ -40,6 +40,8 @@ const ImportRowSchema = withProjectAlias(z.object({
   projectId: z.string().min(1).nullable().optional(),
   suggestedProjectId: z.string().min(1).nullable().optional(),
   matchedRuleId: z.string().nullable().optional(),
+  autoSuggested: z.boolean().optional(),
+  suggestedPayeeName: z.string().nullable().optional(),
   skip: z.boolean().optional(),
   includeOverlap: z.boolean().optional(),
   existingCount: z.number().int().nonnegative().optional(),
@@ -171,6 +173,15 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
           where: { userId }, select: assignmentSelect,
         }))
         const lockedRows = splitLockedRows(allRows, through, row => new Date(row.date)).lockedRows
+        // Only opted-in preview auto-suggestions are checked for drift; use the
+        // same owner category-name lookup as /api/upload preview.
+        const hasAutoSuggested = allRows.some(row => row.autoSuggested)
+        const categoryIdByLowerName = new Map<string, string>((hasAutoSuggested
+          ? await tx.category.findMany({ where: { userId }, select: { id: true, name: true } }) : []
+        ).map(category => [category.name.toLowerCase(), category.id]))
+        const payeeNames = new Map((allRows.some(row => row.autoSuggested && row.suggestedPayeeName != null)
+          ? await tx.payee.findMany({ where: { userId, id: { in: refPayeeIds } }, select: { id: true, name: true } }) : []
+        ).map(payee => [payee.id, payee.name]))
         let totalImported = 0
         let totalSkipped = 0
         let overlapAmbiguous = 0
@@ -211,7 +222,25 @@ export const POST = authedRoute<void, z.infer<typeof ImportBodySchema>>({
               (row.suggestedProjectId !== undefined && row.suggestedProjectId !== suggestedProjectId) ||
               (row.matchedRuleId !== undefined && row.matchedRuleId !== suggestion.matchedRuleId)
             )) throw new ImportHashMismatchError()
-            return { ...row, projectId: row.projectId !== undefined ? row.projectId : suggestedProjectId ?? file.defaultProjectId ?? null }
+            // Auto-suggested values the user reviewed must still match current
+            // recategorization; on drift require a fresh preview rather than
+            // assigning unreviewed Payee/category. Explicit choices are untouched.
+            if (row.autoSuggested) {
+              const currentCategory = suggestion.suggestedCategory || null
+              const currentCategoryId = suggestion.suggestedCategoryId ??
+                (currentCategory ? categoryIdByLowerName.get(currentCategory.toLowerCase()) ?? null : null)
+              if ((row.category || null) !== currentCategory ||
+                  (row.categoryId ?? null) !== currentCategoryId ||
+                  (row.payeeId ?? null) !== (suggestion.suggestedPayeeId ?? null) ||
+                  (row.suggestedPayeeName != null && (!row.payeeId || row.suggestedPayeeName !== payeeNames.get(row.payeeId)))) {
+                throw new ImportHashMismatchError()
+              }
+            }
+            // Payee-only rules can carry an empty categoryName; never persist ''.
+            return {
+              ...row, category: row.category || null,
+              projectId: row.projectId !== undefined ? row.projectId : suggestedProjectId ?? file.defaultProjectId ?? null,
+            }
           }))
           await assertAssignmentsAllowed(userId, [...new Set(newRows.flatMap(row => row.projectId ? [row.projectId] : []))], tx)
           const captureFile = async (importBatchId: string | null) => {

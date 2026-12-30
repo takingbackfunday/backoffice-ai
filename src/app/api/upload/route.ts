@@ -119,7 +119,14 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
     let skippedAssignmentRuleCount = 0
 
     // Resolve category names → IDs
-    const allCategories = await prisma.category.findMany({ where: { userId } })
+    const payeeIds = [...new Set(categorized.flatMap(row => row.suggestedPayeeId ? [row.suggestedPayeeId] : []))]
+    const [allCategories, payees] = await Promise.all([
+      prisma.category.findMany({ where: { userId }, select: { id: true, name: true } }),
+      payeeIds.length ? prisma.payee.findMany({
+        where: { userId, id: { in: payeeIds } }, select: { id: true, name: true },
+      }) : [],
+    ])
+    const payeeNames = new Map(payees.map(p => [p.id, p.name]))
     const categoryNameMap = new Map<string, string>(
       allCategories.map((c) => [c.name.toLowerCase(), c.id])
     )
@@ -128,7 +135,7 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
       const resolvedCategoryId =
         row.suggestedCategoryId ??
         (row.suggestedCategory ? (categoryNameMap.get(row.suggestedCategory.toLowerCase()) ?? null) : null)
-      const resolvedPayeeId = row.suggestedPayeeId ?? null
+      const resolvedPayeeId = row.suggestedPayeeId && payeeNames.has(row.suggestedPayeeId) ? row.suggestedPayeeId : null
       const originalRow = allRows[i] // categorizeRows preserves order
       // A rule may point at a destination that is not valid for this owner's
       // business type (e.g. a legacy property rule in personal mode). Skip the
@@ -150,10 +157,12 @@ export const POST = authedRoute<void, z.infer<typeof UploadBodySchema>>({
         fileIndex: originalRow.fileIndex,
         rawData: originalRow?.rawData ?? {},
         filename: originalRow?.filename,
-        suggestedCategory: row.suggestedCategory,
+        suggestedCategory: row.suggestedCategory || null,
         suggestedCategoryId: resolvedCategoryId,
         suggestedProjectId: skippedAssignment ? null : row.suggestedProjectId,
         payeeId: resolvedPayeeId,
+        suggestedPayeeId: resolvedPayeeId,
+        suggestedPayeeName: resolvedPayeeId ? payeeNames.get(resolvedPayeeId) : null,
         suggestionConfidence: row.suggestionConfidence,
         matchedRuleId: row.matchedRuleId,
       }

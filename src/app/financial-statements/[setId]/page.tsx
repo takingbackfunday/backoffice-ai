@@ -4,6 +4,7 @@ import { Header } from '@/components/layout/header'
 import { Sidebar } from '@/components/layout/sidebar'
 import { StatementsRail } from '@/components/financial-statements/statements-rail'
 import { prisma } from '@/lib/prisma'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 import { scopeOptions } from '@/lib/account-labels'
 import { financialStatementsEnabled } from '@/lib/financial-statements/config'
 import { FinancialStatementsError, financialStatements } from '@/lib/financial-statements/service'
@@ -11,9 +12,9 @@ import { closeVelocityEnabled } from '@/lib/workspaces/close-velocity-config'
 
 export default async function FinancialStatementsSetPage({ params }: { params: Promise<{ setId: string }> }) {
   const { setId } = await params
-  const { userId } = await auth()
+  const { userId, sessionClaims } = await auth({ acceptsToken: 'session_token' })
   if (!userId) redirect('/sign-in')
-  if (!financialStatementsEnabled(userId)) notFound()
+  if (!financialStatementsEnabled(userId) || await resolveIsTenantRole(userId, sessionClaims)) notFound()
 
   let initial
   try {

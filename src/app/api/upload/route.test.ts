@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FilePreviewMeta } from '@/types'
+import { normalizeProjectFields } from '@/lib/project-aliases'
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -7,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   transactionFindMany: vi.fn(),
   projectFindMany: vi.fn(),
   categoryFindMany: vi.fn(),
+  payeeFindMany: vi.fn(),
   batchFindMany: vi.fn(),
   lineGroupBy: vi.fn(),
   lockedThrough: vi.fn(),
@@ -21,6 +23,7 @@ vi.mock('@/lib/prisma', () => ({
     transaction: { findMany: mocks.transactionFindMany },
     project: { findMany: mocks.projectFindMany },
     category: { findMany: mocks.categoryFindMany },
+    payee: { findMany: mocks.payeeFindMany },
     sourceStatementBatch: { findMany: mocks.batchFindMany },
     sourceStatementLine: { groupBy: mocks.lineGroupBy },
   },
@@ -208,5 +211,32 @@ describe('POST /api/upload replacement candidates', () => {
     const mismatch = await previewOk([{ filename: 'statement.csv', csvText: inconsistent, source: 'csv' }])
     expect(mismatch.meta.perFile[0]).not.toHaveProperty('replacementCandidates')
     expect(mocks.batchFindMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/upload auto-suggestion markers', () => {
+  it('names only owned Payees and normalizes a payee-only rule category to null', async () => {
+    mocks.payeeFindMany.mockResolvedValueOnce([{ id: 'payee-1', name: 'Plumber' }]).mockResolvedValueOnce([])
+    mocks.loadUserRules.mockResolvedValue([{
+      id: 'rule-payee', priority: 1, condition: () => true,
+      action: () => ({ ruleId: 'rule-payee', categoryName: '', payeeId: 'payee-1', ...normalizeProjectFields({ projectId: null }, 'legacy'), confidence: 'high' }),
+    }])
+    const body = await previewOk([{ filename: 'a.csv', csvText: 'Date,Description,Amount\n2026-12-10,Transfer,-10', source: 'csv' }])
+    expect(body.data[0]).toMatchObject({
+      payeeId: 'payee-1',
+      suggestedPayeeId: 'payee-1',
+      suggestedPayeeName: 'Plumber',
+      suggestedCategory: null,
+    })
+    const missing = await previewOk([{ filename: 'a.csv', csvText: OBSERVED_CSV, source: 'csv' }])
+    expect(missing.data[0]).toMatchObject({ payeeId: null, suggestedPayeeId: null, suggestedPayeeName: null })
+  })
+
+  it('marks unmatched rows as auto-suggested with null targets', async () => {
+    const body = await previewOk([{ filename: 'a.csv', csvText: OBSERVED_CSV, source: 'csv' }])
+    expect(body.data).toHaveLength(2)
+    for (const row of body.data as Record<string, unknown>[]) {
+      expect(row).toMatchObject({ payeeId: null, suggestedPayeeId: null, suggestedCategory: null })
+    }
   })
 })

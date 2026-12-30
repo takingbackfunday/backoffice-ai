@@ -531,7 +531,7 @@ export function registerFinanceTools(server: McpServer) {
   if (process.env.MCP_SAVED_RULES_ENABLED === '1') {
     tool('list_categorization_rules', "Show my saved rules, including paused ones. Read saved categorization rules with full definitions and revisions. Active rules run in ascending priority then ID order; only the first matching rule supplies actions. Filter by ruleId for one definition.",
       savedRules.listInput, false, savedRules.listRules)
-    tool('preview_rule_change', "Preview creating, editing, toggling, reprioritizing or deleting one saved rule. Reuse the draftId for a create. Optional scope samples ledger effects; it does NOT restrict where the saved rule runs. Show the owner the exact diff, priority, reach and warnings before asking for confirmation. Writes nothing.",
+    tool('preview_rule_change', "Preview creating, editing, toggling, reprioritizing or deleting one saved rule. Reuse the draftId for a create. Optional scope compares ledger and importEquivalent results on the same entries; it does NOT restrict where the saved rule runs. For future imports show importEquivalent matches, wins, competing rules and action changes. Show the exact diff, priority, reach and warnings before confirmation. Writes nothing.",
       savedRules.previewInput, false, previewRuleChange)
     if (mcpDirectApprovalEnabled()) {
       tool('apply_rule_change', "Persist one rule change for future evaluations, only after the owner confirms the exact preview in this conversation. Repeat the same change and scope with previewHash, expiresAt and a fresh requestId; reuse requestId for identical retries. Never edits historical transactions.",

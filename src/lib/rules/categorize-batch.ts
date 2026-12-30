@@ -1,4 +1,5 @@
 import { evaluateRules } from './engine'
+import { importFact } from './import-fact'
 import type { TransactionFact, CategorizationResult } from './categorization'
 import type { Rule } from './engine'
 
@@ -43,17 +44,13 @@ export function categorizeRows(
   const allRules = [...userRules]
 
   return rows.map((row) => {
-    const fact: TransactionFact = {
-      description: row.description,
-      payeeName: row.payeeName ?? null,
-      amount: row.amount,
-      currency: row.currency ?? 'USD',
+    const fact = importFact({
+      ...row,
       date: new Date(row.date),
-      rawDescription: row.description,
-      accountName: row.accountName ?? '',
-      notes: row.notes ?? null,
-      tags: [],
-    }
+      account: { name: row.accountName ?? '', currency: row.currency ?? 'USD' },
+    })
+    // Explicit input only. Upload and import do not supply a linked ledger payee.
+    if (row.payeeName != null) fact.payeeName = row.payeeName
 
     const matches = evaluateRules(fact, allRules, 'first')
     const match = matches[0] ?? null

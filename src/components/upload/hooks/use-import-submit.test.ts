@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useUploadStore } from '@/stores/upload-store'
 import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 import { useImportSubmit as readSubmit } from './use-import-submit'
+import { SEPARATE_CAPTURE_CODE } from '../capture-separation'
 
 const hooks = vi.hoisted(() => {
   const states: unknown[] = []
@@ -218,6 +219,80 @@ describe('useImportSubmit source manifest echo', () => {
     // Zero selected on the normal path: still blocked as before.
     await render({ previewRows: [{ ...ROW, isDuplicate: true }], perFile: [meta('statement.csv', 'token-file-0')] }).submit()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('detects a capture-triggering mixed CSV+Excel submission before commit and recovers once separated', async () => {
+    const EXCEL_FILE: UploadFile = {
+      ...CSV_FILE, filename: 'sheet.xlsx', source: 'excel',
+    }
+    const row2: PreviewRow = { ...ROW, fileIndex: 1, duplicateHash: 'h2' }
+    await render({
+      files: [CSV_FILE, EXCEL_FILE],
+      previewRows: [ROW, row2],
+      perFile: [meta('statement.csv', 'token-file-0'), meta('sheet.xlsx')],
+    }).submit()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    const blocked = render({
+      files: [CSV_FILE, EXCEL_FILE],
+      previewRows: [ROW, row2],
+      perFile: [meta('statement.csv', 'token-file-0'), meta('sheet.xlsx')],
+    })
+    expect(blocked.importErrorCode).toBe(SEPARATE_CAPTURE_CODE)
+    expect(blocked.importError).toContain('statement.csv')
+    expect(blocked.importError).toContain('sheet.xlsx')
+    expect(useUploadStore.getState().lastImport).toBeNull()
+    expect(useUploadStore.getState().step).not.toBe('done')
+
+    // Separating the Excel input lets the signed CSV import commit normally.
+    mockOk()
+    await render({ files: [CSV_FILE], perFile: [meta('statement.csv', 'token-file-0')] }).submit()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sentBody().sourceAction).toBe('capture')
+    expect(render({ files: [CSV_FILE], perFile: [meta('statement.csv', 'token-file-0')] }).importError).toBeNull()
+  })
+
+  it('marks unedited preview auto-suggestions and preserves explicit payee overrides and clear/null', async () => {
+    mockOk()
+    const autoRow: PreviewRow = {
+      ...ROW, suggestedPayeeId: 'payee-suggested', payeeId: 'payee-suggested',
+    }
+    await render({ previewRows: [autoRow] }).submit()
+    expect(sentBody().files[0].rows[0]).toMatchObject({ autoSuggested: true, payeeId: 'payee-suggested' })
+
+    fetchMock.mockClear()
+    mockOk()
+    await render({ previewRows: [{ ...autoRow, payeeId: 'payee-explicit' }] }).submit()
+    expect(sentBody().files[0].rows[0]).toMatchObject({ payeeId: 'payee-explicit' })
+    expect(sentBody().files[0].rows[0]).not.toHaveProperty('autoSuggested')
+
+    fetchMock.mockClear()
+    mockOk()
+    await render({ previewRows: [{ ...autoRow, payeeId: null }] }).submit()
+    expect(sentBody().files[0].rows[0]).toMatchObject({ payeeId: null })
+    expect(sentBody().files[0].rows[0]).not.toHaveProperty('autoSuggested')
+  })
+
+  it('normalizes an empty auto-suggested category string to null and omits the marker on legacy rows', async () => {
+    mockOk()
+    await render({ previewRows: [{ ...ROW, suggestedCategory: '' }] }).submit()
+    const sent = sentBody().files[0].rows[0]
+    expect(sent.category).toBeNull()
+    expect(sent).not.toHaveProperty('autoSuggested')
+  })
+
+  it('still submits an uncaptured mixed CSV+Excel batch through the legacy path', async () => {
+    mockOk()
+    const EXCEL_FILE: UploadFile = { ...CSV_FILE, filename: 'sheet.xlsx', source: 'excel' }
+    await render({
+      files: [CSV_FILE, EXCEL_FILE],
+      previewRows: [ROW, { ...ROW, fileIndex: 1, duplicateHash: 'h2' }],
+      perFile: [meta('statement.csv'), meta('sheet.xlsx')],
+    }).submit()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const body = sentBody()
+    expect(body).not.toHaveProperty('sourceAction')
+    expect(body.files.every((f: Record<string, unknown>) => !('sourceManifest' in f))).toBe(true)
   })
 
   it('excludes bank-worker artifacts from manifest echo and from check_existing', async () => {

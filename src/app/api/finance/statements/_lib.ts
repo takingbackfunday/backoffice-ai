@@ -1,5 +1,6 @@
 import { auth } from '@clerk/nextjs/server'
-import { notFound, unauthorized, serverError, periodLockResponse } from '@/lib/api-response'
+import { forbidden, notFound, unauthorized, serverError, periodLockResponse } from '@/lib/api-response'
+import { resolveIsTenantRole } from '@/lib/role-guard'
 import { financialStatementsEnabled } from '@/lib/financial-statements/config'
 import { FinancialStatementsError } from '@/lib/financial-statements/service'
 import { checkAttendedRequest, isBrowserSessionRequest } from '@/lib/attended-request'
@@ -16,9 +17,10 @@ export function statementsRoute(handler: Handler, options: { attended?: boolean 
   return async (request: Request, route?: { params: Promise<Record<string, string>> }) => {
     try {
       if (options.attended && !isBrowserSessionRequest(request)) return unauthorized()
-      const { userId, sessionId } = await auth({ acceptsToken: 'session_token' })
+      const { userId, sessionId, sessionClaims } = await auth({ acceptsToken: 'session_token' })
       if (!userId || (options.attended && !sessionId)) return unauthorized()
       if (!financialStatementsEnabled(userId)) return notFound('Record not found.')
+      if (await resolveIsTenantRole(userId, sessionClaims)) return forbidden()
       if (options.attended) {
         const refusal = checkAttendedRequest(request, sessionId)
         if (refusal) return refusal

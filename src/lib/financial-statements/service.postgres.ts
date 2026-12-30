@@ -17,6 +17,9 @@ import { PrismaClient } from '@/generated/prisma/client'
 import { FinancialStatementsError, createFinancialStatementsService } from './service'
 import { buildStatementsWorkbook } from './render-xlsx'
 import { generateStatementsPdf } from './render-pdf'
+import { hashCanonical } from '@/lib/tax-close/snapshot'
+import { projectExpenses } from '@/components/financial-statements/project-expenses'
+import type { StatementsPreview } from './types'
 
 const db = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.FINANCIAL_STATEMENTS_TEST_DATABASE_URL! }) })
 const service = createFinancialStatementsService(db)
@@ -159,6 +162,42 @@ it('freezes reproducible drafts: same inputs, same hash, new revision', async ()
   const snapshots = await service.listSnapshots(f.userId, f.set.id)
   expect(snapshots.map(snapshot => snapshot.revision)).toEqual([2, 1])
   await expect(service.freezeStatements(f.userId, f.set.id, { isDraft: false })).rejects.toMatchObject({ status: 409 })
+})
+
+it('pins expense evidence to the reviewed revision and rejects a changed Payee at issue', async () => {
+  const { userId, checking, set, property } = f
+  const group = await db.categoryGroup.create({ data: { userId, name: 'Repairs', sortOrder: 2, taxType: 'expense', scheduleRef: 'E' } })
+  const category = await db.category.create({ data: { userId, groupId: group.id, name: 'Plumbing', sortOrder: 0 } })
+  const payee = await db.payee.create({ data: { userId, name: 'Local plumber' } })
+  const entry = await db.transaction.create({ data: {
+    accountId: checking.id, projectId: property.id, categoryId: category.id, payeeId: payee.id,
+    date: day('2026-01-23'), amount: '-72.45', description: 'CARD PLUMBING', rawData: {}, duplicateHash: randomUUID(),
+  } })
+  await db.accountBalanceAnchor.update({ where: { accountId_date: { accountId: checking.id, date: day('2026-01-31') } },
+    data: { balance: '927.55' } })
+  const receipt = await db.receipt.create({ data: { userId, transactionId: entry.id,
+    originalHash: randomUUID(), originalSizeKb: 1, mimeType: 'image/png', originalFileKey: 'private-file-key' } })
+  const live = await service.previewStatements(userId, set.id)
+  const review = await service.issuePreview(userId, set.id)
+  expect(review.ready).toBe(true)
+  const frozen = await service.freezeStatements(userId, set.id)
+  expect(review.previewHash).toBe(frozen.contentHash)
+  await db.payee.update({ where: { id: payee.id }, data: { name: 'Renamed Payee' } })
+  await expect(service.issueStatements(userId, set.id, review.previewHash!, { name: 'Owner', title: 'Director' }))
+    .rejects.toMatchObject({ status: 409, message: expect.stringContaining('changed after preview') })
+  await db.receipt.update({ where: { id: receipt.id }, data: { transactionId: null } })
+  await expect(service.getSnapshot(f.foreign, frozen.id)).rejects.toMatchObject({ status: 404 })
+  const saved = await service.getSnapshot(userId, frozen.id)
+  expect(hashCanonical(saved.payload)).toBe(frozen.contentHash)
+  const details = projectExpenses(saved.payload as unknown as StatementsPreview, 'Draft revision 1')
+  expect(details.categories).toEqual(projectExpenses(live.preview, 'Live').categories)
+  expect(details.categories).toMatchObject([{ categoryId: category.id, amountCents: -7245, lines: [{
+    payee: 'Local plumber', description: 'CARD PLUMBING', bankAmountCents: -7245, contributionCents: -7245,
+    links: [{ href: `/transactions/${entry.id}` }, { href: `/receipts?transactionId=${entry.id}&receiptId=${receipt.id}` }],
+  }] }])
+  expect(JSON.stringify(saved.payload)).not.toContain('private-file-key')
+  expect(projectExpenses((await service.previewStatements(userId, set.id)).preview, 'Live').categories[0].lines[0])
+    .toMatchObject({ payee: 'Renamed Payee', links: [{ href: `/transactions/${entry.id}` }] })
 })
 
 it('changes the hash when the ledger changes', async () => {

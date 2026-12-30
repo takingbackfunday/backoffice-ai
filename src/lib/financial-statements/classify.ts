@@ -34,6 +34,7 @@ import {
   sumCents,
 } from './types'
 import { statementWarningRules } from '@/lib/tax-warnings/registry'
+import { applyExpenseLineEvidence } from './evidence'
 
 export type ClassifyWarning = {
   code: StatementWarningCode
@@ -361,6 +362,9 @@ export function classifyRows(input: ClassifyInput): ClassifyResult {
     if (row) evaluate(row, line, { bucket: line.bucket, description: row.description, amountCents: line.amountCents,
       categoryName: line.categoryName, groupName: line.groupName })
   }
+
+  // H1: optional forward-only evidence on EXPENSE lines (no-op without row.evidence).
+  applyExpenseLineEvidence(lines, input.rows)
 
   const bucketTotals = summarizeBuckets(lines)
   const accountedNetCents = sumCents(STATEMENT_BUCKETS.map(bucket => bucketTotals[bucket]))

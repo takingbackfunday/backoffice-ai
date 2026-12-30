@@ -7,13 +7,14 @@ import { buildDuplicateHash } from './dedup'
 import { prisma as db } from './prisma'
 import { POST as preview } from '@/app/api/upload/route'
 import { POST as commit } from '@/app/api/transactions/import/route'
+import { POST as payeeOffer } from '@/app/api/rules/payee/route'
 
 vi.mock('./prisma', async () => {
   const { PrismaClient } = await import('@/generated/prisma/client')
   const { PrismaPg } = await import('@prisma/adapter-pg')
   return { prisma: new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.SPLITS_TEST_DATABASE_URL }) }) }
 })
-vi.mock('@clerk/nextjs/server', () => ({ auth: () => ({ userId }) }))
+vi.mock('@clerk/nextjs/server', () => ({ auth: () => ({ userId, sessionClaims: { metadata: { role: 'owner' } } }) }))
 vi.mock('@/lib/background-jobs', () => ({ enqueueJob: vi.fn() }))
 let userId: string, accountId: string, oak: string, pine: string
 const mapping = { dateCol: 'Date', descCol: 'Description', amountCol: 'Amount', amountSign: 'normal' }
@@ -219,4 +220,71 @@ it('preserves each declared statement and its source across repeated filenames a
   ])
   expect(rows[0].importBatch?.statementHeader?.declaredOpeningBalance?.toFixed(2)).toBe('1000.00')
   expect(rows[0].importBatch?.statementHeader?.declaredClosingBalance?.toFixed(2)).toBe('940.00')
+})
+
+it('refuses drifted browser auto-suggested category/payee atomically and imports after a fresh preview', async () => {
+  vi.stubEnv('STATEMENT_INTERVAL_COVERAGE_ENABLED', '0')
+  const [p1, p2] = await Promise.all(['First Vendor', 'Second Vendor'].map(name =>
+    db.payee.create({ data: { userId, name } })))
+  const rule = await db.categorizationRule.findFirstOrThrow({ where: { userId } })
+  await db.categorizationRule.update({ where: { id: rule.id }, data: { payeeId: p1.id } })
+
+  // Preview in the real mapper (explicit project oak), then change Payee and
+  // category under the SAME rule id and unchanged project target.
+  await withMapper([file(description)], async page => {
+    await page.getByText('First Vendor', { exact: true }).waitFor()
+    await page.getByLabel(/, row 1$/).selectOption(oak)
+    await db.categorizationRule.update({
+      where: { id: rule.id }, data: { categoryName: 'Supplies', payeeId: p2.id },
+    })
+    const ready = page.waitForResponse('**/api/transactions/import')
+    await page.getByRole('button', { name: 'Import 1 new transactions' }).click()
+    const response = await ready
+    // The real submit hook sent category, payeeId and the auto-suggestion marker.
+    const sent = response.request().postDataJSON().files[0].rows[0]
+    expect(sent).toMatchObject({
+      autoSuggested: true, category: 'Fee', payeeId: p1.id, suggestedPayeeName: 'First Vendor', projectId: oak, matchedRuleId: rule.id,
+    })
+    expect(response.status()).toBe(409)
+    await page.getByText('Import data is out of date — please refresh the preview.').waitFor({ state: 'visible' })
+  })
+  // Atomic refusal: no transactions, batches or account import timestamps.
+  expect(await db.transaction.count({ where: { accountId } })).toBe(0)
+  expect(await db.importBatch.count({ where: { accountId } })).toBe(0)
+  expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).lastImportAt).toBeNull()
+
+  // A fresh preview reviews the current suggestions and commits successfully,
+  // including a Payee-only rule whose category stays null (never '').
+  vi.stubEnv('ENCRYPTION_SECRET', randomUUID())
+  const draft = {
+    draftId: randomUUID(), payeeId: p1.id, categoryId: null, priority: 10,
+    variants: ['TransferOnly', 'Vendor*online'],
+    scope: { accountIds: [accountId], dateFrom: '2026-11-01', dateTo: '2026-11-30' },
+  }
+  const offer = (body: object) => payeeOffer(new Request('http://localhost/api/rules/payee', {
+    method: 'POST', body: JSON.stringify({ ...draft, ...body }),
+  }))
+  const proposal = await offer({ action: 'preview' })
+  expect(proposal.status).toBe(200)
+  const { previewHash, expiresAt } = await proposal.json()
+  const saved = await offer({ action: 'save', requestId: randomUUID(), previewHash, expiresAt })
+  expect(await saved.json()).toMatchObject({ historicalRowsChanged: 0, replayed: false })
+  const variants = ['TransferOnly 123', 'VENDOR*ONLINE 456']
+  await withMapper([file(description, ...variants)], async page => {
+    await page.getByText('First Vendor', { exact: true }).nth(1).waitFor()
+    await page.getByLabel(/, row 1$/).selectOption(oak)
+    const ready = page.waitForResponse('**/api/transactions/import')
+    await page.getByRole('button', { name: 'Import 3 new transactions' }).click()
+    const response = await ready
+    expect((await response.json()).data).toMatchObject({ imported: 3 })
+  })
+  const stored = await db.transaction.findMany({ where: { accountId } })
+  expect(stored.find(r => r.description === description)).toMatchObject({
+    projectId: oak, category: 'Supplies', payeeId: p2.id,
+  })
+  for (const memo of variants) {
+    expect(stored.find(r => r.description === memo)).toMatchObject({
+      category: null, categoryId: null, payeeId: p1.id,
+    })
+  }
 })

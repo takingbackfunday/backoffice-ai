@@ -7,6 +7,12 @@ import { categorizeRows } from '@/lib/rules/categorize-batch'
 import { applyInput, listInput, listRules, previewInput, ruleRevision, runInput } from './saved-rule-domain'
 import { applyRuleChange, previewRuleChange } from './saved-rule-service'
 import { toolOutputs } from './output-schemas'
+import { POST as payeeOffer } from '@/app/api/rules/payee/route'
+
+const owner = vi.hoisted(() => ({ userId: '' }))
+vi.mock('@clerk/nextjs/server', () => ({
+  auth: async () => ({ userId: owner.userId, sessionClaims: { metadata: { role: 'owner' } } }),
+}))
 
 // The ledger test config validates this URL before loading the test.
 vi.mock('@/lib/prisma', async () => {
@@ -78,6 +84,81 @@ it('saves once under concurrent retries and separates future automation from rev
   const review = await changeSets.review(userId, proposal.id)
   await changeSets.resolve(userId, proposal.id, review.reviewVersion, 'apply')
   expect((await read()).categoryId).toBe(category.id)
+})
+
+it('compares import and ledger winners, invalidates changed priorities, and saves without rewriting history', async () => {
+  const { userId, row, apply, scope } = await fixture()
+  const payee = await prisma.payee.create({ data: { userId, name: 'Hosting vendor' } })
+  const linked = await prisma.transaction.update({ where: { id: row.id }, data: { payeeId: payee.id } })
+  const earlier = await prisma.categorizationRule.create({ data: {
+    userId, name: 'Existing Payee', priority: 10, categoryName: 'Other',
+    conditions: { all: [{ field: 'payeeName', operator: 'equals', value: payee.name }] },
+  } })
+  const request = previewInput.parse({ change: apply.change, scope })
+  const preview = await previewRuleChange(userId, request)
+  const output = toolOutputs.preview_rule_change.parse(preview)
+  expect(output).toMatchObject({
+    simulation: {
+      basis: 'ledger', target: { after: { wins: 0, shadowedMatches: 1 } },
+      importEquivalent: { target: { after: { wins: 1, shadowedMatches: 0 } }, actionChanges: 1 },
+    },
+    warning: expect.stringContaining('without linked payees or tags'),
+  })
+  const save = (p: typeof preview) => applyRuleChange(userId, applyInput.parse({
+    ...request, requestId: randomUUID(), previewHash: p.previewHash, expiresAt: p.expiresAt,
+  }))
+  await prisma.categorizationRule.update({ where: { id: earlier.id }, data: { priority: 15 } })
+  await expect(save(preview)).rejects.toThrow(/stale_preview/)
+  expect(await prisma.savedRuleChangeReceipt.count({ where: { userId } })).toBe(0)
+  const saved = await save(await previewRuleChange(userId, request))
+  const [outsideScope] = categorizeRows([{
+    description: row.description, amount: -20, accountName: 'Checking', currency: 'USD',
+    date: '2027-01-01', duplicateHash: randomUUID(),
+  }], await loadUserRules(userId))
+  expect(outsideScope.matchedRuleId).toBe(saved.ruleId)
+  expect(await prisma.transaction.findUniqueOrThrow({ where: { id: row.id } })).toEqual(linked)
+})
+
+it('saves two reviewed description variants through the web route and keeps both descriptions on future imports', async () => {
+  const { userId, scope, row } = await fixture()
+  owner.userId = userId
+  const payee = await prisma.payee.create({ data: { userId, name: 'Adobe' } })
+  const call = (body: object) => payeeOffer(new Request('http://localhost/api/rules/payee', {
+    method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' },
+  }))
+  const draft = {
+    draftId: randomUUID(), payeeId: payee.id, categoryId: null, priority: 45,
+    variants: ['ADOBE *CREATIVE CLOUD', 'ADOBE SYSTEMS'], scope,
+  }
+  const preview = async () => {
+    const response = await call({ ...draft, action: 'preview' })
+    expect(response.status).toBe(200)
+    const { previewHash, expiresAt, payeeName, impact } = await response.json()
+    expect(impact).toMatchObject({ evaluatedCount: 1, matches: 0, wins: 0 })
+    return { previewHash, expiresAt, payeeName }
+  }
+  const first = await preview()
+  expect(first.payeeName).toBe('Adobe')
+  await prisma.payee.update({ where: { id: payee.id }, data: { name: 'Adobe Inc' } })
+  const requestId = randomUUID()
+  const save = ({ previewHash, expiresAt }: Awaited<ReturnType<typeof preview>>) =>
+    call({ ...draft, action: 'save', requestId, previewHash, expiresAt })
+  expect((await save(first)).status).toBe(409)
+  const fresh = await preview()
+  expect(fresh.payeeName).toBe('Adobe Inc')
+  const saved = await (await save(fresh)).json()
+  expect(saved).toMatchObject({ historicalRowsChanged: 0, replayed: false })
+  expect(await (await save(fresh)).json()).toEqual({ ...saved, replayed: true })
+  expect(await prisma.savedRuleChangeReceipt.findMany({ where: { userId } })).toMatchObject([
+    { ruleId: saved.ruleId, approvalChannel: 'web_payee_offer' },
+  ])
+  const descriptions = ['POS Adobe *Creative Cloud IE', 'ADOBE SYSTEMS', 'Other shop']
+  const results = categorizeRows(descriptions.map(description => ({
+    description, date: '2027-01-02', amount: -24, duplicateHash: randomUUID(),
+  })), await loadUserRules(userId))
+  expect(results.map(r => r.description)).toEqual(descriptions)
+  expect(results.map(r => r.suggestedPayeeId)).toEqual([payee.id, payee.id, null])
+  expect(await prisma.transaction.findMany({ where: { accountId: row.accountId } })).toEqual([row])
 })
 
 it('refuses cross-owner writes and competing edits without leaving a receipt', async () => {

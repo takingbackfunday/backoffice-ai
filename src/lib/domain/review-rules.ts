@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Prisma, PrismaClient } from '@/generated/prisma/client'
-import { toDisplay } from '@/lib/money'
+import { importFact, type FactRow } from '@/lib/rules/import-fact'
 import { assignableProjectIds, assignmentName, canAssignProject } from '@/lib/assignments'
 import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
 import { evaluateRules, type Rule } from '@/lib/rules/engine'
@@ -15,35 +15,7 @@ import { prepareReview } from './review-grouping'
 import { day, fingerprint, type Tx } from './scope'
 import type { RuleOfferResult, RuleCheck, RuleWinner } from './review-schemas'
 
-/**
- * Release 3 — rules in Review. One import-equivalent fact builder feeds the
- * existing-rule check, rule-offer previews and the category-batch dry-run, so
- * Review sees exactly what the import engine (`categorizeRows`) would see:
- * no payee name (import rows never carry one), notes from the stored row,
- * empty tags, rawDescription = description, current account name/currency.
- * Writes go through the saved-rule preview/apply service; no parallel engine.
- */
-export interface FactRow {
-  description: string
-  notes?: string | null
-  amount: { toFixed: (digits: number) => string } | number
-  date: Date
-  account: { name: string; currency: string }
-}
-
-export function importFact(row: FactRow): TransactionFact {
-  return {
-    description: row.description,
-    payeeName: null,
-    amount: typeof row.amount === 'number' ? row.amount : toDisplay(row.amount as never),
-    currency: row.account.currency,
-    date: row.date,
-    rawDescription: row.description,
-    accountName: row.account.name,
-    notes: row.notes ?? null,
-    tags: [],
-  }
-}
+export { importFact, type FactRow }
 
 export function keywordMatches(row: FactRow, keyword: string): boolean {
   return matchesConditions(
@@ -647,7 +619,7 @@ async function evaluateOffer(
   const combined = [...existingRules, proposedRule]
     .sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 
-  const fingerprintRows: unknown[] = []
+  const fingerprintRows: { id: string; [key: string]: unknown }[] = []
   const displaced = new Map<string, OfferEvaluation['displaced'][number] & { ruleId: string; projectId: string | null; setsProject: boolean }>()
   const competing = new Map<string, OfferEvaluation['competing'][number] & { ruleId: string }>()
   for (const row of rows) {
@@ -698,16 +670,19 @@ async function evaluateOffer(
     projectId: offeredProjectId, includeProject,
   }
   const previewVersion = fingerprint({
-    v: 1, reviewId, receiptId: receipt.id, definition,
+    v: 2, reviewId, receiptId: receipt.id, definition,
     scope: { periodStart: scope.periodStart, periodEnd: scope.periodEnd, accountIds: [...scope.accountIds].sort() },
     selectedIds: [...receipt.targetIds].sort(),
     excludedIds: excluded.map(r => r.id).sort(),
-    rows: fingerprintRows,
+    rows: fingerprintRows.sort((a, b) => a.id.localeCompare(b.id)),
+    // A competing priority can change without changing the winning ID.
+    competing: [...competing.values()].sort((a, b) => a.ruleId.localeCompare(b.ruleId)),
     // The disclosed displaced actions: project identity, assignability and
     // shown name must still match at apply time.
     displaced: [...displaced.values()]
       .sort((a, b) => a.ruleName.localeCompare(b.ruleName) || a.ruleId.localeCompare(b.ruleId))
-      .map(entry => ({ ruleId: entry.ruleId, projectId: entry.projectId, setsProject: entry.setsProject,
+      .map(entry => ({ ruleId: entry.ruleId, ruleName: entry.ruleName, categoryName: entry.categoryName,
+        priority: storedById.get(entry.ruleId)?.priority, projectId: entry.projectId, setsProject: entry.setsProject,
         projectName: entry.projectName, losesProject: entry.losesProject,
         changesProject: entry.changesProject ?? false, count: entry.count })),
   })

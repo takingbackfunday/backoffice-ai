@@ -8,6 +8,7 @@ import {
   committedOutcomeMessage,
   importOutcomeMessage,
   previewEvidenceMessage,
+  uncapturedCheckDetail,
   zeroImportedMessage,
 } from './import-outcome'
 
@@ -116,6 +117,33 @@ describe('zero imported entries (preview vs committed)', () => {
     const evidence = classifyImportEvidence([MATCHED], 1)
     expect(committedOutcomeMessage({ imported: 3, evidence }))
       .toBe('Totals match in this file. That does not prove each line is right.')
+  })
+})
+
+describe('uncapturedCheckDetail', () => {
+  it('separates a completed Excel import from the unavailable bank check and gives recovery', () => {
+    const detail = uncapturedCheckDetail({ imported: 24, inputKinds: ['excel'] })
+    expect(detail.importStatus).toBe('Your import is complete. No statement lines were saved for the automatic bank check.')
+    expect(detail.reason).toContain('Excel sheets')
+    expect(detail.recovery).toContain('open Transactions')
+    expect(detail.recovery).toContain('CSV export on its own')
+    expect(detail.reason + detail.recovery).not.toContain('bank-reconciled')
+  })
+
+  it('explains PDF and converted bank download inputs without implying failure', () => {
+    const detail = uncapturedCheckDetail({ imported: 5, inputKinds: ['pdf', 'bank'] })
+    expect(detail.importStatus).toContain('Your import is complete.')
+    expect(detail.reason).toContain('PDF files')
+    expect(detail.reason).toContain('Converted bank downloads')
+  })
+
+  it('never claims entries were added when zero were imported', () => {
+    const dup = uncapturedCheckDetail({ imported: 0, duplicates: 3, inputKinds: ['excel'] })
+    expect(dup.importStatus).toContain(IMPORT_OUTCOME_NOTHING_NEW)
+    expect(dup.importStatus).not.toContain('Your import is complete')
+    const none = uncapturedCheckDetail({ imported: 0, inputKinds: [] })
+    expect(none.importStatus).toContain(IMPORT_OUTCOME_NOTHING_ADDED)
+    expect(none.reason).toContain('Only direct CSV uploads')
   })
 })
 

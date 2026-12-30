@@ -365,6 +365,7 @@ export async function previewRuleChange(userId: string, input: PreviewInput): Pr
       expiresAt,
       historicalRowsChanged: 0,
       warning: 'Preview only: nothing was saved and no existing transaction was changed. '
+        + (scope ? 'Ledger results use current entries. The import comparison uses current descriptions and notes, without linked payees or tags. It cannot recover original bank text or predict future transactions. ' : '')
         + 'Saving a rule affects future evaluations only; changing past transactions requires a separate proposal. '
         + 'Simulation filters do not limit future evaluations. Confirm the exact change before saving via apply_rule_change or /rules.',
     }

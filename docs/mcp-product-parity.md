@@ -29,6 +29,7 @@ Read the inventory by **owner of the business action**, not every screen where t
 | Owner preferences | `/settings` | — | Manage business profile, defaults, templates, and presentation settings. Changes that affect payment instructions or external documents need stronger review than presentation-only edits. |
 | Tenant self-service | `/portal`, `/portal/documents`, `/portal/maintenance`, `/portal/messages`, `/portal/payments` | — | Separate role/consent decision: own payments, documents, messages and maintenance only. An owner OAuth connection is not a tenant session. |
 | Applicant and signer self-service | `/apply/[slug]`, `/apply/[slug]/application`, `/apply/docs/[token]`, `/sign/[token]` | — | Public submissions, document requests/uploads and signatures remain attended in the app. Never accept capability links or signing tokens as generic agent credentials. |
+| Bank entry evidence | `/transactions/[id]` | — | Owner-only current entry and exact linked bill or work order from the statement drill-down. No new MCP read or evidence download. |
 <!-- mcp-inventory:end -->
 
 ## Stage B Omni review migration (2026-12-15)

@@ -49,6 +49,9 @@ export interface PreviewRow {
   suggestedCategory: string | null
   suggestedCategoryId: string | null
   payeeId: string | null
+  /** Server's auto-suggested payee at preview time; distinguishes unedited auto-suggestions from explicit payee choices. */
+  suggestedPayeeId?: string | null
+  suggestedPayeeName?: string | null
   suggestionConfidence: 'high' | 'medium' | null
   matchedRuleId: string | null
 }

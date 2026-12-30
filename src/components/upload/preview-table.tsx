@@ -80,7 +80,7 @@ export function PreviewTable({
                 </td>
                 <td className="px-3 py-1.5 text-muted-foreground">
                   {row.payeeId
-                    ? <span className="text-green-700">✓ matched</span>
+                    ? <span className="text-green-700">{row.suggestedPayeeName ?? 'Matched Payee'}</span>
                     : <span>—</span>}
                 </td>
                 <td className="px-3 py-1.5">

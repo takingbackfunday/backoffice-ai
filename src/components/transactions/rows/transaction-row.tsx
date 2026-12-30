@@ -255,7 +255,6 @@ export function TransactionRow({
   toggleRow,
   setMakeRuleSnap,
   setShowMakeRuleEditor,
-  setLastEditedRowId,
   handleApplyComplete,
   payeeExitGuardRef,
   dateDraftRef,
@@ -419,6 +418,9 @@ export function TransactionRow({
       {/* Rule editor sub-row — appears below the edited row */}
       {makeRuleSnap && lastEditedRowId === row.id && showMakeRuleEditor && (
         <RuleEditorSubRow
+          key={JSON.stringify([row.accountId, row.date, makeRuleSnap])}
+          accountId={row.accountId}
+          date={new Date(row.date).toISOString().slice(0, 10)}
           makeRuleSnap={makeRuleSnap}
           projects={projects}
           payees={payees}

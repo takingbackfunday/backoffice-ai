@@ -5,6 +5,7 @@ import type { CsvMapping } from '@/lib/csv-processor'
 import type { UploadChecks } from '@/lib/source-statements/check'
 import type { FilePreviewMeta, PreviewRow, UploadFile } from '@/types'
 import { ACCOUNT_ARCHIVED_MESSAGE, isAccountArchivedError } from '../account-destinations'
+import { findCaptureSeparationIssue, SEPARATE_CAPTURE_CODE } from '../capture-separation'
 import type { ReconciliationMeta } from '../reconciliation-notices'
 import { SOURCE_STATEMENT_REASON_CODES, type SourceStatementReasonCode } from '@/lib/source-statements/policy'
 
@@ -63,6 +64,17 @@ export function useImportSubmit({
     } else if (!previewRows.some(selectedForImport)) {
       return
     }
+    if (!replace && !checkExisting) {
+      // Pre-commit: a partially manifested or non-CSV submission with any token
+      // triggers server capture and is rejected wholesale. Explain separation
+      // instead of sending a doomed all-or-nothing commit.
+      const separation = findCaptureSeparationIssue({ files, perFile, source })
+      if (separation) {
+        setImportError(separation.message)
+        setImportErrorCode(SEPARATE_CAPTURE_CODE)
+        return
+      }
+    }
     setImporting(true)
     setImportError(null)
     setImportErrorCode(null)
@@ -87,9 +99,13 @@ export function useImportSubmit({
             amount: r.amount,
             description: r.description,
             notes: r.notes ?? null,
-            category: r.suggestedCategory ?? null,
+            category: r.suggestedCategory || null,
             categoryId: r.suggestedCategoryId ?? null,
             payeeId: r.payeeId ?? null,
+            // Only the mapper knows whether these are still the preview's
+            // suggestions. Direct callers may instead submit explicit choices.
+            ...(r.suggestedPayeeId !== undefined && r.payeeId === r.suggestedPayeeId
+              && { autoSuggested: true, suggestedPayeeName: r.suggestedPayeeName }),
             suggestedProjectId: r.suggestedProjectId,
             matchedRuleId: r.matchedRuleId,
             projectId: r.projectId,
@@ -158,5 +174,10 @@ export function useImportSubmit({
     }
   }
 
-  return { importing, importError, importErrorCode, submit }
+  const clearImportError = () => {
+    setImportError(null)
+    setImportErrorCode(null)
+  }
+
+  return { importing, importError, importErrorCode, submit, clearImportError }
 }

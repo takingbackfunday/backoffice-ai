@@ -154,6 +154,43 @@ export type StatementRowInput = {
    * still wins rule 1 but raises `ALLOCATION_IGNORES_SPLITS`.
    */
   allocationIgnoresSplits?: boolean
+  /**
+   * Optional owner-checked evidence from the loader (H1). Only used on
+   * `EXPENSE` classified lines; absent on older snapshots and pure fixtures
+   * that do not supply it.
+   */
+  evidence?: StatementRowEvidenceInput
+}
+
+/** Owned payee reference carried in H1 expense line evidence. */
+export type EvidencePayee = { id: string; name: string }
+
+/** Loader-supplied, owner-filtered evidence input for one ledger row (H1). */
+export type StatementRowEvidenceInput = {
+  payee?: EvidencePayee | null
+  receiptIds?: string[]
+  billId?: string | null
+  billNumber?: string | null
+  workOrderId?: string | null
+  /** Number of splits on the parent bank entry (0 for an unsplit entry). */
+  parentSplitCount?: number
+}
+
+/**
+ * Optional evidence attached to forward cash-basis `EXPENSE` classified lines
+ * (H1). Identifiers only — never file URLs, storage keys, notes or counts.
+ * When `partialScope` is true, parent fields and shared document links are
+ * withheld (null / empty) so an excluded split or partial drill-down view
+ * cannot be inferred through them. Absent on pre-H1 snapshots.
+ */
+export type ClassifiedLineEvidence = {
+  description: string | null
+  payee: EvidencePayee | null
+  receiptIds: string[]
+  billId: string | null
+  billNumber: string | null
+  workOrderId: string | null
+  partialScope?: boolean
 }
 
 /** Active tax-close allocation portion for a row (rule 1). */
@@ -193,6 +230,8 @@ export type ClassifiedLine = {
   /** Set only for `UNCLASSIFIED` lines. */
   unclassifiedReason?: 'UNCLASSIFIED_ROLE' | 'UNCLASSIFIED'
   warnings: StatementWarningCode[]
+  /** Forward-only optional H1 evidence; only populated on EXPENSE lines. */
+  evidence?: ClassifiedLineEvidence
 }
 
 /** Activity rows for balance windows; a subset of the row shape above. */

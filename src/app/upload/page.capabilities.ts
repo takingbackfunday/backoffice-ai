@@ -11,10 +11,10 @@ export const capability: PageCapability = {
     'Import a CSV or Excel statement with separate money-out and money-in columns',
     'Use AI suggestions to map CSV columns to the right fields',
     'Preview which transactions will be imported and which are duplicates',
-    'Trigger automatic categorisation via rules after import',
+    'Review Payee and category suggestions before importing and check whether a bank comparison is available',
   ],
   deepLinks: {},
-  reads: ['Account', 'InstitutionSchema', 'CategorizationRule'],
+  reads: ['Account', 'InstitutionSchema', 'CategorizationRule', 'Payee', 'Category'],
   writes: ['Transaction', 'ImportBatch'],
   relatedRoutes: ['/transactions', '/rules', '/bank-accounts'],
 }

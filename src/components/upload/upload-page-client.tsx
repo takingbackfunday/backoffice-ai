@@ -93,6 +93,7 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
   const [handoffError, setHandoffError] = useState('')
   const step = useUploadStore((s) => s.step)
   const lastImport = useUploadStore((s) => s.lastImport)
+  const files = useUploadStore((s) => s.files)
   // Bank facts belong only to this completion dialog, never a cached verdict.
   const [checks, setChecks] = useState<UploadChecks>()
   const reset = useUploadStore((s) => s.reset)
@@ -375,7 +376,8 @@ export function UploadPageClient({ initialAccounts, onboarding, bankImportId, ba
                 : 'Your transactions have been imported.'}
             </DialogDescription>
           </DialogHeader>
-          {lastImport && <ImportSummary receipt={lastImport} checks={checks} navigate={leaveUpload} />}
+          {lastImport && <ImportSummary receipt={lastImport} checks={checks} navigate={leaveUpload}
+            inputKinds={files.map((file) => file.original?.kind === 'bank' ? 'bank' : file.source)} />}
 
           {jobIds.length > 0 && (
             <div className="mt-4 space-y-2">

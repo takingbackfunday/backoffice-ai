@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { useUploadStore } from '@/stores/upload-store'
 import type { AssignmentContext } from '@/components/assignment-upgrade'
 import { AssignmentOptions } from '@/components/assignment-options'
-import { canCheckExistingEntries, planPreview } from '@/lib/import-preview'
+import { canCheckExistingEntries, isBankWorkerFile, planPreview } from '@/lib/import-preview'
 import { analyzeCsv } from '@/lib/csv-structure'
 import { isMappingComplete, type CsvMapping } from '@/lib/csv-processor'
 import { guessMapping, scoreCandidates, type MappedField } from '@/lib/guess-mapping'
@@ -30,6 +30,7 @@ import type { UploadChecks } from '@/lib/source-statements/check'
 import { useMappingValidation } from './hooks/use-mapping-validation'
 import { ProfileHitBanner } from './profile-hit-banner'
 import { activeAccountDestinations, resolveActiveAccountId, staleSelectionMessage } from './account-destinations'
+import { findCaptureSeparationIssue, SEPARATE_CAPTURE_CODE } from './capture-separation'
 
 export function ColumnMapper({
   reviewId,
@@ -140,7 +141,7 @@ export function ColumnMapper({
   } = useImportPreview({ mapping, isValid, accountId, files, reviewId, onAccountArchived: handleAccountArchived })
   const { projects, businessType } = assignments ?? { projects: previewProjects, businessType: previewType }
 
-  const { importing, importError, importErrorCode, submit: handleImport } = useImportSubmit({
+  const { importing, importError, importErrorCode, submit: handleImport, clearImportError } = useImportSubmit({
     reviewId,
     accountId,
     files,
@@ -264,6 +265,12 @@ export function ColumnMapper({
   }
 
   const singlePreviewFile = perFile.length === 1 ? perFile[0] : undefined
+  const separation = previewRows.length && !previewLoading
+    ? findCaptureSeparationIssue({ files, perFile, source }) : null
+  // Normal mixed previews are unsigned as a whole. Explain the trade-off
+  // before commit, but keep importing possible for these valid batches.
+  const mixedWithoutCheck = files.some(f => f.source === 'csv' && !isBankWorkerFile(f))
+    && files.some(f => f.source !== 'csv' || isBankWorkerFile(f))
   const replacementCandidates = singlePreviewFile?.replacementCandidates ?? []
   const replacementScope = singlePreviewFile?.sourceScope
 
@@ -318,6 +325,19 @@ export function ColumnMapper({
         )}
 
         <FileListPanel importing={importing || discarding} onRemoveLastFile={() => setStartOverOpen(true)} />
+        {separation ? (
+          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950" role="alert">
+            <p>{separation.message}</p>
+            <button type="button" className="mt-1 underline" onClick={() => { clearImportError(); refreshPreview() }}>
+              Refresh preview and reset choices
+            </button>
+          </div>
+        ) : mixedWithoutCheck && (
+          <p className="text-sm text-amber-800" role="status">
+            These files can be imported together, but the automatic bank check won’t run.
+            For a bank check where available, import the original CSV files separately from other files.
+          </p>
+        )}
         {!!outside && <p className="text-sm text-amber-800" role="status">{outside} rows outside the review dates.
           New entries will go into Transactions. The review period stays the same.</p>}
         {previewRows.length > 0 && perFile.map((file, i) => (
@@ -377,7 +397,7 @@ export function ColumnMapper({
             </p>
           ) : (
           <button onClick={requestImport}
-            disabled={importing || discarding || startOverOpen || (!canCheckExisting && newCount === 0) || previewLoading || !accountId}
+            disabled={!!separation || importing || discarding || startOverOpen || (!canCheckExisting && newCount === 0) || previewLoading || !accountId}
              className="w-full rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
              data-testid={canCheckExisting ? 'check-existing-btn' : 'confirm-import-btn'}
              aria-label={canCheckExisting ? undefined : importing ? 'Importing…' : `Import ${newCount} new transactions`}>
@@ -392,11 +412,13 @@ export function ColumnMapper({
             Start over
           </button>
           {cancelledNotice && <p className="text-sm text-muted-foreground" role="status">{cancelledNotice}</p>}
-          {importError && <p className="text-sm text-red-600" role="alert">{importError}
-            {importErrorCode === 'ACCOUNT_ARCHIVED'
-              ? <> {' '}<a className="underline" href="/bank-accounts">Bank Accounts</a></>
-              : <>{' '}<button type="button" className="underline" onClick={refreshPreview}>Refresh preview and reset choices</button></>}
-          </p>}
+          {importError && importErrorCode !== SEPARATE_CAPTURE_CODE && (
+            <p className="text-sm text-red-600" role="alert">{importError}
+              {importErrorCode === 'ACCOUNT_ARCHIVED'
+                ? <> {' '}<a className="underline" href="/bank-accounts">Bank Accounts</a></>
+                : <>{' '}<button type="button" className="underline" onClick={refreshPreview}>Refresh preview and reset choices</button></>}
+            </p>
+          )}
         </div>
       </div>
 

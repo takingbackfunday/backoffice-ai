@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { normalizeProjectFields } from '@/lib/project-aliases'
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   logError: vi.fn(),
   verifyRowHashes: vi.fn(),
   scrubForeignRefs: vi.fn(),
+  txCategoryFindMany: vi.fn(),
 }))
 
 vi.mock('@clerk/nextjs/server', () => ({ auth: mocks.auth }))
@@ -93,8 +95,11 @@ beforeEach(() => {
   mocks.accountUpdate.mockResolvedValue({})
   mocks.enqueueJob.mockResolvedValue('job-1')
   mocks.scrubForeignRefs.mockImplementation((rows: unknown[]) => ({ rows, scrubbed: 0 }))
+  mocks.txCategoryFindMany.mockResolvedValue([])
   const tx = {
     $queryRaw: mocks.txQueryRaw,
+    category: { findMany: mocks.txCategoryFindMany },
+    payee: { findMany: mocks.payeeFindMany },
     importProfile: { upsert: mocks.profileUpsert },
     importBatch: { create: mocks.batchCreate, update: mocks.batchUpdate, delete: mocks.batchDelete },
     transaction: {
@@ -247,5 +252,91 @@ describe('POST /api/transactions/import lastImportAt sync (MX-R1.4c)', () => {
     expect(mocks.profileUpsert).toHaveBeenCalledWith(expect.objectContaining({
       create: expect.objectContaining({ accountId: 'acct-1', source: 'csv' }),
     }))
+  })
+})
+
+describe('POST /api/transactions/import auto-suggested category/payee freshness', () => {
+  const ruleWith = (extra: Record<string, unknown>, projectId: string | null = 'oak') => [{
+    id: 'r', priority: 1, condition: () => true,
+    action: () => ({
+      ruleId: 'r', ...normalizeProjectFields({ projectId }, 'legacy'),
+      categoryName: 'Fees', ...extra,
+    }),
+  }]
+
+  it('refuses drifted auto-suggestions with 409 despite explicit project and unchanged rule id, writing nothing', async () => {
+    // Row 1 still matches current suggestions; row 2 drifted in payeeId. The
+    // whole commit must refuse before creating a batch or writing any rows.
+    mocks.loadRules.mockResolvedValue(ruleWith({ categoryId: null, payeeId: 'payee-2' }))
+    mocks.payeeFindMany.mockResolvedValue([{ id: 'payee-2' }])
+    const matching = {
+      ...row, autoSuggested: true, projectId: 'oak', suggestedProjectId: 'oak', matchedRuleId: 'r',
+      category: 'Fees', categoryId: null, payeeId: 'payee-2',
+    }
+    const stale = { ...matching, description: 'Second', payeeId: 'payee-1' }
+
+    const res = await POST(new Request('http://localhost/api/transactions/import', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ accountId: 'acct-1', files: [{ filename: 'statement.csv', rows: [matching, stale] }] }),
+    }))
+    expect(res.status).toBe(409)
+    expect(mocks.batchCreate).not.toHaveBeenCalled()
+    expect(mocks.createMany).not.toHaveBeenCalled()
+    expect(mocks.accountUpdate).not.toHaveBeenCalled()
+  })
+
+  it('rejects an edited Payee label even if the suggested ID is unchanged', async () => {
+    mocks.loadRules.mockResolvedValue(ruleWith({ categoryName: '', payeeId: 'payee-1' }))
+    mocks.payeeFindMany.mockResolvedValue([{ id: 'payee-1', name: 'New label' }])
+    expect((await POST(request({
+      autoSuggested: true, projectId: null, payeeId: 'payee-1', suggestedPayeeName: 'Old label',
+    }))).status).toBe(409)
+    expect(mocks.createMany).not.toHaveBeenCalled()
+  })
+
+  it('commits reviewed auto-suggestions when current rules still match them, including Payee-only null category', async () => {
+    mocks.loadRules.mockResolvedValue(ruleWith({ categoryName: '', payeeId: 'payee-1' }))
+    mocks.payeeFindMany.mockResolvedValue([{ id: 'payee-1' }])
+
+    expect((await POST(request({
+      autoSuggested: true, projectId: 'oak', category: null, categoryId: null, payeeId: 'payee-1',
+    }))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[0][0].data[0]).toMatchObject({
+      projectId: 'oak', category: null, categoryId: null, payeeId: 'payee-1',
+    })
+  })
+
+  it('uses the same owner category-name lookup as upload preview for expected categoryId', async () => {
+    mocks.loadRules.mockResolvedValue(ruleWith({ categoryName: 'Fees', categoryId: null, payeeId: null }))
+    mocks.txCategoryFindMany.mockResolvedValue([{ id: 'cat-fees', name: 'Fees' }])
+
+    expect((await POST(request({
+      autoSuggested: true, category: 'Fees', categoryId: 'cat-fees', payeeId: null,
+    }))).status).toBe(200)
+    expect(mocks.createMany).toHaveBeenCalledTimes(1)
+
+    expect((await POST(request({
+      autoSuggested: true, category: 'Fees', categoryId: null, payeeId: null,
+    }))).status).toBe(409)
+    expect(mocks.createMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps explicit choices/clear and never auto-assigns unreviewed values to legacy callers', async () => {
+    mocks.loadRules.mockResolvedValue(ruleWith({ categoryId: 'cat-r', payeeId: 'payee-r' }))
+
+    expect((await POST(request({ category: 'Mine', categoryId: 'cat-mine', payeeId: 'payee-mine' }))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[0][0].data[0]).toMatchObject({
+      category: 'Mine', categoryId: 'cat-mine', payeeId: 'payee-mine',
+    })
+
+    expect((await POST(request({ category: null, categoryId: null, payeeId: null }))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[1][0].data[0]).toMatchObject({
+      category: null, categoryId: null, payeeId: null,
+    })
+
+    expect((await POST(request({ suggestedProjectId: 'oak', matchedRuleId: 'r' }))).status).toBe(200)
+    expect(mocks.createMany.mock.calls[2][0].data[0]).toMatchObject({
+      projectId: 'oak', category: null, categoryId: null, payeeId: null,
+    })
   })
 })

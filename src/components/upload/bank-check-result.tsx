@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import type { FileCheck, StatementCheck, UploadChecks } from '@/lib/source-statements/check'
 import { OBSERVED_SCOPE_LIMIT } from '@/lib/source-statements/check'
+import type { UncapturedCheckDetail } from './import-outcome'
 
 const PAGE_SIZE = 20
 
@@ -247,9 +248,13 @@ function CheckSection({
 export function BankCheckResult({
   checks,
   onOpenDay,
+  unavailableDetail,
+  onOpenTransactions,
 }: {
   checks: UploadChecks
   onOpenDay: (accountId: string, date: string) => void
+  unavailableDetail?: UncapturedCheckDetail
+  onOpenTransactions?: () => void
 }) {
   if (checks.kind !== 'checked') {
     const failed = checks.kind === 'failed'
@@ -267,8 +272,23 @@ export function BankCheckResult({
         <p>
           {failed
             ? 'Your import is complete. The check could not finish.'
-            : 'This upload has no saved CSV statement to compare.'}
+            : unavailableDetail?.importStatus ?? 'This upload has no saved CSV statement to compare.'}
         </p>
+        {!failed && unavailableDetail && (
+          <>
+            <p>{unavailableDetail.reason}</p>
+            <p>{unavailableDetail.recovery}</p>
+          </>
+        )}
+        {onOpenTransactions && (
+          <button
+            type="button"
+            onClick={onOpenTransactions}
+            className="rounded border border-current px-2 py-0.5 text-xs font-medium"
+          >
+            Open Transactions
+          </button>
+        )}
       </div>
     )
   }

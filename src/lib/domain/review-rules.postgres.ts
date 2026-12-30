@@ -417,6 +417,31 @@ it('simulates displaced vs competing with the proposed rule id at equal priority
   expect(gpreview.competing).toEqual([])
 })
 
+it('requires a refreshed Review offer when the same competing winner changes priority', async () => {
+  const f = await fixture()
+  const rows = await brightGroup(f)
+  const receipt = await applyCategory(f, [rows[0].id, rows[1].id], 'Bright Cleaning')
+  const competitor = await db.categorizationRule.create({ data: {
+    userId: f.userId, name: 'Other cleaning', priority: 10, categoryName: f.other.name, categoryId: f.other.id,
+    conditions: { all: [{ field: 'description', operator: 'contains', value: 'Bright Cleaning' }] },
+  } })
+  const preview = async () => {
+    const result = await previewRuleOffer(db, f.userId, f.reviewId, receipt.id, { keyword: 'Bright Cleaning' })
+    if (result.status !== 'ready') throw new Error(`Expected ready, got ${result.status}`)
+    return result
+  }
+  const first = await preview()
+  await db.categorizationRule.update({ where: { id: competitor.id }, data: { priority: 15 } })
+  const fresh = await preview()
+  expect(fresh.competing).toEqual([{ ruleName: 'Other cleaning', priority: 15, count: 3 }])
+  expect(fresh.previewVersion).not.toBe(first.previewVersion)
+  await expect(applyRuleOffer(db, f.userId, f.reviewId, receipt.id, {
+    keyword: first.keyword, priority: first.priority, previewVersion: first.previewVersion,
+    previewHash: first.previewHash, expiresAt: first.expiresAt, acknowledgeExcluded: true,
+  })).rejects.toMatchObject({ status: 409 })
+  expect(await db.categorizationRule.count({ where: { userId: f.userId } })).toBe(1)
+})
+
 it('reports saved truthfully when the rule is paused, differs, or deleted', async () => {
   const f = await fixture()
   const { receipt, saved } = await saveBrightOffer(f)

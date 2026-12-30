@@ -1,9 +1,11 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { StatementSetHandle } from './hooks/use-statement-set'
 import { BlockerList } from './blocker-list'
 import { IncomeStatementTable } from './income-statement-table'
+import { projectExpenses } from './project-expenses'
+import { SnapshotExpenses } from './snapshot-expenses'
 import { BalanceSheetTable } from './balance-sheet-table'
 import { IssuePanel } from './issue-panel'
 import { ComparativePnlTable } from './comparative-pnl-table'
@@ -20,6 +22,7 @@ type SnapshotSummary = {
 /** Step 5 — Review & issue: the statements, the tie, freeze and issue. */
 export function ReviewStep({ handle }: { handle: StatementSetHandle }) {
   const { set, preview } = handle
+  const expenseDetails = useMemo(() => projectExpenses(preview, 'Live preview'), [preview])
   const [snapshots, setSnapshots] = useState<SnapshotSummary[]>([])
   const [frozen, setFrozen] = useState<{ id: string; contentHash: string; downloadPath: string } | null>(null)
 
@@ -70,7 +73,7 @@ export function ReviewStep({ handle }: { handle: StatementSetHandle }) {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        <IncomeStatementTable statement={preview.incomeStatement} currency={set.currency} />
+        <IncomeStatementTable statement={preview.incomeStatement} currency={set.currency} expenseDetails={expenseDetails} />
         <BalanceSheetTable sheet={preview.balanceSheet} currency={set.currency} />
       </div>
 
@@ -132,6 +135,7 @@ export function ReviewStep({ handle }: { handle: StatementSetHandle }) {
                 rev {snapshot.revision} · {snapshot.isDraft ? 'draft' : 'issued'} · {snapshot.createdAt.slice(0, 10)} · {snapshot.contentHash.slice(0, 12)}…
                 <a className="ml-2 underline underline-offset-2" href={`/api/finance/statements-export?snapshotId=${snapshot.id}&format=pdf`}>PDF</a>
                 <a className="ml-2 underline underline-offset-2" href={`/api/finance/statements-export?snapshotId=${snapshot.id}&format=xlsx`}>XLSX</a>
+                <SnapshotExpenses setId={set.id} snapshotId={snapshot.id} revision={snapshot.revision} />
               </li>
             ))}
           </ul>

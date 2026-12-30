@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod/v4'
 import type { CategorizationRule, Prisma } from '@/generated/prisma/client'
-import { toDisplay } from '@/lib/money'
+import { normalizeProjectFields } from '@/lib/project-aliases'
+import { importFact } from '@/lib/rules/import-fact'
 import type { CategorizationResult, TransactionFact } from '@/lib/rules/categorization'
 import { evaluateRules } from '@/lib/rules/engine'
 import type { ConditionDef } from '@/lib/rules/evaluate-condition'
@@ -16,7 +17,7 @@ const MAX_DAYS = 366
 const MAX_ACCOUNTS = 50
 const SAMPLE_LIMIT = 20
 const DESCRIPTION_LIMIT = 240
-const DIGEST_VERSION = 'saved-rule-simulation-v1'
+const DIGEST_VERSION = 'saved-rule-simulation-v2'
 
 type ConditionGroup = { all?: ConditionDef[]; any?: ConditionDef[] }
 
@@ -75,8 +76,8 @@ function targetCondition(rule: CategorizationRule | null) {
 }
 
 /**
- * Run the current and proposed ordered rule sets against identical ledger
- * facts in `scope`. Read-only: never writes. Fails closed (via
+ * Replay both ordered rule sets on the same scoped cohort, first as recorded
+ * and then with only import-time inputs. Read-only. Fails closed (via
  * `assertEvaluable`) when any active rule in either set cannot be safely
  * evaluated, and rejects scopes/candidates exactly as `preview_categorization_rule`
  * does (owned accounts/projects, ≤366 days, ≤2,000 candidates before the
@@ -92,7 +93,7 @@ export async function simulateChange(
   rows: CategorizationRule[],
   before: CategorizationRule | null,
   after: CategorizationRule | null,
-  ownedProjectIds?: ReadonlySet<string>,
+  ownedProjectIds: ReadonlySet<string> = new Set(),
 ): Promise<{ summary: unknown; digest: string }> {
   const where = transactionFilter(userId, scope)
   const days = (Date.parse(scope.dateTo) - Date.parse(scope.dateFrom)) / 86_400_000 + 1
@@ -125,6 +126,71 @@ export async function simulateChange(
     throw new FinanceInputError(`Rule preview exceeds ${RULE_PREVIEW_ROW_LIMIT} candidate transactions before category and rule evaluation. Choose fewer accounts, a shorter period, or a narrower currency/amount range.`)
   }
 
+  const cohort = txRows.flatMap(row => {
+    const { state } = resolveLedgerCategory(userId, row)
+    if (scope.categoryState && scope.categoryState !== state) return []
+    const imported = importFact(row)
+    const ledger = {
+      ...imported, payeeName: row.payee?.userId === userId ? row.payee.name : null, tags: row.tags ?? [],
+    }
+    return [{ row, state, ledger, imported }]
+  })
+  const inputs = { cohort, beforeRows, afterRows, before, after, ownedProjectIds }
+  const ledger = evaluateCohort(inputs, 'ledger')
+  const imported = evaluateCohort(inputs, 'imported')
+  const canonicalScope = {
+    dateFrom: scope.dateFrom, dateTo: scope.dateTo,
+    accountIds: [...scope.accountIds].sort(),
+    projectIdMode: scope.projectId === undefined ? 'any' : 'exact',
+    projectId: scope.projectId === undefined ? null : scope.projectId,
+    currency: scope.currency ?? null,
+    amountMin: scope.amountMin ?? null,
+    amountMax: scope.amountMax ?? null,
+    categoryState: scope.categoryState ?? null,
+  }
+  const digest = createHash('sha256')
+    .update(JSON.stringify({
+      version: DIGEST_VERSION, scope: canonicalScope, targetRuleId: after?.id ?? before?.id ?? null,
+      ledger: ledger.plan, imported: imported.plan,
+    }))
+    .digest('hex')
+  const summary = {
+    scope: { ...scope, accountIds: [...scope.accountIds] },
+    candidateCount: txRows.length,
+    basis: 'ledger',
+    ...ledger.counts,
+    examples: ledger.examples,
+    examplesTruncated: ledger.counts.changedCount > ledger.examples.length,
+    // No second list of transaction examples or private source values.
+    importEquivalent: {
+      basis: 'current_description_and_notes_without_linked_payee_or_tags',
+      ...imported.counts,
+      actionChangeByField: normalizeProjectFields(imported.counts.actionChangeByField, 'canonical'),
+      competingRules: imported.competitors.slice(0, SAMPLE_LIMIT),
+      competingRulesTruncated: imported.competitors.length > SAMPLE_LIMIT,
+    },
+  }
+  return { summary, digest }
+}
+
+type CohortInputs = {
+  cohort: {
+    row: Prisma.TransactionGetPayload<{ select: typeof candidateSelect }>
+    state: string
+    ledger: TransactionFact
+    imported: TransactionFact
+  }[]
+  beforeRows: CategorizationRule[]
+  afterRows: CategorizationRule[]
+  before: CategorizationRule | null
+  after: CategorizationRule | null
+  ownedProjectIds: ReadonlySet<string>
+}
+
+function evaluateCohort(
+  { cohort, beforeRows, afterRows, before, after, ownedProjectIds }: CohortInputs,
+  basis: 'ledger' | 'imported',
+) {
   const beforeRules = hydrateUserRules(beforeRows)
   const afterRules = hydrateUserRules(afterRows)
   const beforeNames = new Map(beforeRows.map((row) => [row.id, row.name]))
@@ -148,6 +214,7 @@ export async function simulateChange(
   let replacedWinnerCount = 0
   const actionChangeByField = { categoryName: 0, categoryId: 0, payeeId: 0, workspaceId: 0, notes: 0, addTags: 0 }
   const fallbackCounts = new Map<string | null, number>()
+  const competition = new Map<string, number>()
   const plan: {
     id: string
     facts: TransactionFact
@@ -163,27 +230,16 @@ export async function simulateChange(
   // The digest plan (and all counting above) always uses the raw action.
   const publicExampleAction = (action: CanonAction | null): CanonAction | null => {
     const projectId = action?.workspaceId
-    return action && ownedProjectIds && projectId && !ownedProjectIds.has(projectId)
+    return action && projectId && !ownedProjectIds.has(projectId)
       ? { ...action, workspaceId: null }
       : action
   }
 
-  for (const row of txRows) {
-    const { state } = resolveLedgerCategory(userId, row)
-    if (scope.categoryState && scope.categoryState !== state) continue
+  for (const entry of cohort) {
+    const { row, state } = entry
     evaluatedCount++
 
-    const fact: TransactionFact = {
-      description: row.description,
-      payeeName: row.payee?.userId === userId ? row.payee.name : null,
-      amount: toDisplay(row.amount),
-      currency: row.account.currency,
-      date: row.date,
-      rawDescription: row.description,
-      accountName: row.account.name,
-      notes: row.notes ?? null,
-      tags: row.tags ?? [],
-    }
+    const fact = entry[basis]
     const beforeResult = evaluateRules(fact, beforeRules, 'first')[0] ?? null
     const afterResult = evaluateRules(fact, afterRules, 'first')[0] ?? null
     const beforeAction = canonAction(beforeResult)
@@ -197,6 +253,9 @@ export async function simulateChange(
     if (hitAfter) targetAfterMatches++
     if (targetBeforeId && beforeRuleId === targetBeforeId) targetBeforeWins++
     if (targetAfterId && afterRuleId === targetAfterId) targetAfterWins++
+    if (hitAfter && afterRuleId && afterRuleId !== targetAfterId) {
+      competition.set(afterRuleId, (competition.get(afterRuleId) ?? 0) + 1)
+    }
 
     const winnerChanged = beforeRuleId !== afterRuleId
     const actionChanged = JSON.stringify(beforeAction) !== JSON.stringify(afterAction)
@@ -225,7 +284,7 @@ export async function simulateChange(
 
     if (winnerChanged || actionChanged) {
       changedCount++
-      if (examples.length < SAMPLE_LIMIT) {
+      if (basis === 'ledger' && examples.length < SAMPLE_LIMIT) {
         examples.push({
           id: row.id, accountId: row.accountId, date: row.date.toISOString().slice(0, 10),
           amount: row.amount.toFixed(2), currency: row.account.currency,
@@ -246,25 +305,6 @@ export async function simulateChange(
     }
   }
 
-  const canonicalScope = {
-    dateFrom: scope.dateFrom, dateTo: scope.dateTo,
-    accountIds: [...scope.accountIds].sort(),
-    projectIdMode: scope.projectId === undefined ? 'any' : 'exact',
-    projectId: scope.projectId === undefined ? null : scope.projectId,
-    currency: scope.currency ?? null,
-    amountMin: scope.amountMin ?? null,
-    amountMax: scope.amountMax ?? null,
-    categoryState: scope.categoryState ?? null,
-  }
-  const digest = createHash('sha256')
-    .update(JSON.stringify({
-      version: DIGEST_VERSION,
-      scope: canonicalScope,
-      targetRuleId: targetId,
-      plan: [...plan].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
-    }))
-    .digest('hex')
-
   const targetSummary = targetId ? {
     ruleId: targetId,
     before: before ? {
@@ -281,16 +321,7 @@ export async function simulateChange(
     } : null,
   } : null
 
-  const summary = {
-    scope: {
-      dateFrom: scope.dateFrom, dateTo: scope.dateTo, accountIds: [...scope.accountIds],
-      ...(scope.projectId !== undefined ? { projectId: scope.projectId } : {}),
-      ...(scope.currency !== undefined ? { currency: scope.currency } : {}),
-      ...(scope.amountMin !== undefined ? { amountMin: scope.amountMin } : {}),
-      ...(scope.amountMax !== undefined ? { amountMax: scope.amountMax } : {}),
-      ...(scope.categoryState !== undefined ? { categoryState: scope.categoryState } : {}),
-    },
-    candidateCount: txRows.length,
+  const counts = {
     evaluatedCount,
     target: targetSummary,
     winnerChanges,
@@ -303,9 +334,11 @@ export async function simulateChange(
     fallbackWinners: [...fallbackCounts.entries()]
       .map(([ruleId, count]) => ({ ruleId, count }))
       .sort((a, b) => b.count - a.count || ((a.ruleId ?? '') < (b.ruleId ?? '') ? -1 : (a.ruleId ?? '') > (b.ruleId ?? '') ? 1 : 0)),
-    examples,
-    examplesTruncated: changedCount > examples.length,
   }
-
-  return { summary, digest }
+  const competitors = afterRows.flatMap(rule => {
+    const count = competition.get(rule.id)
+    return count ? [{ ruleId: rule.id, ruleName: rule.name, priority: rule.priority, count }] : []
+  })
+  plan.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return { counts, examples, plan, competitors }
 }

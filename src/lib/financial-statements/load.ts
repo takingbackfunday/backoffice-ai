@@ -334,6 +334,18 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
         orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
       },
       account: { select: { currency: true } },
+      payee: { select: { id: true, name: true, userId: true } },
+      receipts: {
+        where: { userId },
+        select: { id: true, userId: true, projectId: true, project: { select: { userId: true } } },
+      },
+      bill: {
+        select: {
+          id: true, userId: true, billNumber: true, projectId: true,
+          project: { select: { userId: true } },
+          workOrder: { select: { id: true, userId: true, projectId: true, project: { select: { userId: true } } } },
+        },
+      },
     },
     orderBy: { id: 'asc' },
     take: FETCH_CAP + 1,
@@ -350,9 +362,34 @@ export async function loadStatementInputs(db: Prisma.TransactionClient, userId: 
     groupId: record.groupId, groupName: record.group.name, groupTaxType: toTaxType(record.group.taxType),
   })
   type RawRow = typeof rowsRaw[number]
+  /**
+   * Owner- and project-checked H1 evidence for EXPENSE lines. Only identifiers
+   * are carried (no file URLs/keys or notes); split-scope withholding happens
+   * in the pure classifier once buckets are known.
+   */
+  const buildRowEvidence = (row: RawRow): StatementRowInput['evidence'] => {
+    const payee = row.payee && row.payee.userId === userId ? { id: row.payee.id, name: row.payee.name } : null
+    const inPersonalScope = (projectId: string | null) => projectId !== null && excludedProjects.has(projectId)
+    const receiptIds = [...new Set((row.receipts ?? [])
+      .filter(receipt => receipt.userId === userId && !inPersonalScope(receipt.projectId)
+        && (receipt.projectId === null || receipt.project?.userId === userId))
+      .map(receipt => receipt.id))].sort()
+    const bill = row.bill && row.bill.userId === userId && !inPersonalScope(row.bill.projectId)
+      && (row.bill.projectId === null || row.bill.project?.userId === userId) ? row.bill : null
+    const workOrderId = bill?.workOrder && bill.workOrder.userId === userId
+      && !(bill.workOrder.projectId && inPersonalScope(bill.workOrder.projectId))
+      && bill.workOrder.project?.userId === userId ? bill.workOrder.id : null
+    return {
+      payee, receiptIds,
+      billId: bill?.id ?? null,
+      billNumber: bill?.billNumber ?? null,
+      workOrderId,
+      parentSplitCount: row.splits.length,
+    }
+  }
   /** Expand one fetched transaction into its ledger lines (SDD §3.9). */
   const toLineRows = (row: RawRow): StatementRowInput[] => {
-    const base = { transactionId: row.id, accountId: row.accountId, date: iso(row.date), description: row.description }
+    const base = { transactionId: row.id, accountId: row.accountId, date: iso(row.date), description: row.description, evidence: buildRowEvidence(row) }
     if (row.splits.length === 0 || allocationIgnoresSplits.has(row.id)) {
       const resolved = resolveLedgerCategory(userId, row)
       return [{

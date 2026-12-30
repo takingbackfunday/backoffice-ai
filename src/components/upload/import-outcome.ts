@@ -85,6 +85,42 @@ export function zeroImportedMessage(duplicates?: number | null): string {
   return duplicates && duplicates > 0 ? IMPORT_OUTCOME_NOTHING_NEW : IMPORT_OUTCOME_NOTHING_ADDED
 }
 
+export type ImportInputKind = 'csv' | 'excel' | 'pdf' | 'bank'
+
+export interface UncapturedCheckDetail {
+  importStatus: string
+  reason: string
+  recovery: string
+}
+
+/**
+ * Completion detail when entries imported (or were skipped) but no CSV
+ * statement evidence was saved for the automatic bank check. Never claims
+ * entries were added when imported === 0, and never turns the check limit
+ * into a re-upload task or an import failure.
+ */
+export function uncapturedCheckDetail(args: {
+  imported: number
+  duplicates?: number | null
+  inputKinds?: readonly ImportInputKind[]
+}): UncapturedCheckDetail {
+  const kinds = new Set(args.inputKinds ?? [])
+  const reasons: string[] = []
+  if (kinds.has('excel')) reasons.push('Excel sheets import as transactions only, without saved bank statement lines.')
+  if (kinds.has('pdf')) reasons.push('PDF files import their extracted transactions only, without saved bank statement lines.')
+  if (kinds.has('bank')) reasons.push('Converted bank downloads are not saved as owner CSV statement lines.')
+  if (reasons.length === 0) reasons.push('Only direct CSV uploads save bank statement lines for comparison.')
+  return {
+    importStatus: args.imported > 0
+      ? 'Your import is complete. No statement lines were saved for the automatic bank check.'
+      : zeroImportedMessage(args.duplicates),
+    reason: reasons.join(' '),
+    recovery: args.imported > 0
+      ? 'To check the entries yourself, open Transactions. For an automatic bank check where available, upload the bank’s CSV export on its own next time.'
+      : '',
+  }
+}
+
 /**
  * Message for the committed (done) dialog. Preview checks describe the
  * parsed file; if nothing was actually added, say so instead of repeating

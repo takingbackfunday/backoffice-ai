@@ -5,7 +5,7 @@ import type { TransactionWithRelations } from '@/types'
 import type { Payee } from '@/components/rules/rule-editor'
 import type { Project } from '@/generated/prisma/client'
 import { toDisplay } from '@/lib/money'
-import { mergeSnap, type MakeRuleSnapType } from './make-rule-snap'
+import { hasMakeRuleOffer, mergeSnap, type MakeRuleSnapType } from './make-rule-snap'
 import { useAssignmentConfirmation } from './use-assignment-confirmation'
 import { parseAmount } from '@/lib/amount'
 
@@ -13,6 +13,12 @@ export type { MakeRuleSnapType }
 export type EditableField = 'description' | 'category' | 'categoryId' | 'payeeId' | 'notes' | 'projectId' | 'amount' | 'date'
 
 const SUGGEST_DELAY_MS = 30000
+type RuleEdit = {
+  patch: Partial<MakeRuleSnapType> & { description: string }
+  before: TransactionWithRelations
+  failed: boolean
+}
+const newRuleSession = () => ({ pending: 0, edits: [] as RuleEdit[] })
 
 export function useInlineEdit(opts: {
   onRowsChanged?: () => void
@@ -29,7 +35,7 @@ export function useInlineEdit(opts: {
   /** AI rule suggestions opt-in (default off) — when false, edit queues are dropped without firing. */
   aiSuggestionsEnabled?: boolean
 }) {
-  const { localRows, setLocalRows, setError, projects, categoryGroups, payees, setPayees, selectMode, deletingIds, setDeletingIds, aiSuggestionsEnabled = false } = opts
+  const { localRows, setLocalRows, setError, projects, categoryGroups, payees, selectMode, deletingIds, setDeletingIds, aiSuggestionsEnabled = false } = opts
 
   const [editingRowId, setEditingRowId] = useState<string | null>(null)
   const { confirmAssignment, assignmentDialog } = useAssignmentConfirmation()
@@ -41,7 +47,7 @@ export function useInlineEdit(opts: {
   useEffect(() => { editingRowIdRef.current = editingRowId }, [editingRowId])
 
   // Edit queue for deferred rule suggestions
-  const editQueueRef = useRef<Map<string, TransactionWithRelations>>(new Map())
+  const editQueueRef = useRef(new Map<string, MakeRuleSnapType & { id: string; amount: number }>())
   const suggestionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const aiEnabledRef = useRef(aiSuggestionsEnabled)
   useEffect(() => { aiEnabledRef.current = aiSuggestionsEnabled }, [aiSuggestionsEnabled])
@@ -51,6 +57,20 @@ export function useInlineEdit(opts: {
   const [showMakeRuleEditor, setShowMakeRuleEditor] = useState(false)
   const [lastEditedRowId, setLastEditedRowId] = useState<string | null>(null)
   const pendingRuleSnapRef = useRef<{ rowId: string; snap: MakeRuleSnapType } | null>(null)
+  const ruleEdits = useRef(newRuleSession())
+  const pendingSaves = useRef(new Map<string, number>())
+  const promoteRafRef = useRef<number | null>(null)
+  const promoteGenerationRef = useRef(0)
+
+  const cancelPendingPromotion = useCallback(() => {
+    promoteGenerationRef.current += 1
+    if (promoteRafRef.current !== null) {
+      cancelAnimationFrame(promoteRafRef.current)
+      promoteRafRef.current = null
+    }
+  }, [])
+
+  useEffect(() => cancelPendingPromotion, [cancelPendingPromotion])
 
   // Exit guard registered by the editing row (see use-payee-create-prompt):
   // returns true when the exit must be blocked (e.g. unmatched payee draft).
@@ -85,21 +105,28 @@ export function useInlineEdit(opts: {
   const promoteIfLeft = useCallback((fromRowId: string) => {
     const pending = pendingRuleSnapRef.current
     if (!pending || pending.rowId !== fromRowId) return
-    if (editingRowIdRef.current === fromRowId) return
+    if (editingRowIdRef.current === fromRowId || ruleEdits.current.pending > 0) return
 
+    // Consume synchronously so a second exit or stale rAF can't re-promote or clobber newer edits.
+    cancelPendingPromotion()
+    pendingRuleSnapRef.current = null
+
+    const generation = promoteGenerationRef.current
     setMakeRuleSnap(null)
     setShowMakeRuleEditor(false)
-    requestAnimationFrame(() => {
+    promoteRafRef.current = requestAnimationFrame(() => {
+      promoteRafRef.current = null
+      if (promoteGenerationRef.current !== generation) return
+      if (editingRowIdRef.current === pending.rowId) return
       setMakeRuleSnap(pending.snap)
       setLastEditedRowId(pending.rowId)
-      pendingRuleSnapRef.current = null
     })
 
     if (editQueueRef.current.size > 0) {
       if (suggestionTimerRef.current) clearTimeout(suggestionTimerRef.current)
       suggestionTimerRef.current = setTimeout(fireSuggestions, SUGGEST_DELAY_MS)
     }
-  }, [fireSuggestions])
+  }, [fireSuggestions, cancelPendingPromotion])
 
   function exitRowEdit(id: string, opts?: { force?: boolean }) {
     if (!opts?.force && payeeExitGuardRef.current?.(id)) return
@@ -138,8 +165,10 @@ export function useInlineEdit(opts: {
     const dateDraft = dateDraftRef.current
     if (current && current !== id && dateDraft?.rowId === current) void commitEdit(current, 'date', dateDraft.value)
     if (current !== id) dateDraftRef.current = null
+    cancelPendingPromotion()
     setMakeRuleSnap(null)
     setShowMakeRuleEditor(false)
+    ruleEdits.current = newRuleSession()
     pendingRuleSnapRef.current = null
     setEditingRowId(id)
     setEditingRowInitialField(field)
@@ -179,42 +208,34 @@ export function useInlineEdit(opts: {
       patchValue = d.toISOString()
     }
 
-    // Stage the make-rule snap + suggestion queue SYNCHRONOUSLY at commit
-    // dispatch (before the PATCH resolves) so clicking Done quickly can't
-    // orphan the snap. The PATCH result only affects rollback, not the snap.
-    if (field === 'categoryId' || field === 'category' || field === 'payeeId') {
+    // Stage in edit order, but offer a rule only once the session's PATCHes
+    // succeed. A response from an earlier session cannot promote a new one.
+    const session = field === 'categoryId' || field === 'category' || field === 'payeeId'
+      ? ruleEdits.current : null
+    let edit: RuleEdit | undefined
+    if (session) {
+      session.pending++
       const allCats = categoryGroups.flatMap((g) => g.categories)
-      const resolvedCatName =
-        field === 'categoryId'
-          ? (allCats.find((c) => c.id === rawValue)?.name ?? null)
-          : field === 'category'
-          ? (rawValue ?? null)
-          : (row.categoryRef?.name ?? (row as unknown as Record<string, unknown>).category as string ?? null)
-      const resolvedPayeeName =
-        field === 'payeeId'
-          ? (freshPayee?.name ?? payees.find((p) => p.id === rawValue)?.name ?? null)
-          : (row.payee?.name ?? null)
-      const resolvedCatId = field === 'categoryId' ? rawValue : (row.categoryId ?? null)
-      const resolvedPayeeId = field === 'payeeId' ? (freshPayee?.id ?? rawValue) : (row.payeeId ?? null)
-
-      const nextSnap: MakeRuleSnapType = {
-        description: row.description,
-        payeeId: resolvedPayeeId,
-        payeeName: resolvedPayeeName,
-        categoryId: resolvedCatId,
-        categoryName: resolvedCatName,
+      // Only include the explicitly edited field group; omitted keys mean untouched in mergeSnap,
+      // whereas explicit null is an intentional clear. Never seed ambient row payee/category.
+      const nextPatch: Partial<MakeRuleSnapType> & { description: string } = { description: row.description }
+      if (field === 'payeeId') {
+        const payeeId = (freshPayee?.id ?? rawValue) || null
+        nextPatch.payeeId = payeeId
+        nextPatch.payeeName = payeeId
+          ? (freshPayee?.name ?? payees.find((p) => p.id === payeeId)?.name ?? null)
+          : null
+      } else if (field === 'categoryId') {
+        const categoryId = rawValue || null
+        nextPatch.categoryId = categoryId
+        nextPatch.categoryName = categoryId ? (allCats.find((c) => c.id === categoryId)?.name ?? null) : null
+      } else {
+        nextPatch.categoryId = null
+        nextPatch.categoryName = rawValue || null
       }
 
-      // Queue for deferred rule suggestions — nullish-aware merge so a later
-      // edit that doesn't touch the payee/category can't erase earlier values.
-      const prevQueue = editQueueRef.current.get(id) as unknown as Partial<MakeRuleSnapType> | undefined
-      const mergedSnap = mergeSnap(prevQueue ?? null, nextSnap)
-      const editSnapshot = { id: row.id, ...mergedSnap, amount: toDisplay(row.amount) }
-      editQueueRef.current.set(id, editSnapshot as unknown as TransactionWithRelations)
-
-      // Stage the popup snap — same nullish-aware merge with the previous snap
-      const prevSnap = pendingRuleSnapRef.current?.rowId === id ? pendingRuleSnapRef.current.snap : null
-      pendingRuleSnapRef.current = { rowId: id, snap: mergeSnap(prevSnap, nextSnap) }
+      edit = { patch: nextPatch, before: row, failed: false }
+      session.edits.push(edit)
     }
 
     // Optimistic update
@@ -241,6 +262,7 @@ export function useInlineEdit(opts: {
       })
     )
 
+    pendingSaves.current.set(id, (pendingSaves.current.get(id) ?? 0) + 1)
     setSavingIds((s) => new Set(s).add(id))
     let saved = false
 
@@ -265,16 +287,48 @@ export function useInlineEdit(opts: {
     } catch (err) {
       // Revert on error and keep the server message visible instead of a brief ring only.
       if (field === 'date' && dateDraftRef.current?.rowId === id) dateDraftRef.current = null
-      if (row) {
-        setLocalRows((rows) => rows.map((r) => (r.id === id ? row : r)))
+      // Roll back this field only. An earlier failure must not undo a later
+      // successful edit, including a later choice for the very same field.
+      let restore = row
+      let superseded = false
+      if (session && edit) {
+        edit.failed = true
+        const sameField = session.edits.filter(e => (e.patch.payeeId !== undefined) === (field === 'payeeId'))
+        const index = sameField.indexOf(edit)
+        superseded = sameField.slice(index + 1).some(e => !e.failed)
+        for (let i = index - 1; i >= 0 && sameField[i].failed; i--) restore = sameField[i].before
       }
+      if (!superseded) setLocalRows(rows => rows.map(r => {
+        if (r.id !== id) return r
+        if (field === 'payeeId') return { ...r, payeeId: restore.payeeId, payee: restore.payee }
+        if (field === 'categoryId' || field === 'category') return {
+          ...r, category: restore.category, categoryId: restore.categoryId, categoryRef: restore.categoryRef,
+        }
+        return { ...r, [field]: restore[field] }
+      }))
       setError(err instanceof Error ? err.message : 'Could not save the transaction. Please try again.')
       setErrorIds((s) => new Set(s).add(id))
       setTimeout(() => setErrorIds((s) => { const n = new Set(s); n.delete(id); return n }), 1500)
     } finally {
+      if (session && session === ruleEdits.current) {
+        session.pending--
+        if (!session.pending) {
+          const snap = session.edits.reduce<MakeRuleSnapType | null>(
+            (prev, e) => e.failed ? prev : mergeSnap(prev, e.patch), null)
+          pendingRuleSnapRef.current = hasMakeRuleOffer(snap) ? { rowId: id, snap } : null
+          if (hasMakeRuleOffer(snap)) editQueueRef.current.set(id, { id, ...snap, amount: toDisplay(row.amount) })
+          else editQueueRef.current.delete(id)
+          promoteIfLeft(id)
+        }
+      }
       // A failed save leaves the ledger unchanged; refetching would also clear the visible error.
       if (saved) opts.onRowsChanged?.()
-      setSavingIds((s) => { const n = new Set(s); n.delete(id); return n })
+      const remaining = (pendingSaves.current.get(id) ?? 1) - 1
+      if (remaining) pendingSaves.current.set(id, remaining)
+      else {
+        pendingSaves.current.delete(id)
+        setSavingIds((s) => { const n = new Set(s); n.delete(id); return n })
+      }
     }
   }
 
