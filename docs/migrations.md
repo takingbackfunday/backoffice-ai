@@ -141,9 +141,14 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
     `FinanceExportSnapshot` table (no `updatedAt`, no `isDraft`; unique index
     `(userId, scopeFingerprint, revision)` and index `(userId, createdAt)`).
     Rehearsed on fresh disposable PostgreSQL 17 (`15/15` migrations +
-    `test:finance-export-snapshots-postgres` `7/7` passed). **NOT applied to
-    production** — requires separate owner approval before deploy/rollout
-    (Fly web deploy does not apply Prisma migrations).
+    `test:finance-export-snapshots-postgres` `7/7` passed). **Applied to
+    production on 2026-12-30** (owner-approved) via Neon temp-branch rehearsal
+    (`br-weathered-dream-alethqb4`, auto-deleted) and
+    `complete_database_migration`; `_prisma_migrations` row recorded
+    (checksum `0aaee3c8aba5e60e049d0cc916fe0c2c412c746d7ff5275f6a95e0bd474f02ba`,
+    15 finished migrations). Grants are append-only `SELECT, INSERT` to
+    `backoffice_app` only, matching `docs/sql/app-baseline-grants.sql` (no
+    `UPDATE`/`DELETE`, no `backoffice_operator` or `PUBLIC` access).
 
 ## Drift check & existing databases
 

@@ -85,7 +85,7 @@ BEGIN
       CONTINUE;
     END IF;
     IF NOT (r.relkind = 'r' AND (r.relname = ANY(writable) OR r.relname IN
-        ('_prisma_migrations', 'EncryptedCredential', 'BankPlaybook', 'SyncJob', 'TenantFile'))
+        ('_prisma_migrations', 'EncryptedCredential', 'BankPlaybook', 'SyncJob', 'TenantFile', 'FinanceExportSnapshot'))
       OR r.relkind = 'v' AND r.relname = 'LedgerLine') THEN
       RAISE EXCEPTION 'Unclassified public relation % (kind %): review app-baseline-grants.sql', r.relname, r.relkind;
     END IF;
@@ -103,6 +103,8 @@ BEGIN
 
     IF r.relname = ANY(writable) THEN
       EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.%I TO backoffice_app', r.relname);
+    ELSIF r.relname = 'FinanceExportSnapshot' THEN
+      EXECUTE format('GRANT SELECT, INSERT ON TABLE public.%I TO backoffice_app', r.relname);
     ELSIF r.relname IN ('EncryptedCredential', 'BankPlaybook', 'SyncJob') THEN
       EXECUTE format('GRANT SELECT ("accountId") ON TABLE public.%I TO backoffice_app', r.relname);
     ELSIF r.relname IN ('TenantFile', 'LedgerLine') THEN
