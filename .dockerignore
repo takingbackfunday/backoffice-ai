@@ -17,6 +17,11 @@ scripts/run-rules-agent.ts
 INFRASTRUCTURE.md
 docs/bank-import/SESSION_HANDOFF.md
 docs/bank-import/SDD-dynamic-bank-connections.md
+docs/archive/bank-to-books/
+docs/bank-to-books/
+docs/proposals/*bank-to-books*.md
+docs/proposals/*bank-connections-actual-port.md
+docs/proposals/bank-connections-phase-0.patch
 prisma/gmas-transactions.json
 **/*.pem
 coverage

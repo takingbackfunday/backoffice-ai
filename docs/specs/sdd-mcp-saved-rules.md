@@ -117,6 +117,17 @@ preview, import commit and category batch paths have different available facts
 and assignment precedence; historical simulation uses **ledger facts**, not a
 guarantee about future imports. Preserve explicit import choices and revalidation.
 
+For a scoped change keep the historical summary and examples under `simulation`
+(`basis: ledger`). Use the same rows and ordered rule sets for a separate
+`simulation.importEquivalent` summary. Share `importFact` with Upload and Monthly
+Review: current description (also `rawDescription`), notes, signed amount, date,
+account name and currency, no linked payee and empty tags. Report aggregate
+action changes and up to 20 earlier rules that win over the proposed rule in
+priority/ID order, with counts and a truncation indicator. No second set of
+transaction examples. The v2 simulation digest binds both complete plans;
+older scoped previews need refreshing. This does not change saved-receipt replay
+or the input facts used for historical change sets.
+
 `scope` reuses existing preview filters and limits: 1–50 distinct owned accounts,
 inclusive UTC dates up to 366 days, optional project, currency, amount and
 category state. Reject more than 2,000 candidates before category filtering;
@@ -133,6 +144,20 @@ null`, never zero counts. Static conflicts are advisory, not proof of overlap.
 For a run, compare winning actions with **stored values**, not the previous
 winner. The existing change-set review is the dry run for historical writes.
 Do not claim current winners prove what ran at import time.
+
+**Transactions Payee offer (R3, local).** `POST /api/rules/payee` exposes only
+preview and confirmed create through the same signed service (`web_payee_offer`).
+The browser uses one to ten case-insensitively distinct Description-contains
+variants joined by OR, a priority, one owned Payee and optionally the edited
+category. Only successful edits from this row session seed the offer. The sample
+uses import-equivalent facts; its account and date filters do not constrain the
+saved rule. Retries reuse the exact save request. Saving changes zero prior rows.
+The advanced editor remains an explicit separate path.
+
+Upload shows the owned Payee name. The mapper marks unchanged suggestions on
+submit; even with an explicit project, the server rechecks the Payee, its displayed
+name and category against current rules and refuses drift before commit. Unmarked
+caller choices, including clears, stay explicit. Assignment does not edit Description.
 
 ## Confirmation, concurrency and recovery
 

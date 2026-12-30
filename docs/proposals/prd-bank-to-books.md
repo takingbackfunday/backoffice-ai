@@ -1,8 +1,10 @@
 # PRD: From bank activity to books an owner can explain
 
-**Proposed · 26 December 2026 · Updated 27 December 2026 · Owner-facing web app · Awaiting independent review**
+**Product requirements · 26 December 2026 · Bank access amendment 29 December 2026 · Owner-facing web app**
 
-**Decision requested:** Which improvements from Actual Budget and Wave belong in Backoffice, in what order, and which are already solved? Recommend an SDD only for work that survives review. This is a product proposal, not an implementation authorization.
+This document owns outcomes and acceptance scenarios. Use [status](../bank-to-books/STATUS.md) for what exists and the [roadmap](../bank-to-books/ROADMAP.md) for gaps. The original priority labels, first-increment recommendation and §10 review exercise are planning context, not a current sequence or authorization.
+
+**Bank access amendment · 29 Dec.** §5 governs product outcomes. The [bank connections SDD](sdd-bank-connections-actual-port.md) governs feed design, tests and release gates. It supersedes the earlier no-code trial, provider choices and sequencing in [Increment 1](sdd-bank-to-books.md). [Increment 2](sdd-bank-to-books-increment-2.md) governs CSV evidence. A successful import, a successful refresh and a verified statement are three different results.
 
 **Product promise:** Bring in a month of bank activity once, explain exceptions without doing the same work twice, and show an accountant exactly what supports the numbers.
 
@@ -14,12 +16,12 @@ Keep changes that prevent a material error, remove work repeated across accounts
 |---|---|---|---|
 | P0 · Correctness | **C1–C3** trustworthy receipt links, safe deletion, transfer remainders | Fix each reproduced failure separately. | No redesign required. |
 | P0 · Foundation | **I1–I2** safe overlapping imports; **M1–M5** account-month evidence | An upload-only owner can explain a month, even without Tax Close. | Can progress in parallel; C1 before relying on automatic receipt matches. |
-| P1 · Bank access | **B1–B2** bring your own connection for the US, UK and EU | SimpleFIN setup tokens and an optional direct Enable Banking key for eligible owners. | Evaluate each region now; require I1–I2 before live import. |
-| P1 · Repeated work | **R1–R3** saved views, transfer review, payee and rule previews | Fewer searches and repeated corrections next month. | R2 depends on a safe movement scope; C3 before downstream reporting. |
+| P1 · Bank access | **B1–B2** owner-authorized, read-only connections | SimpleFIN Bridge and Enable Banking. Private pilot A: own accounts. B: one invited UK owner if eligible. | Per provider and participant: permission, I1–I2, isolation and recovery before live import. |
+| P1 · Repeated work | **R1–R3** saved views, transfer review, Payee and rule previews. **Backlog: R4–R5** Rules Health and Payee rules in Monthly Review. | Fewer searches and repeated corrections next month. | R2 depends on a safe movement scope; C3 before downstream reporting. |
 | P1 · Proof | **H1–H2** trace a result and preserve a handoff | Owner can explain a figure and reproduce what was handed over. | Use the same evidence and classification rules as M and C. No bank feed required. |
 | Conditional · Settlement | **S1 or S2** vendor instalments or net invoice deposits | One demonstrated business payment pattern reconciles end to end. | Select by frequency and cost of errors in the pilot; neither blocks the shared work. |
 
-**Recommended first increment:** reproduce C1–C3; establish the import replay cases; connect an existing account, its month and its exact supporting evidence. Compare that with simply improving links in Monthly Review before adding a dedicated screen. Evaluate US, UK and EU bank access in parallel.
+**Original first-increment proposal (historical):** reproduce C1–C3; establish the import replay cases; connect an existing account, its month and its exact supporting evidence. The owner chose in-place screens and waived the walkthrough. Establish coverage bank by bank.
 
 ## 1. The owner’s job
 
@@ -67,6 +69,8 @@ Here the statement opens at €1,000, lists +€200 and −€50, and closes at 
 
 **No new financial decisions on open.** Opening the view creates no review, close, attestation, ledger entry or lock. Upload and corrections retain their existing previews, confirmations, permissions and period protections. Do not create a new completion state. Show the source and as-of date of each comparison; when freshness cannot be established, label the last known result and ask for a recheck.
 
+**M3 and §4:** [Increment 1 §5](sdd-bank-to-books.md) explains existing Tax Close periods. Without a close, [Increment 2 §§5–8](sdd-bank-to-books-increment-2.md) can explain differences against eligible captured CSVs. A ledger-only upload, unsupported format or provider refresh cannot supply missing statement lines.
+
 ### What the evidence permits us to say
 
 | Available evidence | Show | Do not infer |
@@ -109,30 +113,32 @@ The [existing file importer](../../src/lib/dedup.ts) distinguishes repeated iden
 
 **I2 · Preserve the owner’s work.** Keep both genuine repeats. Keep categories, project splits, notes, links and prior corrections on a matched entry. Recheck changed or locked rows before commit; a retry must not repeat a committed import. Show what actually changed. A refund is a separate event. Identifying an overlap does not authorize editing a previous period.
 
-**B1 · Evaluate Actual’s two-connector approach.** Give US, UK and EU sync equal priority. The owner sets up their own connection. Both routes feed the same import review. Use Actual as a no-code test client before committing to a second integration.
+**B1 · Adapt two providers, verify each bank.** Adapt selected protocol and normalization logic from Actual Budget v26.12.0. Build hosted authorization, secure storage, fetching and review in Backoffice. Compare setup effort, posting quality, renewal burden and cost with file import. An Actual client trial and a Browser Use benchmark are no longer prerequisites. Keep the attended file worker independent. No Lunch Flow, public sign-up for feeds or automatic expansion of the pilot.
 
-| Pilot | Owner supplies | Candidate route |
+| Private pilot target, not a coverage claim | Owner action | Candidate route |
 |---|---|---|
-| Chase US (USD) | One-time setup token | [SimpleFIN Bridge](https://bridge.simplefin.org/info/developers) |
-| N26 Germany (EUR) | Application ID and private key for the owner’s own restricted application, followed by bank authorization | [Enable Banking direct](https://enablebanking.com/docs/api/linked-accounts/); compare against Lunch Flow via SimpleFIN |
-| Priority UK bank (GBP) | Separate one-time setup token | [Lunch Flow via SimpleFIN](https://www.lunchflow.app/docs/guides/destinations/simplefin-bridge). The UK is absent from [Enable Banking’s published EEA coverage](https://enablebanking.com/knowledge-base). |
-
-SimpleFIN is one protocol with multiple possible services. Enable Banking is a separate integration. Compare setup time, cost, data quality and reauthorization burden with a SimpleFIN-only pilot. Keep direct Enable Banking if it offers a meaningful advantage for eligible accounts and the deployment is permitted; otherwise keep the simpler route.
+| A · Own account, Chase US (USD) | Supply a one-time setup token for this connection | [SimpleFIN Bridge](https://bridge.simplefin.org/info/developers), US only |
+| A · Own account, N26 Germany (EUR) | Select the bank and authorize access directly with it | [Enable Banking](https://enablebanking.com/docs/api/linked-accounts/), own linked account if eligible |
+| B · One invited UK owner after A | Sign in separately and authorize their own account | Enable Banking, conditional on read access and permission. Confirm Monzo or Revolut, servicing country, account type and currency first. |
 
 For each bank, compare a complete closed statement and a subsequent refresh. Record supported account types, oldest obtainable date, missing/extra postings, balance timestamp if supplied, consent renewal and cost. A bank directory listing or demo token is insufficient. Report results separately and retain file import wherever coverage is unverified.
 
 **B2 · Owner-controlled refresh.** The pilot owner connects their own bank through the provider and selects which account to share. Backoffice never asks for the bank login. Explicitly match the external account to an active local account. Reject currency conflicts. Support **Refresh now**, consent expiry, disconnect and reconnect. Import posted entries through I1–I2, with the owner reviewing before commit. Distinguish last successful fetch, last committed import and statement coverage. A failed or incomplete fetch must not appear current or commit a partial result. Disconnect stops Backoffice access; explain any separate provider revocation step. Local history and manual imports remain. Keep connection secrets out of shared links, logs and exports.
 
-**Credential boundary:** Borrow [Actual’s setup flow](https://github.com/actualbudget/actual/blob/v26.12.0/packages/docs/docs/advanced/bank-sync/enable-banking.md), not its server-wide Enable Banking credential. Connections must be isolated by owner and provider connection. No global key, cross-owner fallback or replacement of another connection when adding a second token. Restrict the pilot to read-only account information. Do not accept third-party private keys on hosted Backoffice without confirmed permission for that arrangement.
+From **Bank Accounts**, choose the destination or create it through the existing account flow first. Only an owner request starts a refresh. Show the bank-reported balance, currency and last successful balance refresh separately from the ledger; show unavailable when missing. Never create an opening entry or adjust the ledger to match. Neither the feed nor its window or balance supplies statement evidence, a coverage interval, an automatic pass or reconciliation.
+
+On disconnect remove local credentials and active links, preserve imported entries and minimal duplicate-prevention history. Ask before restoring a deleted transaction that reappears. Warn and explicitly erase provider history on otherwise permitted permanent account deletion. Keep existing deletion restrictions.
+
+**Credential boundary:** One Backoffice-operated, validated Enable Banking signer authenticates the application only. Never accept owner-uploaded keys. Isolate each owner’s consent, session, discovered accounts and operations by connection. Each SimpleFIN credential belongs to one connection. No global owner token, cross-owner fallback or silent replacement. Read-only account information only.
 
 | Check | Pass condition |
 |---|---|
-| I · Replay across sources | Upload November with two identical purchases, edit and split one, then preview an overlapping feed with a changed memo and a refund. Resolve uncertainty once. Both purchases survive, the refund appears once, the split survives and a repeat adds zero rows. |
-| B · Regional coverage | Run the replay and refresh checks independently for Chase US (USD), the selected UK bank (GBP) and N26 Germany (EUR). No unexplained missing or extra postings. Identical source IDs from different services must never merge entries across accounts. |
-| B · Isolation | Using test credentials, connect two SimpleFIN services and one Enable Banking application. Revoke one token or rotate the key. Only that connection changes. A second owner cannot see or refresh any of the first owner’s accounts. |
-| B · Recover without damage | Interrupt the last page, revoke consent, then reconnect the same account. No partial commit, false fresh status or duplicate history. The owner can still upload. A different account with the same name cannot inherit the connection. |
+| I · Replay across sources | Upload November with two identical purchases, edit and split one, then preview an overlapping feed with a changed memo and a refund. Resolve uncertainty once. Both purchases survive, the refund appears once, the split survives and a repeat adds zero rows. Prove this on another refresh and a lost-response retry. Reverse the order: flag changed-text CSV overlap before posting; a confirmed match adds zero, a confirmed distinct purchase adds one. |
+| B · Regional coverage | Run the closed-statement, replay and refresh checks independently for each eligible target above. No unexplained missing or extra postings. Equal source IDs across accounts or services never merge. Report unsupported or blocked tests as unverified. Passing A cannot establish B; a blocked B does not invalidate A. |
+| B · Isolation | Use synthetic credentials for two SimpleFIN service namespaces, two connections at one service and two owners under one Enable Banking application. Revoking a token or consent affects only that connection. Neither owner can see or act on the other’s records. A signer outage can affect all Enable Banking owners; deny affected calls without remapping or affecting SimpleFIN. |
+| B · Recover without damage | Interrupt the last page, revoke consent, then reconnect the same account. No partial commit, false fresh status or duplicate history. The owner can still upload. A different account with the same name cannot inherit the connection. Also test an interrupted SimpleFIN response, changed account identifier and a late result after disconnect. |
 
-**Commercial boundary:** [Enable Banking’s free terms](https://enablebanking.com/terms) restrict production use to linked accounts for evaluation or private personal use and restrict third-party API access. Bringing a key is not permission to offer a hosted service, even in a free beta. Before serving others, verify each provider permits the intended service, whose consent and credentials are used, onboarding requirements, data retention and whether Backoffice can pay directly at viable minimum and per-connection costs. No provider contract, production onboarding or real-account access is requested by this PRD.
+**Private evaluation boundary:** Local fixtures require no live accounts. Before each live step record a written basis for the actual use (provider, participant, territory, onboarding, consent, storage, erasure, revocation, quotas and cost). Check SimpleFIN terms separately. For [Enable Banking](https://enablebanking.com/terms) verify that the Control Panel user owns and linked the account and the restricted evaluation terms apply. Resolve unclear terms with the provider in writing. Before B require explicit written Enable Banking confirmation for the other owner under the shared application and any required agreement. An invitation or bank consent alone is insufficient. No contract, production onboarding or live access is authorized here.
 
 ## 6. Remove repeat work (R)
 
@@ -140,9 +146,29 @@ For each bank, compare a complete closed statement and a subsequent refresh. Rec
 |---|---|---|
 | R1 · Save and reopen a view | Name a current transaction search, see its active conditions and full-result totals by currency, and reopen it without rebuilding filters. Use existing filters first. | “Last month · Unassigned” rolls forward; “November 2026” stays fixed. For a €100 split €30 to A and €70 to B, filtering A shows €30. Category and project must match the same line. Changing pages never changes totals. Missing scope never widens a view. |
 | R2 · Review a transfer where found | Show both existing entries, accounts, dates and amounts together. Start with exact opposite, same-currency, unsplit pairs. Require confirmation. Use existing close-specific decisions only in their valid scope; if none applies, show a candidate without changing reports. | A €500 purchase plus payment of the card contributes €500 expense once. A merchant refund and unrelated equal debit stay separate. Missing, multiple or split counterparts are left for review. No invented entry, automatic cross-close match or historical rewrite. |
-| R3 · Correct a merchant once | Retain raw descriptions, offer an approved alias, and show the effect of a future rule against competing rules before saving. Distinguish matching a condition, winning priority and changing an action. | Two Adobe variants can resolve to one payee. “18 match, 12 win, 6 covered by earlier rules” identifies the competing rule and affected fields. A date filter limits the preview only. Saving changes zero historical rows. A changed priority requires a refreshed preview. |
+| R3 · Correct a merchant once | Keep the imported Description editable and unchanged by Payee assignment. Show the effect of a future rule against competing rules before saving. Distinguish matching a condition, winning priority and changing an action. | Two Adobe variants can resolve to one Payee. “18 match, 12 win, 6 covered by earlier rules” identifies the competing rule and affected fields. A date filter limits the preview only. Saving changes zero historical rows. A changed priority requires a refreshed preview. |
 
 Reuse [split-aware ledger lines](../../src/lib/ledger/ledger-lines.ts), [existing transfer proposals](../../src/lib/tax-close/movements.ts) and [priority-aware simulation](../../src/lib/mcp/saved-rule-simulation.ts). Check the [Monthly Review PRD](../specs/prd-monthly-review.md) and live availability before adding another rule prompt. A new rule language, merchant-learning model and global undo stack are not required.
+
+### Rules backlog
+
+**30 December 2026 · Planned, independently deliverable.** [Design and verification](sdd-bank-to-books.md#8-rules-backlog). These extend R3 without changing the current release scope.
+
+**R4 · Rules → Rules Health.** “Which rules deserve my attention, and what would happen if I changed one?” Choose accounts and dates, see how many entries were checked and inspect examples behind each finding. Show the most consequential differences first.
+
+| Finding | What the owner should see |
+|---|---|
+| Overlap | Two rules match the same entry. Name the winner, explain the order and show which actions differ. A shared priority alone is not an overlap. |
+| Possible redundancy | Two rules cover the same examples with the same actions. Show what would take over if one were paused. A different Payee or project matters even if the category agrees. |
+| Ineffective in this sample | Separate “no matches” from “matched 12, won 0.” Identify the rules that won instead, or explain when a condition needs a Payee unavailable on import. |
+| Missing automation | A Payee repeatedly assigned in the ledger would not be assigned on a fresh import. Show the descriptions and counts and offer a future-rule preview. |
+| Possibly too broad | “Star” matches both “Star Coffee” and “Star Hardware.” Show both merchants so the owner can decide whether to narrow the condition. |
+
+Opening a finding changes nothing. The owner can inspect a rule, preview an edit or pause, or leave it alone. Never infer that a rule is globally unused, merge rules automatically or change historical entries.
+
+**R5 · Monthly Review → Make Payee rule.** “Let me fix the next import while I’m reviewing this month.” In an eligible Review offer, choose one existing Payee and group multiple Description variants without leaving Review. Show the same priority, competing rules and future impact as Transactions. Keep any category or project choice visible and separate from the one-time correction.
+
+**Acceptance:** After categorizing two entries, choose “Bright Cleaning” and “BC*Services” for the same Payee. If a third, excluded entry also matches, show it and require acknowledgment or narrower text. Saving affects future imports across accounts only. Cancelling or retrying keeps the completed correction and the owner’s place in Review. An equivalent rule opens for inspection instead of creating a duplicate.
 
 ## 7. Prove a figure and preserve the handoff (H)
 
@@ -166,6 +192,8 @@ Both must preserve [cash-row exclusivity](../../src/lib/cash-row-exclusivity.ts)
 
 ## 9. Measure value and stop expanding
 
+**29 Dec amendment:** The owner waived the walkthrough for planning. The exercises below describe how to measure value, not results or a prerequisite for adapter design. B still requires I1–I2 before live import. Finishing an owner-requested refresh is not unattended sync.
+
 **Baseline:** Compare today’s workflow with two paper walkthroughs: (a) better links and labels in existing screens, (b) M1–M5 with account-month context. Use equivalent example months. Include one with no close and one with statement lines. Time obtaining bank records separately from reviewing them. Find a charge’s receipt, explain a mismatch, and trace a figure for handoff. Count repeated searches, repeated merchant corrections and unanswered preparer questions.
 
 **Proposed decision rule, not measured results:** Aim for 30% less median hands-on time for the same month-to-handoff tasks. Use paired exercises in alternating order; report sample size and individual failures. Compare the second month after saved views and approved rules. Require zero false reconciliation claims, wrong automatic links, lost genuine transactions, duplicate replay entries, partial destructive actions or out-of-scope disclosures in the acceptance cases. Speed cannot offset an integrity failure.
@@ -174,7 +202,11 @@ If links alone perform comparably, skip the new screen. If obtaining records tak
 
 **Outside the product direction:** budgeting, cash-flow forecasting and recurring transactions. **Long tail excluded from this proposal:** separate custom integrations for each bank, unattended sync, pending items, additional file-format catalogs, general backup/restore, collaboration portals, multiple legal entities, payroll, a local-first rewrite, double-entry or accrual conversion and jurisdiction-specific tax expansion. No new agent approval flow or assistant-only workflow is proposed.
 
-## 10. Handoff to the reviewing agent
+## 10. Original review brief (historical)
+
+These questions preserve the rationale for the original review. They are not a standing task. Resume through the [project guide](../bank-to-books/README.md).
+
+For bank access, review the [provider work packages and tests](sdd-bank-connections-actual-port.md) against §5. Keep implementation approval separate.
 
 1. **Check for duplication first.** Compare [Bank Accounts](../specs/prd-bank-account-management.md), [the Review coverage card](../../src/components/review/review-coverage-card.tsx), [coverage resolution](../../src/lib/domain/observed-coverage.ts), [current labels](../../src/lib/domain/coverage-tier.ts) and the [proposed evidence design](sdd-canonical-evidence-status.md). The legacy `reconciled` coverage tier includes owner attestation. Verify current source and flags; a proposal is not proof of deployment.
 2. **Test the smallest alternative.** Can better account-scoped links, exact [receipt navigation](../../src/components/transactions/rows/transaction-row.tsx) and clearer evidence labels deliver the outcome? Check what [period detail](../../src/lib/tax-close/service.ts) and [reconciliation](../../src/lib/tax-close/reconcile.ts) can safely show without mutating state. If a user without a close gains little, narrow or reject the view.

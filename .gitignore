@@ -3,6 +3,8 @@
 # Private infrastructure and handoff notes (untracked by design)
 INFRASTRUCTURE.md
 HANDOVER.md
+/HANDOVER-BANK-TO-BOOKS-*.md
+/docs/archive/bank-to-books/
 docs/bank-import/SESSION_HANDOFF.md
 docs/bank-import/SDD-dynamic-bank-connections.md
 

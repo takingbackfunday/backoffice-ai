@@ -1,6 +1,6 @@
 # Feature-flag audit (Stage A)
 
-Date: 2026-12-17 · Scope: every `process.env.*_ENABLED*` read in `src/` (25 vars). Stage C rows updated 2026-12-17; 22 vars at audit time. `REVIEW_PILOT_ENABLED` and `STATEMENT_INTERVAL_COVERAGE_ENABLED` rows added 2026-12-27 (bank-to-books Slice D1) — both were read in `src/lib/domain/review-pilot.ts` but missing from this audit.
+Date: 2026-12-17 · Scope: every `process.env.*_ENABLED*` read in `src/` (25 vars at the original audit; rows added since are noted). Stage C rows updated 2026-12-17; 22 vars at audit time. `REVIEW_PILOT_ENABLED` and `STATEMENT_INTERVAL_COVERAGE_ENABLED` rows added 2026-12-27 (bank-to-books Slice D1) — both were read in `src/lib/domain/review-pilot.ts` but missing from this audit. `REVIEW_RULES_ENABLED` added 2026-12-29.
 Audit command:
 
 ```bash
@@ -14,7 +14,7 @@ Decisions:
 
 | Flag | Where read | Decision | Rationale |
 |---|---|---|---|
-| `SOURCE_STATEMENT_CHECK_ENABLED` | `src/lib/source-statements/flags.ts` | Keep | Default off. `1` enables signed CSV previews, atomic capture with [restricted runtime privileges](source-statement-roles.md), and a read-only comparison in the upload dialog after commit. Independent of interval coverage. Keep off until return visits, corrections and role cutover are approved and verified. Disabling hides checks and stops capture, not retention guards or operator erasure. |
+| `SOURCE_STATEMENT_CHECK_ENABLED` | `src/lib/source-statements/flags.ts` | Keep | Code default off; exact `1` enables signed CSV previews, atomic capture with [restricted runtime privileges](source-statement-roles.md), post-commit comparison, return visits and explicit replacement. Global web switch, independent of interval coverage and attended import. [28 Dec rollout record](bank-to-books/STATUS.md#recorded-rollout) is not a live check. Disabling hides checks and stops capture; guards, retained evidence, deletion blockers and approved erasure remain. |
 | `BANK_IMPORT_ENABLED` | `src/lib/bank-import/flags.ts` | Keep | Experimental attended bank-import worker; also needs `BANK_IMPORT_ENABLED_USER_IDS`. |
 | `BANK_IMPORT_ENABLED_USER_IDS` | `src/lib/bank-import/flags.ts` | Keep | Gradual allow-list for the experimental bank-import rollout. |
 | `CLOSE_VELOCITY_ENABLED` | `src/lib/workspaces/close-velocity-config.ts` | Graduate | Shipped Phase 1/3 tax-close velocity features; no longer a dark gate. |
@@ -38,6 +38,7 @@ Decisions:
 | `PERIOD_LOCKS_ENABLED` | `src/lib/period-locks/guard.ts` | Graduate | Shipped period locks; DB triggers are already installed via `docs/sql/period-lock-guard.sql`. |
 | `PROPERTY_ACCOUNTING_ENABLED` | `src/lib/tax-close/proration-service.ts` | Graduate | Shipped Schedule E Phase 3 property accounting/proration. |
 | `REVIEW_PILOT_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Default-on kill switch (`!== '0'`): Monthly Review is available to all owners unless explicitly set to `0` as an emergency off. Not an opt-in rollout gate. |
+| `REVIEW_RULES_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Default off (`=== '1'`), also requires `REVIEW_PILOT_ENABLED`; enables Monthly Review Release 3 "rules in Review": read-only existing-rule check before a category pick and opt-in save-for-future-imports rule offers after a category apply. Routes 404 while off and `reviewDetail.features.rules` is false. Added to this audit by the 29 Dec 2026 review. |
 | `REVIEW_BROAD_BATCH_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C5a owner-selectable multi-row assignment batching (gated pilot **+** broad-batch) + C5b cross-group category batches and existing-rule dry-run (pilot-only gate, no independent broad-batch rollback — rollback is code revert/redeploy); default off. C5c tax-close bridge is domain-only/read-only and ships no new gate. |
 | `REVIEW_FREELANCER_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C3 freelancer invoice follow-up drafts (read-only candidate credits + editable `DRAFT_NOT_SENT` draft, no email send); default off, requires `REVIEW_PILOT_ENABLED` (kill switch). |
 | `REVIEW_SPENDING_FX_ENABLED` | `src/lib/domain/review-pilot.ts` | Keep | Stage C C4 personal spending & FX explanations (read-only per-currency summary; spending separated from transfers, card settlements and loan principal; explicit ECB/Frankfurter FX only). Domain `spending-summary.ts` + gated POST preview route + `SpendingFxPanel` in /review; default off, requires `REVIEW_PILOT_ENABLED` (kill switch). No MCP surface yet. |

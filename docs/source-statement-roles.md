@@ -5,6 +5,34 @@ roles below are the privilege boundary for enabled capture
 (`SOURCE_STATEMENT_CHECK_ENABLED`, runtime gate `assertSourceCaptureRole` in
 `src/lib/source-statements/role.ts`).
 
+## Bank-to-Books stop rules
+
+The procedures below describe prerequisites, not a request to repeat a cutover.
+See the [dated rollout and outstanding checks](bank-to-books/STATUS.md#recorded-rollout):
+storage, grant provisioning, switching each runtime and enabling capture are distinct events.
+Reconfirm the target and recovery path under fresh authority. Never return a worker to
+the retired pre-cutover image or assume a prior image restores access.
+
+- For storage or grant changes use fresh disposable PostgreSQL **16 and 17** with
+  synthetic data only. No production-derived fixtures or production `db push`.
+  Use [tracked Prisma migrations](migrations.md): `pnpm db:migrate:deploy` then
+  `pnpm db:guards` through the real runner. Require literal **`synced grants`**;
+  a successful skip fails this gate. A failed guard transaction does not undo migrations.
+- Maintain one explicit [baseline access policy](sql/app-baseline-grants.sql).
+  CI must reject unclassified public relations **and sequences**. Check effective
+  grants and denied operations, not just role names or a successful import.
+  Include table, column, sequence and function rights, PUBLIC/default grants,
+  memberships in both directions, ownership, definer rights, triggers and PG17
+  `MAINTAIN`. Inject drift and guard failure, prove rollback, reapply and retest.
+- Verify the source tables remain immutable to the app and owner erasure is isolated.
+  Rehearse pooled runtime and direct operator access on an approved synthetic target.
+  Stop before switching writers if any checks or recovery paths are missing.
+  Production migration, grants, runtime changes, deploys and flags need separate approval.
+- The current two-role rehearsal does not prove worker isolation for native feeds.
+  The [Port §§3.3 and 5](proposals/sdd-bank-connections-actual-port.md) requires
+  restricted worker tests for storage packages and a separately approved worker
+  login before production provider access. Do not infer this from the CSV cutover.
+
 ## Roles (pre-existing; the SQL file never creates/alters roles)
 
 Provision two dedicated **LOGIN** roles by SQL through an authorized administrator.
@@ -99,7 +127,11 @@ Do not run the baseline independently.
 
 ## Production cutover and rollback — separate approvals
 
-- Keep `SOURCE_STATEMENT_CHECK_ENABLED` off. Before provisioning, verify the
+**Procedure for a newly authorized transition only.** The [28 Dec cutover record](bank-to-books/STATUS.md#recorded-rollout)
+reports later global enablement. Do not re-run setup or disable a live check to match
+these initial conditions. Confirm actual state and obtain approval for each transition.
+
+- For an initial cutover with `SOURCE_STATEMENT_CHECK_ENABLED` off, leave it off. Before provisioning, verify the
   rehearsal, independently available migration access, prior image IDs and
   recoverable prior pooled secrets in the secret manager (Fly digests cannot
   restore them). Confirm neither image contains credential-bearing scripts;
@@ -121,8 +153,8 @@ Do not run the baseline independently.
   under explicit approval, restart and recheck the prior login and reads.
   Image rollback alone does not restore a secret. Never restore an exposed
   credential or use owner credentials for enabled capture. Retain evidence,
-  guards and erasure access; do not undo migrations. Keep capture off pending
-  a separate rollout decision (the current switch is global).
+  guards and erasure access; do not undo migrations. After an approved disable,
+  keep capture off pending a separate rollout decision (the switch is global).
 
 For approved owner erasure of captured source evidence, see [the evidence purge runbook](source-statement-evidence-purge.md).
 

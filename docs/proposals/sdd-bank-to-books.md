@@ -2,7 +2,11 @@
 
 **Increment 1 · 2026-12-27 · Design baseline: `d90de63` · [PRD](prd-bank-to-books.md) · Builds on [Canonical statement evidence status](sdd-canonical-evidence-status.md)**
 
-**Decision:** Accept **C1–C3** and **narrowed M1–M5 (in-place, no new screen)** as **four independently shippable, zero-migration release slices** (Slices A–D). Accept **B1** as off-code pilot evaluation only. Defer **I1–I2**, **B2**, **R1–R3**, **H1–H2**, and **S1–S2** into separate, gated increments, and **reject** accepting owner-supplied Enable Banking private keys on hosted Backoffice until legal permission and per-connection envelope encryption are established. Local implementation authorized. Deployment requires a separate decision.
+**Implemented A–D at `87a612b`.** §§2–5 own C1–C3 and the in-place M1–M5 contract. §1's audit, §6's deferrals and §7's release sequence describe the original increment. Follow [current status](../bank-to-books/STATUS.md) and the [roadmap](../bank-to-books/ROADMAP.md) instead of replaying these gates. For Slice D the implemented evidence breakdown and overlap versioning below take precedence over the earlier canonical proposal.
+
+**Decision:** Accept **C1–C3** and **narrowed M1–M5 (in-place, no new screen)** as **four independently shippable, zero-migration release slices** (Slices A–D). Local implementation authorization applied to A–D only; deployment separate. R, H and S remain separate.
+
+**Bank amendment · 29 Dec 2026:** [PRD §5](prd-bank-to-books.md) and the [bank connections SDD](sdd-bank-connections-actual-port.md) supersede off-code-only B1 and the earlier B2 sequencing. One validated Backoffice application signer for Enable Banking, separate owner consents and sessions, no owner-supplied private keys. The Port’s decisions are independent of Slice D’s numbering. No feed implementation or live access is authorized here.
 
 ---
 
@@ -13,18 +17,29 @@
 - **C — Financial statements:** Refresh pending previews before issue. The new fingerprint includes matched amounts and changes for exact as well as partial movements. Both unexplained remainders and conflicting allocations block issue even with an old waiver. Stored snapshots keep their original rendering.
 - **D — Review:** The appearance of overlapping closes changes the review version. With the same coverage tier, changing owner attestation to bank reconciliation updates the label without reopening the review.
 
-The paired owner walkthrough in PRD §9 remains a post-release decision gate. Automated tests establish correctness, not time saved.
+**Owner decision · 27 December 2026:** Skip the PRD §9 walkthrough and proceed to [Increment 2 planning](sdd-bank-to-books-increment-2.md). No time savings were measured. Keep the in-place screens.
+
+**Follow-on designs · 28–30 December 2026.** These take precedence over historical sequencing for their respective scopes. Increment 2 checks submitted CSV evidence. The Port owns outstanding feed I1–I2 requirements including external identity, currency validation and fetch retries. This table records design boundaries, not deployment status.
+
+| Governing design | Scope after Increment 1 |
+|---|---|
+| [Increment 2 — automatic check](sdd-bank-to-books-increment-2.md) | Eligible CSV comparisons without a close; source evidence and erasure. |
+| [R2a — movement safeguards](sdd-bank-to-books-r2a.md) | Writer, proposer and reader parity; not the owner confirmation UI. |
+| [R1a/b — transaction views](sdd-bank-to-books-r1a.md) | Same-line filters and matching totals supersede parent-only totals when line filters apply; saved views preserve scope. |
+| [R3 — saved rules](../specs/sdd-mcp-saved-rules.md#shared-evaluation-and-app-behavior) and [R4–R5 backlog](#8-rules-backlog) | The mapped Description stays editable. Rules Health and Payee offers in Monthly Review are proposed extensions, separate from Transactions. |
+| [H2a — export safeguards](sdd-bank-to-books-h2a.md) | Withholding and business scope, not handoff versioning. |
+| [Bank connections — Port](sdd-bank-connections-actual-port.md) | Review the foundation separately from each adapter, the reverse file-overlap extension and each live pilot. |
 
 ## 1. PRD review verdicts & scope decision
 
-Audited against live code at `d90de63` (`b0bebee..d90de63` is 3 docs-only commits; all PRD source citations remain verbatim at HEAD).
+Historical audit at `d90de63`. Numbered PRD line citations in the original slices and R/H rows refer to the 27 December snapshot, before the bank amendment. Use PRD requirement IDs for the current text.
 
 | Group | Verdict | Existing coverage | Value / Effort | Dependencies & counterevidence | Smallest release worth shipping |
 |---|---|---|---|---|---|
 | **C (C1–C3)** | **Accept** (3 independent fixes) | None of C1–C3 fixed at `d90de63`; all 3 reproduced in source review and worse than stated (see Slices A–C). | High integrity / M each (0 migrations) | No redesign; C1 is prerequisite for presenting automatic receipt links as reliable evidence (PRD §3). | Ship C1, C2, and C3 as three separate PRs/releases (Slices A, B, C). |
-| **M (M1–M5)** | **Narrow** (in-place only; defer dedicated screen & upload-only M3) | Stage C 4-tier coverage (`observed-coverage.ts`), pure `reconcilePeriod()` (`reconcile.ts`), owner-validated `/transactions?accountId=` (`page.tsx:57-71`), `Upload` `initialAccountId`, `rules-manager.tsx` `reviewReturnTo`. **`sdd-canonical-evidence-status.md` is unimplemented** (`statementEvidence`: 0 matches). `STATEMENT_INTERVAL_COVERAGE_ENABLED` is default-off and absent from `docs/feature-flags.md` / `fly.toml`. | High clarity / M (0 migrations) | **Hard counterevidence:** file uploads create `Transaction` + optional `ImportStatementHeader`, never `StatementLine` rows (`upsertStatementPeriod` is Tax Close–only). An upload-only owner with no Tax Close cannot see M3’s “18 Nov −€50 missing line” on *any* screen, new or old. | Slice D: execute `sdd-canonical-evidence-status.md`, fix flag-off copy (`Basis unavailable`) + overlapping-close chooser, fix `/transactions` SSR dates + full-result currency totals, wire account+month+`returnTo` links + `/upload?accountId=`, add pure read-only `reconcilePeriod()` preview to Tax Close period detail, add exact `/receipts` navigation. Run PRD §9 walkthrough before considering a new screen. |
-| **I (I1–I2)** | **Narrow & defer** (Increment 2, separate SDD) | `dedup.ts` already handles identical rows, genuine repeats, post-edit original-hash memory, locked-period double-check under advisory lock, and functional retry safety via `@unique duplicateHash`. | High for feeds / M–L (tracked Prisma migration) | **§10.3 counterevidence:** `duplicateHash` embeds local `Account.id` (cuid) — source identity does **not** survive relinking to a new local account or cross-service reconnect. No `externalTransactionId`, `providerService`, `originalDescription`, currency conflict check, `fetchId` idempotency, or matched-entry update path exists. | Separate Increment 2 SDD: currency-conflict check, per-row rejected outcomes, existing-vs-incoming preview, `fetchId` idempotency, and `(userId, providerService, externalAccountId, externalTransactionId)` identity schema. Defer fuzzy matching until real feed replay proves drift. |
-| **B (B1–B2)** | **B1: Narrow** (off-code evaluation only) · **B2: Defer** · **Hosted BYO Enable Banking keys: Reject until cleared** | Zero SimpleFIN/Lunch Flow/Enable Banking code. Separate attended Browser Use worker (`BANK_IMPORT_ENABLED`, Chase/N26, 1 QA owner) already exists, with real-bank export completeness still unverified. `secret-box.ts` uses one shared `ENCRYPTION_SECRET`. | Uncertain / L (3 distinct adapters + schema + KMS) | Commercial terms forbid hosted/third-party Enable Banking use on free tier; storing long-lived signing private keys under one shared app secret widens blast radius; B2 strictly requires I1–I2 identity + completeness staging. | Off-code pilot (PRD line 122 table via Actual / test tokens) comparing Chase US, Monzo UK, N26 DE — plus benchmarking the existing Browser Use worker — before any code or contract. |
+| **M (M1–M5)** | **Narrow** (in place; separate upload evidence) | The baseline had four coverage tiers, `reconcilePeriod()`, account-scoped Transactions, Upload and return links but no `statementEvidence` breakdown. | High clarity / M (0 migrations) | File uploads never create Tax Close `StatementLine` rows. The original ledger alone could not identify a missing source line. Increment 2 supplies separate eligible CSV evidence. | Slice D added basis-aware copy, overlap handling, account/month links, full-result totals, period preview and exact receipt navigation. The owner waived the walkthrough. |
+| **I (I1–I2)** | Preserve file protections; feed identity belongs to the Port | `dedup.ts` handles repeated rows, original-hash memory and locked rechecks. | High for feeds / M–L (tracked migration) | File hashes embed local account IDs. They cannot prove a bank identity after relinking or resolve changed descriptions. | Port §§3–5: scoped identities, per-row decisions, currency checks, commit receipts and replay in both directions. No silent fuzzy merge. |
+| **B (B1–B2)** | Two separately gated integrations | The attended Browser Use worker stays independent; live completeness unverified. | High effort: two adapters, vault and staging | Owner isolation, recovery, read-only consent and written permission per live stage. No hosted BYO keys. | SimpleFIN Bridge with fixtures first. Enable Banking independently under the platform signer policy. See Port §4. |
 | **R (R1–R3)** | **Narrow & defer** (3 separate later slices) | R1: split expansion (`ledger-lines.ts`), split-aware `projectId` only. R2: `proposeMovementMatches` + MCP `applyMovementMatch`. R3: MCP `saved-rule-simulation.ts`, `/rules` predicate preview + static conflicts, Review offers behind unreleased `REVIEW_RULES_ENABLED`. | Medium / S–L per item | **R1 bug found:** `/api/transactions` `categoryId` filters parent only (broken on splits); `LedgerLine` lacks currency. **§10.3 R2 hazard:** `MovementMatch.closeId` is required (`Cascade`); overlapping closes can duplicate legs, which Financial Statements (`load.ts:505`) silently drop; `applyMovementMatch` lacks close-status and period-lock guards; proposer emits split legs that fail `409 HAS_SPLITS`. **R3:** `Transaction.description` is mutable and sole copy (`rawDescription = description` everywhere). | Later independent slices: (R1a) same-line split filter + line-level currency totals before saved views; (R2a) harden `applyMovementMatch` guards + exclude split legs from proposer before any web confirm UI (keep close-scoped); (R3a) decide/enable `REVIEW_RULES_ENABLED` + port MCP win/shadow counts to `/rules` before any `rawDescription` migration. |
 | **H (H1–H2)** | **Narrow & defer** (follow-on after Increment 1) | H1: `preview.classified` is already computed and persisted in `FinancialStatementSnapshot.payload`. H2: split-aware project filtering works; notes are not exported. | Medium–High / S (H1 live + H2 count fix) to M (H2 versioning) | **§10.3 H1 limit:** snapshots omit `description`, `receipts`, `bills`, and `NonCashItem` details — cannot show receipts from an old snapshot without live joins. Legacy vs. current same-name categories already separate in data but look identical in UI. **§10.3 H2 leak:** `finance-report.ts:351-352` copies parent `receiptCount` (and bill/invoice flags) onto every split line (double-counted & misattributed; `Receipt` has no `splitId`). No saved export versioning exists (`EXPORT_WARNINGS[2]`). | Small follow-on PRs: (H1) live + snapshot classified-line drill-down with `(legacy)` suffix and explicit “live evidence / not in snapshot” labels; (H2a) fix split `receiptCount` double-count & add business-only scope before (H2b) `FinanceExportSnapshot` versioning. |
 | **S (S1–S2)** | **Defer both** | S1: `Bill.transactionId @unique` (1:1), no `BillPayment`, no `Bill.currency`, manual `PAID`, `VOID` bill blocks cash-row forever. S2: `InvoicePayment` exact-match only. | Conditional / M–L each (schema + invariants) | Zero pilot frequency data exists to pick S1 vs. S2 (PRD §1, §8, §9). S1 requires `BillPayment` migration + `assertCashRowUnlinked` rewrite; S2 requires syncing 7 SQL CTEs (`studio-kpis.ts`) + `invoice-status.ts` + synthetic non-cash FS items, or relaxing split exclusivity. | Defer until owner/pilot data establishes frequency and cost of errors for one settlement pattern. |
@@ -33,18 +48,19 @@ Audited against live code at `d90de63` (`b0bebee..d90de63` is 3 docs-only commit
 
 1. **Statement coverage:** Keep enabled. Verified `STATEMENT_INTERVAL_COVERAGE_ENABLED=1` on the production web machine. No flag change needed for Slice D. Older imports may lack headers; unknown coverage is not proof of missing transactions.
 2. **Reconciliation:** Run available checks automatically. Ask owners to investigate exceptions, not to confirm each import. Formal verification stays in Tax Close.
-3. **Bank pilot:** Select Monzo (UK) alongside Chase (US) and N26 (Germany). Evaluate providers before implementation.
+3. **Bank pilot (historical):** Monzo, Chase and N26 were proposed for evaluation before implementation. **Superseded 29 Dec:** own eligible accounts first (Chase US and N26 Germany), then one invited UK owner if permitted and supported (Monzo or Revolut to confirm). No Lunch Flow, Actual-client prerequisite or worker benchmark. Require a closed statement and subsequent refresh per bank before claiming coverage.
 4. **Settlements:** The owner estimates that contractor instalments and net-of-fee invoice deposits are equally rare. Defer both until measured frequency or error cost justifies prioritising one.
 
 ### Slice D acceptance criteria — everyday imports
 
 ```text
-Import or feed -> Check available evidence
+Eligible file import -> Check available evidence
                    |-- Checks pass  -> Done; name the check that passed
                    |-- Discrepancy  -> Show the difference and where to investigate
                    `-- No evidence  -> Explain the limit without requiring action
 ```
 
+- **Feeds (29 Dec):** Require owner review before posting. A committed entry contributes observed ledger activity, never its own CSV evidence, automatic check or reconciliation. A subsequent real statement can still show differences.
 - **Passing checks:** No extra confirmation, mandatory monthly task or Tax Close creation. A matching statement total does not prove every line matched. Date coverage alone does not prove completeness.
 - **Discrepancy:** Surface actionable differences in existing views. In Tax Close, show unmatched lines even when the net difference is zero. Opening the preview must not change verification status.
 - **Insufficient evidence:** Distinguish unavailable comparisons from failed checks. Never label an import bank-reconciled solely because it succeeded.
@@ -223,10 +239,10 @@ In `loadStatementInputs` (`src/lib/financial-statements/load.ts:495-509`):
 
 **Zero migration. Zero new destination screens. Independently shippable (keep M5 copy `"attached"` until Slice A ships).**
 
-Slice D directly executes PRD §10.2 (“Test the smallest alternative”) so the owner can run PRD §9’s walkthrough against live screens before any dedicated account-month destination is built.
+Slice D implements the smaller in-place alternative from PRD §10.2. The owner waived the walkthrough; a dedicated account-month destination still needs evidence of benefit.
 
 ### Hard stop-line
-- **No upload-only M3:** File imports never create `StatementLine` rows. An owner with no Tax Close sees `"Entries imported. Bank comparison unavailable — no statement lines recorded for this month."` (PRD line 56), never an invented balance or missing-line claim.
+- **M3 boundary:** File imports never create Tax Close `StatementLine` rows. Without a close, use [Increment 2](sdd-bank-to-books-increment-2.md) when eligible CSV evidence exists; otherwise explain the unavailable basis without inventing a balance or missing line.
 - **No mutation on open:** Opening Transactions, Monthly Review, Receipts, or Tax Close period detail creates no review, close, attestation, ledger entry, or lock.
 
 ### D1 · Canonical evidence breakdown, overlapping-close chooser, and flag-off honesty (M2, A4)
@@ -255,7 +271,7 @@ Slice D directly executes PRD §10.2 (“Test the smallest alternative”) so th
    - Extract `buildTransactionWhere(userId, filters)` and use it in **both** `src/app/transactions/page.tsx:79-84` (fixing SSR ignoring `dateFrom`/`dateTo`) and `GET /api/transactions` (`src/app/api/transactions/route.ts`).
 2. **Full-result signed totals by currency (`totalsByCurrency`) — explicit parent-basis rule:**
    - Run Prisma `transaction.groupBy({ by: ['accountId'], where, _sum: { amount: true }, _count: { _all: true } })` across the **entire** filtered set (not the 200-row page!), map each `accountId` to owned `Account.currency` (including archived accounts), and sum per currency via `decimal.js` (`src/lib/money.ts`) into `totalsByCurrency: { currency: string; netActivity: string; entryCount: number }[]`.
-   - **Split-filter honesty rule (avoids parent-vs-split distortion before deferred R1a):** Because `Transaction` rows carry parent bank amounts, `totalsByCurrency` accurately represents **observed bank net activity counting each split entry once** when no line-level filter (`projectId`, `categoryId`, `categoryGroupId`) is active. When any line-level filter is active, omit `totalsByCurrency` (and display `"Filtered by project/category — full-account net activity hidden to avoid counting unallocated split portions"`) rather than showing a misleading £100 parent sum for a £30 Project A split.
+   - **Split-filter rule:** With no line filter, count each split bank entry once at its parent amount. With `projectId`, `categoryId` or `categoryGroupId`, [R1a §3](sdd-bank-to-books-r1a.md) supersedes the original hide-totals fallback: show matching portions by currency, never the full £100 parent for a £30 Project A split.
    - Thread `initialTotalsByCurrency` from `src/app/transactions/page.tsx` and `meta.totalsByCurrency` from `GET /api/transactions` through `src/components/transactions/transaction-table.tsx` and `src/components/transactions/hooks/use-transaction-data.ts`. Label as **`"Observed net activity (N entries): +€150.00"`** — never `"Balance"`. Sync active filter params to URL via `router.replace`.
 3. **Hardened `safeReturnTo(value)` (`src/lib/safe-return-to.ts`):**
    - Lift `reviewReturnTo` out of `'use client'` `src/components/rules/rules-manager.tsx:21-26` into a shared pure module.
@@ -294,14 +310,16 @@ Slice D directly executes PRD §10.2 (“Test the smallest alternative”) so th
 
 ---
 
-## 6. Explicitly deferred work & entry gates
+## 6. Explicitly deferred work & entry gates (Increment 1 snapshot)
 
-| Work item | Why it waits | Entry gate before writing its SDD |
+The CSV path now uses separate source evidence, never synthetic Tax Close lines. The walkthrough was waived; a dedicated screen still needs demonstrated benefit. R1, R2a and H2a have follow-on contracts above. Use the Port for all feed gates.
+
+| Work item | Why it waits | Entry gate or governing follow-on (no approval implied) |
 |---|---|---|
-| **Dedicated account-month screen** | In-place Slice D covers M1, M2, M4, M5, and with-close M3 with zero new routes or state. | PRD §9 paired walkthrough shows Slice D links losing materially to a dedicated view. |
-| **Upload-only M3 (no Tax Close)** | Uploads never create `StatementLine` rows; no screen can show missing lines without a persistence model. | Explicit design decision on statement-line ingestion + deduplication vs. `upsertStatementPeriod`. |
-| **I1–I2 (Relink-safe identity & fuzzy preview)** | Exact file dedup, repeats, post-edit hash memory, and period locks already work; external identity requires a tracked Prisma migration. | Increment 2 SDD covering `(userId, providerService, externalAccountId, externalTransactionId)`, currency-conflict check, per-row rejected outcomes, `fetchId` idempotency, and PRD replay check (line 130) — rehearsed on disposable Postgres. |
-| **B1–B2 (SimpleFIN / Lunch Flow / Enable Banking)** | Zero code; 3 adapters; Enable Banking free terms forbid hosted service; single shared `ENCRYPTION_SECRET` is unsafe for owner private signing keys; existing Browser Use worker unbenchmarked. | (1) Off-code B1 pilot table (Chase US, Monzo UK, N26 DE + Browser Use baseline), (2) written legal/terms clearance per provider, (3) Increment 2 (I1–I2) landed, (4) per-connection envelope encryption design + PRD isolation & recovery checks (lines 132–133). |
+| **Dedicated account-month screen** | In-place Slice D covers M1, M2, M4, M5 and with-close M3. | Demonstrate a material gap in the in-place flow. PRD §9 is a possible measurement method. |
+| **Upload-only M3 (no Tax Close)** | Originally deferred for lack of source evidence. | [Increment 2](sdd-bank-to-books-increment-2.md) now covers eligible captured CSVs without creating `StatementLine` rows. |
+| **I1–I2 · Feed identity** | Exact file hashes cannot prove relinks. | Port §§3–5: scoped identities, conflicts, currency, per-row decisions, receipts and disposable replay tests. Pass before live import. |
+| **B1–B2 · SimpleFIN + Enable Banking** | Hosted access requires independent security and permission checks. | Follow Port §4. Require approved custody and erasure, verified grants, replay, isolation and recovery. Verify live coverage separately per approved bank. |
 | **R1–R3 (Saved views, Transfers, Rules)** | Bundling conflates three unrelated surfaces and hides `MovementMatch` cross-close hazards + `rawDescription` migration. | Ship separately: R1a same-line split `categoryId + projectId` filter + line-level currency totals (€30/€70 split check, line 141); R2a harden `applyMovementMatch` guards + exclude split legs from proposer (do not widen outside `TaxClose` without unifying FS `load.ts:505` + unique legs); R3a decide `REVIEW_RULES_ENABLED` + port MCP `"18 match / 12 win / 6 covered"` simulation to `/rules` (line 143). |
 | **H1–H2 (Drill-down & Versioned workbook)** | Independent of C1–C3 and M; H2 requires new snapshot storage + solving parent `receiptCount` attribution on splits. | Small follow-on PRs after Increment 1: H1 classified-line drill-down + `(legacy)` suffix; H2a fix split `receiptCount` double-count & business-only personal-data boundary (line 153) before H2b immutable versioned `FinanceExportSnapshot` (line 156). |
 | **S1–S2 (Bill instalments / Net invoice fees)** | M–L migrations touching cash-row exclusivity or 7 SQL KPI CTEs + FS non-cash items; no frequency evidence exists. | Pilot evidence demonstrating which single settlement gap occurs more often and costs more errors. |
@@ -328,7 +346,7 @@ Every slice runs `pnpm lint`, `pnpm test`, relevant `pnpm test:*-postgres`, `pnp
 2. **Release 2 (Slice B — C2):** Deploy `POST /api/transactions/bulk-delete` + shared `deleteOwnedTransactions` + confirmation dialog/hook rework together.
 3. **Release 3 (Slice C — C3):** Deploy Financial Statements partial-transfer remainder + non-offsettable `'UNCLASSIFIED'` readiness + comparative visibility + fingerprint update. Note live preview hash change for sets with movement matches in release notes; verify existing issued snapshot exports are byte-identical.
 4. **Release 4 (Slice D — Narrowed M1–M5):** Deploy D1 (`sdd-canonical-evidence-status.md` + flag-off honesty + overlapping-close chooser + schema/catalog updates), D2 (shared `buildTransactionWhere` + SSR dates + parent-basis totals + `safeReturnTo` + links), D3 (read-only period preview + `closeId` validation + MCP `periodDetail` schema), and D4 (exact `/receipts` navigation) — together or as D1→D2→D3→D4 sub-PRs. Keep production coverage enabled. Verify all three everyday import outcomes in §1 before release.
-5. **Exit gate after Release 4:** Run PRD §9 paired walkthrough comparing Slice D against a dedicated account-month mockup. Only if Slice D fails to close the workflow gap should a dedicated screen be designed; otherwise proceed to Increment 2 (narrowed I1–I2) or H1.
+5. **After Release 4:** Walkthrough waived by the owner; no measured savings. Increment 2 owns CSV checks; the Port owns feed I1–I2 and its own migration and rollback plan. The dedicated screen stays deferred.
 
 ### Rollback
 All four slices are zero-migration and independently revertible as code-only units:
@@ -336,3 +354,29 @@ All four slices are zero-migration and independently revertible as code-only uni
 - **Slice B:** Revert bulk-delete route + client hook together (do not leave client calling a removed route).
 - **Slice C:** Revert FS load/classify/readiness/fingerprint commit; issued snapshots remain intact and byte-identical.
 - **Slice D:** Revert any sub-PR independently (including its paired MCP catalog baseline fixture); additive `statementEvidence` and `preview` fields are optional for existing readers/MCP clients, and code rollback retains the existing production coverage setting. Disabling coverage is a separate configuration decision.
+
+## 8. Rules backlog
+
+**30 December 2026 · Design only, outside Increment 1.** [PRD acceptance scenarios](prd-bank-to-books.md#rules-backlog). Both extensions reuse the [saved-rule evaluation and confirmation contract](../specs/sdd-mcp-saved-rules.md#shared-evaluation-and-app-behavior). Neither depends on a bank feed, a new merchant entity or a copy of the original Description.
+
+### R4 · Rules Health
+
+Add a read-only view under `/rules`. Resolve the authenticated owner and validate the selected accounts and dates server-side. Reuse the scoped simulation bounds: 1–50 owned accounts, at most 366 UTC days and 2,000 candidate transactions before filtering. Ask for a narrower scope on overflow. Distinguish an empty scope, an unavailable evaluation and a completed evaluation with no findings.
+
+1. Load active rules in ascending priority then ID order and read the scoped parent transactions once. Use `importFact` and the existing matcher. Collect all matches for diagnosis; only the first supplies actions. Never inject a ledger Payee or tags into import facts. Label the result **if imported today**; it cannot establish which rule ran historically.
+2. Count distinct transactions for the overall overlap total, even when three rules match. Per rule report matches, wins and matches lost to earlier winners. Group losses by winning rule with name, priority and differing actions. Compare complete actions, including category, Payee, assignment, notes and tags. Show changed field names without exposing notes or unowned targets.
+3. Flag possible redundancy only for identical nonempty match sets and equivalent actions in scope. Separate zero matches from zero wins. Explain unavailable import fields where they prevent matching; an OR condition can still match via Description. Flag a broad text match for inspection when its examples span distinct owned Payees. These are leads, not proof of error.
+4. For missing automation, compare the winning Payee with the stored owned Payee **after** evaluation. Group repeated occurrences on distinct entries by Payee, separating an absent assignment from a conflicting one. Show counts and up to 20 permitted examples per opened finding. Use stable ordering and disclose truncation. Never present overlapping finding counts as additive.
+5. Link to a scoped preview for one proposed change at a time. For pause, reveal fallback winners and lost actions; for a new rule, show displacement as well as earlier winners. Require fresh confirmation of the exact change through the saved-rule service. No automatic cleanup or historical apply.
+
+### R5 · Payee rules in Monthly Review
+
+Extend the [existing opt-in Review offer](../specs/prd-monthly-review.md) rather than adding a second prompt. Respect Review availability, owner checks and receipt eligibility. Share the Transactions variant inputs and impact display. Keep Review’s server-side receipt checks; the standalone Transactions endpoint cannot establish which entries were excluded.
+
+- After a successful one-time action, let the owner explicitly select one owned Payee and 1–10 trimmed, case-insensitively distinct Description fragments (up to 200 characters each, joined by OR). Retain Review’s keyword specificity checks. Do not infer a Payee from mixed merchants. Preserve the category and any optional or required project action from the receipt; do not silently replace them with Payee-only actions.
+- Recompute the full selected and excluded sets from the owned receipt and Review scope. Show predicate matches, wins, displaced actions and excluded matches separately. Require acknowledgment of exclusions or narrower variants. Check equivalence across the full definition, including Payee and project. The month and exclusions limit inspection, not future applicability.
+- Bind the receipt, selection, exclusions, acknowledgment, variants, resolved targets, priority, competing actions and underlying facts to the reviewed version. Edits invalidate it. Revalidate on save, reuse the receipt’s retry identity and return the original result on exact replay. A stale preview requires refresh. Decline, failure or reload must preserve the one-time change and allow recovery in Review.
+
+### Verification before delivery
+
+Use synthetic cases: three matching rules count as one overlap; equal priority without shared matches produces none; same category with different projects is not redundant; a Payee-only condition cannot match a new import. Verify scope limits, tenant denial, masked foreign targets and zero writes on inspection. Exercise Review with rules off, mixed merchants, a required project, excluded matches, changed priority, cancel, reload and lost-response retry. Confirm one saved rule, no repeated receipt action and zero historical edits from saving. Check that both variants match a later import outside the sample dates without changing Description.

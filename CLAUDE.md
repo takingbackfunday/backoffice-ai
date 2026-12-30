@@ -4,9 +4,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 For architecture, data model, API routes, components, and feature entry points — see `codebase_map.md`.
 
+## Bank-to-Books sessions
+
+Start with the [project guide](docs/bank-to-books/README.md) and [current status](docs/bank-to-books/STATUS.md).
+Read the [roadmap](docs/bank-to-books/ROADMAP.md) to select work, then only the relevant decision entries and contracts.
+At closeout update status, verification and blockers; update changed requirements, decisions and designs in place.
+Use the guide's short resume prompt instead of chaining handovers.
+
+The current owner request controls scope. The workflow below, the code map, historical approvals and
+runbook examples grant no permission to commit, access production, change data or ship. Do not read,
+execute, copy or quote the legacy rules-agent script referenced by the code map. Keep secrets out of
+prompts, arguments, logs, files and agent context. See the [documentation index](docs/README.md).
+
 ## Git Workflow
 
-**Commit without pushing** during development. Never run `git push` unless the user explicitly asks. Pushing to `main` triggers a Fly.io deploy via GitHub Actions. To deploy manually without pushing: `fly deploy`.
+**When a commit is authorized, commit without pushing.** Never run `git push` unless the user explicitly asks. Pushing to `main` triggers a Fly.io deploy via GitHub Actions. A manual deployment also requires explicit approval.
 
 **After pushing**, verify the deploy succeeded:
 ```bash
@@ -73,7 +85,7 @@ pnpm test                     # Run all Vitest tests
 pnpm test:watch               # Run tests in watch mode
 ```
 
-Tests are colocated as `*.test.ts` / `*.browser.test.tsx` siblings of the module under test (e.g. `src/lib/money.ts` → `src/lib/money.test.ts`), alongside disposable-Postgres integration suites (`pnpm test:*-postgres`). Coverage is mostly unit/pure-logic plus a small number of React render tests — there is no full Playwright browser E2E suite against the web app yet. CI runs lint, tests, Postgres suites, `validate:sql`, and build on PRs (`.github/workflows/ci.yml`).
+Tests include colocated `*.test.ts` / `*.browser.test.tsx` suites, disposable-Postgres integration suites (`pnpm test:*-postgres`) and Playwright smoke and Review scenarios in `e2e/`. See [Playwright guidance](docs/playwright-e2e.md) for setup and `.github/workflows/ci.yml` for CI scope. Browser tests do not establish live bank or production readiness.
 
 ## Environment Variables
 
@@ -88,6 +100,7 @@ Required in `.env.local`:
 - `MISTRAL_API_KEY` — **legacy/unused**: PDF statements and receipt images now run through OpenRouter (`file-parser`/vision). The remaining `src/lib/ocr/mistral.ts` module has no production callers and can be removed once the Fly secret is retired.
 - `BROWSER_USE_API_KEY_US`, `BROWSER_USE_API_KEY_EU` — Browser Use Cloud API keys for the attended bank-import worker; needed on the web app for profile deletion and on the worker
 - `BANK_IMPORT_ENABLED=1` — enables Fetch from bank APIs and UI
+- `SOURCE_STATEMENT_CHECK_ENABLED` — separate CSV check; see [flag semantics](docs/feature-flags.md) and [dated rollout evidence](docs/bank-to-books/STATUS.md). Never infer current settings from defaults.
 - `BANK_IMPORT_ENABLED_USER_IDS` — optional comma-separated Clerk ID allow-list for gradual production rollout; unset/empty allows all users
 - `WORKER_WAKE_URL` — e.g. `https://backoffice-ai-worker.fly.dev/wake`; unset in local development
 - `BANK_WORKER_CONCURRENCY` (default 3), `BANK_WORKER_IDLE_EXIT_MS` (default 600000; 0 disables idle exit), `BANK_WORKER_LOCAL_BROWSER=1` (local Chrome), `BANK_WORKER_HEADLESS=1`
@@ -151,7 +164,7 @@ Row numbers in parse errors are 1-based indexes within the **data rows** (after 
 Use `{ status: 'ACTIVE' }`, not `{ isActive: true }`.
 
 ### Schema drift — tracked migrations before deploying new models
-Follow `docs/migrations.md`. Rehearse tracked migrations and guards on a disposable Postgres database before deployment. Production schema changes need owner approval; never use `db push` against production. The Fly web deployment does not apply the migrations.
+Follow [migration ownership](docs/migrations.md) and the [Bank-to-Books stop rules](docs/source-statement-roles.md#bank-to-books-stop-rules). Production schema changes need owner approval; never use `db push` against production. The Fly web deployment does not apply the migrations.
 
 ### Fly.io — NEXT_PUBLIC_* vars are build-time
 Add to both `fly.toml` `[build.args]` and the Dockerfile `ARG`/`ENV` declarations.
@@ -322,7 +335,7 @@ New users: sign-up → Clerk redirects to `/dashboard` → `/dashboard` redirect
 `UserPreference.data.onboardingStep` tracks progress for the personal/bank flow. The Studio and Portfolio onboarding banners only remove the `?onboarding=1` query param on skip. The Bank Accounts and Upload banners post `onboardingStep: 'done'` when skipped; the `/accounts/new` form posts `onboardingStep: 'upload'` after account creation; `/upload` posts `onboardingStep: 'done'` after import completion.
 
 ### Bank import worker
-- Before continuing bank-import work, consult local-only `docs/bank-import/SESSION_HANDOFF.md` and `docs/bank-import/SDD-dynamic-bank-connections.md` when available. These private documents are intentionally untracked; ask for sanitized context if missing. The dynamic design is not implemented yet.
+- Before continuing bank-import work, consult local-only `docs/bank-import/SESSION_HANDOFF.md` and `docs/bank-import/SDD-dynamic-bank-connections.md` when available. These private documents are intentionally untracked; ask for sanitized context if missing. Treat them as attended-import context, not current rollout instructions. The unimplemented dynamic browser design is separate from the [native provider contract](docs/proposals/sdd-bank-connections-actual-port.md).
 - `src/worker/**` and `src/lib/bank-import/**` execute in plain Node via `tsx`; never import Next.js, Clerk, React or client components there.
 - Human sign-in/2FA is required every session. A user/bank semantic export playbook is persisted only after a verified CSV capture and a complete agent-led or safely observed takeover route; it contains only fixed intents/postconditions/navigation cues, never credentials or page text. Unsupported manual actions still permit capture/review but must not train a partial flow.
 - Closing the Browser Use CDP connection does not stop the cloud browser. Always call `stopBrowser`; never log or return live-view/download URLs except the owner-scoped live-view API.

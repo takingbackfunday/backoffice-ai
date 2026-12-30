@@ -1,8 +1,10 @@
 # Source statement evidence purge — operator runbook
 
-**Status:** Operator procedure for an approved action; this runbook authorizes no action. It applies to the code where account deletion reports the
-`source statement evidence batch(es)` blocker (Option A). Production already has the source-statement migration, guards, and
-`backoffice_app`/`backoffice_operator` grants (14 migrations, 32 triggers at 28 Dec 2026). Proposed erasure wording (SDD, Increment 2):
+**Status:** Operator procedure for an approved action; this runbook authorizes no action. Before use, revalidate access, recovery readiness and the backup window. The [rollout record](bank-to-books/STATUS.md#recorded-rollout) and [role checks](source-statement-roles.md) are dated evidence and requirements, not proof of current access.
+
+It applies to the code where account deletion reports the
+`source statement evidence batch(es)` blocker (Option A). The 28 Dec 2026 production record lists the source-statement migration, guards, and
+`backoffice_app`/`backoffice_operator` grants (14 migrations, 32 triggers). [Implemented erasure wording](../src/lib/source-statements/policy.ts):
 "Deleting a transaction keeps the uploaded evidence for comparison. Approved owner erasure removes all automatic-check evidence for that
 owner, including earlier versions."
 
@@ -28,8 +30,14 @@ role (`backoffice_app`) has no `DELETE`/`TRUNCATE` and no purge `EXECUTE`. Do no
 
 ## Access and target (state at 28 Dec 2026)
 
-Production roles `backoffice_app` and `backoffice_operator` exist, but the operator login password is not stored in a secret manager and
-operator credentials are not on Fly. The recoverable path today is an authenticated Neon CLI owner connection from outside Fly
+The interim path below records a dated exception, not standing permission to
+use elevated access. Confirm the approved target and effective role independently
+before using any example. Stop if either differs. The restricted operator variant
+has different lock permissions; read [Safeguards and limits](#safeguards-and-limits)
+before selecting a procedure. Do not broaden grants to make an example work.
+
+At that date, production roles `backoffice_app` and `backoffice_operator` existed, but the operator login password was not stored in a secret manager and
+operator credentials were not on Fly. The recoverable path recorded then was an authenticated Neon CLI owner connection from outside Fly
 (`neondb_owner`) — never a Fly app secret, never the web/worker runtime, never `backoffice_app`. **Interim exception:** this owner
 connection bypasses the restricted `backoffice_operator` `EXECUTE` boundary for the purge function, because that password is not persisted
 (the owner password is recoverable via Neon CLI). Follow-up: store a `backoffice_operator` credential in the secret manager and run this

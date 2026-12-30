@@ -131,6 +131,13 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
     `main` (`2b74c70`) and deployed via GitHub Actions (`CI` run
     `50850311606` and `Deploy to Fly.io` run `50850311911` both succeeded).
 
+11. `20261223000100_account_archive` — adds `Account.archivedAt` for reversible archival.
+12. `20261223000200_restrict_account_deletion` — see the [Bank Account application record](#bank-account-management--production-application-record-2026-12-23-owner-approved).
+13. `20261224000100_review_confirmations` — [tracked migration](../prisma/migrations/20261224000100_review_confirmations/migration.sql)
+    adding `ReviewConfirmation`, its status enum and the `DISPOSITION_SET` review action.
+    This entry records the repository change only.
+14. `20261228000100_source_statement_storage` — see the [source statement application record](#source-statement-storage--production-application-record-2026-12-28-owner-approved).
+
 ## Drift check & existing databases
 
 - Stage A rehearsal on local disposable Postgres:
@@ -195,4 +202,7 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
     Separately installed `source-statement-guard.sql` atomically: seven
     functions with pinned search paths, seven enabled triggers, and `PUBLIC`
     revokes for `DELETE`, `TRUNCATE` and purge execution. Capture stayed off.
-    The non-owner login cutover is a separate operation.
+    The non-owner login cutover was a separate operation. This entry records
+    the migration-time state only. See [later cutover and enablement evidence](bank-to-books/STATUS.md#recorded-rollout)
+    and [Bank-to-Books stop rules](source-statement-roles.md#bank-to-books-stop-rules)
+    before planning any further work.

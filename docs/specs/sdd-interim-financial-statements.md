@@ -347,6 +347,24 @@ Later edits create new draft revisions. An issued snapshot stays immutable and d
 
 ## 9. App surface
 
+**H1 · local, 30 December 2026.** Review opens cash operating expense categories
+in the live preview or in one saved revision. The projection uses the statement’s
+own accounts, dates, currency and classified `EXPENSE` portions, grouped by group
+and category ID (exact legacy label only when the ID is absent). Interest and
+non-cash escrow are outside this drill-down. A mismatched sum or ambiguous
+category shows no lines. No second ledger query reconstructs the figure.
+
+New classified expense lines can carry an optional `evidence` object: description,
+owned Payee, receipt IDs, bill ID/number and work-order ID. Evidence participates
+in the content and issue-preview hashes. No storage keys, document contents or
+notes are included. Across split or allocation boundaries, withhold parent details,
+whole-entry amount and shared links if only some portions are represented.
+Show each document link once per fully represented parent. Exact links open
+current owner-scoped records and require the recorded relationships to still hold.
+The saved reader checks owner, set, payload scope and hash before returning the
+income statement and projected details. Missing legacy evidence remains unavailable.
+Existing exports and MCP summaries do not gain these links.
+
 | Path | Purpose |
 |---|---|
 | `src/app/financial-statements/page.tsx` | List sets with a "New" button. The default is the current year, last month-end, and all accounts pre-ticked for review. |
@@ -367,6 +385,7 @@ POST               /api/finance/statements/[setId]/freeze
 GET                /api/finance/statements/[setId]/issue-preview
 POST               /api/finance/statements/[setId]/issue            (attended)
 GET                /api/finance/statements/[setId]/snapshots
+GET                /api/finance/statements/[setId]/snapshots/[snapshotId]/expenses
 GET                /api/finance/statements-export?snapshotId=&format=pdf|xlsx
 GET|POST           /api/finance/balance-anchors      PATCH|DELETE /api/finance/balance-anchors/[id]
 GET|POST           /api/finance/debts                PATCH|DELETE /api/finance/debts/[debtId]

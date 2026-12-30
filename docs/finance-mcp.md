@@ -115,9 +115,14 @@ as current behavior, not proof of what ran at import time.
    For an edit, use `{op:"update",ruleId,expectedRevision,patch:{isActive:false}}`;
    for deletion use `op:"delete"` without a patch. An optional scope uses the
    ledger preview filters below. **Scope limits the simulation only**. A saved
-   rule can affect any account. Import facts differ from stored transactions;
-   in particular import suggestions use category, payee and project, and the
-   import matcher starts with empty tags.
+   rule can affect any account. With a scope, `simulation` evaluates current
+   ledger entries. `simulation.importEquivalent` evaluates the same entries
+   without their linked Payees or tags, using current descriptions and notes.
+   It cannot recover an edited bank description or predict future transactions.
+   For future rules show the latter's predicate matches, wins, earlier competing
+   rules and changed action fields separately. For example, 18 matches and
+   12 wins means earlier rules won 6. Counts compare rule outputs, not ledger
+   writes: import suggests category, Payee and project, subject to explicit choices.
 3. `apply_rule_change` additionally requires `MCP_DIRECT_APPROVAL_ENABLED=1`.
    After the owner confirms the exact preview, resend the same input with
    `previewHash`, `expiresAt` and a fresh UUID `requestId`. Reuse it only for
