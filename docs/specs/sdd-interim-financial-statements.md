@@ -347,7 +347,7 @@ Later edits create new draft revisions. An issued snapshot stays immutable and d
 
 ## 9. App surface
 
-**H1 · local, 30 December 2026.** Review opens cash operating expense categories
+**H1 · deployed in `283ea4e` containing `30b5715`, 30 December 2026 (CI lint fix pending).** Review opens cash operating expense categories
 in the live preview or in one saved revision. The projection uses the statement’s
 own accounts, dates, currency and classified `EXPENSE` portions, grouped by group
 and category ID (exact legacy label only when the ID is absent). Interest and

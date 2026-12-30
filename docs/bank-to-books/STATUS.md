@@ -1,15 +1,20 @@
 # Bank-to-Books — current state
 
-**30 December 2026.** Local `main` contains the verified feature commit `30b5715`.
-The last [recorded web deployment and CI](#recorded-rollout) are for `05fb0f8`.
+**30 December 2026.** `main` is now deployed to web as `283ea4e` (documentation
+consolidation) containing `30b5715` (R3 Payee rules, H1 operating expense
+drill-down, import UX). Both were pushed to `origin/main` on 30 December 2026.
+The last successful [recorded web deployment](#recorded-rollout) is for
+`283ea4e`; CI for that SHA failed at Lint (see below) and the local lint fix
+is pending commit/push for green CI.
 
 ## Authority and next action
 
-**Release:** R3, H1 and Upload are committed locally together. The [verified
-candidate](#verification-basis) includes the parity inventory for the new entry
-page. Keep the documentation consolidation separate from the feature commit.
-An explicit push to `main` triggers the automatic web deployment. Verify both
-workflows against the pushed SHA before recording it as deployed.
+**Release:** R3, H1 and Upload are deployed to web in `283ea4e` containing
+`30b5715`. The [verified candidate](#verification-basis) includes the parity
+inventory for the new entry page. The Fly.io deploy for `283ea4e` succeeded;
+CI failed at Lint with two `@next/next/no-html-link-for-pages` errors and a
+local fix is pending commit/push. Verify both workflows against the pushed
+SHA for the lint fix before recording CI as green.
 
 **Next product decision:** H2b — what should an owner be able to retrieve after
 the ledger changes or a statement set is edited or deleted? Resolve retention and
@@ -212,6 +217,7 @@ a successful deployment and a successful owner workflow are separate claims.
 | 29 Dec | RC-2 `fd67401` pushed to `main`. [Web deployment](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52578770812) succeeded: capabilities check, image build, standalone smoke check and Fly.io deploy. [CI](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52578770686) independently succeeded (`lint-test-build`, same full SHA). | No worker deployment or live owner-workflow checks. |
 | 29 Dec | PLAN-6 `d009748` pushed to `main`. [Web deployment](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52620237278) succeeded, including the Fly image deploy step. [CI](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52620237444) independently succeeded for the same full SHA. | No worker deployment, live owner-workflow checks or R2-v2 confirmation release. |
 | 29 Dec | R2-v2 `05fb0f8` pushed to `main`. [Web deployment](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52623872224) succeeded, including capabilities check, image build and Fly deploy. [CI](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52623872343) succeeded for the same full SHA. | No worker deployment, live owner-workflow checks or R3 release. |
+| 30 Dec | `30b5715` (R3 Payee rules, H1 operating expense drill-down, import UX) and `283ea4e` (documentation consolidation) pushed to `origin/main`. [Deploy to Fly.io run 52728242574](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52728242574) **succeeded** for `283ea4e` (check-capabilities + build-and-deploy, including Fly deploy). [CI run 52728242553](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52728242553) **failed** at the Lint step for `283ea4e` with two `@next/next/no-html-link-for-pages` errors exposed by the new `/transactions/[id]` route: `src/app/transactions/page.tsx:33` (`<a href="/transactions">`) and `src/app/bank-accounts/page.tsx:47` (`<a href="/transactions">`). Local fix switching both to `next/link` `Link` is pending commit/push. | No worker deployment or live owner-workflow checks. CI is not green for `283ea4e` until the lint fix is pushed and re-verified. |
 
 The cutover record describes bundled approval and self-verification. Do not repeat that
 process. Require separate owner approval and independent evidence at each future gate.
@@ -274,6 +280,15 @@ R3 Payee rules, H1 expenses and Upload (30 December 2026, `30b5715` on `05fb0f8`
   staged tree, sole parent `05fb0f8`, 41 modified and 23 new files, clean index
   and whitespace. All 25 excluded paths retained their status, bytes and modes
   at commit time. No expensive suites repeated for unchanged source.
+- **CI lint fix (30 December 2026, working tree, pending commit/push):** after
+  `283ea4e` deployed to Fly successfully but CI run `52728242553` failed at
+  Lint with two `@next/next/no-html-link-for-pages` errors
+  (`src/app/transactions/page.tsx:33`, `src/app/bank-accounts/page.tsx:47`),
+  both `<a href="/transactions">` were switched to `next/link` `Link`.
+  Locally verified: `pnpm lint --quiet` passed (0 errors),
+  `node_modules/.bin/eslint src --quiet` passed (0 errors),
+  `node_modules/.bin/tsc --noEmit --incremental false` passed (0 errors), and
+  `git diff --check` passed on both files.
 
 R3 import comparison (29 December 2026, local on `05fb0f8`):
 

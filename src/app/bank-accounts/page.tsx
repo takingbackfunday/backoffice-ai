@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { auth } from '@clerk/nextjs/server'
+import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { bankImportEnabledForUser } from '@/lib/bank-import/flags'
@@ -44,7 +45,7 @@ export default async function BankAccountsPage({
       <div className="flex min-w-0 flex-1 flex-col">
         <Header>
           <span className="hidden font-semibold md:inline">Bank Accounts &amp; Cards</span>
-          <a href="/transactions" className="inline-flex min-h-11 items-center text-sm underline md:hidden">Transactions</a>
+          <Link href="/transactions" className="inline-flex min-h-11 items-center text-sm underline md:hidden">Transactions</Link>
         </Header>
         <main className="flex-1 p-6 max-w-4xl" role="main">
           <BankAccountsClient

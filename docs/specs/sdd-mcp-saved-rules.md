@@ -145,7 +145,7 @@ For a run, compare winning actions with **stored values**, not the previous
 winner. The existing change-set review is the dry run for historical writes.
 Do not claim current winners prove what ran at import time.
 
-**Transactions Payee offer (R3, local).** `POST /api/rules/payee` exposes only
+**Transactions Payee offer (R3, deployed in `283ea4e` containing `30b5715`; CI lint fix pending).** `POST /api/rules/payee` exposes only
 preview and confirmed create through the same signed service (`web_payee_offer`).
 The browser uses one to ten case-insensitively distinct Description-contains
 variants joined by OR, a priority, one owned Payee and optionally the edited

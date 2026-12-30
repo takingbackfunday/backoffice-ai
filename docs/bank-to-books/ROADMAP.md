@@ -1,6 +1,6 @@
 # Bank-to-Books — scope and remaining work
 
-Reviewed 30 December 2026 against local `30b5715`. Last recorded web deployment: `05fb0f8`. **Grouped by requirement; the approved sequence below controls order, not row order.**
+Reviewed 30 December 2026 against `283ea4e` (containing `30b5715`). Last recorded web deployment: `283ea4e`; CI lint fix pending commit/push for green CI. **Grouped by requirement; the approved sequence below controls order, not row order.**
 No row grants permission. Use [STATUS](STATUS.md) for current authority, dated rollout and open operational checks;
 the [PRD](../proposals/prd-bank-to-books.md) owns outcomes. “Implemented” refers to repository code within the stated scope.
 
@@ -23,9 +23,9 @@ only; implementation still needs separate approval. No row grants permission.
    keep readers fail-closed. Owner saved-match unmatch, accurate guard guidance and
    the revision safeguard shipped as `d009748`. The confirmation route and UI
    deployed separately as `05fb0f8`.
-4. **R3 (`30b5715`, local).** Preview and approve a future Payee rule for several Description
+4. **R3 (deployed in `283ea4e` containing `30b5715`; CI lint fix pending).** Preview and approve a future Payee rule for several Description
    variants. Keep the imported Description editable and intact (RD-4).
-5. **H1 (`30b5715`, local) then H2b.** Forward classified expense evidence supports live
+5. **H1 (deployed in `283ea4e` containing `30b5715`; CI lint fix pending) then H2b.** Forward classified expense evidence supports live
    and saved-revision drill-down. Versioned accountant handoff and workbook
    tie-out still need a separate decision.
 6. **Deferred:** native connections B1–B2; feed-specific I1–I2 including package 2C;
@@ -37,7 +37,9 @@ currency headers, date scoping and post-commit comparisons; it is deployed as `f
 PLAN-6 owner recovery and the revision safeguard were pushed as `d009748`.
 See [recorded rollout](STATUS.md#recorded-rollout) for web deployment and CI.
 Capture-triggered mixed-submission guidance, stale suggestion protection and
-completion copy are committed locally with R3 and H1 in `30b5715`.
+completion copy are deployed with R3 and H1 in `283ea4e` containing `30b5715`;
+the CI lint fix for the new `/transactions/[id]` route links is pending
+commit/push for green CI.
 
 ## Correctness and account-month evidence
 
@@ -71,10 +73,10 @@ completion copy are committed locally with R3 and H1 in `30b5715`.
 | R1a/b | Implemented: same-line filters, currency totals, named fixed/rolling views | Saved scope covers URL-backed conditions, not arbitrary local search or MCP parity. Missing scope blocks applying. | [Transaction views §§3, 7](../proposals/sdd-bank-to-books-r1a.md) |
 | R2a | Implemented: proposer, close-scoped write safeguards and reader parity | Preserve ambiguity, exact replay, locks and distinct close decisions. See residual risks before widening scope. | [Movement guards §§4–7](../proposals/sdd-bank-to-books-r2a.md) |
 | R2 | Read-only review in `fd67401`, owner unmatch in `d009748`, confirmation in `05fb0f8` | Confirm one reviewed exact opposite, unsplit, same-currency pair in an editable Tax Close. Recheck the reviewed revision, both entries, uniqueness in both directions and allocation conflicts. Without valid scope show a candidate only. R2-3 through R2-5, C3 and R2a constrain accounting. See [verification](STATUS.md#verification-basis). | [PRD §6](../proposals/prd-bank-to-books.md) |
-| R3 | Local [Payee rule](../../src/app/api/rules/payee/route.ts) and [import comparison](../../src/lib/mcp/saved-rule-simulation.ts) | Transactions → Make rule previews matches, wins, changed fields and competing priorities. Sample scope does not limit future imports. No historical edits on save. Review availability and flag rollout remain separate. | [PRD §6](../proposals/prd-bank-to-books.md), [saved rules](../specs/sdd-mcp-saved-rules.md) |
+| R3 | Deployed in `283ea4e` containing `30b5715` (CI lint fix pending) — [Payee rule](../../src/app/api/rules/payee/route.ts) and [import comparison](../../src/lib/mcp/saved-rule-simulation.ts) | Transactions → Make rule previews matches, wins, changed fields and competing priorities. Sample scope does not limit future imports. No historical edits on save. Review availability and flag rollout remain separate. | [PRD §6](../proposals/prd-bank-to-books.md), [saved rules](../specs/sdd-mcp-saved-rules.md) |
 | R4 | Backlog: Rules Health | Inspect overlaps, possible redundancies, rules with no wins, missing automation and broad matches within a stated sample. Preview changes individually. | [PRD](../proposals/prd-bank-to-books.md#rules-backlog), [SDD §8](../proposals/sdd-bank-to-books.md#8-rules-backlog) |
 | R5 | Backlog: Payee rules in Monthly Review | Bring the multi-variant editor into the existing opt-in offer. Preserve receipt scope, exclusions, assignment requirements and one-time corrections. | [PRD](../proposals/prd-bank-to-books.md#rules-backlog), [SDD §8](../proposals/sdd-bank-to-books.md#8-rules-backlog) |
-| H1 | Local [expense drill-down](../../src/components/financial-statements/project-expenses.ts) | Operating expenses only. Follow exact classified portions in the same revision, scope and currency. Withhold shared parent details on partial selections. Never fill old snapshot gaps from live data. | [PRD §7](../proposals/prd-bank-to-books.md), [statements](../specs/sdd-interim-financial-statements.md) |
+| H1 | Deployed in `283ea4e` containing `30b5715` (CI lint fix pending) — [expense drill-down](../../src/components/financial-statements/project-expenses.ts) | Operating expenses only. Follow exact classified portions in the same revision, scope and currency. Withhold shared parent details on partial selections. Never fill old snapshot gaps from live data. | [PRD §7](../proposals/prd-bank-to-books.md), [statements](../specs/sdd-interim-financial-statements.md) |
 | H2a-1/2 | Implemented: split withholding and optional business-only export | Preserve scope, role and parent evidence restrictions in every preview and output. `receiptCount` counts parent evidence once; bill/payment flags repeat on fully included split lines and are withheld on partial scope. Live exports are not reproducible saved versions; Summary/Transactions money cells are text, the 50,000-row cap is checked after building, and pivot growth is uncapped. | [Accountant export §§3–5](../proposals/sdd-bank-to-books-h2a.md) |
 | H2b | Outstanding: reviewed, reproducible handoff | No immutable version storage or owner save surface exists; the workbook reads live data and is exposed through authenticated download/MCP paths. Define immutable version storage, scope, coverage, exceptions and evidence index; reconcile statement snapshot retention and workbook tie-out first. Require fresh preview on change or download the unchanged saved version. Corrections create new versions. Depends on H2a protections, not feeds. | [PRD §7](../proposals/prd-bank-to-books.md) |
 
@@ -91,5 +93,6 @@ For bank access, the [Port package dependencies](../proposals/sdd-bank-connectio
 No live route is verified. On 29 December 2026 Samuel approved the direction above
 (PLAN-1 in [DECISIONS](DECISIONS.md)); R2-v1 (PLAN-2) was deployed with PLAN-4/5.
 The R2-v2 prerequisite slice and owner recovery (PLAN-6) are on `main` as
-`d009748`. R2-v2 confirmation is on `main` as `05fb0f8`; R3, H1 and import UX are local. Native connections
-remain paused. Remaining decisions are taken one at a time.
+`d009748`. R2-v2 confirmation is on `main` as `05fb0f8`; R3, H1 and import UX are
+deployed in `283ea4e` containing `30b5715` (CI lint fix pending commit/push).
+Native connections remain paused. Remaining decisions are taken one at a time.

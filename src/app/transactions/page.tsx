@@ -2,6 +2,7 @@ import { AssignmentLabelProvider } from '@/components/assignment-label'
 import { AssignmentUpgrade } from '@/components/assignment-upgrade'
 import { assignmentLabel } from '@/lib/terminology'
 import { auth } from '@clerk/nextjs/server'
+import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
@@ -30,7 +31,7 @@ function FilterAlert({ message, linkLabel }: { message: string; linkLabel: strin
         <main className="flex-1 p-6" role="main">
           <div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
             <span>{message}</span>{' '}
-            <a className="underline underline-offset-2" href="/transactions">{linkLabel}</a>
+            <Link className="underline underline-offset-2" href="/transactions">{linkLabel}</Link>
           </div>
         </main>
       </div>
