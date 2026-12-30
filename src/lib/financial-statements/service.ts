@@ -341,6 +341,9 @@ export function createFinancialStatementsService(db: Db) {
         include: { snapshots: { select: { revision: true }, orderBy: { revision: 'desc' }, take: 1 } },
       })
       if (!existing) throw new FinancialStatementsError('Record not found.', 404)
+      if (existing.status === 'ISSUED') {
+        throw new FinancialStatementsError('Issued statement sets are immutable and cannot be edited.', 409)
+      }
       const merged: StatementSetInput = {
         entityName: changes.entityName ?? existing.entityName,
         basis: changes.basis ?? existing.basis,
@@ -363,17 +366,21 @@ export function createFinancialStatementsService(db: Db) {
   }
 
   async function deleteSet(userId: string, setId: string, options: { force?: boolean } = {}): Promise<{ id: string; deleted: true }> {
-    const set = await db.financialStatementSet.findFirst({
-      where: { id: setId, userId }, select: { id: true, _count: { select: { snapshots: true } } },
-    })
-    if (!set) throw new FinancialStatementsError('Record not found.', 404)
-    if (set._count.snapshots > 0 && !options.force) {
-      throw new FinancialStatementsError('Set has frozen snapshots. Pass force to delete them with the set.', 409)
-    }
     await db.$transaction(async txn => {
+      const set = await txn.financialStatementSet.findFirst({
+        where: { id: setId, userId }, select: { id: true, _count: { select: { snapshots: true } } },
+      })
+      if (!set) throw new FinancialStatementsError('Record not found.', 404)
+      const issuedSnapshots = await txn.financialStatementSnapshot.count({ where: { setId, userId, isDraft: false } })
+      if (issuedSnapshots > 0) {
+        throw new FinancialStatementsError('Sets with issued snapshots cannot be force-deleted. Issued snapshots are immutable and can only be removed through the erasure path.', 409)
+      }
+      if (set._count.snapshots > 0 && !options.force) {
+        throw new FinancialStatementsError('Set has frozen snapshots. Pass force to delete them with the set.', 409)
+      }
       await txn.financialStatementSnapshot.deleteMany({ where: { setId, userId } })
       await txn.financialStatementSet.deleteMany({ where: { id: setId, userId } })
-    })
+    }, { isolationLevel: 'Serializable', timeout: 15_000 })
     return { id: setId, deleted: true }
   }
 
@@ -415,6 +422,9 @@ export function createFinancialStatementsService(db: Db) {
     return db.$transaction(async tx => {
       const set = await tx.financialStatementSet.findFirst({ where: { id: setId, userId } })
       if (!set) throw new FinancialStatementsError('Record not found.', 404)
+      if (set.status === 'ISSUED') {
+        throw new FinancialStatementsError('Issued statement sets are immutable and cannot be edited.', 409)
+      }
       const stale = () => new FinancialStatementsError('The set changed after review. Reload before saving variance notes.', 409)
       if (set.updatedAt.toISOString() !== input.expectedUpdatedAt) throw stale()
       const timestamp = new Date(Math.max(Date.now(), set.updatedAt.getTime() + 1))
@@ -896,6 +906,9 @@ export function createFinancialStatementsService(db: Db) {
 
   async function setWaivers(userId: string, setId: string, waivers: WaiverInput[]) {
     const existing = await requireSet(userId, setId)
+    if (existing.status === 'ISSUED') {
+      throw new FinancialStatementsError('Issued statement sets are immutable and cannot be edited.', 409)
+    }
     for (const waiver of waivers) {
       if (!waiver.explanation?.trim()) throw new FinancialStatementsError('A waiver needs a written explanation.', 400)
       assertEvidence(waiver.explanation)

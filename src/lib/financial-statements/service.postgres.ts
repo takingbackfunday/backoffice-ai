@@ -286,12 +286,33 @@ it('refuses to issue while a blocker is open and clears with waivers', async () 
   expect(issued.isDraft).toBe(false)
 })
 
-it('an edit after issue returns the set to draft while the issued snapshot stays', async () => {
+it('refuses edits after issue: the set stays ISSUED and the issued snapshot stays', async () => {
   const review = await service.issuePreview(f.userId, f.set.id)
   await service.issueStatements(f.userId, f.set.id, review.previewHash!, { name: 'Samuel', title: 'Owner' })
-  await service.updateSet(f.userId, f.set.id, { includeDepreciation: true })
-  expect((await service.getSet(f.userId, f.set.id)).status).toBe('DRAFT')
+  await expect(service.updateSet(f.userId, f.set.id, { includeDepreciation: true }))
+    .rejects.toMatchObject({ status: 409, message: expect.stringContaining('immutable') })
+  const issued = await service.getSet(f.userId, f.set.id)
+  expect(issued.status).toBe('ISSUED')
+  expect(issued.includeDepreciation).toBe(false)
   expect((await service.listSnapshots(f.userId, f.set.id))[0].isDraft).toBe(false)
+
+  // Variance notes are edits too: an issued set must not be demoted by saving them.
+  await expect(service.saveVarianceNotes(f.userId, f.set.id, {
+    expectedUpdatedAt: issued.updatedAt,
+    notes: [{ lineKey: 'revenue', column: 'CURRENT', text: 'Explained.' }],
+  })).rejects.toMatchObject({ status: 409, message: expect.stringContaining('immutable') })
+  expect((await service.getSet(f.userId, f.set.id)).status).toBe('ISSUED')
+  expect((await service.previewStatements(f.userId, f.set.id)).varianceNotes).toEqual([])
+
+  // Waivers are edits too: an issued set must not be demoted by setting them.
+  await expect(service.setWaivers(f.userId, f.set.id, [{
+    code: 'TRANSFER_RESIDUAL', subjectKey: 'transfers',
+    explanation: 'Money moved to a personal account; documented in note 4.',
+    byUserId: f.userId, at: new Date().toISOString(),
+  }])).rejects.toMatchObject({ status: 409, message: expect.stringContaining('immutable') })
+  const afterWaivers = await service.getSet(f.userId, f.set.id)
+  expect(afterWaivers.status).toBe('ISSUED')
+  expect(afterWaivers.waivers).toEqual([])
 })
 
 // ── Isolation (gate 13 groundwork) ───────────────────────────────────────────
@@ -504,4 +525,13 @@ it('deletes a set with snapshots only with force', async () => {
   await service.deleteSet(f.userId, f.set.id, { force: true })
   await expect(service.getSet(f.userId, f.set.id)).rejects.toMatchObject({ status: 404 })
   expect(await db.financialStatementSnapshot.count({ where: { setId: f.set.id } })).toBe(0)
+})
+
+it('refuses to force-delete a set with an issued snapshot (erasure only)', async () => {
+  const review = await service.issuePreview(f.userId, f.set.id)
+  await service.issueStatements(f.userId, f.set.id, review.previewHash!, { name: 'Samuel', title: 'Owner' })
+  await expect(service.deleteSet(f.userId, f.set.id, { force: true }))
+    .rejects.toMatchObject({ status: 409, message: expect.stringContaining('cannot be force-deleted') })
+  expect((await service.getSet(f.userId, f.set.id)).status).toBe('ISSUED')
+  expect(await db.financialStatementSnapshot.count({ where: { setId: f.set.id } })).toBe(1)
 })
