@@ -2,15 +2,29 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as XLSX from 'xlsx'
 import { money } from '@/lib/money'
 import { ledgerLineScopeWhere } from '@/lib/mcp/finance-data'
-import { GET } from './route'
+import { GET, POST } from './route'
 
-const mocks = vi.hoisted(() => ({
-  auth: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(), listTransactions: vi.fn(),
-  findProject: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(), runTransaction: vi.fn(),
-}))
+const mocks = vi.hoisted(() => {
+  class FinanceExportSnapshotError extends Error {
+    constructor(message: string, readonly status: number) {
+      super(message)
+      this.name = 'FinanceExportSnapshotError'
+    }
+  }
+  return {
+    auth: vi.fn(), getUser: vi.fn(), listAccounts: vi.fn(), listTransactions: vi.fn(),
+    findProject: vi.fn(), createTransaction: vi.fn(), updateTransaction: vi.fn(), runTransaction: vi.fn(),
+    saveAccountantHandoff: vi.fn(), FinanceExportSnapshotError,
+  }
+})
 vi.mock('@clerk/nextjs/server', () => ({
   auth: mocks.auth,
   clerkClient: async () => ({ users: { getUser: mocks.getUser } }),
+}))
+vi.mock('@/lib/finance-export-snapshots/service', () => ({
+  FinanceExportSnapshotError: mocks.FinanceExportSnapshotError,
+  saveAccountantHandoff: mocks.saveAccountantHandoff,
+  XLSX_CONTENT_TYPE: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 }))
 vi.mock('@/lib/prisma', () => {
   const prismaMock = {
@@ -25,6 +39,7 @@ vi.mock('@/lib/prisma', () => {
 })
 
 const userId = 'user_finance_owner'
+const LEGACY_PROJECT_KEY = 'work' + 'spaceId'
 const account = { id: 'usd', name: 'USD Main', currency: 'USD', lastImportAt: new Date('2025-02-01T12:00:00Z'), userId }
 const category = {
   id: 'cat-sales', name: 'Sales', groupId: 'grp-income', userId,
@@ -41,6 +56,26 @@ function request(query: string) {
   return GET(new Request(`https://backoffice.cv/api/finance/accountant-export?${query}`))
 }
 
+const savedSummary = {
+  id: 'snap-1', revision: 1, versionLabel: 'v1', autoLabel: '2025-01-01 → 2025-01-31 · v1',
+  label: 'Quarterly pack', scope: { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'] },
+  rowCount: 1, builderVersion: 'h2b-1', workbookHash: 'd'.repeat(64),
+}
+
+function postSave(body: unknown) {
+  return POST(new Request('https://backoffice.cv/api/finance/accountant-export', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  }))
+}
+
+const saveBody = {
+  scope: { dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd'] },
+  expectedPreviewHash: 'a'.repeat(64),
+  label: 'Quarterly pack',
+}
+
 const base = 'dateFrom=2025-01-01&dateTo=2025-01-31&accountId=usd'
 
 describe('accountant export route', () => {
@@ -53,6 +88,7 @@ describe('accountant export route', () => {
     mocks.listAccounts.mockResolvedValue([account])
     mocks.listTransactions.mockResolvedValue([row])
     mocks.findProject.mockResolvedValue({ id: 'project-1', accountingRole: 'STANDARD' })
+    mocks.saveAccountantHandoff.mockResolvedValue(savedSummary)
   })
 
   it('requires a Clerk session and rejects tenant users without querying finance data', async () => {
@@ -87,7 +123,7 @@ describe('accountant export route', () => {
     ])
     const summary = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Summary, { defval: '' })
     expect(summary).toContainEqual(expect.objectContaining({
-      'Rollup type': 'all', Currency: 'USD', Inflow: '125.25', Outflow: '0.00', Net: '125.25', Count: 1,
+      'Rollup type': 'all', Currency: 'USD', Inflow: 125.25, Outflow: 0, Net: 125.25, Count: 1,
     }))
     const categoryByMonth = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets['Category by Month'], { header: 1 })
     expect(categoryByMonth).toContainEqual(['Sales', 125.25, 125.25])
@@ -189,7 +225,7 @@ describe('accountant export route', () => {
     expect(transactions).toHaveLength(1)
     expect(transactions[0]).toMatchObject({
       'Transaction ID': 'tx-split',
-      'Signed amount': '-6.00',
+      'Signed amount': -6,
       Description: '',
       'Project ID': 'project-1',
       'Invoice payment': '',
@@ -246,8 +282,8 @@ describe('accountant export route', () => {
     ])
     const transactions = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Transactions, { defval: '' })
     expect(transactions.map(entry => [entry['Transaction ID'], entry['Signed amount'], entry['Project ID']])).toEqual([
-      ['biz-standard', '100.00', 'biz-standard'],
-      ['biz-overhead', '-10.00', 'biz-overhead'],
+      ['biz-standard', 100, 'biz-standard'],
+      ['biz-overhead', -10, 'biz-overhead'],
     ])
 
     const coverageRows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets.Coverage, { header: 1, defval: '' })
@@ -335,9 +371,124 @@ describe('accountant export route', () => {
     const workbook = XLSX.read(new Uint8Array(await response.arrayBuffer()), { type: 'array' })
     const transactions = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Transactions, { defval: '' })
     expect(transactions.map(entry => [entry['Transaction ID'], entry['Signed amount'], entry['Project ID']])).toEqual([
-      ['scoped-biz', '42.00', 'project-1'],
+      ['scoped-biz', 42, 'project-1'],
     ])
     const coverageRows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets.Coverage, { header: 1, defval: '' })
     expect(coverageRows.flat()).toContain('Business scope · Project project-1')
+  })
+
+  it('POST saves a preview-hash-bound handoff and returns 201 metadata only', async () => {
+    const response = await postSave(saveBody)
+    expect(response.status).toBe(201)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({ data: savedSummary })
+    expect(mocks.saveAccountantHandoff).toHaveBeenCalledWith(userId, {
+      scope: saveBody.scope,
+      expectedPreviewHash: saveBody.expectedPreviewHash,
+      label: 'Quarterly pack',
+    })
+  })
+
+  it('POST converts unassigned:true in the scope to projectId:null before saving', async () => {
+    const response = await postSave({ ...saveBody, scope: { ...saveBody.scope, unassigned: true } })
+    expect(response.status).toBe(201)
+    expect(mocks.saveAccountantHandoff).toHaveBeenCalledWith(userId, expect.objectContaining({
+      scope: { ...saveBody.scope, projectId: null },
+    }))
+  })
+
+  it('POST rejects unassigned:false in the scope with 400 without calling the service', async () => {
+    const response = await postSave({ ...saveBody, scope: { ...saveBody.scope, unassigned: false } })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ data: null, error: 'unassigned must be true when supplied.' })
+    expect(mocks.saveAccountantHandoff).not.toHaveBeenCalled()
+  })
+
+  it('POST canonicalizes the deprecated legacy project alias in the nested scope before saving', async () => {
+    const response = await postSave({
+      ...saveBody, scope: { ...saveBody.scope, [LEGACY_PROJECT_KEY]: 'project-1' },
+    })
+    expect(response.status).toBe(201)
+    expect(mocks.saveAccountantHandoff).toHaveBeenCalledWith(userId, expect.objectContaining({
+      scope: { ...saveBody.scope, projectId: 'project-1' },
+    }))
+  })
+
+  it('POST rejects conflicting legacy alias and projectId values with 400 without calling the service', async () => {
+    const response = await postSave({
+      ...saveBody,
+      scope: { ...saveBody.scope, projectId: 'project-1', [LEGACY_PROJECT_KEY]: 'project-2' },
+    })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ data: null, error: 'Conflicting assignment fields.' })
+    expect(mocks.saveAccountantHandoff).not.toHaveBeenCalled()
+  })
+
+  it('POST maps a stale preview to 409 with the service message', async () => {
+    mocks.saveAccountantHandoff.mockRejectedValueOnce(
+      new mocks.FinanceExportSnapshotError('Books changed since preview — refresh and try again.', 409),
+    )
+    const response = await postSave(saveBody)
+    expect(response.status).toBe(409)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({
+      data: null, error: 'Books changed since preview — refresh and try again.',
+    })
+  })
+
+  it('POST maps other snapshot statuses exactly (413 oversize)', async () => {
+    mocks.saveAccountantHandoff.mockRejectedValueOnce(
+      new mocks.FinanceExportSnapshotError('Export workbook is too large to save. Choose a shorter period or fewer accounts.', 413),
+    )
+    const response = await postSave(saveBody)
+    expect(response.status).toBe(413)
+    expect((await response.json()).error).toContain('too large to save')
+  })
+
+  it('POST requires a Clerk session and rejects tenant users without calling the service', async () => {
+    mocks.auth.mockResolvedValueOnce({ userId: null })
+    const anonymous = await postSave(saveBody)
+    expect(anonymous.status).toBe(401)
+    expect(await anonymous.json()).toEqual({ data: null, error: 'Unauthorized' })
+
+    mocks.getUser.mockResolvedValueOnce({ publicMetadata: { role: 'tenant' } })
+    const tenant = await postSave(saveBody)
+    expect(tenant.status).toBe(403)
+    expect(await tenant.json()).toEqual({ data: null, error: 'Forbidden' })
+    expect(mocks.saveAccountantHandoff).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['missing expectedPreviewHash', { scope: saveBody.scope }],
+    ['missing scope', { expectedPreviewHash: saveBody.expectedPreviewHash }],
+    ['scope without accountIds', { ...saveBody, scope: { dateFrom: '2025-01-01', dateTo: '2025-01-31' } }],
+    ['non-string expectedPreviewHash', { ...saveBody, expectedPreviewHash: 42 }],
+    ['non-string label', { ...saveBody, label: 42 }],
+    ['unknown top-level key', { ...saveBody, token: 'secret' }],
+    ['userId in body', { ...saveBody, userId: 'attacker' }],
+  ])('POST rejects invalid bodies with 400 without calling the service: %s', async (_label, body) => {
+    const response = await postSave(body)
+    expect(response.status).toBe(400)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect((await response.json()).data).toBeNull()
+    expect(mocks.saveAccountantHandoff).not.toHaveBeenCalled()
+  })
+
+  it('POST rejects malformed JSON with 400', async () => {
+    const response = await postSave('{not json')
+    expect(response.status).toBe(400)
+    expect(mocks.saveAccountantHandoff).not.toHaveBeenCalled()
+  })
+
+  it('leaves the live GET download unchanged alongside POST', async () => {
+    const response = await request(base)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    )
+    expect(response.headers.get('content-disposition')).toBe(
+      'attachment; filename="backoffice-accountant-2025-01-01-to-2025-01-31.xlsx"',
+    )
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
   })
 })

@@ -4,7 +4,7 @@ import { money } from '@/lib/money'
 import { ledgerLineScopeWhere } from './finance-data'
 import {
   ACCOUNTANT_EXPORT_LIMIT, ACCOUNTANT_EXPORT_MAX_ROWS, buildAccountantWorkbook, buildFinanceExport, excelFilename,
-  EXPORT_WARNINGS, FinanceExportInputError, financeExportResult, financeExportWhere,
+  EXPORT_WARNINGS, FINANCE_EXPORT_BUILDER_VERSION, FinanceExportInputError, financeExportResult, financeExportWhere,
   isTransferOrSettlement, previewFinanceExport,
 } from './finance-report'
 
@@ -208,6 +208,7 @@ describe('finance report builder', () => {
       { transactionId: 'pending', code: 'PENDING_INVOICE_MATCH' },
     ])
     expect(dataset.warnings).toEqual(EXPORT_WARNINGS)
+    expect(dataset.builderVersion).toBe(FINANCE_EXPORT_BUILDER_VERSION)
     expect(dataset.downloadPath).toBe(
       '/api/finance/accountant-export?dateFrom=2025-01-01&dateTo=2025-01-31&accountId=usd-main&accountId=usd-second&accountId=eur&accountId=usd-empty',
     )
@@ -253,7 +254,7 @@ describe('finance report builder', () => {
     expect(mocks.updateTransaction).not.toHaveBeenCalled()
   })
 
-  it('round-trips the workbook with four tabs, text amounts and no formula cells', async () => {
+  it('round-trips the workbook with four tabs, numeric amounts and no formula cells', async () => {
     const dataset = await golden()
     const workbook = XLSX.read(buildAccountantWorkbook(dataset), { type: 'buffer' })
     expect(workbook.SheetNames).toEqual([
@@ -271,28 +272,38 @@ describe('finance report builder', () => {
     const transactions = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Transactions, { defval: '' })
     expect(transactions).toHaveLength(6)
     const deposit = transactions.find(entry => entry['Transaction ID'] === 'deposit')!
-    expect(deposit['Signed amount']).toBe('125.25')
+    expect(deposit['Signed amount']).toBe(125.25)
     expect(deposit['Receipt count']).toBe(2)
     expect(deposit['Description']).toBe('=HYPERLINK("https://evil.example","click")')
     const depositCell = Object.entries(workbook.Sheets.Transactions)
-      .find(([address, cell]) => !address.startsWith('!') && 'v' in cell && cell.v === '125.25')![1]
-    expect(depositCell.t).toBe('s')
+      .find(([address, cell]) => !address.startsWith('!') && 'v' in cell && cell.v === 125.25)![1]
+    expect(depositCell.t).toBe('n')
+    // JSON payload amounts stay two-decimal strings; only XLSX cells are numeric.
+    expect(dataset.rows.find(entry => entry.id === 'deposit')!.amount).toBe('125.25')
+    expect(dataset.currencies.find(entry => entry.currency === 'USD')!.all.inflow).toBe('175.25')
     const formulaCell = Object.entries(workbook.Sheets.Transactions)
       .find(([address, cell]) => !address.startsWith('!') && 'v' in cell && cell.v === '=HYPERLINK("https://evil.example","click")')![1]
     expect(formulaCell.t).toBe('s')
 
     const summary = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets.Summary, { defval: '' })
     expect(summary).toContainEqual(expect.objectContaining({
-      'Rollup type': 'all', Currency: 'USD', Inflow: '175.25', Outflow: '75.25', Net: '100.00', Count: 5,
+      'Rollup type': 'all', Currency: 'USD', Inflow: 175.25, Outflow: 75.25, Net: 100, Count: 5,
     }))
     expect(summary).toContainEqual(expect.objectContaining({
-      'Rollup type': 'excludingCategorizedTransfers', Currency: 'USD', Inflow: '125.25', Outflow: '25.25', Net: '100.00', Count: 3,
+      'Rollup type': 'excludingCategorizedTransfers', Currency: 'USD', Inflow: 125.25, Outflow: 25.25, Net: 100, Count: 3,
     }))
     expect(summary).toContainEqual(expect.objectContaining({
-      'Rollup type': 'excludingTransfersAndSettlements', Currency: 'USD', Inflow: '125.25', Outflow: '25.25', Net: '100.00', Count: 3,
+      'Rollup type': 'excludingTransfersAndSettlements', Currency: 'USD', Inflow: 125.25, Outflow: 25.25, Net: 100, Count: 3,
     }))
+    const summaryMoneyCell = Object.values(workbook.Sheets.Summary)
+      .find(cell => cell !== null && typeof cell === 'object' && 'v' in cell && cell.v === 175.25)!
+    expect(summaryMoneyCell.t).toBe('n')
+    const categoryMoneyCell = Object.values(workbook.Sheets.Summary)
+      .find(cell => cell !== null && typeof cell === 'object' && 'v' in cell && cell.v === -20.1)!
+    expect(categoryMoneyCell.t).toBe('n')
 
     const coverageRaw = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets.Coverage, { header: 1 })
+    expect(coverageRaw).toContainEqual(['Builder version', FINANCE_EXPORT_BUILDER_VERSION])
     const headerIndex = coverageRaw.findIndex(candidate => candidate[0] === 'Account ID')
     const coverageHeader = coverageRaw[headerIndex]
     const coverage = coverageRaw.slice(headerIndex + 1).map(candidate =>
@@ -728,7 +739,7 @@ describe('finance report builder', () => {
       const sheetRows = transactionSheetRows(dataset)
       expect(sheetRows).toHaveLength(1)
       expect(sheetRows[0]).toMatchObject({
-        'Signed amount': '-70.00', Description: '', 'Receipt count': '',
+        'Signed amount': -70, Description: '', 'Receipt count': '',
         'Invoice payment': '', 'Pending invoice match': '', Bill: '',
       })
 
@@ -1157,7 +1168,7 @@ describe('finance report builder', () => {
       const sheetRows = transactionSheetRows(dataset)
       expect(sheetRows).toHaveLength(1)
       expect(sheetRows[0]).toMatchObject({
-        'Signed amount': '-70.00', Description: '', 'Receipt count': '',
+        'Signed amount': -70, Description: '', 'Receipt count': '',
         'Invoice payment': '', 'Pending invoice match': '', Bill: '',
       })
 
@@ -1185,15 +1196,20 @@ describe('finance report builder', () => {
     }
   })
 
-  it('refuses expanded worksheet rows over 50,000 with 413', async () => {
+  it('refuses expanded worksheet rows over 50,000 with 413 before constructing rows', async () => {
     expect(ACCOUNTANT_EXPORT_MAX_ROWS).toBe(50_000)
+    // Poisoned amounts: expansion calls amount.toFixed(2) per line, so any
+    // ExportRow construction would throw this instead of the 413 refusal.
+    // The shared split object keeps construction cheap.
+    const poisonedAmount = {
+      toFixed: () => { throw new Error('expanded before the early 50,000-row check') },
+    }
     const sharedSplit = {
-      id: 'split-shared', amount: money('-1.00'), categoryId: sales.id,
+      id: 'split-shared', amount: poisonedAmount, categoryId: sales.id,
       projectId: businessStandard.id, sortOrder: 0, category: sales, project: businessStandard, userId,
     }
     // One parent (well under the 10,000-parent limit) expanding past the
-    // worksheet-row guard; the shared split object keeps construction cheap
-    // while the builder still expands every line before refusing.
+    // worksheet-row guard; the early count refuses before flatMap expansion.
     const splits = Array.from({ length: ACCOUNTANT_EXPORT_MAX_ROWS + 1 }, () => sharedSplit)
     mocks.listTransactions.mockResolvedValue([row({
       id: 'expanded-overflow', amount: money('-50001.00'), description: 'Expanded overflow',
@@ -1204,5 +1220,71 @@ describe('finance report builder', () => {
     })).rejects.toMatchObject({
       message: 'Export exceeds 50,000 rows. Choose fewer accounts or a shorter period.', status: 413,
     })
+  })
+
+  it('allows exactly 50,000 projected rows when the extra split is excluded by businessOnly', async () => {
+    const includedSplit = {
+      id: 'split-included', amount: money('-1.00'), categoryId: sales.id,
+      projectId: businessStandard.id, sortOrder: 0, category: sales, project: businessStandard, userId,
+    }
+    const excludedSplit = {
+      ...includedSplit, id: 'split-excluded', projectId: personalProject.id, project: personalProject,
+    }
+    // 50,001 splits on one parent, but only the 50,000 business lines count.
+    const splits = [
+      ...Array.from({ length: ACCOUNTANT_EXPORT_MAX_ROWS }, () => includedSplit),
+      excludedSplit,
+    ]
+    mocks.listTransactions.mockResolvedValue([row({
+      id: 'expanded-exact-cap', amount: money('-50000.00'), description: 'Expanded exact cap',
+      categoryId: sales.id, categoryRef: sales, splits,
+    })])
+    const dataset = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], businessOnly: true,
+    })
+    expect(dataset.rowCount).toBe(ACCOUNTANT_EXPORT_MAX_ROWS)
+    expect(dataset.rows).toHaveLength(ACCOUNTANT_EXPORT_MAX_ROWS)
+    expect(dataset.currencies[0].all).toEqual({
+      inflow: '0.00', outflow: '50000.00', net: '-50000.00', count: ACCOUNTANT_EXPORT_MAX_ROWS,
+    })
+  }, 30_000)
+
+  it('counts only project-matching splits toward the early 50,000-row cap', async () => {
+    const otherSplit = {
+      id: 'split-other', amount: money('-1.00'), categoryId: sales.id,
+      projectId: projB.id, sortOrder: 0, category: sales, project: projB, userId,
+    }
+    mocks.findProject.mockResolvedValue({ id: 'projA' })
+    mocks.listTransactions.mockResolvedValue([row({
+      id: 'expanded-other-project', amount: money('-50001.00'), description: 'Expanded other project',
+      categoryId: sales.id, categoryRef: sales,
+      splits: Array.from({ length: ACCOUNTANT_EXPORT_MAX_ROWS + 1 }, () => otherSplit),
+    })])
+    const dataset = await buildFinanceExport(userId, {
+      dateFrom: '2025-01-01', dateTo: '2025-01-31', accountIds: ['usd-main'], projectId: 'projA',
+    })
+    expect(dataset.rows).toEqual([])
+    expect(dataset.rowCount).toBe(0)
+  })
+
+  it('pins builderVersion on the dataset and Coverage tab without exposing it through the MCP preview/result', async () => {
+    expect(FINANCE_EXPORT_BUILDER_VERSION).toBe('h2b-1')
+    const dataset = await golden()
+    expect(dataset.builderVersion).toBe(FINANCE_EXPORT_BUILDER_VERSION)
+    // MCP output schemas intentionally unchanged: no builderVersion leaks into
+    // the preview/result projections served to MCP clients.
+    expect(previewFinanceExport(dataset)).not.toHaveProperty('builderVersion')
+    expect(financeExportResult(dataset)).not.toHaveProperty('builderVersion')
+
+    const workbook = XLSX.read(buildAccountantWorkbook(dataset), { type: 'buffer' })
+    const coverageRaw = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets.Coverage, { header: 1 })
+    expect(coverageRaw).toContainEqual(['Builder version', FINANCE_EXPORT_BUILDER_VERSION])
+
+    // A manually constructed dataset without the optional field renders the
+    // pinned constant in the Coverage tab.
+    const legacyDataset = { ...dataset, builderVersion: undefined }
+    const legacyWorkbook = XLSX.read(buildAccountantWorkbook(legacyDataset), { type: 'buffer' })
+    const legacyCoverage = XLSX.utils.sheet_to_json<unknown[]>(legacyWorkbook.Sheets.Coverage, { header: 1 })
+    expect(legacyCoverage).toContainEqual(['Builder version', FINANCE_EXPORT_BUILDER_VERSION])
   })
 })

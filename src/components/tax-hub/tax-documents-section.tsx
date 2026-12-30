@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import type { TaxHubData } from '@/lib/tax-hub/load'
+import { SavedAccountantHandoffsSection } from './saved-accountant-handoffs-section'
 
 function StepTitle({ children }: { children: React.ReactNode }) {
   return <h3 className="mb-2 text-sm font-semibold">{children}</h3>
@@ -196,6 +197,11 @@ export function TaxDocumentsSection({ data }: { data: TaxHubData }) {
           )}
         </div>
       </div>
+
+      <SavedAccountantHandoffsSection
+        taxYear={taxYear}
+        accounts={Object.entries(accountsById).map(([id, name]) => ({ id, name }))}
+      />
     </section>
   )
 }

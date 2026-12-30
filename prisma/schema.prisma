@@ -2832,3 +2832,27 @@ model MonitorFinding {
   @@unique([monitorId, dedupKey])
   @@index([userId, createdAt])
 }
+
+// H2b reproducible accountant handoff (docs/proposals/sdd-bank-to-books-h2b.md
+// §3). Immutable owner-saved export versions: sanitized JSON payload plus the
+// exact workbook bytes built from it. No updatedAt (never updated), no
+// isDraft (a saved row is final at insert).
+model FinanceExportSnapshot {
+  id                String   @id @default(cuid())
+  userId            String
+  scopeFingerprint  String
+  revision          Int
+  label             String?
+  builderVersion    String
+  scope             Json
+  previewHash       String
+  workbookHash      String
+  workbook          Bytes
+  workbookSizeBytes Int
+  payload           Json
+  rowCount          Int
+  createdAt         DateTime @default(now())
+
+  @@unique([userId, scopeFingerprint, revision])
+  @@index([userId, createdAt])
+}

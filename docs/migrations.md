@@ -137,6 +137,13 @@ Stage A M6 establishes tracked Prisma migrations for durable schema changes. Man
     adding `ReviewConfirmation`, its status enum and the `DISPOSITION_SET` review action.
     This entry records the repository change only.
 14. `20261228000100_source_statement_storage` — see the [source statement application record](#source-statement-storage--production-application-record-2026-12-28-owner-approved).
+15. `20261230000100_finance_export_snapshot` — additive immutable
+    `FinanceExportSnapshot` table (no `updatedAt`, no `isDraft`; unique index
+    `(userId, scopeFingerprint, revision)` and index `(userId, createdAt)`).
+    Rehearsed on fresh disposable PostgreSQL 17 (`15/15` migrations +
+    `test:finance-export-snapshots-postgres` `7/7` passed). **NOT applied to
+    production** — requires separate owner approval before deploy/rollout
+    (Fly web deploy does not apply Prisma migrations).
 
 ## Drift check & existing databases
 

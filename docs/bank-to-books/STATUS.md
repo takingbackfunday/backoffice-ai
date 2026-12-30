@@ -1,25 +1,34 @@
 # Bank-to-Books — current state
 
-**30 December 2026.** `main` is now deployed to web as `283ea4e` (documentation
-consolidation) containing `30b5715` (R3 Payee rules, H1 operating expense
-drill-down, import UX). Both were pushed to `origin/main` on 30 December 2026.
-The last successful [recorded web deployment](#recorded-rollout) is for
-`283ea4e`; CI for that SHA failed at Lint (see below) and the local lint fix
-is pending commit/push for green CI.
+**30 December 2026.** `main` is synced with `origin/main` at `2de4929`
+(RD-2 issued statement immutability guards + H2b SDD; CI `52732069919`
+success, Deploy `52732069961` success), which contains `361e062` (the two
+`<Link>` lint-error fixes for `283ea4e`; CI `52730134948` success, Deploy
+`52730135053` success) and `283ea4e` containing `30b5715` (R3 Payee rules, H1
+operating expense drill-down, import UX). H2b Phases 1–4 are implemented and
+locally verified in the uncommitted working tree on top of `2de4929`; the
+`20261230000100_finance_export_snapshot` migration is **not applied to
+production** (see [H2b working tree](#h2b-working-tree-uncommitted-on-2de4929)
+and [verification basis](#verification-basis)).
 
 ## Authority and next action
 
-**Release:** R3, H1 and Upload are deployed to web in `283ea4e` containing
-`30b5715`. The [verified candidate](#verification-basis) includes the parity
-inventory for the new entry page. The Fly.io deploy for `283ea4e` succeeded;
-CI failed at Lint with two `@next/next/no-html-link-for-pages` errors and a
-local fix is pending commit/push. Verify both workflows against the pushed
-SHA for the lint fix before recording CI as green.
+**Release:** `main` is synced with `origin/main` at `2de4929` (RD-2 issued
+statement immutability guards + H2b SDD; CI `52732069919` success, Deploy
+`52732069961` success). Prior `361e062` fixed the two `<Link>` lint errors
+from `283ea4e` (CI `52730134948` success, Deploy `52730135053` success), so
+R3, H1 and Upload in `283ea4e` containing `30b5715` now have green CI and
+Deploy on `main`. H2b Phases 1–4 are implemented and locally verified in the
+uncommitted working tree on `2de4929`; that migration still requires
+separate owner approval before it is applied to production or deployed for
+rollout (Fly web deploy does not apply Prisma migrations).
 
-**Next product decision:** H2b — what should an owner be able to retrieve after
-the ledger changes or a statement set is edited or deleted? Resolve retention and
-versioning before implementing saved handoffs. Live P0 and native connections
-remain paused. The prior one-off account lookup grants no continuing access.
+**Next product decision:** commit or hold the H2b Phases 1–4 working tree,
+and separately approve (or hold) applying
+`20261230000100_finance_export_snapshot` to production before any rollout.
+Preview→save UI affordance and workbook-to-statement tie-out (v2) remain
+follow-ups. Live P0 and native connections remain paused. The prior one-off
+account lookup grants no continuing access.
 
 **Backlog update · 30 December (RD-5).** [Rules Health and Payee rules in Monthly Review](../proposals/prd-bank-to-books.md#rules-backlog)
 are documented in [SDD §8](../proposals/sdd-bank-to-books.md#8-rules-backlog).
@@ -114,6 +123,31 @@ No migration or flag change accompanies this commit. The pre-existing
 `e2e/smoke.spec.ts` edits are outside scope. The five living documents and five
 additional SDDs belong to the documentation consolidation, not the feature commit.
 
+## H2b working tree (uncommitted on 2de4929)
+
+H2b Phases 1–4 are implemented and locally verified in the working tree on top
+of `2de4929`. This slice is **not committed** and its migration is **not
+applied to production**; the production schema change requires separate owner
+approval before deploy/rollout (Fly web deploy does not apply Prisma
+migrations). See [verification basis](#verification-basis).
+
+- **Phase 1 (builder hardening):** `FINANCE_EXPORT_BUILDER_VERSION = 'h2b-1'`,
+  early 50k check before `flatMap`, numeric `t: 'n'` money cells in
+  Transactions/Summary, Coverage Builder version row.
+- **Phase 2 (schema + service):** `FinanceExportSnapshot` model + tracked
+  migration `20261230000100_finance_export_snapshot` (**local only — NOT
+  applied to production**; requires separate owner approval; Fly web deploy
+  does not apply Prisma migrations).
+- **Phase 3 (API routes):** `POST /api/finance/accountant-export/preview`,
+  `POST /api/finance/accountant-export` (hash-bound save; existing `GET`
+  untouched), `GET /api/finance/accountant-export/saved`,
+  `GET /api/finance/accountant-export/saved/[id]` (exact stored bytes +
+  integrity hash check + security headers); canonical `projectId` naming with
+  deprecated alias canonicalized via `normalizeProjectFields`.
+- **Phase 4 (Saved versions UI):** `SavedAccountantHandoffsSection` mounted
+  in `tax-documents-section.tsx` (download-only, immutable, non-statement
+  warning always visible; preview→save is API-only in this slice).
+
 ## Local release assessment
 
 29 December 2026, `87a612b` plus isolated working-tree source changes. RC-1
@@ -195,7 +229,10 @@ at commit time. See [recorded rollout](#recorded-rollout) for the later push.
   uses the same writer with additional browser-only checks. No MCP unmatch tool.
 - Local R3 uses existing Payees and the editable Description. Local H1 covers
   operating expense categories, not interest or non-cash statement items.
-  H2b versioned handoffs remain open; the current workbook reads live data.
+  H2b Phases 1–4 are implemented and locally verified in the uncommitted
+  working tree on `2de4929` (migration not applied to production); the live
+  workbook still reads live data, while saved versions download exact stored
+  bytes.
 - File deduplication is not cross-source I1–I2. The [29 Dec Port](../proposals/sdd-bank-connections-actual-port.md)
   is design complete only. No native adapter, verified bank coverage, provider permission
   or pilot is established. See [settled provider choices](DECISIONS.md#native-bank-connections).
@@ -217,7 +254,9 @@ a successful deployment and a successful owner workflow are separate claims.
 | 29 Dec | RC-2 `fd67401` pushed to `main`. [Web deployment](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52578770812) succeeded: capabilities check, image build, standalone smoke check and Fly.io deploy. [CI](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52578770686) independently succeeded (`lint-test-build`, same full SHA). | No worker deployment or live owner-workflow checks. |
 | 29 Dec | PLAN-6 `d009748` pushed to `main`. [Web deployment](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52620237278) succeeded, including the Fly image deploy step. [CI](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52620237444) independently succeeded for the same full SHA. | No worker deployment, live owner-workflow checks or R2-v2 confirmation release. |
 | 29 Dec | R2-v2 `05fb0f8` pushed to `main`. [Web deployment](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52623872224) succeeded, including capabilities check, image build and Fly deploy. [CI](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52623872343) succeeded for the same full SHA. | No worker deployment, live owner-workflow checks or R3 release. |
-| 30 Dec | `30b5715` (R3 Payee rules, H1 operating expense drill-down, import UX) and `283ea4e` (documentation consolidation) pushed to `origin/main`. [Deploy to Fly.io run 52728242574](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52728242574) **succeeded** for `283ea4e` (check-capabilities + build-and-deploy, including Fly deploy). [CI run 52728242553](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52728242553) **failed** at the Lint step for `283ea4e` with two `@next/next/no-html-link-for-pages` errors exposed by the new `/transactions/[id]` route: `src/app/transactions/page.tsx:33` (`<a href="/transactions">`) and `src/app/bank-accounts/page.tsx:47` (`<a href="/transactions">`). Local fix switching both to `next/link` `Link` is pending commit/push. | No worker deployment or live owner-workflow checks. CI is not green for `283ea4e` until the lint fix is pushed and re-verified. |
+| 30 Dec | `30b5715` (R3 Payee rules, H1 operating expense drill-down, import UX) and `283ea4e` (documentation consolidation) pushed to `origin/main`. [Deploy to Fly.io run 52728242574](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52728242574) **succeeded** for `283ea4e` (check-capabilities + build-and-deploy, including Fly deploy). [CI run 52728242553](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52728242553) **failed** at the Lint step for `283ea4e` with two `@next/next/no-html-link-for-pages` errors exposed by the new `/transactions/[id]` route: `src/app/transactions/page.tsx:33` (`<a href="/transactions">`) and `src/app/bank-accounts/page.tsx:47` (`<a href="/transactions">`). Local fix switching both to `next/link` `Link` shipped in `361e062` (next row). | No worker deployment or live owner-workflow checks. CI for `283ea4e` itself remains failed; the `361e062` fix restored green CI/Deploy (next row). |
+| 30 Dec | `361e062` (fix the two `<Link>` lint errors from `283ea4e`) pushed to `main`. [CI run 52730134948](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52730134948) **succeeded** and [Deploy to Fly.io run 52730135053](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52730135053) **succeeded** for `361e062`. | No worker deployment or live owner-workflow checks. |
+| 30 Dec | `2de4929` (RD-2 issued statement immutability guards + H2b SDD) pushed to `main`; `main` synced with `origin/main` at `2de4929`. [CI run 52732069919](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52732069919) **succeeded** and [Deploy to Fly.io run 52732069961](https://github.com/takingbackfunday/backoffice-ai/actions/runs/52732069961) **succeeded** for `2de4929`. | No worker deployment, live owner-workflow checks or H2b production migration. H2b Phases 1–4 remain in the uncommitted working tree on `2de4929`. |
 
 The cutover record describes bundled approval and self-verification. Do not repeat that
 process. Require separate owner approval and independent evidence at each future gate.
@@ -236,9 +275,9 @@ the [code default](../feature-flags.md) is still off. Recheck before relying on 
 | Recovery | No proven full rollback drill. Recovery access custody and operator readiness remain unverified. Do not reuse the retired worker image or its old access; the recorded fallback is stopped worker and checks off, subject to approval. |
 | Privileges | Direct local PG17 recount passed. Live classification and effective rights, pooled identities, writer drain, worker access and old-image containment still lack independent proof. |
 | Transfers | A historical first-use deadlock recovered via bounded retry; do not claim deadlock freedom. Close deletion now locks the close; the [two-order race test](../../src/lib/tax-close/movement-write.postgres.ts) covers deletion after save and deletion before save. A saved match can still disappear with its close. The [report](../../src/lib/tax-close/report.ts) flags conflicting allocations as unresolved; review concurrent allocation writes before widening matching. |
-| Exports | Unknown roles cannot qualify for business scope; do not assume they appear in unresolved totals. Expanded-row limits do not prove a separate cell bound. Workbook Summary/Transactions money cells are text while pivot cells are numeric; the 50,000-row check runs after row-building and pivot growth is uncapped. |
+| Exports | Unknown roles cannot qualify for business scope; do not assume they appear in unresolved totals. Expanded-row limits do not prove a separate cell bound. In the H2b working tree (`builderVersion = 'h2b-1'`), money cells in Transactions, Summary and the pivots are numeric (`t: 'n'`) and the 50,000-row check runs early, before row-building (`flatMap`); pivot growth is uncapped. |
 | R2/R3 recovery | `d009748` adds attended recovery and matched-leg edit safeguards. `05fb0f8` adds confirmation. `REVIEW_RULES_ENABLED` is default-off; `rawDescription` currently equals `description`. [Upload](../../src/app/api/upload/route.ts) and [Review](../../src/lib/domain/review-rules.ts) evaluate without a saved payee or tags. [Historical preview](../../src/app/api/rules/preview/route.ts) keeps ledger facts. Local [saved-rule simulation](../../src/lib/mcp/saved-rule-simulation.ts) compares both bases. The [import](../../src/app/api/transactions/import/route.ts) stores `rawData`, not a dedicated immutable merchant description. |
-| Statement snapshots | Only new snapshots include expense evidence. Older revisions can show recorded amounts, not missing evidence. `deleteSet` accepts `force` despite the interim statements SDD's immutability wording, and `updateSet` resets `ISSUED` to `DRAFT`. MCP statements catalog over-advertises the owner allow-list, but per-call access fails closed. |
+| Statement snapshots | Only new snapshots include expense evidence. Older revisions can show recorded amounts, not missing evidence. `2de4929` (RD-2) blocks edits to `ISSUED` sets (`updateSet`, `saveVarianceNotes`, `setWaivers`) and blocks force-deletion when issued snapshots exist (409; erasure-only), with no silent `ISSUED` -> `DRAFT` demotion. MCP statements catalog over-advertises the owner allow-list, but per-call access fails closed. |
 
 For any operational follow-up use [roles and recovery](../source-statement-roles.md)
 and [evidence purge](../source-statement-evidence-purge.md). Do not turn these gaps
@@ -289,6 +328,31 @@ R3 Payee rules, H1 expenses and Upload (30 December 2026, `30b5715` on `05fb0f8`
   `node_modules/.bin/eslint src --quiet` passed (0 errors),
   `node_modules/.bin/tsc --noEmit --incremental false` passed (0 errors), and
   `git diff --check` passed on both files.
+
+H2b saved handoffs (30 December 2026, working tree on `2de4929`, uncommitted):
+
+- **Vitest (8 files): 173/173 passed** (`finance-report.test.ts`,
+  `finance-catalog-contract.test.ts`, `src/lib/finance-export-snapshots/`,
+  `src/app/api/finance/accountant-export/`,
+  `saved-accountant-handoffs-section.test.tsx`).
+- **Disposable PG17 (`test:finance-export-snapshots-postgres`): 15 tracked
+  migrations applied** including `20261230000100_finance_export_snapshot`;
+  **1 file, 7/7 passed** (end-to-end preview→save→list→download, concurrent
+  saves → revisions 1/2 + `P2002` backstop, stale preview 409, byte-identical
+  download after edit/delete, hash-mismatch 500, size guard 413, foreign
+  404/list exclusion, £70/£30 split privacy/withholding in both orders).
+  Cluster stopped and temp dir removed.
+- `tsc --noEmit --incremental false`, `pnpm lint --quiet`,
+  `pnpm run build:capabilities --check` (60 capabilities),
+  `node scripts/check-project-naming.mjs`, and `git diff --check`: all passed.
+- Independent non-author adversarial review: **PASS** (no code blockers).
+  Noted minor follow-ups: non-statement warning is snapshot-layer only (not
+  added to live `buildFinanceExport` warnings), preview→save is API-only in
+  Phase 4, `getAccountantHandoffDownload` fetches unused `payload` JSON,
+  saved list is unbounded, and `unassigned: false` is treated as omitted.
+- Separate read-only verifier: all H2b technical checks **PASS**; flagged
+  pre-existing unrelated dirty files `Dockerfile.worker` and
+  `e2e/smoke.spec.ts` (28–29 Dec mtimes) to exclude from any H2b commit.
 
 R3 import comparison (29 December 2026, local on `05fb0f8`):
 

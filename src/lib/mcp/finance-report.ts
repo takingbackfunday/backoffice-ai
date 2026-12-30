@@ -15,6 +15,8 @@ export const ACCOUNTANT_EXPORT_LIMIT = 10_000
 export const ACCOUNTANT_EXPORT_MAX_ROWS = 50_000
 export const ACCOUNTANT_EXPORT_MAX_DAYS = 366
 export const ACCOUNTANT_EXPORT_MAX_ACCOUNTS = 50
+/** Pinned workbook/payload shape version; bump on any shape change (H2b §2.2). */
+export const FINANCE_EXPORT_BUILDER_VERSION = 'h2b-1'
 export const BUSINESS_ACCOUNTING_ROLES = new Set(['STANDARD', 'SHARED_OVERHEAD'])
 export const UNATTRIBUTED_ACCOUNTING_ROLE = 'UNATTRIBUTED'
 
@@ -135,6 +137,14 @@ export type FinanceExportUnresolvedCurrency = {
 
 export type FinanceExportDataset = {
   scope: FinanceExportScope
+  /**
+   * Always set by buildFinanceExport. Optional only so manually constructed
+   * (e.g. legacy) datasets stay valid; the workbook falls back to
+   * FINANCE_EXPORT_BUILDER_VERSION. Deliberately excluded from the MCP
+   * preview/result projections below so the published tool output schemas
+   * (and catalog contract digests) are unchanged.
+   */
+  builderVersion?: string
   generatedAt: string
   rowCount: number
   rows: ExportRow[]
@@ -149,7 +159,9 @@ export type FinanceExportDataset = {
   appUrl?: string
 }
 
-export type FinanceExportPreview = Omit<FinanceExportDataset, 'rows' | 'categoryTotals' | 'pivots' | 'exceptions'>
+export type FinanceExportPreview = Omit<
+  FinanceExportDataset, 'rows' | 'categoryTotals' | 'pivots' | 'exceptions' | 'builderVersion'
+>
 
 export type FinanceExportResult = ReturnType<typeof financeExportResult>
 
@@ -342,6 +354,32 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
 
   const unresolvedByCurrency = new Map<string, { lineCount: number; inflow: Money; outflow: Money }>()
 
+  // Early 50,000-row refusal: count the lines the scope predicate below
+  // would include per parent (included splits, or 1 for an included unsplit
+  // parent) before the flatMap allocates any ExportRow. The post-expansion
+  // check stays as defence in depth.
+  const countIncludedLine = (project: { id: string; accountingRole: string } | null): boolean => {
+    if (scope.businessOnly) {
+      return project !== null
+        && BUSINESS_ACCOUNTING_ROLES.has(project.accountingRole)
+        && (scope.projectId === undefined || project.id === scope.projectId)
+    }
+    return scope.projectId === undefined || (project?.id ?? null) === scope.projectId
+  }
+  let projectedRowCount = 0
+  for (const row of rows) {
+    if (row.splits.length === 0) {
+      if (countIncludedLine(row.project?.userId === userId ? row.project : null)) projectedRowCount += 1
+    } else {
+      for (const split of row.splits) {
+        if (countIncludedLine(split.project?.userId === userId ? split.project : null)) projectedRowCount += 1
+      }
+    }
+    if (projectedRowCount > ACCOUNTANT_EXPORT_MAX_ROWS) {
+      fail('Export exceeds 50,000 rows. Choose fewer accounts or a shorter period.', 413)
+    }
+  }
+
   const exportRows: ExportRow[] = rows.flatMap(row => {
     if (row.account.userId !== userId) fail('Record not found.', 404)
     for (const split of row.splits) {
@@ -473,6 +511,7 @@ export async function buildFinanceExport(userId: string, input: unknown): Promis
 
   return {
     scope,
+    builderVersion: FINANCE_EXPORT_BUILDER_VERSION,
     generatedAt: new Date().toISOString(),
     rowCount: exportRows.length,
     rows: exportRows,
@@ -554,6 +593,7 @@ type Cell = XLSX.CellObject
 const text = (value: unknown): Cell => ({ t: 's', v: value == null ? '' : String(value) })
 const number = (value: number): Cell => ({ t: 'n', v: value })
 const boolean = (value: boolean): Cell => ({ t: 'b', v: value })
+const numberCell = (value: string): Cell => ({ t: 'n', v: toDisplay(money(value)) })
 
 function transactionSheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
   // Line columns appear only when the export contains split lines, so
@@ -566,7 +606,7 @@ function transactionSheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
     ...(withLines ? ['Line ID', 'Split ID'] : []),
   ].map(text)
   const rows = dataset.rows.map(row => [
-    text(row.id), text(row.date), text(row.accountId), text(row.accountName), text(row.currency), text(row.amount),
+    text(row.id), text(row.date), text(row.accountId), text(row.accountName), text(row.currency), numberCell(row.amount),
     text(row.description), text(row.projectId), text(row.projectName), text(row.category.id), text(row.category.label),
     text(row.category.group), text(row.category.taxType), text(row.category.scheduleRef), boolean(row.isTransferCategorized),
     row.invoicePayment === null ? text('') : boolean(row.invoicePayment),
@@ -590,14 +630,14 @@ function summarySheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
     ] as const) {
       rows.push([
         text(type), text(rollupRow.currency), text(''), text(''),
-        text(value.inflow), text(value.outflow), text(value.net), number(value.count),
+        numberCell(value.inflow), numberCell(value.outflow), numberCell(value.net), number(value.count),
       ])
     }
   }
   for (const total of dataset.categoryTotals) {
     rows.push([
       text('category'), text(total.currency), text(total.id), text(total.label),
-      text(total.inflow), text(total.outflow), text(total.net), number(total.count),
+      numberCell(total.inflow), numberCell(total.outflow), numberCell(total.net), number(total.count),
     ])
   }
   return XLSX.utils.aoa_to_sheet(rows)
@@ -616,6 +656,7 @@ function coverageSheet(dataset: FinanceExportDataset): XLSX.WorkSheet {
     [text('Requested date to'), text(dataset.scope.dateTo)],
     [text('Project filter'), text(project)],
     [text('Generated at'), text(dataset.generatedAt)],
+    [text('Builder version'), text(dataset.builderVersion ?? FINANCE_EXPORT_BUILDER_VERSION)],
     ...dataset.warnings.map((warning, index) => [text(index === 0 ? 'Warning' : 'Warning'), text(warning)]),
     [],
     [
@@ -706,8 +747,6 @@ export function computePivots(rows: ExportRow[]): PivotTable[] {
   }
   return tables
 }
-
-const numberCell = (value: string): Cell => ({ t: 'n', v: toDisplay(money(value)) })
 
 function pivotSheet(sheetName: string, tables: PivotTable[]): XLSX.WorkSheet {
   if (tables.length === 0) {

@@ -324,7 +324,7 @@ it('counts a split parent receipt once on the first line in both sortOrders and 
   const secondSheetRows = transactionObjects(buildAccountantWorkbook(second))
     .filter(row => row['Transaction ID'] === parent.id)
   expect(secondSheetRows.map(row => [row['Signed amount'], row['Receipt count']]))
-    .toEqual([['-30.00', 2], ['-70.00', '']])
+    .toEqual([[-30, 2], [-70, '']])
 }, 30_000)
 
 it('withholds parent evidence on a partial split in both orders and is invariant to excluded-only mutations', async () => {
@@ -375,7 +375,7 @@ it('withholds parent evidence on a partial split in both orders and is invariant
     const workbook = buildAccountantWorkbook(dataset)
     const [sheetRow] = transactionObjects(workbook)
     expect(sheetRow).toMatchObject({
-      'Signed amount': '-70.00', 'Project ID': f.projA.id, Description: '',
+      'Signed amount': -70, 'Project ID': f.projA.id, Description: '',
       'Receipt count': '', 'Invoice payment': '', 'Pending invoice match': '', Bill: '',
     })
     const sheets = sheetArrays(workbook)
@@ -597,9 +597,9 @@ it('never mixes currencies and preserves signs for a split refund across GBP and
   expect(JSON.stringify(sheets)).toContain('— EUR —')
   const sheetRows = transactionObjects(buildAccountantWorkbook(dataset))
   expect(sheetRows.filter(row => row.Currency === 'GBP').map(row => row['Signed amount']))
-    .toEqual(['30.00', '20.00'])
+    .toEqual([30, 20])
   expect(sheetRows.filter(row => row.Currency === 'EUR').map(row => row['Signed amount']))
-    .toEqual(['-7.00'])
+    .toEqual([-7])
 }, 30_000)
 
 it('withholds all parent and personal evidence for a mixed business/personal split under businessOnly in both orders', async () => {
@@ -657,7 +657,7 @@ it('withholds all parent and personal evidence for a mixed business/personal spl
     const workbook = buildAccountantWorkbook(dataset)
     const [sheetRow] = transactionObjects(workbook)
     expect(sheetRow).toMatchObject({
-      'Signed amount': '-70.00', 'Project ID': f.projA.id, Description: '',
+      'Signed amount': -70, 'Project ID': f.projA.id, Description: '',
       'Receipt count': '', 'Invoice payment': '', 'Pending invoice match': '', Bill: '',
     })
     const sheets = normalizeSheets(sheetArrays(workbook))
