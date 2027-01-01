@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  MAX_VARIANTS,
   MAX_VARIANT_LENGTH,
   buildPreviewRequest,
   buildSaveRequest,
@@ -18,6 +17,7 @@ import {
   type PayeeRuleSaveRequest,
 } from './payee-rule-model'
 import { PayeeRuleComparison } from './payee-rule-comparison'
+import { DescriptionVariants } from '@/components/rules/description-variants'
 
 const inputCls = 'border border-input rounded px-2 py-1 text-xs bg-background text-foreground disabled:opacity-60'
 const btnPrimaryCls = 'rounded bg-[#534AB7] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#4338ca] disabled:opacity-50'
@@ -100,23 +100,6 @@ export function PayeeRulePanel({
     setError(null)
     setConflict(null)
     setRetryableSave(false)
-  }
-
-  function updateVariant(index: number, value: string) {
-    invalidatePreview()
-    setVariants(prev => prev.map((v, i) => (i === index ? value : v)))
-  }
-
-  function addVariant() {
-    if (variants.length >= MAX_VARIANTS) return
-    invalidatePreview()
-    setVariants(prev => [...prev, ''])
-  }
-
-  function removeVariant(index: number) {
-    if (variants.length <= 1) return
-    invalidatePreview()
-    setVariants(prev => prev.filter((_, i) => i !== index))
   }
 
   async function readJson(res: Response): Promise<Record<string, unknown>> {
@@ -256,48 +239,9 @@ export function PayeeRulePanel({
         </p>
       </div>
 
-      <fieldset disabled={inputsLocked} className="space-y-1.5">
-        <legend className="font-medium">Description contains variants (1–10, OR)</legend>
-        {initialDescription.trim().length > MAX_VARIANT_LENGTH && (
-          <p>The first variant was shortened to fit. Check the text before previewing.</p>
-        )}
-        <div className="space-y-1">
-          {variants.map((value, index) => (
-            <div key={index} className="flex items-center gap-2">
-              <label className="sr-only" htmlFor={`payee-variant-${index}`}>{`Description variant ${index + 1}`}</label>
-              <input
-                id={`payee-variant-${index}`}
-                type="text"
-                value={value}
-                onChange={e => updateVariant(index, e.target.value)}
-                className={`${inputCls} flex-1`}
-                placeholder={`Variant ${index + 1} (e.g. merchant name fragment)`}
-              />
-              <button
-                type="button"
-                onClick={() => removeVariant(index)}
-                disabled={variants.length <= 1}
-                aria-label={`Remove variant ${index + 1}`}
-                className="rounded border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
-              >
-                Remove
-              </button>
-            </div>
-          ))}
-        </div>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={addVariant}
-            disabled={variants.length >= MAX_VARIANTS}
-            className="text-[#3C3489] underline disabled:opacity-40"
-          >
-            + Add variant ({variants.length}/{MAX_VARIANTS})
-          </button>
-          <span className="text-[11px] text-muted-foreground">Trimmed, non-blank, distinct ignoring case, max 200 characters.</span>
-        </div>
-        {variantsError && <p className="text-red-700" role="status">{variantsError}</p>}
-      </fieldset>
+      <DescriptionVariants variants={variants} disabled={inputsLocked}
+        shortened={initialDescription.trim().length > MAX_VARIANT_LENGTH}
+        onChange={values => { invalidatePreview(); setVariants(values) }} />
 
       <fieldset disabled={inputsLocked} className="flex flex-wrap items-end gap-3">
         <div className="space-y-0.5">

@@ -151,7 +151,10 @@ async function assignmentRuleOffer(tx: Tx, userId: string, input: AssignmentBatc
     const members = new Set(group.rows.map(row => row.id))
     if (![...input.transactionIds, ...excludedIds].every(id => members.has(id))) return null
     if (await hasWinningRule(tx, userId, described)) return null
-    return { category, ruleOffer: { keyword, status: 'pending', excludedIds: [...excludedIds] } }
+    // The browser may omit exclusions. Freeze the entire group minus the
+    // selection before the assignment moves those entries out of the queue.
+    const selectedIds = new Set(input.transactionIds)
+    return { category, ruleOffer: { keyword, status: 'pending', excludedIds: [...members].filter(id => !selectedIds.has(id)) } }
   } catch { return null }
 }
 

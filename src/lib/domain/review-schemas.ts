@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { withProjectAlias } from '@/lib/project-fields'
+import { distinctVariants } from '@/lib/rules/description-variants'
 
 const id = z.string().min(1).max(200)
 const key = z.string().uuid()
@@ -106,19 +107,24 @@ const amount = text.regex(/^-?\d+\.\d{2}$/)
 export const RuleCheckBodySchema = z.object({
   transactionIds: ids.refine(a => a.length <= 500),
 }).strict()
-export const RuleOfferPreviewBodySchema = z.object({
-  keyword: z.string().trim().min(1).max(120),
+const offerOptions = {
   priority: z.number().int().min(1).max(99).default(40),
   // Whether the rule also sets the project recorded on the category receipt.
   includeProject: z.boolean().default(true),
-}).strict()
-export const RuleOfferApplyBodySchema = z.object({
-  keyword: z.string().trim().min(1).max(120),
-  priority: z.number().int().min(1).max(99).default(40),
+}
+const singleKeyword = z.object({ ...offerOptions, keyword: z.string().trim().min(1).max(120) }).strict()
+const payeeFields = {
+  payeeId: z.string().trim().min(1).max(128),
+  variants: z.array(z.string().trim().min(1).max(200)).min(1).max(10)
+    .refine(distinctVariants, 'Use distinct description variants.'),
+}
+const payeeOffer = z.object({ ...offerOptions, ...payeeFields }).strict()
+const offerConfirmation = {
   previewVersion: id, previewHash: id, expiresAt: z.string().min(1),
   acknowledgeExcluded: z.boolean(),
-  includeProject: z.boolean().default(true),
-}).strict()
+}
+export const RuleOfferPreviewBodySchema = z.union([singleKeyword, payeeOffer])
+export const RuleOfferApplyBodySchema = z.union([singleKeyword.extend(offerConfirmation), payeeOffer.extend(offerConfirmation)])
 export const RuleWinnerSchema = z.object({
   ruleId: id, ruleName: text, priority: z.number(), categoryId: id.nullable(),
   categoryName: text.nullable(), transactionIds: id.array(), setsProject: z.boolean(),
@@ -136,11 +142,15 @@ const ruleOfferDisplaced = z.object({
   losesProject: z.boolean(), count: z.number(),
   // The proposed rule sets a different project than the displaced rule did.
   changesProject: z.boolean().optional(),
+  priority: z.number().optional(), payeeName: text.nullable().optional(),
+  setsNotes: z.boolean().optional(), addsTags: z.boolean().optional(),
 })
 const ruleOfferCompeting = z.object({ ruleName: text, priority: z.number(), count: z.number() })
 export const RuleOfferPreviewSchema = z.discriminatedUnion('status', [
   z.object({
     status: z.literal('ready'), keyword: text, priority: z.number(), categoryName: text,
+    payee: z.object({ ...payeeFields, name: text }).optional(),
+    impact: z.object({ evaluatedCount: z.number(), matches: z.number(), wins: z.number() }).optional(),
     selectedCount: z.number(), matchedSelectedCount: z.number(), excludedMatches: ruleOfferExcludedRow.array(),
     displaced: ruleOfferDisplaced.array(), competing: ruleOfferCompeting.array(),
     previewVersion: id, previewHash: text, expiresAt: text,

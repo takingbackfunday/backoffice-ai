@@ -4,6 +4,7 @@ import { authedRoute } from '@/lib/api-handler'
 import { applyInput, previewInput } from '@/lib/mcp/saved-rule-domain'
 import { FinanceInputError } from '@/lib/mcp/finance-data'
 import { applyRuleChange, previewRuleChange } from '@/lib/mcp/saved-rule-service'
+import { descriptionConditions, distinctVariants } from '@/lib/rules/description-variants'
 
 const PAYEE_RULE_APPROVAL_CHANNEL = 'web_payee_offer'
 
@@ -14,7 +15,7 @@ const variantsSchema = z.array(z.string().trim().min(1).max(200))
   .min(1)
   .max(10)
   .refine(
-    variants => new Set(variants.map(variant => variant.toLowerCase())).size === variants.length,
+    distinctVariants,
     'Variants must be distinct (case-insensitive).',
   )
 
@@ -55,14 +56,7 @@ function buildChange(body: ParsedBody) {
       name: `Payee: ${body.variants[0]}`.slice(0, 120),
       priority: body.priority,
       isActive: true,
-      conditions: {
-        op: 'or' as const,
-        defs: body.variants.map(value => ({
-          field: 'description' as const,
-          operator: 'contains' as const,
-          value,
-        })),
-      },
+      conditions: descriptionConditions(body.variants),
       categoryId: body.categoryId,
       payeeId: body.payeeId,
       projectId: null,

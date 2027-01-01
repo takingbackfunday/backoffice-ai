@@ -13,7 +13,7 @@ import { FinanceInputError } from '@/lib/mcp/finance-data'
 import { previewAssignmentBatch, commitAssignmentBatch } from './broad-batch'
 import { loadUserRules } from '@/lib/rules/user-rules'
 import { categorizeRows } from '@/lib/rules/categorize-batch'
-import { RuleCheckSchema, RuleOfferPreviewSchema, RuleOfferResultSchema } from './review-schemas'
+import { RuleCheckSchema, RuleOfferApplyBodySchema, RuleOfferPreviewBodySchema, RuleOfferPreviewSchema, RuleOfferResultSchema } from './review-schemas'
 
 vi.mock('@/lib/prisma', async () => {
   const { PrismaPg } = await import('@prisma/adapter-pg')
@@ -86,6 +86,73 @@ async function brightGroup(f: Fixture) {
     f.make('Bright Cleaning 20003'),
   ])
 }
+
+it('saves one reviewed OR rule for future imports with the required assignment and explicit Payee', async () => {
+  const f = await fixture()
+  const [a, b, excluded] = await categorizedBrightGroup(f)
+  const receipt = await applyAssignment(f, [a.id, b.id], { keyword: 'Bright Cleaning' })
+  const args = [db, f.userId, f.reviewId, receipt.id] as const
+  const body = RuleOfferPreviewBodySchema.parse({ payeeId: f.payee.id, variants: [' Bright Cleaning ', 'BC*Services'] })
+  await expect(previewRuleOffer(...args, { ...body, includeProject: false })).rejects.toMatchObject({ status: 400 })
+  const before = await db.transaction.findMany({ where: { accountId: f.checking.id }, orderBy: { id: 'asc' } })
+  const preview = RuleOfferPreviewSchema.parse(await previewRuleOffer(...args, body))
+  if (preview.status !== 'ready') throw new Error('expected preview')
+  expect(preview).toMatchObject({
+    payee: { payeeId: f.payee.id, name: f.payee.name, variants: ['Bright Cleaning', 'BC*Services'] },
+    selectedCount: 2, matchedSelectedCount: 2, excludedMatches: [{ id: excluded.id }],
+    impact: { evaluatedCount: 3, matches: 3, wins: 3 }, projectName: f.client.name,
+  })
+  const save = RuleOfferApplyBodySchema.parse({ ...body, previewHash: preview.previewHash,
+    previewVersion: preview.previewVersion, expiresAt: preview.expiresAt, acknowledgeExcluded: true })
+  await expect(applyRuleOffer(...args, { ...save, acknowledgeExcluded: false })).rejects.toMatchObject({ status: 409 })
+  const saved = await applyRuleOffer(...args, save)
+  expect(saved).toMatchObject({ status: 'saved', differs: false })
+  expect(await applyRuleOffer(...args, save)).toEqual(saved)
+  expect(await db.savedRuleChangeReceipt.count({ where: { userId: f.userId } })).toBe(1)
+  expect(await db.transaction.findMany({ where: { accountId: f.checking.id }, orderBy: { id: 'asc' } })).toEqual(before)
+  const rules = await loadUserRules(f.userId, db)
+  expect(rules).toHaveLength(1)
+  const descriptions = ['Bright Cleaning 7777', 'DEBIT bc*services 7']
+  const next = categorizeRows(descriptions.map(description => ({
+    description, accountName: 'Another bank', date: '2027-01-02T00:00:00Z', amount: -55, duplicateHash: randomUUID(),
+  })), rules)
+  next.forEach((row, i) => expect(row).toMatchObject({
+    description: descriptions[i], suggestedCategoryId: f.category.id, suggestedPayeeId: f.payee.id, suggestedProjectId: f.client.id,
+  }))
+})
+
+it('rejects stale or foreign Payee offers and compares all variants, project and Payee for equivalence', async () => {
+  const f = await fixture()
+  const [a, b, c] = await brightGroup(f)
+  const receipt = await applyCategory(f, [a.id, b.id], 'Bright Cleaning', [c.id], f.client.id)
+  const args = [db, f.userId, f.reviewId, receipt.id] as const
+  const draft = { payeeId: f.payee.id, variants: ['Bright Cleaning', 'BC*Services'] }
+  const foreign = (await fixture()).payee
+  await expect(previewRuleOffer(...args, { ...draft, payeeId: foreign.id })).rejects.toMatchObject({ status: 404 })
+  await expect(previewRuleOffer(...args, { ...draft, variants: ['Bright Cleaning', 'POS Purchase'] }))
+    .rejects.toMatchObject({ status: 400 })
+  const twin = await db.categorizationRule.create({ data: {
+    userId: f.userId, name: 'Other assignment', priority: 55, categoryId: f.category.id, categoryName: f.category.name,
+    payeeId: f.payee.id, conditions: { any: ['bc*services', 'BRIGHT CLEANING'].map(value => ({
+      field: 'description', operator: 'contains', value,
+    })) },
+  } })
+  expect(await previewRuleOffer(...args, { ...draft, includeProject: false })).toMatchObject({ status: 'equivalent', ruleId: twin.id })
+  const preview = await previewRuleOffer(...args, draft)
+  if (preview.status !== 'ready') throw new Error('expected preview')
+  expect(preview.displaced).toMatchObject([{ payeeName: f.payee.name, priority: 55, count: 3 }])
+  const save = { ...draft, previewVersion: preview.previewVersion, previewHash: preview.previewHash,
+    expiresAt: preview.expiresAt, acknowledgeExcluded: true }
+  await expect(applyRuleOffer(...args, { ...save, variants: ['Bright Cleaning'] })).rejects.toMatchObject({ status: 409 })
+  await db.transaction.update({ where: { id: c.id }, data: { description: 'New description' } })
+  await expect(applyRuleOffer(...args, save)).rejects.toMatchObject({ status: 409 })
+  await db.categorizationRule.update({ where: { id: twin.id }, data: { payeeId: null, projectId: f.client.id, priority: 5 } })
+  expect(await previewRuleOffer(...args, draft)).toMatchObject({
+    status: 'ready', impact: { matches: 2, wins: 0 }, competing: [{ priority: 5, count: 2 }],
+  })
+  expect(await db.savedRuleChangeReceipt.count({ where: { userId: f.userId } })).toBe(0)
+  expect(await offerStatus(receipt.id)).toBe('pending')
+})
 
 it('checks existing rules per winner with import-equivalent facts and masked projects', async () => {
   const f = await fixture()

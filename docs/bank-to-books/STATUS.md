@@ -1,6 +1,8 @@
 # Bank-to-Books — current state
 
-**30 December 2026.** `main` is synced with `origin/main` at `a73b3b7`
+**1 January 2027.** The R5 release includes the Rules Health inventory
+fix (`7938477`) and Payee rules in Monthly Review. It follows `e455ed5`
+(R4 read-only Rules Health) and `a73b3b7`
 (`fix(h2b): classify FinanceExportSnapshot as append-only and record prod
 migration`; CI `52754585419` success, Deploy `52754585362` success), on top
 of `b97beb2` (`feat(h2b): immutable saved accountant handoffs and
@@ -17,28 +19,30 @@ migration `20261230000100_finance_export_snapshot` was applied on
 
 ## Authority and next action
 
-**Release:** `main` is synced with `origin/main` at `a73b3b7`
-(`fix(h2b): classify FinanceExportSnapshot as append-only and record prod
-migration`; CI `52754585419` success, Deploy `52754585362` success), on top
-of `b97beb2` (`feat(h2b): immutable saved accountant handoffs and
-preview-to-save UI`) and `2de4929` (RD-2 issued statement immutability
-guards + H2b SDD; CI `52732069919` success, Deploy `52732069961` success).
-Prior `361e062` fixed the two `<Link>` lint errors from `283ea4e` (CI
-`52730134948` success, Deploy `52730135053` success), so R3, H1 and Upload
-in `283ea4e` containing `30b5715` now have green CI and Deploy on `main`.
+**Release:** [Fly deployment 53186119359](https://github.com/takingbackfunday/backoffice-ai/actions/runs/53186119359)
+succeeded for `e455ed5`. [CI 53186119339](https://github.com/takingbackfunday/backoffice-ai/actions/runs/53186119339)
+failed only because the inventory omitted `app/api/rules/health/route.ts`.
+`7938477` classifies the bounded parent-level import simulation as exempt
+from split aggregation. Verify CI and Fly together on the R5 release SHA.
 H2b Phases 1–4 are deployed: the
 `20261230000100_finance_export_snapshot` migration was applied to Neon
 production on 2026-12-30 (owner-approved; Fly web deploy does not apply
 Prisma migrations, so the schema change was applied separately).
 
-**Next product decision:** Preview→save UI affordance and
-workbook-to-statement tie-out (v2) remain follow-ups. Live P0 and native
+**Next action:** Review availability remains controlled by the existing
+Review pilot and rules flags. A deploy does not establish live availability.
+Workbook-to-statement tie-out remains deferred to v2. Live P0 and native
 connections remain paused. The prior one-off account lookup grants no
 continuing access.
 
-**Backlog update · 30 December (RD-5).** [Rules Health and Payee rules in Monthly Review](../proposals/prd-bank-to-books.md#rules-backlog)
+**Rules update · 1 January (RD-5).** [Rules Health and Payee rules in Monthly Review](../proposals/prd-bank-to-books.md#rules-backlog)
 are documented in [SDD §8](../proposals/sdd-bank-to-books.md#8-rules-backlog).
-Both await prioritization. The local editor is in Transactions; Review does not yet offer it.
+R4 diagnoses five finding types under `/rules`; scoped change links are still open.
+R5 adds **Make Payee rule** to an eligible opt-in Review offer after
+a category or assignment change. Owners choose an existing Payee and 1–10
+Description variants. Confirmation is separate from the saved correction.
+New grouped assignment receipts capture all exclusions server-side; older
+receipts retain their recorded exclusions. No migration or flag changes.
 
 ## Decision history
 
@@ -161,9 +165,9 @@ Deploy to Fly.io run `52754585362` — `completed / success` (4m17s). See
   `GET /api/finance/accountant-export/saved/[id]` (exact stored bytes +
   integrity hash check + security headers); canonical `projectId` naming with
   deprecated alias canonicalized via `normalizeProjectFields`.
-- **Phase 4 (Saved versions UI):** `SavedAccountantHandoffsSection` mounted
-  in `tax-documents-section.tsx` (download-only, immutable, non-statement
-  warning always visible; preview→save is API-only in this slice).
+- **Phase 4 (Saved versions UI):** `SavedAccountantHandoffsSection` mounts
+  `SaveAccountantHandoffForm` for preview and save. Existing versions are
+  download-only with the non-statement warning always visible.
 
 ## Local release assessment
 
@@ -302,6 +306,17 @@ and [evidence purge](../source-statement-evidence-purge.md). Do not turn these g
 into live tests without a new request and target-specific approval.
 
 ## Verification basis
+
+Rules (1 January 2027, local):
+
+- R4: inventory, evaluator, route and Chrome panel tests passed (60/60).
+  This verifies the local fix, not a rerun of the failed GitHub workflow.
+- R5: 36 unit/route checks, 69 Review browser cases and 50 disposable PG17
+  cases passed, plus the Transactions Payee browser suite. All 15 tracked
+  migrations and SQL guards were applied locally. TypeScript, targeted lint,
+  project naming and capabilities passed. Tests cover scope and ownership,
+  required assignments, excluded matches, stale previews, retry and future
+  imports on another account. No live data, flag rollout or production smoke test.
 
 R3 Payee rules, H1 expenses and Upload (30 December 2026, `30b5715` on `05fb0f8`):
 

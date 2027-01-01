@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { deriveSuggestedKeyword, importFact, isSpecificKeyword, reviewRuleUuid, ruleOfferSummary } from './review-rules'
+import { RuleOfferPreviewBodySchema } from './review-schemas'
+
+describe('Review Payee drafts', () => {
+  it('requires a Payee and 1–10 distinct trimmed variants, separate from legacy keyword input', () => {
+    const draft = { payeeId: 'p1', variants: [' Bright Cleaning ', 'x'.repeat(200)] }
+    expect(RuleOfferPreviewBodySchema.parse(draft)).toMatchObject({ variants: ['Bright Cleaning', 'x'.repeat(200)] })
+    for (const value of [
+      { ...draft, payeeId: ' ' }, { variants: draft.variants }, { ...draft, keyword: 'Bright' },
+      { ...draft, variants: [] }, { ...draft, variants: ['bright', ' Bright '] },
+      { ...draft, variants: ['x'.repeat(201)] }, { ...draft, variants: Array.from({ length: 11 }, (_, i) => `Bright ${i}`) },
+      { ...draft, excludedIds: [] }, { ...draft, categoryId: 'unreviewed' },
+    ]) expect(RuleOfferPreviewBodySchema.safeParse(value).success).toBe(false)
+  })
+})
 
 describe('deriveSuggestedKeyword', () => {
   it('finds the shared merchant phrase with numbers stripped', () => {

@@ -4,13 +4,14 @@ import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
 import { reviewError, reviewRequest } from '@/lib/domain/review-client'
-import { moneyText } from './format'
+import { RuleOfferImpact } from './rule-offer-impact'
 import {
   RuleOfferPreviewSchema,
   type RuleOfferPreviewReady,
 } from '@/lib/domain/review-schemas'
 import { getTerminology, type BusinessType } from '@/lib/terminology'
-import { button, field, primary } from './styles'
+import { button, primary } from './styles'
+import { RuleOfferEditor, type OfferDraft } from './rule-offer-editor'
 
 export const RULE_OFFER_DEFAULT_PRIORITY = 40
 export const RULE_SAVED_NOTE =
@@ -52,20 +53,6 @@ function changedMessage(message: string) {
   return /changed|stale|expired|out of date|re-?preview/i.test(message)
 }
 
-/** Client-side draft validation mirroring the server bounds (keyword 1–120
- * trimmed, priority a whole number 1–99). Returns an error message or null. */
-export function validateRuleDraft(keyword: string, priorityDraft: string): string | null {
-  const trimmed = keyword.trim()
-  if (trimmed.length < 1 || trimmed.length > 120) {
-    return 'Keyword must be between 1 and 120 characters.'
-  }
-  const priority = Number(priorityDraft)
-  if (!Number.isInteger(priority) || priority < 1 || priority > 99) {
-    return 'Priority must be a whole number between 1 and 99.'
-  }
-  return null
-}
-
 export function RuleOfferPanel({
   reviewId, receiptId, keyword, priority = RULE_OFFER_DEFAULT_PRIORITY,
   onResolved, onLater, businessType, projectName, projectChoices, hideIncludeProjectOptOut,
@@ -92,12 +79,9 @@ export function RuleOfferPanel({
   const base = `/api/reviews/${encodeURIComponent(reviewId)}/rule-offers/${encodeURIComponent(receiptId)}`
   const rulesHref = `/rules?returnTo=/review/${encodeURIComponent(reviewId)}`
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' })
-  const [keywordDraft, setKeywordDraft] = useState(keyword)
-  const [priorityDraft, setPriorityDraft] = useState(String(priority))
-  const [draftError, setDraftError] = useState('')
-  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState<OfferDraft>({ keyword: keyword.trim(), priority })
+  const [editing, setEditing] = useState<'payee' | 'edit' | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
-  const [showExcluded, setShowExcluded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [declining, setDeclining] = useState(false)
   const [actionError, setActionError] = useState('')
@@ -147,7 +131,7 @@ export function RuleOfferPanel({
     setActionError('')
     resolvedRef.current = false
     setChangedNotice('')
-    setEditing(false)
+    setEditing(null)
     setPreviewAttempt(n => n + 1)
   }
 
@@ -175,24 +159,19 @@ export function RuleOfferPanel({
     let active = true
     setAcknowledged(false)
     setActionError('')
-    const validationError = validateRuleDraft(keywordDraft, priorityDraft)
-    if (validationError) {
-      setPhase({ kind: 'error', message: validationError })
-      setDraftError(validationError)
-      setEditing(true)
-      return () => { active = false }
-    }
     setPhase({ kind: 'loading' })
-    setDraftError('')
     const requestedIncludeProject = includeProjectRef.current
     reviewRequest(`${base}/preview`, RuleOfferPreviewLooseSchema, {
-      keyword: keywordDraft.trim(),
-      priority: Number(priorityDraft),
+      ...draft,
       ...(receiptProjectRef.current ? { includeProject: requestedIncludeProject } : {}),
     })
       .then(data => {
         if (!active || seq !== requestSeq.current) return
         if (data.status === 'ready') {
+          if ('payeeId' in draft && (data.payee?.payeeId !== draft.payeeId || !data.impact ||
+              JSON.stringify(data.payee.variants) !== JSON.stringify(draft.variants))) {
+            throw new Error('The Payee preview is incomplete. Refresh and retry.')
+          }
           const effectiveReceiptProject = data.receiptProjectName ?? receiptProjectRef.current
             ?? (requestedIncludeProject ? data.projectName ?? null : null)
           if (effectiveReceiptProject) {
@@ -201,8 +180,6 @@ export function RuleOfferPanel({
           }
           setPreviewedIncludeProject(requestedIncludeProject)
           setPhase({ kind: 'ready', preview: data })
-          setKeywordDraft(data.keyword)
-          setPriorityDraft(String(data.priority))
         } else if (data.status === 'equivalent') {
           setPhase({ kind: 'equivalent', ruleId: data.ruleId, ruleName: data.ruleName, isActive: data.isActive, resolved: false })
           void resolveEquivalent(seq)
@@ -218,26 +195,17 @@ export function RuleOfferPanel({
         setPhase({ kind: 'error', message: reviewError(error) })
       })
     return () => { active = false }
-    // keywordDraft/priorityDraft are synced from the ready preview; re-runs are
-    // driven explicitly via previewAttempt and the initial mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [base, previewAttempt])
+  }, [base, previewAttempt, draft])
 
   function rePreview() {
     resolvedRef.current = false
     setChangedNotice('')
-    setEditing(false)
+    setLastApply(null)
+    setActionError('')
+    setEditing(null)
+    setPhase({ kind: 'loading' })
     setPreviewAttempt(n => n + 1)
-  }
-
-  function submitEditPreview() {
-    const validationError = validateRuleDraft(keywordDraft, priorityDraft)
-    if (validationError) {
-      setDraftError(validationError)
-      return
-    }
-    setDraftError('')
-    rePreview()
   }
 
   async function applyWith(body: Record<string, unknown>) {
@@ -256,8 +224,8 @@ export function RuleOfferPanel({
     } catch (error) {
       const message = reviewError(error)
       if (changedMessage(message)) {
-        setChangedNotice('The preview details changed. We refreshed the preview — review it again before saving.')
         rePreview()
+        setChangedNotice('The preview details changed. We refreshed the preview — review it again before saving.')
       } else {
         setActionError(message)
       }
@@ -267,13 +235,13 @@ export function RuleOfferPanel({
   }
 
   function saveRule() {
-    if (phase.kind !== 'ready' || saving) return
+    if (phase.kind !== 'ready' || saving || declining || editing) return
     const preview = phase.preview
     if (preview.matchedSelectedCount < preview.selectedCount) return
     const needsAcknowledgement = preview.excludedMatches.length > 0
     if (needsAcknowledgement && !acknowledged) return
     void applyWith({
-      keyword: preview.keyword,
+      ...(preview.payee ? { payeeId: preview.payee.payeeId, variants: preview.payee.variants } : { keyword: preview.keyword }),
       priority: preview.priority,
       previewVersion: preview.previewVersion,
       previewHash: preview.previewHash,
@@ -306,7 +274,7 @@ export function RuleOfferPanel({
   const ready = phase.kind === 'ready' ? phase.preview : null
   const excludedCount = ready?.excludedMatches.length ?? 0
   const matchedIncomplete = ready !== null && ready.matchedSelectedCount < ready.selectedCount
-  const saveDisabled = !ready || saving || matchedIncomplete || (excludedCount > 0 && !acknowledged)
+  const saveDisabled = !ready || saving || declining || !!editing || matchedIncomplete || (excludedCount > 0 && !acknowledged)
   const equivalentResolved = phase.kind === 'equivalent' && phase.resolved
 
   function renderIncludeProjectCheckbox() {
@@ -314,7 +282,7 @@ export function RuleOfferPanel({
     return (
       <label className="flex min-h-11 cursor-pointer items-start gap-2 rounded-lg border bg-background p-3">
         <input type="checkbox" className="mt-1 size-5 shrink-0" checked={includeProject}
-          disabled={saving} onChange={event => toggleIncludeProject(event.target.checked)} />
+          disabled={saving || declining || !!editing} onChange={event => toggleIncludeProject(event.target.checked)} />
         <span className="min-w-0">
           <span className="block font-medium">Also assign future imports to {receiptProjectName}</span>
           <span className="block break-words text-muted-foreground">
@@ -328,32 +296,16 @@ export function RuleOfferPanel({
   }
 
   function renderEditForm() {
-    return (
-      <div className="space-y-2 rounded-lg border bg-background p-3">
-        <div className="space-y-1">
-          <label className="block font-medium" htmlFor="rule-offer-keyword">Description contains</label>
-          <input id="rule-offer-keyword" className={field} value={keywordDraft}
-            aria-invalid={draftError ? true : undefined}
-            onChange={event => { setKeywordDraft(event.target.value); setDraftError('') }} />
-        </div>
-        <div className="space-y-1">
-          <label className="block font-medium" htmlFor="rule-offer-priority">Priority (1–99)</label>
-          <input id="rule-offer-priority" className={field} type="number" min={1} max={99} value={priorityDraft}
-            aria-invalid={draftError ? true : undefined}
-            onChange={event => { setPriorityDraft(event.target.value); setDraftError('') }} />
-        </div>
-        {draftError && <p role="alert" className="text-destructive">{draftError}</p>}
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className={primary} disabled={saving}
-            onClick={submitEditPreview}>Preview updated rule</button>
-          <button type="button" className={button} onClick={() => { setEditing(false); setDraftError('') }}>Cancel edit</button>
-        </div>
-        <p>
-          Need a more complex rule?{' '}
-          <Link className="underline" href={rulesHref}>Edit in Rules</Link>
-        </p>
-      </div>
-    )
+    return <RuleOfferEditor draft={draft} startWithPayee={editing === 'payee'} rulesHref={rulesHref}
+      onPreview={next => { setDraft(next); rePreview() }}
+      onCancel={ready ? () => setEditing(null) : undefined} />
+  }
+
+  function edit(mode: 'edit' | 'payee') {
+    setLastApply(null)
+    setActionError('')
+    setAcknowledged(false)
+    setEditing(mode)
   }
 
   return (
@@ -393,7 +345,7 @@ export function RuleOfferPanel({
         <div role="status" className="space-y-2">
           <p className="font-medium">
             {phase.saved.differs
-              ? phase.saved.keyword
+              ? 'payeeId' in draft ? 'A different rule was already saved for this change.' : phase.saved.keyword
                 ? <>Rule saved with a different keyword “{phase.saved.keyword}”.</>
                 : 'Rule saved with a different keyword.'
               : 'Rule saved.'}
@@ -440,88 +392,26 @@ export function RuleOfferPanel({
 
       {ready && (
         <div className="space-y-2">
-          <p>When description contains “{ready.keyword}”</p>
+          {ready.payee ? (
+            <>
+              <p className="break-words">When description contains {ready.payee.variants.map(v => `“${v}”`).join(' or ')}</p>
+              <p>Set Payee to <strong>{ready.payee.name}</strong>. Description stays unchanged.</p>
+            </>
+          ) : <p>When description contains “{ready.keyword}”</p>}
           <p>Set category to {ready.categoryName}</p>
           {receiptProjectName && previewedIncludeProject && ready.projectName && (
             <p className="break-words font-medium">Set {nameSingular(ready.projectName)} to {ready.projectName}</p>
           )}
           {renderIncludeProjectCheckbox()}
           <p className="text-muted-foreground">Future imports · All accounts · Priority {ready.priority}</p>
-          <p>
-            {ready.matchedSelectedCount} of {ready.selectedCount} selected
-            {ready.selectedCount === 1 ? ' entry' : ' entries'} would match.
-          </p>
-          {matchedIncomplete && (
-            <p role="alert" className="text-destructive">
-              This rule would not match every selected entry, so it cannot be saved.
-              Edit the keyword so it matches all {ready.selectedCount} selected
-              {ready.selectedCount === 1 ? ' entry' : ' entries'}.
-            </p>
-          )}
-          {excludedCount > 0 && (
-            <div className="space-y-2">
-              <p>
-                Also matches {excludedCount} {excludedCount === 1 ? 'entry' : 'entries'} you excluded.{' '}
-                <button type="button" className="underline" aria-expanded={showExcluded}
-                  onClick={() => setShowExcluded(open => !open)}>
-                  {showExcluded ? 'Hide' : 'Inspect'}
-                </button>
-              </p>
-              {showExcluded && (
-                <ul className="space-y-1 text-muted-foreground">
-                  {ready.excludedMatches.map(match => (
-                    <li key={match.id}>
-                      {match.date} · {match.description} ·{' '}
-                      {moneyText(match.currency, match.amount)}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <label className="flex min-h-11 cursor-pointer items-start gap-2">
-                <input type="checkbox" className="mt-1 size-5 shrink-0" checked={acknowledged}
-                  onChange={event => setAcknowledged(event.target.checked)} />
-                <span>
-                  I understand this rule would also apply to the {excludedCount} excluded
-                  {excludedCount === 1 ? ' entry' : ' entries'} above. Alternatively, edit the rule to narrow it.
-                </span>
-              </label>
-            </div>
-          )}
-          {ready.displaced.length > 0 && (
-            <div className="space-y-1">
-              {ready.displaced.map(item => (
-                <p key={`${item.ruleName}-${item.categoryName}`} className="text-muted-foreground">
-                  Would replace “{item.ruleName}”{item.categoryName ? ` (${item.categoryName})` : ''} on {item.count}
-                  {item.count === 1 ? ' example' : ' examples'}.
-                  {item.changesProject && ready.projectName ? (
-                    <> Its project would change from {item.projectName ?? `its current ${nameSingular(item.projectName)}`} to {ready.projectName}.</>
-                  ) : item.changesProject ? (
-                    <> Its project would change{item.projectName ? ` from ${item.projectName}` : ''}.</>
-                  ) : item.losesProject && (
-                    <> Its project assignment would no longer apply{item.projectName ? ` (${item.projectName})` : ''}.</>
-                  )}
-                </p>
-              ))}
-            </div>
-          )}
-          {ready.competing.length > 0 && (
-            <div className="space-y-1">
-              {ready.competing.map(item => (
-                <p key={`${item.ruleName}-${item.priority}`} className="text-muted-foreground">
-                  Competing rule “{item.ruleName}” (priority {item.priority}) matches {item.count}
-                  {item.count === 1 ? ' entry' : ' entries'}.
-                </p>
-              ))}
-            </div>
-          )}
-          <p className="text-muted-foreground">
-            The condition is description only, so renaming the payee does not change whether it matches.
-            It applies across all accounts on future imports; entries you excluded today are not made exceptions.
-          </p>
+          {!editing && <RuleOfferImpact preview={ready} acknowledged={acknowledged} onAcknowledge={setAcknowledged}
+            disabled={saving || declining} nameSingular={nameSingular} />}
 
           {editing ? renderEditForm() : (
             <p>
-              <button type="button" className="underline" onClick={() => setEditing(true)}>Edit</button>{' '}
+              {!ready.payee && <button type="button" className={`${button} mr-2`} disabled={saving || declining}
+                onClick={() => edit('payee')}>Make Payee rule</button>}
+              <button type="button" className="underline" disabled={saving || declining} onClick={() => edit('edit')}>Edit</button>{' '}
               <span className="text-muted-foreground">
                 For complex edits, <Link className="underline" href={rulesHref}>open Rules</Link> — you can return here afterwards.
               </span>

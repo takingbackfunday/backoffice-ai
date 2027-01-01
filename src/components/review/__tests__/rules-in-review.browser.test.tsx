@@ -208,6 +208,7 @@ async function openOfferScenario(
   await page.route('**/*', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
+    if (path === '/api/payees') return route.fulfill({ json: { data: [{ id: 'bright', name: 'Bright Services' }] } })
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<body><div id="root"></div></body>' })
     if (path === '/api/reviews/r1/category-batch/rule-check') {
       const body = request.postDataJSON() as { transactionIds: string[] }
@@ -259,6 +260,80 @@ const readyPreview = {
 }
 
 describe('rules in review (category drawer)', () => {
+  it('cancels unsent Payee edits and requires a fresh confirmation after a stale preview', { timeout: 30_000 }, async () => {
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const payee = { payeeId: 'bright', name: 'Bright Services', variants: ['Bright Cleaning'] }
+      const proposed = { ...readyPreview, payee, impact: { evaluatedCount: 4, matches: 4, wins: 3 } }
+      const { page, errors, calls } = await openOfferScenario(browser, {
+        preview: [{ data: readyPreview }, { data: proposed }, { data: { ...proposed, previewHash: 'refreshed' } }],
+        apply: [{ status: 409, data: 'The rules or entries changed. Check the preview again.' }],
+      })
+      const start = page.getByRole('button', { name: 'Make Payee rule' })
+      await start.click()
+      await page.getByLabel('Description variant 1').fill('Discard this')
+      await page.getByRole('button', { name: 'Cancel edit' }).click()
+      expect(calls.previewBodies).toHaveLength(1)
+      await start.click()
+      expect(await page.getByLabel('Description variant 1').inputValue()).toBe('Bright Cleaning')
+      await page.getByRole('combobox', { name: 'Payee', exact: true }).selectOption('bright')
+      await page.getByRole('button', { name: 'Preview updated rule' }).click()
+      await page.getByText(/Set Payee to Bright Services/).waitFor()
+      const ack = page.getByLabel(/I understand this rule would also apply/)
+      await ack.check()
+      const save = page.getByRole('button', { name: 'Save rule', exact: true })
+      await save.click()
+      await page.getByText(/preview details changed/).waitFor()
+      await page.getByText(/Set Payee to Bright Services/).waitFor()
+      expect(calls.previewBodies[2]).toEqual(calls.previewBodies[1])
+      expect(await ack.isChecked()).toBe(false)
+      expect(await save.isDisabled()).toBe(true)
+      expect(await page.getByRole('button', { name: 'Retry save' }).count()).toBe(0)
+      expect(calls.applyBodies).toHaveLength(1)
+      expect(calls.decline).toBe(0)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
+  it('previews explicit Payee variants, resets exclusions and retries only the future rule', { timeout: 30_000 }, async () => {
+    const browser = await chromium.launch({ channel: 'chrome' })
+    try {
+      const payee = { payeeId: 'bright', name: 'Bright Services', variants: ['Bright Cleaning', 'BC*Services'] }
+      const { page, errors, calls } = await openOfferScenario(browser, {
+        preview: [{ data: readyPreview }, { data: { ...readyPreview, payee, previewHash: 'payee-hash',
+          previewVersion: 'payee-version', impact: { evaluatedCount: 5, matches: 4, wins: 3 } } }],
+        apply: [{ status: 500, data: 'Connection interrupted' }, { data: { status: 'saved', ruleId: 'rule-9' } }],
+      })
+      const ack = page.getByLabel(/I understand this rule would also apply/)
+      const save = page.getByRole('button', { name: 'Save rule', exact: true })
+      await ack.check()
+      await page.getByRole('button', { name: 'Make Payee rule' }).click()
+      expect(await save.isDisabled()).toBe(true)
+      const picker = page.getByRole('combobox', { name: 'Payee', exact: true })
+      expect(await picker.inputValue()).toBe('')
+      await picker.selectOption('bright')
+      await page.getByRole('button', { name: '+ Add variant' }).click()
+      await page.getByLabel('Description variant 2').fill('  BC*Services ')
+      await page.getByRole('button', { name: 'Preview updated rule' }).click()
+      await page.getByText(/If imported today/).waitFor()
+      await page.getByText(/Set Payee to Bright Services/).waitFor()
+      expect(calls.previewBodies[1]).toEqual({ priority: 40, payeeId: 'bright', variants: payee.variants })
+      expect(await ack.isChecked()).toBe(false)
+      expect(await save.isDisabled()).toBe(true)
+      await ack.check()
+      await save.click()
+      await page.getByRole('button', { name: 'Retry save' }).click()
+      await page.getByText('Rule saved.', { exact: true }).waitFor()
+      expect(calls.applyBodies).toHaveLength(2)
+      expect(calls.applyBodies[0]).toEqual({ ...calls.previewBodies[1], acknowledgeExcluded: true,
+        previewHash: 'payee-hash', previewVersion: 'payee-version', expiresAt: readyPreview.expiresAt })
+      expect(calls.applyBodies[1]).toEqual(calls.applyBodies[0])
+      expect(await page.evaluate(() => (window as unknown as { __calls: { kind: string }[] }).__calls
+        .filter(c => c.kind === 'approve').length)).toBe(1)
+      expect(errors).toEqual([])
+    } finally { await browser.close() }
+  })
+
   it('preselects a unanimous winning category and explains overriding it', { timeout: 30_000 }, async () => {
     const js = await buildDrawerHarness()
     const browser = await chromium.launch({ channel: 'chrome' })

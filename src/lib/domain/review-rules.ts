@@ -6,12 +6,14 @@ import { assignmentSelect, getUserBusinessType } from '@/lib/business-type'
 import { evaluateRules, type Rule } from '@/lib/rules/engine'
 import { hydrateUserRules } from '@/lib/rules/user-rules'
 import { matchesConditions } from '@/lib/rules/evaluate-condition'
+import { descriptionConditions, distinctVariants } from '@/lib/rules/description-variants'
 import type { CategorizationResult, TransactionFact } from '@/lib/rules/categorization'
 import { FinanceInputError } from '@/lib/mcp/finance-data'
 import { applyRuleChange, previewRuleChange, type ApplyRuleChangePrecondition } from '@/lib/mcp/saved-rule-service'
 import { DomainError, invalid, missing, stale } from './errors'
 import { serializable } from './receipts'
 import { prepareReview } from './review-grouping'
+import { loadRows } from './records'
 import { day, fingerprint, type Tx } from './scope'
 import type { RuleOfferResult, RuleCheck, RuleWinner } from './review-schemas'
 
@@ -46,17 +48,28 @@ function keywordTokens(text: string): string[] {
 
 /** Same specificity floor a derived suggestion must pass: 4–120 chars, at
  *  least one non-generic word. */
-export function isSpecificKeyword(keyword: string): boolean {
+export function isSpecificKeyword(keyword: string, maxLength = MAX_KEYWORD_LENGTH): boolean {
   const trimmed = keyword.trim()
-  if (trimmed.length < 4 || trimmed.length > MAX_KEYWORD_LENGTH) return false
+  if (trimmed.length < 4 || trimmed.length > maxLength) return false
   const tokens = keywordTokens(trimmed)
   return tokens.length > 0 && tokens.some(token => !GENERIC_WORDS.has(token))
 }
 
-function assertSpecificKeyword(keyword: string) {
-  if (!isSpecificKeyword(keyword)) {
+type OfferInput = ({ keyword: string } | { payeeId: string; variants: string[] }) & {
+  priority?: number; includeProject?: boolean
+}
+type Predicate = { variants: string[]; payeeId: string | null }
+
+function offerPredicate(input: OfferInput): Predicate {
+  const variants = ('keyword' in input ? [input.keyword] : input.variants).map(value => value.trim())
+  const payeeId = 'payeeId' in input ? input.payeeId.trim() : null
+  if (payeeId === '' || !variants.length || variants.length > 10 || !distinctVariants(variants)) {
+    throw invalid('Choose a Payee and 1–10 distinct description variants.')
+  }
+  if (!variants.every(value => isSpecificKeyword(value, payeeId ? 200 : MAX_KEYWORD_LENGTH))) {
     throw invalid('Choose a more specific keyword — at least 4 characters and not only generic banking words.')
   }
+  return { variants, payeeId }
 }
 
 function trimGenericEdges(tokens: string[]): string[] {
@@ -232,13 +245,25 @@ function resolveRuleCategory(
   return { categoryId, categoryName }
 }
 
-function storedKeywordOf(row: Pick<RuleRow, 'conditions'>): string | null {
+function storedVariants(row: Pick<RuleRow, 'conditions'>): string[] | null {
   const conditions = row.conditions as { all?: unknown; any?: unknown } | null
   const defs = conditions?.all ?? conditions?.any
-  if (!Array.isArray(defs) || defs.length !== 1) return null
-  const def = defs[0] as { field?: unknown; operator?: unknown; value?: unknown }
-  return def.field === 'description' && def.operator === 'contains' && typeof def.value === 'string'
-    ? def.value : null
+  if (!conditions || Object.keys(conditions).length !== 1 || !Array.isArray(defs) ||
+      !defs.length || (conditions.all && defs.length !== 1)) return null
+  const variants: string[] = []
+  for (const def of defs) {
+    if (def?.field !== 'description' || def.operator !== 'contains' || typeof def.value !== 'string') return null
+    variants.push(def.value)
+  }
+  return variants
+}
+
+function samePredicate(row: Pick<RuleRow, 'conditions' | 'payeeId'>, predicate: Predicate) {
+  const values = storedVariants(row)
+  if (!values || row.payeeId !== predicate.payeeId || values.length !== predicate.variants.length) return false
+  const normalized = (items: string[]) => items.map(item => item.toLowerCase()).sort()
+  const wanted = normalized(predicate.variants)
+  return normalized(values).every((value, i) => value === wanted[i])
 }
 
 // ── Existing-rule check ─────────────────────────────────────────────────────
@@ -507,16 +532,17 @@ type SavedResolution =
  *  never from the offer marker alone. */
 async function resolveSavedOffer(
   db: Tx, userId: string, receiptId: string,
-  requested: { keyword: string; priority: number; categoryId: string | null; projectId?: string | null },
+  requested: { predicate: Predicate; priority: number; categoryId: string | null; projectId?: string | null },
 ): Promise<SavedResolution | null> {
   const saved = await savedReceiptForOffer(db, userId, receiptId)
   if (!saved) return null
   const rule = await db.categorizationRule.findFirst({
     where: { id: saved.ruleId, userId },
-    select: { id: true, priority: true, isActive: true, conditions: true, categoryId: true, categoryName: true, projectId: true },
+    select: { id: true, priority: true, isActive: true, conditions: true, categoryId: true, categoryName: true,
+      projectId: true, payeeId: true, setNotes: true, addTags: true },
   })
   if (!rule) return { status: 'deleted', ruleId: saved.ruleId }
-  const keyword = storedKeywordOf(rule) ?? requested.keyword
+  const keyword = storedVariants(rule)?.[0] ?? requested.predicate.variants[0]
   let effectiveCategoryId: string | null = rule.categoryId
   if (requested.categoryId) {
     const categories = await db.category.findMany({ where: { userId }, select: { id: true, name: true } })
@@ -525,57 +551,33 @@ async function resolveSavedOffer(
       new Map(categories.map(c => [c.name.toLowerCase(), c.id])),
       new Map(categories.map(c => [c.id, c.name]))).categoryId
   }
-  const differs = keyword.trim().toLowerCase() !== requested.keyword.trim().toLowerCase()
+  const differs = !samePredicate(rule, requested.predicate) || !!rule.setNotes || !!rule.addTags.length
     || rule.priority !== requested.priority
     || (requested.categoryId != null && effectiveCategoryId !== requested.categoryId)
     || (rule.projectId ?? null) !== (requested.projectId ?? null)
   return { status: 'saved', ruleId: rule.id, isActive: rule.isActive, keyword, differs }
 }
 
-// ── Equivalent rule ─────────────────────────────────────────────────────────
-
-async function findEquivalentRule(
-  db: Tx, userId: string, keyword: string, targetCategoryId: string | null, proposedProjectId: string | null = null,
-) {
-  const rows = await db.categorizationRule.findMany({
-    where: { userId }, orderBy: [{ priority: 'asc' }, { id: 'asc' }],
-  })
-  if (!rows.length || !targetCategoryId) return null
-  const categories = await db.category.findMany({ where: { userId }, select: { id: true, name: true } })
-  const ownedIds = new Set(categories.map(c => c.id))
-  const byName = new Map(categories.map(c => [c.name.toLowerCase(), c.id]))
-  const nameById = new Map(categories.map(c => [c.id, c.name]))
-  const wanted = keyword.trim().toLowerCase()
-  for (const row of rows) {
-    // Equivalent means identical outcome: active, no actions beyond the
-    // category (and the proposed project, when the rule carries one).
-    if (!row.isActive) continue
-    if (row.payeeId != null || (row.projectId ?? null) !== proposedProjectId || row.setNotes?.trim()
-      || (row.addTags?.length ?? 0) > 0) continue
-    if (storedKeywordOf(row)?.trim().toLowerCase() !== wanted) continue
-    const { categoryId } = resolveRuleCategory(row, ownedIds, byName, nameById)
-    if (categoryId === targetCategoryId) return row
-  }
-  return null
-}
-
 // ── Offer evaluation (real engine simulation with the proposed rule) ────────
 
 interface OfferEvaluation {
-  categoryId: string
+  equivalent?: Pick<RuleRow, 'id' | 'name' | 'isActive'>
   categoryName: string
   matchedSelectedCount: number
   selectedCount: number
   excludedMatches: { id: string; date: string; description: string; amount: string; currency: string }[]
-  displaced: { ruleName: string; categoryName: string | null; projectName: string | null; losesProject: boolean; changesProject?: boolean; count: number }[]
+  displaced: { ruleName: string; categoryName: string | null; projectName: string | null; losesProject: boolean; changesProject?: boolean; count: number
+    priority?: number; payeeName?: string | null; setsNotes?: boolean; addsTags?: boolean }[]
   competing: { ruleName: string; priority: number; count: number }[]
+  payee?: { payeeId: string; name: string; variants: string[] }
+  impact: { evaluatedCount: number; matches: number; wins: number }
   previewVersion: string
 }
 
 async function evaluateOffer(
   db: Tx, userId: string, reviewId: string,
   receipt: { id: string; targetIds: string[]; afterState: unknown },
-  keyword: string, priority: number, proposedId: string,
+  predicate: Predicate, priority: number, proposedId: string,
   offeredProjectId: string | null = null, includeProject = true,
 ): Promise<OfferEvaluation> {
   const { categoryId } = offerTarget(receipt)
@@ -590,17 +592,34 @@ async function evaluateOffer(
   const selected = selectedRows as typeof rows
   const excluded = (offer?.excludedIds ?? [])
     .map(id => byId.get(id)).filter((r): r is NonNullable<typeof r> => !!r)
+  if (!offer || excluded.length !== offer.excludedIds.length || !selected.length) throw stale()
 
   const ruleRows = await activeRuleRows(db, userId)
   const existingRules = hydrateUserRules(ruleRows)
   const storedById = new Map(ruleRows.map(r => [r.id, r]))
-  const [categories, assignable] = await Promise.all([
+  const { variants, payeeId } = predicate
+  const keyword = variants[0]
+  const [categories, assignable, payees] = await Promise.all([
     db.category.findMany({ where: { userId }, select: { id: true, name: true } }),
     assignableProjects(db, userId),
+    payeeId ? db.payee.findMany({
+      where: { userId, id: { in: [payeeId, ...ruleRows.flatMap(rule => rule.payeeId ? [rule.payeeId] : [])] } },
+      select: { id: true, name: true },
+    }) : [],
   ])
+  const payeeNames = new Map(payees.map(row => [row.id, row.name]))
+  if (payeeId && !payeeNames.has(payeeId)) throw missing()
+  const payee = payeeId ? { payeeId, name: payeeNames.get(payeeId)!, variants } : undefined
+  const conditions = { any: descriptionConditions(variants).defs }
   const ownedCategoryIds = new Set(categories.map(c => c.id))
   const categoryIdByName = new Map(categories.map(c => [c.name.toLowerCase(), c.id]))
   const categoryNameById = new Map(categories.map(c => [c.id, c.name]))
+  // Compare the same active definitions used for the simulation, including
+  // every action. A different priority alone does not warrant a duplicate.
+  const equivalent = ruleRows.find(row =>
+    row.projectId === offeredProjectId && !row.setNotes && !row.addTags.length &&
+    samePredicate(row, predicate) &&
+    resolveRuleCategory(row, ownedCategoryIds, categoryIdByName, categoryNameById).categoryId === category.id)
 
   // Real engine order: by (priority, id), with the proposed rule carrying the
   // id previewRuleChange will save it under. evaluateRules' stable sort then
@@ -609,10 +628,9 @@ async function evaluateOffer(
     id: proposedId,
     name: proposedRuleName(keyword, categoryName),
     priority,
-    condition: fact => keywordMatches({ description: fact.description, notes: fact.notes,
-      amount: fact.amount, date: fact.date, account: { name: fact.accountName, currency: fact.currency } }, keyword),
+    condition: fact => matchesConditions(conditions, fact),
     action: () => ({
-      categoryName, categoryId, payeeId: null, workspaceId: offeredProjectId, notes: null, addTags: [],
+      categoryName, categoryId, payeeId, workspaceId: offeredProjectId, notes: null, addTags: [],
       confidence: 'high' as const, ruleId: proposedId,
     } as unknown as CategorizationResult),
   }
@@ -622,18 +640,23 @@ async function evaluateOffer(
   const fingerprintRows: { id: string; [key: string]: unknown }[] = []
   const displaced = new Map<string, OfferEvaluation['displaced'][number] & { ruleId: string; projectId: string | null; setsProject: boolean }>()
   const competing = new Map<string, OfferEvaluation['competing'][number] & { ruleId: string }>()
+  const matchedIds = new Set<string>()
+  let wins = 0
   for (const row of rows) {
     const fact = importFact(row)
     const existingWinnerId = evaluateRules(fact, existingRules, 'first')[0]?.ruleId ?? null
     const combinedWinnerId = evaluateRules(fact, combined, 'first')[0]?.ruleId ?? null
-    const matches = keywordMatches(row, keyword)
+    const matches = proposedRule.condition(fact)
     fingerprintRows.push({
-      id: row.id, description: row.description, notes: row.notes ?? null,
+      id: row.id, accountId: row.accountId, updatedAt: row.updatedAt, splitRevision: row.splitRevision,
+      description: row.description, notes: row.notes ?? null,
       amount: row.amount.toFixed(2), currency: row.account.currency,
       accountName: row.account.name, date: day(row.date),
       winnerRuleId: existingWinnerId, combinedWinnerRuleId: combinedWinnerId, matches,
     })
     if (!matches) continue
+    matchedIds.add(row.id)
+    if (combinedWinnerId === proposedId) wins++
     if (existingWinnerId && combinedWinnerId === proposedId) {
       const stored = storedById.get(existingWinnerId)
       if (!stored) continue
@@ -648,6 +671,10 @@ async function evaluateOffer(
         // Bound into previewVersion below so a deactivated/renamed project
         // cannot leave the disclosed displaced action stale.
         projectId: stored.projectId, setsProject: oldSetsProject,
+        ...(payee && {
+          priority: stored.priority, payeeName: stored.payeeId ? payeeNames.get(stored.payeeId) ?? null : null,
+          setsNotes: !!stored.setNotes, addsTags: !!stored.addTags.length,
+        }),
       }
       entry.count += 1
       displaced.set(existingWinnerId, entry)
@@ -662,15 +689,20 @@ async function evaluateOffer(
     }
   }
 
+  const excludedMatches = excluded.filter(row => matchedIds.has(row.id))
   const definition = {
-    keyword: keyword.trim(), priority, categoryId, categoryName,
+    variants, payee, priority, categoryId, categoryName,
     name: proposedRuleName(keyword, categoryName), proposedId,
     // Binds the project choice: a preview made with includeProject=true can
     // never be applied with false (or vice versa).
     projectId: offeredProjectId, includeProject,
   }
   const previewVersion = fingerprint({
-    v: 2, reviewId, receiptId: receipt.id, definition,
+    v: 3, reviewId, receiptId: receipt.id, definition,
+    requiresAcknowledgement: excludedMatches.length > 0,
+    actions: ruleRows.filter(r => competing.has(r.id) || displaced.has(r.id)).map(r => [
+      r.id, r.categoryId, r.categoryName, r.projectId, r.payeeId, r.payeeId && payeeNames.get(r.payeeId), r.setNotes, r.addTags,
+    ]),
     scope: { periodStart: scope.periodStart, periodEnd: scope.periodEnd, accountIds: [...scope.accountIds].sort() },
     selectedIds: [...receipt.targetIds].sort(),
     excludedIds: excluded.map(r => r.id).sort(),
@@ -691,13 +723,15 @@ async function evaluateOffer(
     amount: r.amount.toFixed(2), currency: r.account.currency,
   })
   return {
-    categoryId: category.id, categoryName,
-    matchedSelectedCount: selected.filter(r => keywordMatches(r, keyword)).length,
+    equivalent, categoryName,
+    payee, impact: { evaluatedCount: rows.length, matches: matchedIds.size, wins },
+    matchedSelectedCount: selected.filter(r => matchedIds.has(r.id)).length,
     selectedCount: selected.length,
-    excludedMatches: excluded.filter(r => keywordMatches(r, keyword)).map(serialize),
+    excludedMatches: excludedMatches.map(serialize),
     displaced: [...displaced.values()]
       .sort((a, b) => a.ruleName.localeCompare(b.ruleName) || a.ruleId.localeCompare(b.ruleId))
       .map(entry => ({ ruleName: entry.ruleName, categoryName: entry.categoryName,
+        ...(payee && { priority: entry.priority, payeeName: entry.payeeName, setsNotes: entry.setsNotes, addsTags: entry.addsTags }),
         projectName: entry.projectName, losesProject: entry.losesProject,
         ...(entry.changesProject ? { changesProject: entry.changesProject } : {}), count: entry.count })),
     competing: [...competing.values()]
@@ -707,31 +741,32 @@ async function evaluateOffer(
   }
 }
 
-function proposedChange(userId: string, receiptId: string, keyword: string, priority: number, categoryId: string, categoryName: string, projectId: string | null = null) {
+function proposedChange(userId: string, receiptId: string, predicate: Predicate, priority: number, categoryId: string, categoryName: string, projectId: string | null = null) {
+  const { variants, payeeId } = predicate
   return {
     op: 'create' as const,
     draftId: reviewRuleUuid(userId, receiptId),
     definition: {
-      name: proposedRuleName(keyword, categoryName),
+      name: proposedRuleName(variants[0], categoryName),
       priority, isActive: true,
-      conditions: { op: 'and' as const, defs: [{ field: 'description' as const, operator: 'contains' as const, value: keyword.trim() }] },
-      categoryId, payeeId: null, projectId, setNotes: null, addTags: [],
+      conditions: { ...descriptionConditions(variants), op: payeeId ? 'or' as const : 'and' as const },
+      categoryId, payeeId, projectId, setNotes: null, addTags: [],
     },
   }
 }
 
 function assertMatchesEverySelected(evaluation: OfferEvaluation) {
   if (evaluation.matchedSelectedCount !== evaluation.selectedCount) {
-    throw invalid('This keyword does not match every selected entry. Choose a keyword that matches all of them.')
+    throw invalid('The description conditions must match every selected entry.')
   }
 }
 
 export async function previewRuleOffer(
   db: Tx, userId: string, reviewId: string, receiptId: string,
-  input: { keyword: string; priority?: number; includeProject?: boolean },
+  input: OfferInput,
 ) {
   const receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
-  const keyword = input.keyword.trim()
+  const predicate = offerPredicate(input)
   const priority = input.priority ?? 40
   const includeProject = input.includeProject ?? true
   if (receipt.actionType === 'ASSIGNMENT_BATCH_APPLY' && !includeProject) {
@@ -739,7 +774,7 @@ export async function previewRuleOffer(
   }
   const { categoryId, projectId: receiptProjectId, projectName: receiptProjectName } = offerTarget(receipt)
   const saved = await resolveSavedOffer(db, userId, receiptId,
-    { keyword, priority, categoryId, projectId: includeProject ? receiptProjectId : null })
+    { predicate, priority, categoryId, projectId: includeProject ? receiptProjectId : null })
   if (saved) return saved
   if (receipt.reversedByReceipt) {
     throw new DomainError('This change was reversed, so its rule offer is no longer available.', 409)
@@ -748,7 +783,6 @@ export async function previewRuleOffer(
   if (!offer || (offer.status !== 'pending' && offer.status !== 'claiming')) {
     throw new DomainError('This rule offer is no longer available.', 409)
   }
-  assertSpecificKeyword(keyword)
   const category = await currentCategory(db, userId, categoryId)
   const offered = await resolveOfferedProject(db, userId, receiptProjectId, includeProject, receipt.actionType === 'ASSIGNMENT_BATCH_APPLY')
   let previewHash: string
@@ -756,7 +790,7 @@ export async function previewRuleOffer(
   let proposedId: string
   try {
     const preview = await previewRuleChange(userId, {
-      change: proposedChange(userId, receiptId, keyword, priority, category.id, category.name, offered.projectId),
+      change: proposedChange(userId, receiptId, predicate, priority, category.id, category.name, offered.projectId),
     })
     previewHash = preview.previewHash
     expiresAt = preview.expiresAt
@@ -764,14 +798,15 @@ export async function previewRuleOffer(
   } catch (error) {
     throw mapFinanceError(error)
   }
-  const evaluation = await evaluateOffer(db, userId, reviewId, receipt, keyword, priority, proposedId, offered.projectId, includeProject)
+  const evaluation = await evaluateOffer(db, userId, reviewId, receipt, predicate, priority, proposedId, offered.projectId, includeProject)
   assertMatchesEverySelected(evaluation)
-  const equivalent = await findEquivalentRule(db, userId, keyword, category.id, offered.projectId)
+  const { equivalent } = evaluation
   if (equivalent) {
     return { status: 'equivalent' as const, ruleId: equivalent.id, ruleName: equivalent.name, isActive: equivalent.isActive }
   }
   return {
-    status: 'ready' as const, keyword, priority, categoryName: evaluation.categoryName,
+    status: 'ready' as const, keyword: predicate.variants[0], priority, categoryName: evaluation.categoryName,
+    payee: evaluation.payee, impact: evaluation.impact,
     selectedCount: evaluation.selectedCount,
     matchedSelectedCount: evaluation.matchedSelectedCount,
     excludedMatches: evaluation.excludedMatches,
@@ -783,13 +818,13 @@ export async function previewRuleOffer(
 
 export async function applyRuleOffer(
   db: Tx, userId: string, reviewId: string, receiptId: string,
-  input: {
-    keyword: string; priority?: number; previewVersion: string; previewHash: string
-    expiresAt: string; acknowledgeExcluded: boolean; includeProject?: boolean
+  input: OfferInput & {
+    previewVersion: string; previewHash: string
+    expiresAt: string; acknowledgeExcluded: boolean
   },
 ): Promise<RuleOfferResult> {
   let receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
-  const keyword = input.keyword.trim()
+  const predicate = offerPredicate(input)
   const priority = input.priority ?? 40
   const includeProject = input.includeProject ?? true
   if (receipt.actionType === 'ASSIGNMENT_BATCH_APPLY' && !includeProject) {
@@ -798,7 +833,8 @@ export async function applyRuleOffer(
   const { categoryId, projectId: receiptProjectId } = offerTarget(receipt)
   const requestedProjectId = includeProject ? receiptProjectId : null
 
-  const saved = await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId, projectId: requestedProjectId })
+  const requested = { predicate, priority, categoryId, projectId: requestedProjectId }
+  const saved = await resolveSavedOffer(db, userId, receiptId, requested)
   if (saved) {
     await repairSavedStatus(db, userId, receipt, saved.ruleId)
     return saved
@@ -811,7 +847,6 @@ export async function applyRuleOffer(
   if (offer.status === 'declined') {
     throw new DomainError('This rule offer was declined, so no rule was saved.', 409)
   }
-  assertSpecificKeyword(keyword)
 
   // ── Claim the offer atomically ──────────────────────────────────────────
   const claimId = randomUUID()
@@ -831,7 +866,7 @@ export async function applyRuleOffer(
   if (!claimed) {
     // Lost the race: re-read and answer from the winning state.
     receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
-    const nowSaved = await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId, projectId: requestedProjectId })
+    const nowSaved = await resolveSavedOffer(db, userId, receiptId, requested)
     if (nowSaved) {
       await repairSavedStatus(db, userId, receipt, nowSaved.ruleId)
       return nowSaved
@@ -851,25 +886,13 @@ export async function applyRuleOffer(
     }
     const category = await currentCategory(db, userId, categoryId)
     const offered = await resolveOfferedProject(db, userId, receiptProjectId, includeProject, receipt.actionType === 'ASSIGNMENT_BATCH_APPLY')
-    let proposedId: string
-    try {
-      const preview = await previewRuleChange(userId, {
-        change: proposedChange(userId, receiptId, keyword, priority, category.id, category.name, offered.projectId),
-      })
-      proposedId = preview.ruleId
-    } catch (error) {
-      throw mapFinanceError(error)
-    }
-    const evaluation = await evaluateOffer(db, userId, reviewId, receipt, keyword, priority, proposedId, offered.projectId, includeProject)
-    assertMatchesEverySelected(evaluation)
-    if (evaluation.previewVersion !== input.previewVersion) {
-      throw new DomainError('The rules or entries changed. Check the preview again.', 409)
-    }
-    if (evaluation.excludedMatches.length && !input.acknowledgeExcluded) {
-      throw new DomainError(
-        'An entry you excluded would also match this rule. Confirm that it will match future imports too, or choose a narrower rule.',
-        409,
-      )
+    const change = proposedChange(userId, receiptId, predicate, priority, category.id, category.name, offered.projectId)
+    // Preserve the single-keyword form's validation error before checking its hash.
+    if ('keyword' in input) {
+      const { rows } = await loadRows(db, userId, undefined, receipt.targetIds)
+      if (rows.some(row => !keywordMatches(row, predicate.variants[0]))) {
+        throw invalid('This keyword does not match every selected entry.')
+      }
     }
     // Fence inside the saved-rule transaction: lock the source receipt row
     // (the same row corrections and declines lock), verify this call still
@@ -892,6 +915,21 @@ export async function applyRuleOffer(
       if (!lockedOffer || lockedOffer.status !== 'claiming' || lockedOffer.claimId !== claimId) {
         throw new FinanceInputError('rule_offer_claim_lost: This rule offer is already being saved. Try again in a moment.')
       }
+      // Re-read the Review sample and exclusions in the same serializable snapshot
+      // as the rule write. The saved-rule hash alone does not cover Review facts.
+      const current = await loadOfferReceipt(tx, userId, reviewId, receiptId)
+      const evaluation = await evaluateOffer(tx, userId, reviewId, current, predicate, priority,
+        context.ruleId, offered.projectId, includeProject)
+      if (evaluation.previewVersion !== input.previewVersion || evaluation.equivalent) {
+        throw new DomainError('The rules or entries changed. Check the preview again.', 409)
+      }
+      assertMatchesEverySelected(evaluation)
+      if (evaluation.excludedMatches.length && !input.acknowledgeExcluded) {
+        throw new DomainError(
+          'An entry you excluded would also match this rule. Confirm that it will match future imports too, or choose a narrower rule.',
+          409,
+        )
+      }
       const nextOffer: Record<string, unknown> = { ...lockedOffer, status: 'saved', ruleId: context.ruleId }
       delete nextOffer.claimId
       delete nextOffer.claimedAt
@@ -913,7 +951,7 @@ export async function applyRuleOffer(
     let result: Awaited<ReturnType<typeof applyRuleChange>>
     try {
       result = await applyRuleChange(userId, {
-        change: proposedChange(userId, receiptId, keyword, priority, evaluation.categoryId, evaluation.categoryName, offered.projectId),
+        change,
         previewHash: input.previewHash, expiresAt: input.expiresAt,
         requestId: reviewRuleUuid(userId, receiptId),
       }, 'review', { applyPrecondition: fenceRuleWrite })
@@ -928,8 +966,8 @@ export async function applyRuleOffer(
       receipt = await loadOfferReceipt(db, userId, reviewId, receiptId)
       await repairSavedStatus(db, userId, receipt, result.ruleId)
     } catch { /* resolution below reads the committed saved-rule receipt */ }
-    return (await resolveSavedOffer(db, userId, receiptId, { keyword, priority, categoryId, projectId: requestedProjectId }))
-      ?? { status: 'saved', ruleId: result.ruleId, isActive: true, keyword, differs: false }
+    return (await resolveSavedOffer(db, userId, receiptId, requested))
+      ?? { status: 'saved', ruleId: result.ruleId, isActive: true, keyword: predicate.variants[0], differs: false }
   } catch (error) {
     // Release the claim (best effort — a missed release is stale-recoverable),
     // but never resurrect an offer that was reversed or saved meanwhile:
