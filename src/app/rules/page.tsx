@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation'
 import { Sidebar } from '@/components/layout/sidebar'
 import { Header } from '@/components/layout/header'
 import { RulesManager } from '@/components/rules/rules-manager'
+import { RulesHealthPanel } from '@/components/rules/rules-health-panel'
 import type { UserRule } from '@/components/rules/rule-types'
 import type { PersistedSuggestion } from '@/components/rules/rules-agent'
 import { prisma } from '@/lib/prisma'
@@ -47,7 +48,7 @@ export default async function RulesPage() {
     }),
     prisma.account.findMany({
       where: { userId },
-      select: { id: true, name: true },
+      select: { id: true, name: true, currency: true },
       orderBy: { name: 'asc' },
     }),
     prisma.ruleSuggestion.findMany({
@@ -117,6 +118,9 @@ export default async function RulesPage() {
                 aiNudgeDismissed={!!prefs.aiSuggestionsNudgeDismissed}
               />
             </Suspense>
+            <div className="mt-8">
+              <RulesHealthPanel accounts={accounts} />
+            </div>
           </AssignmentLabelProvider>
         </main>
       </div>
