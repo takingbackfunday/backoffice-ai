@@ -31,6 +31,7 @@ const REGISTRY: Record<string, { classification: Classification; reason: string 
   'app/api/projects/[id]/unlinked-transactions/route.ts': { classification: 'exempt', reason: 'transaction-level invoice-link picker; links belong to whole transactions' },
   'app/api/receipts/[id]/suggest-transactions/route.ts': { classification: 'exempt', reason: 'receipt suggestion scan; matching is transaction-level' },
   'app/api/rules/apply/route.ts': { classification: 'exempt', reason: 'writer; split parents are skipped and reported (no aggregation)' },
+  'app/api/rules/health/route.ts': { classification: 'exempt', reason: 'bounded import replay counts rule matches once per bank parent; no category or project totals' },
   'app/api/rules/preview/route.ts': { classification: 'exempt', reason: 'bounded condition-match preview; no category/project totals' },
   'app/api/transactions/import/route.ts': { classification: 'exempt', reason: 'import dedup only' },
   'app/api/transactions/route.ts': { classification: 'display-only', reason: 'list includes splits' },
