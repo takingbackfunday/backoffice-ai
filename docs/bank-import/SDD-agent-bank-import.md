@@ -1390,7 +1390,7 @@ General rules for every route in this task:
 | 7.4 | `GET /api/bank-import/sessions/active` | The most recent session with an `ACTIVE_STATUSES` status. Otherwise inspect the newest session with `capturedAt` set and created in the last 24 h; return it only if still `CAPTURED`. A completed/discarded/expired newer capture suppresses older review reminders without modifying older sessions. Returns `toSnapshot(...)` or `null` with `Cache-Control: private, no-store`. |
 | 7.5 | `GET /api/bank-import/sessions/[id]` | `toSnapshot(await requireBankImportSession(userId, id))`. |
 | 7.6 | `GET /api/bank-import/sessions/[id]/events` | SSE (§7.9). Not `authedRoute`, because it streams. |
-| 7.7 | `GET /api/bank-import/sessions/[id]/live-view` | Owner only, live status and sealed link required. Open and validate the embeddable URL before returning `ok({ url })`. Return 409 with `meta.code` of `VIEWER_UNREADABLE` for a link that cannot be opened or `VIEWER_UNSUPPORTED` for an unsupported viewer. All responses use `Cache-Control: private, no-store`. Never log the link or expose raw errors. |
+| 7.7 | `GET /api/bank-import/sessions/[id]/live-view` | Owner only, live status and sealed link required. Open and normalize with [`embeddableLiveViewUrl`](../../src/lib/bank-import/live-view-url.ts) before returning `ok({ url })`. Return 409 with `meta.code` of `VIEWER_UNREADABLE` for a link that cannot be opened or `VIEWER_UNSUPPORTED` for an unsupported viewer. All responses use `Cache-Control: private, no-store`. Never log the link or expose raw errors. |
 | 7.8 | `POST /api/bank-import/sessions/[id]/commands` | Body: `{ type: 'LOGIN_DONE' \| 'TAKEOVER' \| 'RESUME_AGENT' \| 'CANCEL' }`. Owner-authorized `CANCEL` transitions `QUEUED` or `CAPTURED` directly to `CANCELLED`, appends `Cancelled`, and returns without a worker command. `CANCEL` on an already-terminal session is an accepted no-op, preserving completed import counts. A concurrent transition re-reads ownership: an already-terminal result is accepted; a nonterminal result returns `conflict`. Other commands on terminal or `CAPTURED` sessions return `conflict`. Otherwise create a `BankImportCommand` and append `session.command` containing only the command enum. Return `ok({ accepted: true })`. |
 | 7.10 | `GET /api/bank-import/sessions/[id]/files` | Steps below the table. |
 | 7.11 | `GET /api/bank-import/sessions/[id]/artifacts/[artifactId]` | Checks ownership, and that the artifact belongs to the session and is not purged. Returns the raw bytes with `Content-Type: mimeType` and `Content-Disposition: attachment; filename="<sanitised>"`. |
@@ -1510,6 +1510,21 @@ Use the existing `Dialog`, `DialogContent`, `DialogHeader`, `DialogTitle`, `Dial
 - **Attention:** when the status enters `AWAITING_LOGIN` or `NEEDS_USER` while `document.hidden`:
   - flash `document.title` between the original title and `(!) Action needed — Backoffice` every 1 s until `visibilitychange` makes the tab visible;
   - if `Notification.permission === 'granted'`, show `new Notification('Your bank needs you', { body: statusCopy(...).title })`.
+
+**Viewer compatibility (2 Jan 2027).** A blank EU browser returned the dashboard
+`/live` page with an encoded HTTPS endpoint in `#wss=` and no query. The old
+query-only parser rejected it. Accept exactly one secure `wss` parameter in the
+query **or** fragment. Use the standalone viewer shell for known US/EU dashboard
+pages; preserve the endpoint, options and original encoding. Never copy fragment
+credentials into the HTTP query. Server and client apply the same check, so a
+second pass must leave the normalized URL intact. Reject ambiguous links.
+
+For provider changes, use an approved blank browser with no profile or recording.
+Check only recognized field names and pass/fail results in memory; confirm the
+browser stopped. Two blank EU browsers were confirmed stopped in this investigation.
+The parser accepted the real EU format; Chrome exercised the public standalone
+viewer with synthetic HTTP and WebSocket responses for both formats. This does
+not verify an attended sign-in or CSV coverage.
 
 **Footer controls by state (session step):**
 

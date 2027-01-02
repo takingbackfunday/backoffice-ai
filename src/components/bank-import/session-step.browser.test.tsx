@@ -5,6 +5,7 @@ import type { SessionSnapshot } from './hooks/use-bank-import-session'
 
 const base = '/api/bank-import/sessions/session_test'
 const viewerUrl = 'https://live.browser-use.com/?wss=wss%3A%2F%2Fbrowser.eu.browser-use.com%2Ftest'
+const fragmentViewer = 'https://live.browser-use.com/#wss=https%3A%2F%2Fexample.test%2F%3Ftoken%3Dprivate-marker'
 const success = { json: { data: { url: viewerUrl } } }
 const failure = { status: 503, json: { error: 'private-marker' } }
 const login: SessionSnapshot = {
@@ -73,7 +74,9 @@ async function openSession(viewer: (attempt: number) => Reply, session: (attempt
     const request = route.request()
     const url = new URL(request.url())
     if (request.method() === 'GET') {
-      if (url.href === viewerUrl) return route.fulfill({ contentType: 'text/html', body: 'synthetic viewer' })
+      if (url.href === viewerUrl || url.href === 'https://live.browser-use.com/') {
+        return route.fulfill({ contentType: 'text/html', body: 'synthetic viewer' })
+      }
       if (url.origin === 'http://localhost') {
         if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' })
         if (url.pathname === base) {
@@ -108,6 +111,15 @@ const frame = () => page.locator('iframe[title="Bank browser"]')
 const reconnect = () => page.getByRole('button', { name: 'Reconnect viewer' })
 
 describe('bank import viewer', { timeout: 15_000 }, () => {
+  it('loads the EU viewer with the signed fragment intact and absent from the HTTP request', async () => {
+    const log = await openSession(() => ({ json: { data: { url: fragmentViewer } } }))
+    expect(await frame().getAttribute('src')).toBe(fragmentViewer)
+    await page.frameLocator('iframe[title="Bank browser"]').getByText('synthetic viewer').waitFor()
+    expect(await page.locator('body').innerText()).not.toContain('private-marker')
+    expect(log.views).toBe(1)
+    expect(log.unexpected).toEqual([])
+  })
+
   it.each(['503', 'timeout'])('recovers after a viewer %s', async reason => {
     const log = await openSession(n => n > 1 ? success : reason === '503' ? failure : 'hang')
     await expect.poll(() => log.views).toBe(1)

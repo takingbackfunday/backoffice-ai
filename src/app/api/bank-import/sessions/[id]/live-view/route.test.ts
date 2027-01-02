@@ -45,6 +45,20 @@ describe('bank import live viewer', () => {
     expect(mocks.open).not.toHaveBeenCalled()
   })
 
+  it('keeps the EU viewer credential in the fragment and rejects a conflicting query', async () => {
+    const fragment = '#wss=https%3A%2F%2Fexample.test%2F%3Ftoken%3Dprivate-marker'
+    mocks.open.mockReturnValueOnce(`https://cloud.eu.browser-use.com/live${fragment}`)
+      .mockReturnValueOnce(`https://cloud.eu.browser-use.com/live?wss=wss://other.test/${fragment}`)
+    const response = await getViewer()
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ data: { url: `https://live.browser-use.com/${fragment}` }, error: null })
+    const conflict = await getViewer()
+    expect(conflict.status).toBe(409)
+    const body = await conflict.json()
+    expect(body.meta.code).toBe('VIEWER_UNSUPPORTED')
+    expect(JSON.stringify(body)).not.toContain('private-marker')
+  })
+
   it.each(['VIEWER_UNREADABLE', 'VIEWER_UNSUPPORTED'])('reports %s without revealing link or error details', async code => {
     mocks.open.mockImplementation(() => {
       if (code === 'VIEWER_UNREADABLE') throw new Error('private-marker')
