@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
-import type { BankImportCommandType } from '@/lib/bank-import/status'
+import { BROWSER_LIVE_STATUSES, type BankImportCommandType } from '@/lib/bank-import/status'
 import { statusCopy } from '@/lib/bank-import/status-copy'
 import { LiveViewFrame } from './live-view-frame'
 import { SessionTimeline } from './session-timeline'
@@ -12,7 +12,7 @@ import { useBankImportSession } from './hooks/use-bank-import-session'
 
 export function SessionStep({ id, onClose, onRetry }: { id: string; onClose: () => void; onRetry: () => void }) {
   const router = useRouter()
-  const { snapshot, events, error, liveUrl, queuedForMs, send } = useBankImportSession(id)
+  const { snapshot, events, error, queuedForMs, send } = useBankImportSession(id)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const [takeoverPending, setTakeoverPending] = useState(false)
@@ -63,7 +63,7 @@ export function SessionStep({ id, onClose, onRetry }: { id: string; onClose: () 
   return (
     <section className="space-y-4" aria-label="Bank import session">
       <header className={`rounded-md border p-3 ${copy.tone === 'error' ? 'border-destructive/40 bg-destructive/5' : copy.tone === 'success' ? 'border-green-600/30 bg-green-600/5' : 'border-border bg-muted/40'}`}>
-        <h3 className="text-sm font-semibold">{copy.title}</h3>
+        <h3 className="text-sm font-semibold">{snapshot ? copy.title : error ? 'Import status unavailable' : 'Checking import status…'}</h3>
         {copy.body && <p className="mt-1 text-sm text-muted-foreground">{copy.body}</p>}
         {snapshot && <p className="mt-1 text-xs text-muted-foreground">{snapshot.bankName} · {snapshot.accountName} · {snapshot.dateFrom} to {snapshot.dateTo}</p>}
       </header>
@@ -74,7 +74,11 @@ export function SessionStep({ id, onClose, onRetry }: { id: string; onClose: () 
       )}
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(250px,1fr)]">
-        <LiveViewFrame url={liveUrl} interactive={interactive} />
+        {snapshot && BROWSER_LIVE_STATUSES.has(status) && (
+          snapshot.hasLiveView
+            ? <LiveViewFrame key={id} sessionId={id} interactive={interactive} />
+            : <p role="alert" className="rounded-md border p-4 text-sm">No embedded viewer is available. If a separate bank window did not open, cancel this import and upload a CSV manually.</p>
+        )}
         <SessionTimeline events={events} />
       </div>
 
@@ -92,7 +96,7 @@ export function SessionStep({ id, onClose, onRetry }: { id: string; onClose: () 
           <Button variant="outline" onClick={retry}>Try again</Button>
         )}
         {(status === 'FAILED' || status === 'EXPIRED' || status === 'CANCELLED') && <Button variant="outline" onClick={() => router.push('/upload')}>Upload manually instead</Button>}
-        {status !== 'CAPTURED' && status !== 'COMPLETE' && status !== 'FAILED' && status !== 'EXPIRED' && status !== 'CANCELLED' && (
+        {snapshot && status !== 'CAPTURED' && status !== 'COMPLETE' && status !== 'FAILED' && status !== 'EXPIRED' && status !== 'CANCELLED' && (
           <Button variant="ghost" disabled={sending} onClick={() => command('CANCEL')}>Cancel</Button>
         )}
       </footer>

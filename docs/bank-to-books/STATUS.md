@@ -289,7 +289,7 @@ the [code default](../feature-flags.md) is still off. Recheck before relying on 
 
 | Area | Evidence gap or failure mode |
 |---|---|
-| Real use | First authenticated CSV import and first real attended-worker job after cutover remain unproven. HTTP health and synthetic probes do not establish either. |
+| Real use | 2 Jan: an attended N26 job reached sign-in but the viewer stayed on startup. Cancellation stopped the browser without a capture. The cause of the live stall, worker runtime identity, complete export and authenticated CSV import remain unverified. [Viewer recovery](../bank-import/SDD-agent-bank-import.md) passed 369 worker/library/API tests and 9 synthetic Chrome cases locally, plus TypeScript and targeted ESLint. This does not close P0. |
 | Mixed uploads | Attended artifacts are outside capture. The mapper in `30b5715` prevents incompatible signed capture submissions before commit. Unsigned mixed files can import without automatic comparison. Statement totals in a file remain a separate check. |
 | CSV constraints | Signed previews expire after 30 minutes and have file, size, row, currency, precision and period limits. Refresh stale previews. Capture failure rolls back the import; evaluator failure after commit does not. The currency scanner recognizes separated codes, not every bank abbreviation or concatenated label. |
 | Return visits | [Scoped reads](../../src/lib/source-statements/read-checks.ts) fail closed above 200 intersecting active batches, 20,000 statement lines, 10,000 ledger rows or 10,000 repair candidates. Each selected delivery is checked in full; narrowing cannot shrink a single oversized delivery. The 15-second timeout remains; live latency and memory remain unmeasured. |

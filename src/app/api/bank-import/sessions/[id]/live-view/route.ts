@@ -9,16 +9,25 @@ import { bankImportEnabledForUser, withBankImportFlag } from '@/lib/bank-import/
 
 const ParamsSchema = z.object({ id: z.string().min(1) })
 
-export const GET = withBankImportFlag(authedRoute<{ id: string }>({
+const getLiveView = withBankImportFlag(authedRoute<{ id: string }>({
   paramsSchema: ParamsSchema,
   handler: async ({ userId, params }) => {
     if (!bankImportEnabledForUser(userId)) return notFound()
     const session = await requireBankImportSession(userId, params.id)
     if (!BROWSER_LIVE_STATUSES.has(session.status) || !session.liveUrlEnc) return conflict('Live view not available')
-    const url = embeddableLiveViewUrl(open(session.liveUrlEnc))
-    if (!url) return conflict('The browser provider did not supply an embeddable live view. Cancel and try again.')
-    const response = ok({ url })
-    response.headers.set('Cache-Control', 'no-store')
-    return response
+    let url: string | null
+    try {
+      url = embeddableLiveViewUrl(open(session.liveUrlEnc))
+    } catch {
+      return conflict('Could not open the secure viewer link.', { meta: { code: 'VIEWER_UNREADABLE' } })
+    }
+    if (!url) return conflict('The browser provider did not supply an embeddable live view.', { meta: { code: 'VIEWER_UNSUPPORTED' } })
+    return ok({ url })
   },
 }))
+
+export async function GET(...args: Parameters<typeof getLiveView>) {
+  const response = await getLiveView(...args)
+  response.headers.set('Cache-Control', 'private, no-store')
+  return response
+}

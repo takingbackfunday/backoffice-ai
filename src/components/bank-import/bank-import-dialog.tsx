@@ -87,7 +87,8 @@ export function BankImportDialog({ open, onOpenChange, initialAccountId, resumeS
   function retry() {
     setSessionId(null)
     setStartError(null)
-    setStep('range')
+    // Sessions reopened from the banner have no local account selection.
+    setStep(account ? 'range' : 'account')
   }
 
   return (
